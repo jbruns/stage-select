@@ -601,7 +601,8 @@ pub struct SourceSetSummary {
 }
 
 /// A registered Library Folder bound to a Source Set, as its [`SourceSetSummary`] lists it: the folder as
-/// `GET /libraries` shows it, whose status follows from it, and how many of the Source Set's Placed Games it holds.
+/// `GET /libraries` shows it, every fact its row status is worked out from included, and how many of the Source Set's
+/// Placed Games it holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoundFolder {
     #[serde(flatten)]

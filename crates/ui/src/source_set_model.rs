@@ -620,20 +620,30 @@ pub fn selection_option(selection: &stage_select_api::SelectionRecord) -> String
     )
 }
 
-/// A library folder built from a source set, as the source sets list's detail pane shows it.
+/// A library folder bound to a source set, as the source sets list's detail pane shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderLine {
     /// Its live status, as the Library folders list shows it.
     pub status: LibraryStatus,
     /// Its root and path.
     pub location: String,
+    /// Its page.
     pub href: String,
+    /// The selection profile it builds.
     pub profile: String,
-    /// "holds N placed games", and where its placed files are listed, when it holds any.
-    pub placed: Option<(String, String)>,
+    /// The source set's placed games it holds, when it holds any.
+    pub placed: Option<PlacedLink>,
 }
 
-/// Each library folder built from the source set, by root and path, with its live status: `jobs` are the live
+/// How many of a source set's placed games a library folder holds, linking to its files with the only copies first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedLink {
+    /// "holds N placed games".
+    pub text: String,
+    pub href: String,
+}
+
+/// Each library folder bound to the source set, by root and path, with its live status: `jobs` are the live
 /// book's, so a folder a job was just started for shows as running before it is fetched again.
 pub fn folder_lines(summary: &SourceSetSummary, jobs: &[Job]) -> Vec<FolderLine> {
     summary
@@ -647,10 +657,10 @@ pub fn folder_lines(summary: &SourceSetSummary, jobs: &[Job]) -> Vec<FolderLine>
                 location: library_model::location(folder),
                 placed: bound.placed.map(|n| {
                     let games = if n == 1 { "game" } else { "games" };
-                    (
-                        format!("holds {n} placed {games}"),
-                        tab_link(&href, None, &[("sort", "copies")]),
-                    )
+                    PlacedLink {
+                        text: format!("holds {n} placed {games}"),
+                        href: tab_link(&href, None, &[("sort", "copies")]),
+                    }
                 }),
                 href,
                 profile: folder.profile.clone(),
@@ -1342,14 +1352,14 @@ mod tests {
         assert_eq!(
             placed,
             [
-                Some((
-                    "holds 12 placed games".to_string(),
-                    "/libraries/4?sort=copies".to_string()
-                )),
-                Some((
-                    "holds 1 placed game".to_string(),
-                    "/libraries/5?sort=copies".to_string()
-                )),
+                Some(PlacedLink {
+                    text: "holds 12 placed games".into(),
+                    href: "/libraries/4?sort=copies".into(),
+                }),
+                Some(PlacedLink {
+                    text: "holds 1 placed game".into(),
+                    href: "/libraries/5?sort=copies".into(),
+                }),
                 None,
             ]
         );

@@ -334,7 +334,7 @@ impl ListRow for SetRow {
             SetCol::Folders => Column::new("folders", "Library folders", Width::Fixed(8.0))
                 .sortable()
                 .numeric()
-                .hint("How many library folders are built from it"),
+                .hint("How many library folders are bound to it"),
             SetCol::Dat => Column::new(
                 "dat",
                 "DAT",
@@ -540,10 +540,11 @@ fn set_actions(row: &SetRow, ctx: Ctx) -> Vec<RowAction> {
     actions
 }
 
-/// What the row's cells don't say: why it stands as it does, where it is, its latest audit's revision and what it
-/// left to review, and its open repair. Its status, DAT, coverage, games and when it was audited are in the cells.
+/// What the row's cells don't say: why it stands as it does, where it is, each library folder bound to it, its latest
+/// audit's revision and what it left to review, and its open repair. Its status, DAT, coverage, games, how many
+/// library folders and when it was audited are in the cells.
 fn set_detail(row: SetRow) -> AnyView {
-    let folders = folder_lines(&row.summary.set.name, row.folders);
+    let folders = bound_folders(&row.summary.set.name, row.folders);
     let s = row.summary;
     let outside = s
         .outside_coverage
@@ -590,9 +591,9 @@ fn set_detail(row: SetRow) -> AnyView {
     .into_any()
 }
 
-/// The library folders built from the source set `name`, one line each: its status, where it is, its profile and,
+/// The library folders bound to the source set `name`, one line each: its status, where it is, its profile and,
 /// for the folder holding its placed games, how many. With none, "None" and where to make one.
-fn folder_lines(name: &str, folders: Vec<model::FolderLine>) -> AnyView {
+fn bound_folders(name: &str, folders: Vec<model::FolderLine>) -> AnyView {
     if folders.is_empty() {
         return view! {
             "None. "
@@ -605,7 +606,7 @@ fn folder_lines(name: &str, folders: Vec<model::FolderLine>) -> AnyView {
             {folders
                 .into_iter()
                 .map(|f| {
-                    let placed = f.placed.map(|(text, href)| view! { ", " <A href=href>{text}</A> });
+                    let placed = f.placed.map(|p| view! { ", " <A href=p.href>{p.text}</A> });
                     view! {
                         <li>
                             <StatusIcon status=f.status />
