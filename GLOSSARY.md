@@ -339,8 +339,8 @@ a folder named for its parent, except in a Play Library, where each Game's Disks
 _Avoid_: merged (when meaning a CHD that needs its parent: that is a delta CHD)
 
 **Conversion**:
-Rewriting a Game stored in one format into the one the Storage Policy now gives its folder, with exactly the same
-ROMs, as an item of an approved Change Plan: a Repair of a Source Set, or a Build of a Play Library. The original becomes a Kept File, unless Delete
+Rewriting a Game stored in one format into the one the Storage Policy now gives its folder, or only so that its ROMs
+carry the names its DAT gives, with exactly the same ROMs, as an item of an approved Change Plan: a Repair of a Source Set, or a Build of a Play Library. The original becomes a Kept File, unless Delete
 Originals After Conversion is on.
 _Avoid_: Recompress, migration
 

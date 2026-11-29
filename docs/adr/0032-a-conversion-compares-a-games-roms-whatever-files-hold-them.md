@@ -27,6 +27,9 @@ already defines a Conversion by the Game ("with exactly the same ROMs"), so the 
   finishes the Game.
 - **A Placed Game converts where it is placed**, its Placement following its new files, since its original is its
   Source Set's only copy and a return and a second placement would hold it in two places at once.
+- **Correcting names alone is a Conversion too.** A Game rewritten only so that its ROMs carry the names its DAT
+  gives, such as a TorrentZip whose members are misnamed, holds the same ROMs before and after, so its original is
+  disposed of under the same rules. A file that a rename alone corrects is renamed, not rewritten.
 - ADR 0010's "Multi-ROM Games stay TorrentZip even in a loose folder" holds only for the loose (one-file) format.
 
 ## Consequences
