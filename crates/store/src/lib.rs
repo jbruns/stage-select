@@ -223,6 +223,7 @@ pub fn pretend_mount(path: &Path, on: bool) {
 #[cfg(feature = "test-seams")]
 thread_local! {
     static STATEMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PAYLOAD_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// How many SQL statements every store in the process has started on this thread: each store runs its statements on
@@ -231,6 +232,20 @@ thread_local! {
 #[doc(hidden)]
 pub fn statements_run() -> u64 {
     STATEMENTS.with(std::cell::Cell::get)
+}
+
+/// How many bytes of files every store in the process has hashed on this thread, whatever meter, if any, counts them:
+/// so that a read counted to no meter still shows. Only with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn payload_read() -> u64 {
+    PAYLOAD_READ.with(std::cell::Cell::get)
+}
+
+/// Counts `n` bytes of a file hashed on this thread to [`payload_read`].
+#[cfg(feature = "test-seams")]
+pub(crate) fn count_payload_read(n: usize) {
+    PAYLOAD_READ.with(|read| read.set(read.get() + n as u64));
 }
 
 /// What a test runs at each [`Fault`] point.

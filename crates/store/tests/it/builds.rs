@@ -1709,10 +1709,27 @@ fn the_deletion_digest_binds_each_kept_files_ctime_seen_when_it_was_planned_and_
 fn planning_and_approving_a_kept_deletion_read_no_kept_file_and_plan_in_as_many_queries_for_any_number()
  {
     let env = Env::new();
-    let (folder, plan) = built_then_deselected(&env);
-    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    env.audit();
+    let all = everything(&env.sha256);
+    let folder = env.folder("atari2600");
+    assert_eq!(
+        env.build(&env.plan(&folder, env.record(&all))).state,
+        JobState::Succeeded
+    );
+    // Each Build deselects one more Game, so its file is kept in a generation of its own: planning must not query
+    // once per generation.
+    let mut groups = all.groups.clone();
+    for title in ["Combat (USA)", "Breakout (USA)", "Yars (USA)"] {
+        groups.retain(|g| g.kept[0].title != title);
+        let fewer = env.record(&selection(&env.sha256, groups.clone()));
+        assert_eq!(
+            env.build(&env.plan(&folder, fewer)).state,
+            JobState::Succeeded
+        );
+    }
     let kept = env.store.kept_files(folder.id).unwrap();
-    assert!(kept.len() >= 3, "{kept:#?}");
+    let generations: BTreeSet<u64> = kept.iter().map(|k| k.generation).collect();
+    assert!(generations.len() >= 3, "{kept:#?}");
     let plan = |ids: Vec<i64>| {
         let before = stage_select_store::statements_run();
         let deletion = env
@@ -1722,6 +1739,7 @@ fn planning_and_approving_a_kept_deletion_read_no_kept_file_and_plan_in_as_many_
         (deletion, stage_select_store::statements_run() - before)
     };
     env.store.meter_outside_jobs(Some(-401));
+    let hashed = stage_select_store::payload_read();
 
     let (_, one) = plan(vec![kept[0].id]);
     let (deletion, every) = plan(kept.iter().map(|k| k.id).collect());
@@ -1749,6 +1767,11 @@ fn planning_and_approving_a_kept_deletion_read_no_kept_file_and_plan_in_as_many_
     assert!(env.store.kept_files(folder.id).unwrap().is_empty());
     let read = env.store.meter().so_far(-401).unwrap().counted;
     assert_eq!((read.read, read.files_read), (0, 0), "{read:?}");
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        0,
+        "bytes of kept files read to plan and approve"
+    );
 }
 
 #[test]

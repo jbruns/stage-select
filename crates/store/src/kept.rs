@@ -412,6 +412,19 @@ fn own_dir(
 ) -> Result<std::result::Result<Option<FolderDir>, String>> {
     let folder: Scope = folder.into();
     let recorded = store.read(|c| folder_dirs(c, folder))?.get(key).copied();
+    own_dir_as(store, folder, parent, (name, key), create, recorded)
+}
+
+/// [`own_dir`], with `recorded` the identity `folder_dirs` records under `key`, read already: for a caller that opens
+/// many of a folder's directories with one query.
+fn own_dir_as(
+    store: &Store,
+    folder: Scope,
+    parent: &FolderDir,
+    (name, key): (&str, &str),
+    create: bool,
+    recorded: Option<Identity>,
+) -> Result<std::result::Result<Option<FolderDir>, String>> {
     let found = match parent.stat(name) {
         Ok(found) => found,
         Err(e) => return Ok(Err(e.to_string())),
@@ -811,6 +824,8 @@ pub(super) struct Generations<'a> {
     store: &'a Store,
     scope: Scope,
     dir: &'a FolderDir,
+    /// The directories `folder_dirs` records for `scope`, read once, with the first generation opened.
+    recorded: HashMap<String, Identity>,
     area: Option<std::result::Result<Option<FolderDir>, String>>,
     opened: HashMap<u64, std::result::Result<Option<FolderDir>, String>>,
 }
@@ -822,6 +837,7 @@ impl<'a> Generations<'a> {
             store,
             scope: scope.into(),
             dir,
+            recorded: HashMap::new(),
             area: None,
             opened: HashMap::new(),
         }
@@ -834,8 +850,15 @@ impl<'a> Generations<'a> {
         generation: u64,
     ) -> Result<std::result::Result<Option<(&FolderDir, &FolderDir)>, String>> {
         if self.area.is_none() {
-            self.area = Some(own_dir(
-                self.store, self.scope, self.dir, RETENTION, RETENTION, false,
+            let scope = self.scope;
+            self.recorded = self.store.read(|c| folder_dirs(c, scope))?;
+            self.area = Some(own_dir_as(
+                self.store,
+                self.scope,
+                self.dir,
+                (RETENTION, RETENTION),
+                false,
+                self.recorded.get(RETENTION).copied(),
             )?);
         }
         let area = match self.area.as_ref().expect("opened above") {
@@ -844,13 +867,14 @@ impl<'a> Generations<'a> {
             Err(why) => return Ok(Err(why.clone())),
         };
         if !self.opened.contains_key(&generation) {
-            let found = own_dir(
+            let key = generation_dir(generation);
+            let found = own_dir_as(
                 self.store,
                 self.scope,
                 area,
-                &generation.to_string(),
-                &generation_dir(generation),
+                (&generation.to_string(), &key),
                 false,
+                self.recorded.get(&key).copied(),
             )?;
             self.opened.insert(generation, found);
         }

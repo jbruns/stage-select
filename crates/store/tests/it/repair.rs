@@ -1234,14 +1234,25 @@ fn a_kept_file_rewritten_since_you_reviewed_its_deletion_is_never_deleted() {
 fn planning_and_approving_a_kept_deletion_read_no_kept_file_and_plan_in_as_many_queries_for_any_number()
  {
     let env = Env::new();
-    let names = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"];
-    for name in names {
-        env.put(name, &[name.as_bytes()[0]; 4096]);
+    // Two repairs, each keeping files in a generation of its own: planning must not query once per generation.
+    let batches = [
+        &["a.txt", "b.txt", "c.txt"][..],
+        &["d.txt", "e.txt", "f.txt"],
+    ];
+    for (i, names) in batches.iter().enumerate() {
+        for name in *names {
+            env.put(name, &[name.as_bytes()[0]; 4096]);
+        }
+        env.audit(AuditEvidence::Full);
+        let done = env.approve(&env.plan());
+        if i + 1 < batches.len() {
+            env.run_queued_audit(&env.store.repair_plan(done.id).unwrap());
+        }
     }
-    env.audit(AuditEvidence::Full);
-    env.approve(&env.plan());
     let kept = env.store.source_kept_files("Alpha").unwrap();
-    assert_eq!(kept.len(), names.len(), "{kept:#?}");
+    assert_eq!(kept.len(), 6, "{kept:#?}");
+    let generations: std::collections::BTreeSet<u64> = kept.iter().map(|k| k.generation).collect();
+    assert_eq!(generations.len(), batches.len(), "{kept:#?}");
     let plan = |ids: Vec<i64>| {
         let before = stage_select_store::statements_run();
         let deletion = env
@@ -1251,6 +1262,7 @@ fn planning_and_approving_a_kept_deletion_read_no_kept_file_and_plan_in_as_many_
         (deletion, stage_select_store::statements_run() - before)
     };
     env.store.meter_outside_jobs(Some(-401));
+    let hashed = stage_select_store::payload_read();
 
     let (_, one) = plan(vec![kept[0].id]);
     let (deletion, every) = plan(kept.iter().map(|k| k.id).collect());
@@ -1278,6 +1290,11 @@ fn planning_and_approving_a_kept_deletion_read_no_kept_file_and_plan_in_as_many_
     assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
     let read = env.store.meter().so_far(-401).unwrap().counted;
     assert_eq!((read.read, read.files_read), (0, 0), "{read:?}");
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        0,
+        "bytes of kept files read to plan and approve"
+    );
 }
 
 #[test]
