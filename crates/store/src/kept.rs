@@ -1463,9 +1463,9 @@ impl Store {
         let (mut files, mut reviewed) = (Vec::new(), Vec::new());
         for file in picked {
             match review_kept_file(&mut generations, &file)? {
-                Ok(read) => {
+                Ok(seen) => {
                     files.push(file);
-                    reviewed.push(read);
+                    reviewed.push(seen);
                 }
                 Err(_) if request.all => {}
                 Err(why) => return Err(Error::Refused(why)),
@@ -1562,11 +1562,11 @@ impl Store {
                     "the kept files changed since you reviewed deletion {id}; plan it again"
                 )));
             }
-            // A plan made before deletions bound what each file was read as cannot show any is unchanged.
+            // A plan made before deletions bound each file's ctime cannot show any is unchanged.
             let reviewed: BTreeSet<i64> = content.reviewed.iter().map(|r| r.id).collect();
             if content.files.iter().any(|f| !reviewed.contains(&f.id)) {
                 return Err(Error::Conflict(format!(
-                    "deletion {id} was planned without reading the kept files it deletes; plan it again"
+                    "deletion {id} was planned without recording how its kept files stood; plan it again"
                 )));
             }
             tx.execute(
@@ -2213,8 +2213,8 @@ fn review_kept_file(
     let kept = &file.kept_name;
     if file.sha256.is_none() {
         return Ok(Err(format!(
-            "{kept} was not read as it was set aside, so nothing shows it holds what was set aside, and it cannot be \
-             deleted"
+            "{kept} has no SHA-256 recorded from when it was set aside, so nothing shows it still holds what was \
+             set aside, so it is never deleted"
         )));
     }
     let generation = match generations.get(file.generation)? {

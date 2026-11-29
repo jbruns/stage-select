@@ -506,9 +506,9 @@ impl Store {
         let (mut files, mut reviewed) = (Vec::new(), Vec::new());
         for file in picked {
             match review(owner, &mut generations, &file)? {
-                Ok(read) => {
+                Ok(seen) => {
                     files.push(file);
-                    reviewed.push(read);
+                    reviewed.push(seen);
                 }
                 Err(_) if request.all => {}
                 Err(why) => return Err(Error::Refused(why)),
@@ -897,6 +897,8 @@ impl Store {
             None if kept => (deleting.open_file(&slot).ok(), Proof::Hash),
             None => (None, Proof::Hash),
         };
+        // Nothing to hash against: unproven, not changed.
+        let unproven = proof == Proof::Hash && reviewed.and_then(|r| r.sha256.as_ref()).is_none();
         let unlinked = match &held {
             Some(held) if kept => unlink_verified(
                 deleting,
@@ -932,7 +934,11 @@ impl Store {
         };
         match back {
             Ok(()) => {
-                let why = if kept {
+                let why = if kept && unproven {
+                    "the service stopped while deleting it, and no SHA-256 recorded when it was kept can show it is \
+                     unchanged, so it was moved back and left kept; plan its deletion again"
+                        .into()
+                } else if kept {
                     format!("{CHANGED}, so it was moved back and left kept")
                 } else {
                     "what was moved to be deleted was not the file that was kept, so it was moved back".into()

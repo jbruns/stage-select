@@ -705,7 +705,8 @@ impl Store {
     }
 
     /// Counts what the store reads for no Job, such as kept files it deletes once you approve it, to Job `job` of
-    /// [`Store::meter`] from now on; with `None`, nowhere, as by default.
+    /// [`Store::meter`] from now on; with `None`, nowhere, as by default. Only with the `test-seams` feature.
+    #[cfg(feature = "test-seams")]
     #[doc(hidden)]
     pub fn meter_outside_jobs(&self, job: Option<i64>) {
         *self.outside_jobs.lock().unwrap_or_else(|e| e.into_inner()) =

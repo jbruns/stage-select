@@ -391,8 +391,8 @@ pub struct KeptFileReviewed {
     pub id: i64,
     /// Nanoseconds since the Unix epoch.
     pub ctime_ns: i128,
-    /// The SHA-256 recorded when it was kept, if one was; a plan an earlier release made holds the one it read. What
-    /// recovers its deletion after a stop hashes it against.
+    /// The SHA-256 recorded when it was kept, if one was; a plan an earlier release made holds the one it read.
+    /// Recovering the deletion after a stop deletes the file only once it hashes as this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
 }
