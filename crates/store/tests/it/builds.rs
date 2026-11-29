@@ -799,7 +799,8 @@ fn a_deselected_group_is_removed_by_keeping_its_file_aside() {
         })
         .collect();
     assert_eq!(removals, expected);
-    assert_eq!(plan.summary.remove, built.len() as u64);
+    assert_eq!(plan.summary.remove, built.len() as u64 - 1);
+    assert_eq!(plan.summary.forget, 1);
     assert_eq!(plan.summary.keep, built.len() as u64 - 1);
     assert!(plan.content.items.iter().all(|i| i.keep.is_none()));
 

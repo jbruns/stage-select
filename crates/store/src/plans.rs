@@ -797,7 +797,17 @@ fn removals(
             && !targets.contains(target.as_str())
             && removed_as(inputs, &placed.game) != Some(RemoveAction::Delete)
         {
+            let missing = scan
+                .files
+                .iter()
+                .any(|f| f.target == *target && f.outcome == FileOutcome::Missing);
             out.push(leave(match nothing.games.contains(&placed.game) {
+                // Giving up a lost Placement is the Operator's to do, apart from any plan: its record stays.
+                _ if missing => format!(
+                    "{target} is gone; it was the only copy of {} Stage Select knew of, placed here from source set \
+                     {}, so its placement is kept",
+                    placed.game, inputs.folder.source_set
+                ),
                 true => format!(
                     "{} has nothing to build now, so {target}, placed here from source set {}, is left as it is",
                     placed.game, inputs.folder.source_set
