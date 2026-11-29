@@ -1,9 +1,10 @@
 //! Resolving a Source Set's or a Library Folder's path beneath its Root: the one place that checks such a path and
 //! canonicalizes the Root it is resolved against.
 //!
-//! Both kinds of path follow symlinks here, as the Host would. A Source Set's folder must already exist and resolve
-//! inside the Root; a Library Folder's need not exist yet, and is only resolved, to be checked for overlap, as
-//! opening it never follows a symlink ([`crate::folder_dir::FolderDir`]).
+//! No part of either kind of path below its Root may be a symlink ([`Beneath::no_symlink`]), so that what an Audit
+//! reads and what a Build or a Repair opens, never following a symlink ([`crate::folder_dir::FolderDir`]), are the
+//! same folder. A Source Set's folder must already exist; a Library Folder's need not exist yet, and is resolved
+//! only to be checked for overlap.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -52,13 +53,40 @@ impl Beneath<'_> {
             .fold(self.root.path.clone(), |p, part| p.join(part))
     }
 
-    /// The path as configured ([`Beneath::configured`]), checked to be a directory that, after following symlinks,
-    /// resolves inside the Root.
+    /// Refuses the path if a part of it below the Root that exists is a symlink, naming the first: the one
+    /// refusal for every kind of path. A part that is missing, or is under a file, ends the check, as nothing below it
+    /// exists.
+    pub fn no_symlink(&self) -> Result<()> {
+        let mut at = self.root.path.clone();
+        let mut end = 0;
+        for part in self.rel.split('/') {
+            at.push(part);
+            end += part.len();
+            match std::fs::symlink_metadata(&at) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    return Err(Error::Refused(format!(
+                        "{}: {} in root {} is a symlink, and no part of a path inside a root may be a symlink",
+                        self.rel,
+                        &self.rel[..end],
+                        self.root.name
+                    )));
+                }
+                Ok(_) => end += 1,
+                Err(_) => break,
+            }
+        }
+        Ok(())
+    }
+
+    /// The path as configured ([`Beneath::configured`]), checked to be a directory with no symlink below the Root
+    /// ([`Beneath::no_symlink`]).
     pub fn existing_dir(&self) -> Result<PathBuf> {
+        self.no_symlink()?;
         let configured = self.configured();
         let canonical = configured
             .canonicalize()
             .map_err(|e| Error::Refused(format!("{}: {e}", configured.display())))?;
+        // Defence in depth: with no symlink below the Root, this holds unless the folder changed since.
         if !canonical.starts_with(&self.canonical_root) {
             return Err(Error::Refused(format!(
                 "{}: resolves outside root {}",

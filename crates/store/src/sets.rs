@@ -199,7 +199,7 @@ pub(super) struct Resolved {
 
 /// Checks that `rel` names a directory inside the Root called `root`.
 ///
-/// Refuses an absolute path, `..`, and a path that, after following symlinks, resolves outside the Root.
+/// Refuses an absolute path, `..`, and a path through a symlink below the Root.
 pub(super) fn resolve(roots: &crate::roots::Roots, root: &str, rel: &str) -> Result<Resolved> {
     let root_config = roots
         .root(root)
@@ -227,6 +227,7 @@ fn missing(
         .root(root)
         .ok_or_else(|| Error::Refused(format!("no root named {root} is registered")))?;
     let mut beneath = resolve_beneath(root_config, rel, "a source set's path")?;
+    beneath.no_symlink()?;
     match std::fs::symlink_metadata(beneath.configured()) {
         // A file in the way of a folder above it: refused when creating it is tried.
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}

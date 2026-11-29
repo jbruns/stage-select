@@ -781,7 +781,7 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 }
 
 /// Checks that `rel` in the Root `root_name` may be a Library Folder: a `library` Root, a
-/// relative path, not a registered Library Folder's, and overlapping no folder Stage Select reads or writes nor the
+/// relative path through no symlink below the Root, not a registered Library Folder's, and overlapping no folder Stage Select reads or writes nor the
 /// destination of a move under way. Returns it normalized.
 pub(super) fn check_library_path(
     c: &Connection,
@@ -800,6 +800,7 @@ pub(super) fn check_library_path(
         )));
     }
     let beneath = resolve_beneath(root, rel, "a library folder's path")?;
+    beneath.no_symlink()?;
     let rel = &beneath.rel;
     let clash: Option<i64> = c
         .query_row(

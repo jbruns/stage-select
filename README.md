@@ -150,7 +150,8 @@ writes a JSON report to stdout, or to `--output`. It only reads: your source set
   sit side by side in one source set. Every file is streamed while it is hashed, so a file of several gigabytes is
   never held in memory whole.
 - An unreadable file, directory, archive or member becomes an unreadable entry and the audit continues.
-  Symbolic links are followed.
+- A symbolic link inside the source set directory, to a file or a folder, is never followed, wherever it leads: it is
+  an unreadable entry that names the link, and counts toward no game. The source set directory itself may be one.
 - Exits 0 when the audit completes, whatever it found. Exits non-zero with a message on stderr when the DAT
   cannot be read or the source set directory does not exist.
 
@@ -562,6 +563,13 @@ can see; see "Browsing for a folder". Each root has:
   You don't choose whether a root is writable: its kind does. Stage Select checks it can write to the folder when you
   register a root of a writable kind, or change a root's kind or path. A source set goes only in a `sources` root,
   and a play library folder only in a `library` root.
+
+No part of a path inside a root may be a symlink: a source set's, a play library folder's, or where you move a play
+library folder. The root's own path may be one. Registering a path through a symlink, or moving a folder to one, is
+refused, naming the symlink, wherever it leads, so that what an audit reads is the folder a repair or build writes
+to. A source set or play library folder whose folder has become a symlink since you registered it is never read
+through the symlink: its audits and checks are refused or report it unreadable, naming the symlink. Put the real
+folder back at its path, or register the folder the symlink leads to instead.
 - **Its ceilings**, the most every job together may do in it; see "Jobs". You set them with the root, or under
   "Adjust ceilings" in Operations.
 
@@ -916,7 +924,7 @@ stage-select set history <source set>
 `set add` registers a folder in a root, such as `sets "No-Intro/Atari - 2600"`, as a source set bound to an imported
 DAT. The source set is named by its folder (`Atari - 2600`). Without a path, it registers the path the path template
 proposes for the DAT: `--template`, else your source set path template, by default `{provider}/{dat}` (see "Path
-templates"). An absolute path, `..`, or a symlink that resolves outside the root is refused. Source sets never nest:
+templates"). An absolute path, `..`, or a path through a symlink is refused (see "Roots"). Source sets never nest:
 a folder inside another source set's folder, or holding one, is refused, naming that source set, in any root. Moving a
 root is refused for the same reason when a source set in it would come to sit inside, or hold, one in another root. `--coverage-preset` and
 `--coverage-region` give it a coverage, the regions of its DAT's games you keep (see "Coverage"); repeat either and
@@ -944,8 +952,8 @@ stage-select audit --set <source set> [--revision <sha256 prefix>] [--evidence <
   [--output <report file>]
 ```
 
-Audits a registered source set, read-only, and records it. Unlike the stateless audit, it does not follow a symlink
-that resolves outside the root: such a file or folder is an unreadable entry with that reason. Without `--revision`,
+Audits a registered source set, read-only, and records it. Like the stateless audit, it never follows a symlink in
+the source set: a symlinked file or folder is an unreadable entry that names the link. Without `--revision`,
 the DAT revision is the latest audit's, else the newest revision of the bound DAT (also when the latest audit was
 against a DAT the source set is no longer bound to), so a newer DAT revision is
 adopted only when you name it. The entries and game statuses are written in one transaction when the audit finishes,
@@ -1218,7 +1226,7 @@ clears each:
 - **Files changed.** A check for changes, a job of kind `stat_walk`, walks the source set and compares each file's
   size and times with its latest audit, by the change test an incremental audit uses. It reads no payload and writes
   nothing, so it is cheap. A changed, added or removed file makes the source set stale, as does a file the audit
-  stamped that can no longer be reached, such as a symlink whose target is gone or that now leaves the root. Its
+  stamped that can no longer be reached, such as one that is now a symlink. Its
   history records the check with how many files changed, were added and were removed. The Service checks each audited
   source set once its last check, or else its latest audit, is older than your checking setting (360 minutes by
   default; 0 checks only when you ask), so a restart doesn't check everything again, and you can check one or more at

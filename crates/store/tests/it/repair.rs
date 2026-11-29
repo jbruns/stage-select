@@ -5699,7 +5699,7 @@ fn a_source_set_folder_is_created_only_where_stage_select_may_change_it_inside_i
         );
     }
     let why = refusal("out/Delta", Some(true));
-    assert!(why.contains("resolves outside root ro"), "{why}");
+    assert!(why.contains("out in root ro is a symlink"), "{why}");
     let why = refusal("Gamma/Delta", Some(true));
     assert!(why.contains("source sets never nest"), "{why}");
     let why = refusal("file/Delta", Some(true));

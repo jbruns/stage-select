@@ -1,5 +1,5 @@
 //! Resolving a Source Set's or a Library Folder's path beneath its Root: which paths are refused, with what words,
-//! and how symlinks are followed.
+//! and that no part of one below its Root may be a symlink.
 
 use std::path::{Path, PathBuf};
 
@@ -98,13 +98,11 @@ fn refusal(e: Error) -> String {
     }
 }
 
-fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap()
-}
-
-/// The error canonicalizing `path` gives, as the store words it: the path, then the error.
-fn canonicalize_error(path: &Path) -> String {
-    format!("{}: {}", path.display(), path.canonicalize().unwrap_err())
+/// The refusal, the same for every kind of path, of `rel` in the Root `root`, whose part `link` is a symlink.
+fn through_a_symlink(rel: &str, link: &str, root: &str) -> String {
+    format!(
+        "{rel}: {link} in root {root} is a symlink, and no part of a path inside a root may be a symlink"
+    )
 }
 
 /// The refusal for a component of a Library Folder's path that can't be opened as a folder without following a
@@ -159,10 +157,15 @@ fn a_source_set_path_is_refused_unless_it_names_a_folder_that_resolves_inside_it
             "./",
             "./: a source set's path must name a folder inside its root",
         ),
-        ("escape", "escape: resolves outside root sets"),
-        ("escape/", "escape: resolves outside root sets"),
     ] {
         assert_eq!(env.add_set(rel), Err(why.to_owned()), "{rel:?}");
+    }
+    for rel in ["escape", "escape/"] {
+        assert_eq!(
+            env.add_set(rel),
+            Err(through_a_symlink("escape", "escape", "sets")),
+            "{rel:?}"
+        );
     }
     assert_eq!(
         env.add_set("absent"),
@@ -190,13 +193,60 @@ fn a_source_set_path_is_refused_unless_it_names_a_folder_that_resolves_inside_it
 }
 
 #[test]
-fn a_source_set_path_is_normalized_and_may_be_a_symlink_that_stays_inside_its_root() {
+fn a_source_set_path_is_normalized() {
+    let env = Env::new();
+
+    assert_eq!(env.add_set("./Test - System/"), Ok(SET.to_owned()));
+}
+
+#[test]
+fn a_source_set_path_through_a_symlink_is_refused_even_where_it_leads_inside_its_root() {
     let env = Env::new();
     std::fs::create_dir_all(env.sets().join("real/inner")).unwrap();
     std::os::unix::fs::symlink(env.sets().join("real"), env.sets().join("alias")).unwrap();
+    std::os::unix::fs::symlink(env.sets().join("real/inner"), env.sets().join("real/link"))
+        .unwrap();
 
-    assert_eq!(env.add_set("./Test - System/"), Ok(SET.to_owned()));
-    assert_eq!(env.add_set("alias//inner/."), Ok("alias/inner".to_owned()));
+    for (rel, link) in [
+        ("alias", "alias"),
+        ("alias//inner/.", "alias"),
+        ("real/link", "real/link"),
+    ] {
+        let normalized = rel.replace("//", "/").trim_end_matches("/.").to_owned();
+        assert_eq!(
+            env.add_set(rel),
+            Err(through_a_symlink(&normalized, link, "sets")),
+            "{rel}"
+        );
+    }
+    // Nor is a folder created through one.
+    let refused = env
+        .store
+        .register_source_set("sets", "alias/new", DAT, None, Some(true), true, "Operator")
+        .map_err(refusal);
+    assert_eq!(
+        refused,
+        Err(through_a_symlink("alias/new", "alias", "sets"))
+    );
+    assert!(!env.sets().join("real/new").exists());
+    assert!(env.store.source_sets().unwrap().is_empty());
+}
+
+#[test]
+fn a_source_set_registered_before_its_folder_became_a_symlink_is_refused_an_audit_naming_the_symlink()
+ {
+    let env = Env::new();
+    std::fs::create_dir_all(env.sets().join("real")).unwrap();
+    env.add_set(SET).unwrap();
+    std::fs::remove_dir(env.sets().join(SET)).unwrap();
+    std::os::unix::fs::symlink(env.sets().join("real"), env.sets().join(SET)).unwrap();
+
+    let refused = env
+        .store
+        .audit_source_set(SET, None, stage_select_api::AuditEvidence::Full)
+        .map(|_| ())
+        .map_err(refusal);
+    assert_eq!(refused, Err(through_a_symlink(SET, SET, "sets")));
 }
 
 #[test]
@@ -277,32 +327,58 @@ fn a_library_folder_path_that_does_not_exist_yet_is_normalized_and_created() {
 }
 
 #[test]
-fn a_library_folder_path_through_a_symlink_is_checked_where_it_leads_and_then_refused() {
+fn a_library_folder_path_or_a_move_destination_through_a_symlink_is_refused_when_it_is_registered()
+{
     let env = Env::new();
     env.add_set(SET).unwrap();
     std::fs::create_dir_all(env.play().join("real")).unwrap();
+    std::fs::write(env.sets().join(SET).join("f"), b"").unwrap();
     std::os::unix::fs::symlink(env.play().join("real"), env.play().join("alias")).unwrap();
     std::os::unix::fs::symlink(env.outside(), env.play().join("escape")).unwrap();
     std::os::unix::fs::symlink(env.sets().join(SET), env.play().join("into-set")).unwrap();
+    std::os::unix::fs::symlink(env.outside().join("gone"), env.play().join("dangling")).unwrap();
 
-    // Where a symlink leads is what is checked for overlap, through whatever of the path exists.
-    let set = canonical(&env.sets().join(SET));
-    for rel in ["into-set", "into-set/new"] {
+    // Wherever it leads: inside the Root, out of it, into a Source Set, past a file, or nowhere.
+    let paths = [
+        "alias",
+        "alias/new",
+        "escape",
+        "escape/new",
+        "into-set",
+        "into-set/new",
+        "into-set/f",
+        "into-set/f/new",
+        "dangling",
+    ];
+    for rel in paths {
+        let link = rel.split('/').next().unwrap();
         assert_eq!(
             env.add_folder(rel),
-            Err(format!(
-                "{rel} in root play would overlap a source set at {}",
-                set.display()
-            )),
+            Err(through_a_symlink(rel, link, "play")),
+            "{rel}"
         );
     }
-    // A symlink that stays inside the Root, or leads out of it, passes that check, and is then refused as a symlink.
-    for rel in ["alias", "alias/new", "escape", "escape/new"] {
-        let link = env.play().join(rel.split('/').next().unwrap());
-        assert_eq!(env.add_folder(rel), Err(not_a_plain_folder(&link)), "{rel}");
-    }
     assert!(env.store.library_folders().unwrap().is_empty());
+
+    assert_eq!(env.add_folder("a"), Ok("a".to_owned()));
+    let id = env.store.library_folders().unwrap()[0].id;
+    for rel in paths {
+        let link = rel.split('/').next().unwrap();
+        let refused = env
+            .store
+            .plan_library_folder_move(
+                id,
+                &stage_select_api::lifecycle::PlanFolderMove { path: rel.into() },
+            )
+            .map(|_| ())
+            .map_err(refusal);
+        assert_eq!(refused, Err(through_a_symlink(rel, link, "play")), "{rel}");
+    }
     assert_eq!(std::fs::read_dir(env.outside()).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(env.play().join("real")).unwrap().count(),
+        0
+    );
 }
 
 #[test]
@@ -338,50 +414,20 @@ fn a_library_folder_in_a_root_whose_folder_is_gone_is_refused_naming_the_root() 
 }
 
 #[test]
-fn a_library_folder_path_that_cannot_be_resolved_past_a_file_is_checked_as_written() {
-    let env = Env::new();
-    env.add_set(SET).unwrap();
-    std::fs::write(env.sets().join(SET).join("f"), b"").unwrap();
-    std::os::unix::fs::symlink(env.sets().join(SET), env.play().join("into-set")).unwrap();
-
-    // Resolved through the file, the path is in the Source Set's folder.
-    let set = canonical(&env.sets().join(SET));
-    assert_eq!(
-        env.add_folder("into-set/f"),
-        Err(format!(
-            "into-set/f in root play would overlap a source set at {}",
-            set.display()
-        ))
-    );
-    // Past the file, resolving fails with an error other than "not found": the path is then joined to the Root as
-    // written, not through the symlink, and overlaps nothing; opening its folders refuses the symlink.
-    assert!(
-        env.play()
-            .join("into-set/f/new")
-            .canonicalize()
-            .is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound)
-    );
-    assert_eq!(
-        env.add_folder("into-set/f/new"),
-        Err(not_a_plain_folder(&env.play().join("into-set")))
-    );
-}
-
-#[test]
 fn the_first_failing_check_of_a_source_set_path_is_the_one_reported() {
     let env = Env::new();
     std::fs::write(env.outside().join("file"), b"").unwrap();
     std::os::unix::fs::symlink(env.outside().join("file"), env.sets().join("escape-file")).unwrap();
     std::os::unix::fs::symlink(env.outside().join("gone"), env.sets().join("dangling")).unwrap();
 
-    // Resolving outside the Root before not being a folder; not existing before resolving outside.
+    // Being a symlink before not being a folder, or not leading anywhere.
     assert_eq!(
         env.add_set("escape-file"),
-        Err("escape-file: resolves outside root sets".to_owned())
+        Err(through_a_symlink("escape-file", "escape-file", "sets"))
     );
     assert_eq!(
         env.add_set("dangling"),
-        Err(canonicalize_error(&env.sets().join("dangling")))
+        Err(through_a_symlink("dangling", "dangling", "sets"))
     );
     // The path itself before its Root's folder.
     std::fs::remove_dir_all(env.sets()).unwrap();

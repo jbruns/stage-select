@@ -393,37 +393,20 @@ fn a_stat_walk_the_service_stopped_in_is_never_queued_again() {
 }
 
 #[test]
-fn a_stamped_file_that_turns_unreadable_looks_changed() {
-    use std::os::unix::fs::symlink;
+fn a_stamped_file_swapped_for_a_symlink_looks_changed() {
     let env = Env::new();
-    // Pong is a symlink to a file in the root but outside the source set, which the audit reads and stamps.
-    let target = env.tmp.path().join("sets/pong.bin");
-    write_file(&target, b"pong");
-    let pong = env.set("Alpha").join("Pong (USA).a26");
-    std::fs::remove_file(&pong).unwrap();
-    symlink(&target, &pong).unwrap();
     env.audit("Alpha", AuditEvidence::Incremental);
     env.walk("Alpha");
     assert_eq!(env.stale("Alpha"), [], "nothing changed since the audit");
 
-    std::fs::remove_file(&target).unwrap();
-    env.walk("Alpha");
-    assert_eq!(
-        env.files_changed("Alpha"),
-        Some((1, 0, 0)),
-        "its target was deleted"
-    );
-
-    let outside = env.tmp.path().join("pong-outside.bin");
-    write_file(&outside, b"pong");
+    // Pong, swapped for a symlink to the same bytes: an audit never follows it, so it is no longer read.
+    let pong = env.set("Alpha").join("Pong (USA).a26");
+    let target = env.tmp.path().join("sets/pong.bin");
+    std::fs::copy(&pong, &target).unwrap();
     std::fs::remove_file(&pong).unwrap();
-    symlink(&outside, &pong).unwrap();
+    std::os::unix::fs::symlink(&target, &pong).unwrap();
     env.walk("Alpha");
-    assert_eq!(
-        env.files_changed("Alpha"),
-        Some((1, 0, 0)),
-        "it now leaves the root"
-    );
+    assert_eq!(env.files_changed("Alpha"), Some((1, 0, 0)));
 }
 
 #[test]
