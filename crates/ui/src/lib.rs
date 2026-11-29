@@ -13,6 +13,7 @@ pub mod build_model;
 pub mod calibration_model;
 pub mod cleanup_model;
 pub mod coverage_model;
+pub mod dats_model;
 pub mod events;
 pub mod fetch_model;
 pub mod ingest_model;

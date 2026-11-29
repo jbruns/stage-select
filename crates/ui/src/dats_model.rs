@@ -1,0 +1,361 @@
+//! The DATs screen's pure parts: its tabs, and the Cue packs tab's rows, what removing a cue pack does and what it
+//! did.
+
+use stage_select_api::{CuePackOrigin, CuePackRecord, Dat, RemovedCuePack};
+
+use crate::parts::status::CuePackStatus;
+use crate::parts::tabs::tab_link;
+use crate::parts::url_state::encode;
+
+/// The URL key that narrows the Cue packs tab to one DAT, as `<provider>/<name>`.
+pub const DAT: &str = "dat";
+
+/// A tab of the DATs screen. A new tab, such as Fetching, goes in [`DatsTab::ALL`] with its key and label.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatsTab {
+    Revisions,
+    CuePacks,
+}
+
+impl DatsTab {
+    pub const ALL: [DatsTab; 2] = [DatsTab::Revisions, DatsTab::CuePacks];
+
+    /// The tab the URL's `tab` names; Revisions for none, or for one it doesn't know.
+    pub fn parse(tab: Option<&str>) -> Self {
+        DatsTab::ALL
+            .into_iter()
+            .find(|t| t.key() == tab)
+            .unwrap_or(DatsTab::Revisions)
+    }
+
+    /// The `tab` URL value; the revisions, the default, have none.
+    pub fn key(self) -> Option<&'static str> {
+        match self {
+            DatsTab::Revisions => None,
+            DatsTab::CuePacks => Some("cue-packs"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DatsTab::Revisions => "Revisions",
+            DatsTab::CuePacks => "Cue packs",
+        }
+    }
+}
+
+/// The Cue packs tab, or with `dat`, the tab showing only that DAT's cue packs, and whether it needs one: where a
+/// page that finds a DAT lacking a cue pack sends you to import one.
+pub fn cue_packs_href(dat: Option<&str>) -> String {
+    let state: Vec<(&str, &str)> = dat.map(|d| (DAT, d)).into_iter().collect();
+    tab_link("/dats", DatsTab::CuePacks.key(), &state)
+}
+
+/// A row of the Cue packs tab: a cue pack, or a DAT that lists cue sheets and has no cue pack whose file is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CueRow {
+    Pack {
+        pack: CuePackRecord,
+        /// Whether it is the newest cue pack for its DAT.
+        newest: bool,
+        /// How many other cue packs for its DAT keep their files.
+        others_kept: usize,
+    },
+    Needs {
+        dat: String,
+        /// How many cue sheets its newest revision lists.
+        cue_sheets: u64,
+        /// The source sets bound to it, by name.
+        source_sets: Vec<String>,
+    },
+}
+
+impl CueRow {
+    pub fn status(&self) -> CuePackStatus {
+        match self {
+            CueRow::Needs { .. } => CuePackStatus::Needed,
+            CueRow::Pack { pack, .. } if pack.blob_present => CuePackStatus::Kept,
+            CueRow::Pack { .. } => CuePackStatus::Deleted,
+        }
+    }
+
+    pub fn dat(&self) -> &str {
+        match self {
+            CueRow::Pack { pack, .. } => &pack.dat,
+            CueRow::Needs { dat, .. } => dat,
+        }
+    }
+}
+
+/// The Cue packs tab's rows: first each DAT whose newest revision lists cue sheets and that has no cue pack whose file
+/// is kept, by name, then every cue pack, by DAT and newest first. `sets` are the source sets as `(name, dat)`.
+pub fn cue_rows<'a>(
+    dats: &[Dat],
+    packs: &[CuePackRecord],
+    sets: impl IntoIterator<Item = (&'a str, &'a str)> + Clone,
+) -> Vec<CueRow> {
+    let mut needs: Vec<CueRow> = dats
+        .iter()
+        .filter_map(|d| {
+            let cue_sheets = d.revisions.last()?.cue_sheets.filter(|&n| n > 0)?;
+            let kept = packs.iter().any(|p| p.dat == d.dat && p.blob_present);
+            (!kept).then(|| CueRow::Needs {
+                dat: d.dat.clone(),
+                cue_sheets,
+                source_sets: sets
+                    .clone()
+                    .into_iter()
+                    .filter(|&(_, dat)| dat == d.dat)
+                    .map(|(name, _)| name.to_string())
+                    .collect(),
+            })
+        })
+        .collect();
+    needs.sort_by(|a, b| a.dat().cmp(b.dat()));
+    // Packs list oldest import first, so the last of a DAT's is its newest.
+    let mut rows: Vec<(usize, CueRow)> = packs
+        .iter()
+        .enumerate()
+        .map(|(at, pack)| {
+            let mine = || packs.iter().enumerate().filter(|(_, p)| p.dat == pack.dat);
+            CueRow::Pack {
+                pack: pack.clone(),
+                newest: mine().all(|(i, _)| i <= at),
+                others_kept: mine().filter(|&(i, p)| i != at && p.blob_present).count(),
+            }
+        })
+        .enumerate()
+        .collect();
+    rows.sort_by(|(a, ra), (b, rb)| ra.dat().cmp(rb.dat()).then(b.cmp(a)));
+    needs.extend(rows.into_iter().map(|(_, r)| r));
+    needs
+}
+
+/// "1 cue sheet", "2 cue sheets".
+pub fn sheets(n: u64) -> String {
+    match n {
+        1 => "1 cue sheet".into(),
+        n => format!("{n} cue sheets"),
+    }
+}
+
+/// How a cue pack came into the store, as a cell says it.
+pub fn origin_label(origin: CuePackOrigin) -> &'static str {
+    match origin {
+        CuePackOrigin::Import => "Imported",
+        CuePackOrigin::Fetch => "Fetched",
+    }
+}
+
+/// What you're told removing `pack` does, before you confirm: what is deleted, what its DAT's repairs then use, and
+/// whether a fetch may bring it back.
+pub fn removal_consequences(pack: &CuePackRecord, newest: bool, others_kept: usize) -> String {
+    let dat = &pack.dat;
+    let mut text = format!(
+        "Remove cue pack {} for {dat}? It leaves this list and the store deletes its copy of the file. No game \
+         file is touched.",
+        pack.file
+    );
+    if newest {
+        text.push_str(" It's the newest cue pack for this DAT, so the one before it, if any, becomes the newest.");
+    }
+    if pack.blob_present {
+        text.push_str(&match others_kept {
+            0 => format!(
+                " No other cue pack for {dat} keeps its file, so a repair can't fill its cue sheets until you \
+                 import one."
+            ),
+            1 => " A repair goes on using the other cue pack for this DAT whose file is kept.".to_string(),
+            n => format!(" A repair goes on using the {n} other cue packs for this DAT whose files are kept."),
+        });
+    }
+    if pack.origin == CuePackOrigin::Fetch {
+        text.push_str(" The next fetch of this DAT's cue pack may bring it back.");
+    } else {
+        text.push_str(" Importing the same file again adds it back.");
+    }
+    text
+}
+
+/// What removing a cue pack did.
+pub fn removed_message(removed: &RemovedCuePack) -> String {
+    let p = &removed.pack;
+    let left = if removed.kept == 0 {
+        format!(
+            " No cue pack for {} keeps its file now: import one so a repair can fill its cue sheets.",
+            p.dat
+        )
+    } else {
+        String::new()
+    };
+    format!("Removed cue pack {} for {}.{left}", p.file, p.dat)
+}
+
+/// The link to a source set's page.
+pub fn set_href(name: &str) -> String {
+    format!("/source-sets/{}", encode(name))
+}
+
+#[cfg(test)]
+mod tests {
+    use stage_select_api::{DatFormat, DatRevisionRecord};
+
+    use super::*;
+
+    const PSX: &str = "Redump/Sony - PlayStation";
+    const PCE: &str = "Redump/NEC - PC Engine CD";
+    const GB: &str = "No-Intro/Nintendo - Game Boy";
+
+    fn dat(name: &str, cue_sheets: Option<u64>) -> Dat {
+        let (provider, native) = name.split_once('/').unwrap();
+        Dat {
+            dat: name.into(),
+            format: DatFormat::Logiqx,
+            provider: Some(provider.into()),
+            name: native.into(),
+            revisions: vec![DatRevisionRecord {
+                sha256: "a".repeat(64),
+                dat: name.into(),
+                format: DatFormat::Logiqx,
+                provider: Some(provider.into()),
+                name: native.into(),
+                description: None,
+                author: None,
+                homepage: None,
+                header_url: None,
+                version: "1".into(),
+                date: None,
+                file: format!("{native}.dat"),
+                imported_at: "2026-11-01T10:00:00Z".into(),
+                source_url: None,
+                blob_present: true,
+                cue_sheets,
+                blockers: None,
+            }],
+        }
+    }
+
+    fn pack(sha: &str, dat: &str, kept: bool) -> CuePackRecord {
+        CuePackRecord {
+            sha256: sha.repeat(64),
+            dat: dat.into(),
+            file: format!("{sha}.zip"),
+            source_url: None,
+            origin: CuePackOrigin::Import,
+            cues: 2,
+            imported_at: "2026-11-02T10:00:00Z".into(),
+            blob_present: kept,
+        }
+    }
+
+    fn shown(rows: &[CueRow]) -> Vec<(CuePackStatus, String, String)> {
+        rows.iter()
+            .map(|r| {
+                let file = match r {
+                    CueRow::Pack { pack, .. } => pack.file.clone(),
+                    CueRow::Needs { .. } => String::new(),
+                };
+                (r.status(), r.dat().to_string(), file)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dat_listing_cue_sheets_with_no_kept_cue_pack_needs_one_and_leads_the_list() {
+        let dats = [
+            dat(PSX, Some(1200)),
+            dat(PCE, Some(400)),
+            dat(GB, Some(0)),
+            dat("Redump/Uncounted", None),
+        ];
+        let packs = [pack("a", PSX, false), pack("b", PSX, true), pack("c", PCE, false)];
+        let sets = [("pce", PCE), ("psx", PSX), ("pce-jp", PCE)];
+
+        let rows = cue_rows(&dats, &packs, sets.iter().copied());
+
+        use CuePackStatus::*;
+        assert_eq!(
+            shown(&rows),
+            [
+                (Needed, PCE.to_string(), String::new()),
+                (Deleted, PCE.to_string(), "c.zip".to_string()),
+                (Kept, PSX.to_string(), "b.zip".to_string()),
+                (Deleted, PSX.to_string(), "a.zip".to_string()),
+            ]
+        );
+        assert_eq!(
+            rows[0],
+            CueRow::Needs {
+                dat: PCE.into(),
+                cue_sheets: 400,
+                source_sets: vec!["pce".into(), "pce-jp".into()],
+            }
+        );
+        let CueRow::Pack {
+            newest, others_kept, ..
+        } = &rows[3]
+        else {
+            panic!("{:?}", rows[3]);
+        };
+        assert_eq!((*newest, *others_kept), (false, 1));
+        assert!(matches!(rows[2], CueRow::Pack { newest: true, others_kept: 0, .. }));
+    }
+
+    #[test]
+    fn the_tabs_keep_revisions_as_the_default_and_link_to_one_dats_cue_packs() {
+        assert_eq!(DatsTab::parse(None), DatsTab::Revisions);
+        assert_eq!(DatsTab::parse(Some("cue-packs")), DatsTab::CuePacks);
+        assert_eq!(DatsTab::parse(Some("other")), DatsTab::Revisions);
+        for tab in DatsTab::ALL {
+            assert_eq!(DatsTab::parse(tab.key()), tab);
+        }
+        assert_eq!(cue_packs_href(None), "/dats?tab=cue-packs");
+        assert_eq!(
+            cue_packs_href(Some(PCE)),
+            "/dats?tab=cue-packs&dat=Redump%2FNEC%20-%20PC%20Engine%20CD"
+        );
+    }
+
+    #[test]
+    fn confirming_a_removal_says_what_repairs_use_after_and_whether_it_comes_back() {
+        let only = pack("a", PCE, true);
+        let text = removal_consequences(&only, true, 0);
+        assert!(text.starts_with("Remove cue pack a.zip for Redump/NEC - PC Engine CD?"), "{text}");
+        assert!(text.contains("No game file is touched"), "{text}");
+        assert!(text.contains("the one before it, if any, becomes the newest"), "{text}");
+        assert!(text.contains("a repair can't fill its cue sheets until you import one"), "{text}");
+        assert!(text.contains("Importing the same file again adds it back"), "{text}");
+
+        let fetched = CuePackRecord {
+            origin: CuePackOrigin::Fetch,
+            ..pack("b", PCE, true)
+        };
+        let text = removal_consequences(&fetched, false, 2);
+        assert!(!text.contains("newest"), "{text}");
+        assert!(text.contains("the 2 other cue packs for this DAT whose files are kept"), "{text}");
+        assert!(text.contains("The next fetch of this DAT's cue pack may bring it back"), "{text}");
+
+        let gone = removal_consequences(&pack("c", PCE, false), false, 0);
+        assert!(!gone.contains("repair"), "a pack without its file changes no repair: {gone}");
+    }
+
+    #[test]
+    fn a_removal_says_when_its_dat_has_no_kept_cue_pack_left() {
+        let last = RemovedCuePack {
+            pack: pack("a", PCE, true),
+            kept: 0,
+        };
+        assert_eq!(
+            removed_message(&last),
+            "Removed cue pack a.zip for Redump/NEC - PC Engine CD. No cue pack for Redump/NEC - PC Engine CD keeps \
+             its file now: import one so a repair can fill its cue sheets."
+        );
+        let more = RemovedCuePack { kept: 1, ..last };
+        assert_eq!(
+            removed_message(&more),
+            "Removed cue pack a.zip for Redump/NEC - PC Engine CD."
+        );
+        assert_eq!(sheets(1), "1 cue sheet");
+        assert_eq!(sheets(3), "3 cue sheets");
+    }
+}

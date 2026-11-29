@@ -1116,6 +1116,46 @@ impl Status for DatFileStatus {
     }
 }
 
+/// A row of the Cue packs tab: a DAT that lists cue sheets and has no cue pack whose file is kept, or a cue pack,
+/// whose file is kept or was deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CuePackStatus {
+    Needed,
+    Kept,
+    Deleted,
+}
+
+impl Status for CuePackStatus {
+    const ALL: &'static [Self] = &[
+        CuePackStatus::Needed,
+        CuePackStatus::Kept,
+        CuePackStatus::Deleted,
+    ];
+
+    fn look(self) -> Look {
+        match self {
+            CuePackStatus::Needed => look(
+                Glyph::FileQuestionMark,
+                Tone::Review,
+                "Needs cue pack",
+                "Its DAT lists cue sheets and no cue pack for it keeps its file, so a repair can't fill them; import one.",
+            ),
+            CuePackStatus::Kept => look(
+                Glyph::FileCheck,
+                Tone::Good,
+                "File kept",
+                "Its file is kept in the store, so a repair can fill or replace a cue sheet from it.",
+            ),
+            CuePackStatus::Deleted => look(
+                Glyph::FileX,
+                Tone::Neutral,
+                "File deleted",
+                "Its file was deleted from the store, so a repair doesn't use it; import it again to restore it.",
+            ),
+        }
+    }
+}
+
 /// A MAME Support File an arcade Selection read, against its ListXML's MAME version: drift, never a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SupportFileStatus {
@@ -2160,6 +2200,7 @@ pub(crate) mod tests {
             ("RomM additions", vocabulary::<RommAdditionsOutcome>()),
             ("RomM comparisons", vocabulary::<RommFlag>()),
             ("DAT files", vocabulary::<DatFileStatus>()),
+            ("cue packs", vocabulary::<CuePackStatus>()),
             ("fetching", vocabulary::<FetchState>()),
             ("support files", vocabulary::<SupportFileStatus>()),
             ("selection groups", vocabulary::<GroupStatus>()),

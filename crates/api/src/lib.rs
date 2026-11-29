@@ -106,6 +106,10 @@ pub struct DatRevisionRecord {
     pub source_url: Option<String>,
     /// Whether the unmodified file is kept in the store.
     pub blob_present: bool,
+    /// How many `.cue` sheets it lists, which a cue pack fills or replaces; absent when it was never counted, as for a
+    /// revision whose file was deleted before Stage Select counted them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue_sheets: Option<u64>,
     /// What stops you deleting it, as the catalogue lists it (`/dats`, `/dat-revisions`); empty when you can delete
     /// it. Absent where a record names a revision for another purpose, such as an audit's report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -289,6 +293,14 @@ impl CuePackOrigin {
 pub struct CuePackImport {
     pub pack: CuePackRecord,
     pub outcome: ImportOutcome,
+}
+
+/// The response to removing a cue pack: the pack as it was, and how many cue packs for its DAT still keep their files,
+/// whose cue sheets a repair fills or replaces a cue sheet from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovedCuePack {
+    pub pack: CuePackRecord,
+    pub kept: u64,
 }
 
 /// The response to a DAT upload.

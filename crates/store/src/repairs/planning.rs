@@ -912,7 +912,7 @@ fn base_name_dir(path: &str) -> &str {
 }
 
 /// Whether a ROM named `name` is a `.cue` sheet.
-fn is_cue(name: &str) -> bool {
+pub(crate) fn is_cue(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("cue"))
 }

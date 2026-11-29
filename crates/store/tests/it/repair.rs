@@ -4839,6 +4839,122 @@ fn an_older_cue_pack_is_deleted_unless_a_repair_plan_refers_to_it() {
 }
 
 #[test]
+fn a_dat_revision_counts_the_cue_sheets_it_lists_and_a_store_counts_them_when_it_opens() {
+    let counted = |store: &Store| {
+        store
+            .dat_revisions()
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.dat, r.cue_sheets))
+            .collect::<Vec<_>>()
+    };
+    let carts = Env::new();
+    assert_eq!(
+        counted(&carts.store),
+        [("No-Intro/Test - System".to_string(), Some(0))]
+    );
+    let Env { tmp, store } = Env::with("Redump", &disc_games());
+    assert_eq!(counted(&store), [(DISC_SYSTEM.to_string(), Some(3))]);
+
+    // A revision imported before its cue sheets were counted is counted from its kept file.
+    drop(store);
+    let db = tmp.path().join("store").join("stage-select.sqlite");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE dat_revisions SET cue_sheets = NULL", [])
+        .unwrap();
+    let store = Store::open(&tmp.path().join("store")).unwrap();
+    assert_eq!(counted(&store), [(DISC_SYSTEM.to_string(), Some(3))]);
+}
+
+#[test]
+fn a_cue_pack_a_repair_plan_refers_to_is_not_removed_and_says_which_plan() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+    import_cue_pack(&env, &[("Quest (USA).cue", quest[0].payload.as_slice())]);
+    let planned = env.store.cue_packs().unwrap().remove(0);
+    let plan = env.plan();
+
+    let refused = env.store.remove_cue_pack(&planned.sha256);
+
+    let Err(Error::Conflict(message)) = refused else {
+        panic!("expected a conflict, got {refused:?}");
+    };
+    assert!(
+        message.contains(&format!("repair plan #{} of Alpha", plan.id)),
+        "{message}"
+    );
+    assert!(message.contains("Nothing was changed"), "{message}");
+    assert_eq!(env.store.cue_packs().unwrap(), std::slice::from_ref(&planned));
+    assert!(env.store.cue_pack_path(&planned.sha256).is_file());
+}
+
+#[test]
+fn removing_the_newest_cue_pack_leaves_its_dat_the_packs_before_it() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+    import_cue_pack(&env, &[("Quest (USA).cue", quest[0].payload.as_slice())]);
+    env.plan();
+    import_cue_pack(
+        &env,
+        &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
+    );
+    let packs = env.store.cue_packs().unwrap();
+    let (older, newest) = (packs[0].clone(), packs[1].clone());
+
+    let removed = env.store.remove_cue_pack(&newest.sha256).unwrap();
+
+    assert_eq!(removed.pack, newest);
+    assert_eq!(removed.kept, 1, "the planned pack still keeps its file");
+    assert_eq!(env.store.cue_packs().unwrap(), std::slice::from_ref(&older));
+    assert!(!env.store.cue_pack_path(&newest.sha256).exists());
+    env.store.retain_blobs().unwrap();
+    assert!(env.store.cue_pack_path(&older.sha256).is_file());
+
+    // The same file imported again is a new pack, the newest.
+    let again = env.tmp.path().join("again.zip");
+    write_zip(
+        &again,
+        &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
+    );
+    let (back, outcome) = env.store.import_cue_pack(&again, DISC_SYSTEM, None).unwrap();
+    assert_eq!(outcome, ImportOutcome::Added);
+    assert_eq!(back.sha256, newest.sha256);
+}
+
+#[test]
+fn a_fetched_cue_pack_is_removed_and_an_unknown_one_is_not_found() {
+    let env = Env::with("Redump", &disc_games());
+    let pack = env.tmp.path().join("fetched.zip");
+    write_zip(&pack, &[("A (USA).cue", b"FILE \"A (USA).bin\" BINARY\n")]);
+    let bytes = std::fs::read(&pack).unwrap();
+    let (fetched, _) = env
+        .store
+        .import_cue_pack_bytes(
+            &bytes,
+            "fetched.zip",
+            DISC_SYSTEM,
+            Some("https://example.invalid/cues"),
+            stage_select_api::CuePackOrigin::Fetch,
+        )
+        .unwrap();
+
+    let removed = env.store.remove_cue_pack(&fetched.sha256).unwrap();
+
+    assert_eq!(removed.kept, 0);
+    assert!(env.store.cue_packs().unwrap().is_empty());
+    assert!(!env.store.cue_pack_path(&fetched.sha256).exists());
+    assert!(matches!(
+        env.store.remove_cue_pack(&fetched.sha256),
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[test]
 fn garbage_collection_finishes_deleting_a_cue_pack_and_removes_a_stray_file() {
     let env = Env::with("Redump", &disc_games());
     import_cue_pack(&env, &[("A (USA).cue", b"FILE \"A (USA).bin\" BINARY\n")]);

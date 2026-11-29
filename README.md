@@ -515,6 +515,10 @@ first use. Only one Stage Select process may have a store open at a time: it hol
   Otherwise the file is deleted after the next import or audit; its row stays, and so does the index of its cue
   sheets, so the cue pack still lists, without its file. Importing the same file again restores it and keeps it until
   a newer cue pack for its DAT is imported.
+- You can remove a cue pack, even the newest for its DAT or a fetched one, while no repair plan refers to it and no
+  fetch is bringing it: its row, the index of its cue sheets and its file go, and the packs before it are its DAT's.
+  The next fetch of its system may bring a fetched one back, and importing the same file again adds it back as the
+  newest.
 - An SBI pack's file is kept the same way: while it is the one the latest successful fetch of its system brought,
   or while a repair plan refers to it.
 - A MAME support file is never deleted: a selection records the ones it read.
@@ -2188,13 +2192,14 @@ What these versions promise you:
 | `GET /api/v1/roots/{name}/changes`                 | every change to a root, oldest first: `{"action", "after"?, "changed_by", "changed_at", "created_folder"?}`, `action` being `registered`, `edited` or `unregistered`, `after` the root as it left it, and `created_folder` the folder its registration created |
 | `GET /api/v1/folders?path=&hidden=`                | the folders in a folder, for browsing: `{"path", "parent"?, "folders": [{"name", "path", "writable", "root"?, "link"?}], "more"?}`, `path` being the absolute path tidied, `parent` the folder above it (none at `/`), `root` the root a folder is in once links are followed, `link` `true` for a symbolic link to a folder, listed at its own path; sorted by name, leaving out files and, unless `hidden=true`, folders whose name starts with a dot and `lost+found`; at most 500, `more` being `true` when it left some out; `400` when the path isn't absolute, steps up with `..`, or isn't a folder the service can list; `404` when there is no folder there |
 | `GET /api/v1/folder-suggestions`                   | the folders you could register as roots: `{"folders": [{"path", "writable"}], "more"?}`, each of `/data`, `/mnt`, `/media` and `/srv` that exists and the folders directly in it, sorted, leaving out hidden folders, symbolic links and your roots; at most 50 under each, `more` being `true` when it left some out |
-| `GET /api/v1/dats`                                 | each DAT with its DAT revisions                              |
+| `GET /api/v1/dats`                                 | each DAT with its DAT revisions; a revision's `cue_sheets` is how many `.cue` sheets it lists, absent when it was never counted |
 | `GET /api/v1/dat-revisions`                        | every DAT revision, each with `blockers`: what stops you deleting it, empty when nothing does |
 | `POST /api/v1/dat-revisions`                       | import a DAT: multipart `source_url`?, `file`; its provider, name and metadata come from the DAT |
 | `GET /api/v1/dat-revisions/{sha256}/file`          | the DAT revision's kept file, byte for byte, as an attachment under its recorded filename; `410` once its file is no longer kept |
 | `DELETE /api/v1/dat-revisions/{sha256}`            | delete a DAT revision nothing depends on: `{"sha256", "dat", "blob_deleted", "dat_removed"}`; `409` while anything does, changing nothing, with `blockers`, each `{"kind", "count", "names"}` (`kind` one of `source_set`, `additions_set`, `audit`, `selection`, `change_plan`, `build`, `built_file`, `kept_file`, `job`, `ingest_reaudit`); `404` for none catalogued |
-| `GET /api/v1/cue-packs`                            | every cue pack: `{"sha256", "dat", "file", "source_url", "origin", "cues", "imported_at"}` |
+| `GET /api/v1/cue-packs`                            | every cue pack: `{"sha256", "dat", "file", "source_url", "origin", "cues", "imported_at", "blob_present"}` |
 | `POST /api/v1/cue-packs`                           | import a cue pack: multipart `dat`, `source_url`?, `file`; 201 when it's new |
+| `DELETE /api/v1/cue-packs/{sha256}`                | remove a cue pack: `{"pack", "kept"}`, `kept` being how many cue packs for its DAT still keep their files; `409`, changing nothing, while a repair plan refers to it, naming the plans, or a fetch is bringing it; `404` for none |
 | `GET /api/v1/support-files`                        | every MAME support file: `{"sha256", "kind", "file", "mame_version", "commit", "origin", "source_url", "imported_at"}`, `kind` one of `catver`, `languages` or `bestgames` |
 | `POST /api/v1/support-files`                       | import a MAME support file: multipart `source_url`?, `file`; 201 when it's new, 400 when its header names no support file or MAME version |
 | `GET /api/v1/fetch`                                | each provider fetching knows (`redump`, `mame`): `enabled`, `running`, its latest `release` check, and each system a source set follows with its `dat`, `source_sets` and `artifacts` (`dat`, `cues`, `sbi`), each with its `last_attempt`, `last_success` and `next_at`; for `mame`, `support` too, while a source set is bound to a ListXML DAT: its `source_sets`, the `listxml` revision they are fetched for, `fetched_for_listxml`, `artifacts` (`support_commit`, `catver`, `languages`, `bestgames`), and `next_at`, when they are next fetched if they are owed but must wait |
@@ -2698,20 +2703,28 @@ Its screens:
   its DAT's additions set. **History** is one timeline of its audits, repairs, ingests into it, builds from it and
   what made it stale (checks that found changes and newer revisions of the DAT it follows), newest first; **Change DAT…**, under its more actions menu, binds it to another DAT of the same DAT format, showing what that changes first; a past audit opens read-only. **Permissions** lists what its latest check for changes found differs from your permission policy, as a library folder's does; **Kept files** lists what its repairs set aside, where you pick some
   and approve deleting them. **Repair** shows while a repair is under way, or when a link names a plan.
-- **DATs** (`/dats`) lists every DAT revision, newest first within each DAT, with its name, provider ("Unknown" when
+- **DATs** (`/dats`) has two tabs. **Revisions** lists every DAT revision, newest first within each DAT, with its name, provider ("Unknown" when
   its header doesn't show one), version, date, whether its file is kept and how many source sets use its DAT. Its
   detail adds what the header says (description, author, homepage, URL, format), where the file came from (file,
-  source URL, import time), the source sets and audits that use it, and the cue packs imported for its DAT. A field
+  source URL, import time), the source sets and audits that use it, and how many cue packs its DAT has, linking to
+  them. A field
   the DAT doesn't give shows as "Not given". Here and on every other screen, a DAT revision is named by its DAT and
   version (or its date, when it has no version), never by its SHA-256. **Download DAT**, among each row's actions and in its
   detail, saves the exact file kept for that DAT revision under the filename it was imported with; once its file is
   deleted, the action is disabled and says so, and importing the same file again restores it. It uploads a DAT
-  file as a new DAT revision, saying the name, provider and version it read from the DAT, and a cue pack for a DAT.
+  file as a new DAT revision, saying the name, provider and version it read from the DAT.
   **Delete revision**, in a revision's ⋯ menu and its detail, deletes a DAT revision nothing depends on after you
   confirm; while something does, its detail says what, linking the source sets that use its DAT. **Fetching** shows, for each provider, whether it is on, its latest release, and each
   system you follow: when its DAT and packs were last fetched, when they may be fetched next, and why a fetch failed.
   Under MAME, **Support files** shows the same for the MAME support files, and whether they have been fetched for your
   newest ListXML DAT revision. **Fetch from Redump now** and **Fetch from MAME now** fetch what is due.
+  **Cue packs** (`/dats?tab=cue-packs`, and `&dat=<provider>/<name>` for one DAT's) lists every cue pack with its DAT,
+  file, cue sheets, origin (imported or fetched) and import time, and whether its file is kept, and, first, each DAT
+  whose newest revision lists cue sheets and that has no cue pack whose file is kept, with the source sets that use it.
+  A strip of counts by status filters the list, and the tab shows a mark while a DAT needs a cue pack. **Import cue
+  pack** imports one for the DAT you choose; a DAT that needs one offers it already chosen. **Remove cue pack**, in a
+  pack's ⋯ menu, removes it after you confirm, saying what a repair then uses; it's refused, naming the plan, while a
+  repair plan refers to it.
 - **Audit** shows the audit's source set, DAT revision, times and evidence, the DAT's header rule and how many games
   may not play without their header, exports its JSON report and re-audits. Its summary
   counts each finding and game status, and two derived states: an entry is verified when it is matched with payload

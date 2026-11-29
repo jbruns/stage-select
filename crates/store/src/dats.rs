@@ -13,7 +13,7 @@ pub use stage_select_api::{DatFormat, DatRevisionRecord, ImportOutcome};
 
 pub(super) const REVISION_COLUMNS: &str = "r.id, r.sha256, d.provider, d.name, r.version, r.file_name, \
      r.imported_at, r.source_url, r.blob_dropped_at IS NULL, r.format, r.description, r.author, r.homepage, \
-     r.header_url, r.header_date";
+     r.header_url, r.header_date, r.cue_sheets";
 
 pub(super) fn revision_from_row(row: &Row) -> rusqlite::Result<(i64, DatRevisionRecord)> {
     let provider: String = row.get(2)?;
@@ -45,6 +45,7 @@ pub(super) fn revision_from_row(row: &Row) -> rusqlite::Result<(i64, DatRevision
             imported_at: row.get(6)?,
             source_url: row.get(7)?,
             blob_present: row.get(8)?,
+            cue_sheets: row.get::<_, Option<i64>>(15)?.map(|n| n as u64),
             blockers: None,
         },
     ))
@@ -66,6 +67,44 @@ fn revision_by_sha(c: &Connection, sha256: &str) -> Result<Option<(i64, DatRevis
          WHERE r.sha256 = ?1 AND r.deleted_at IS NULL"
     );
     Ok(c.query_row(&sql, [sha256], revision_from_row).optional()?)
+}
+
+/// How many `.cue` sheets `dat` lists.
+fn cue_sheets(dat: &Dat) -> usize {
+    dat.roms
+        .iter()
+        .filter(|r| !r.disk && crate::repairs::planning::is_cue(&r.name))
+        .count()
+}
+
+/// Counts the `.cue` sheets of each catalogued DAT Revision imported before they were counted, from its kept file. A
+/// revision whose file is gone, or no longer reads as a DAT, stays uncounted.
+pub(super) fn count_cue_sheets(store: &Store) -> Result<()> {
+    let uncounted: Vec<(i64, String, String)> = store.read(|c| {
+        let mut stmt = c.prepare(
+            "SELECT id, sha256, file_name FROM dat_revisions
+             WHERE cue_sheets IS NULL AND deleted_at IS NULL AND blob_dropped_at IS NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    })?;
+    for (id, sha256, file) in uncounted {
+        let Ok(bytes) = std::fs::read(store.blob_path(&sha256)) else {
+            continue;
+        };
+        let Ok(dat) = Dat::parse(&bytes, Path::new(&file)) else {
+            continue;
+        };
+        let n = cue_sheets(&dat) as i64;
+        store.write(|tx| {
+            tx.execute(
+                "UPDATE dat_revisions SET cue_sheets = ?2 WHERE id = ?1",
+                params![id, n],
+            )?;
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 /// Whether a deleted DAT Revision with this SHA-256 keeps its row for history.
@@ -415,14 +454,15 @@ impl Store {
                     "UPDATE dat_revisions
                      SET dat_id = ?1, version = ?3, header_date = ?4, file_name = ?5, imported_at = ?6,
                          source_url = ?7, format = ?8, description = ?9, author = ?10, homepage = ?11,
-                         header_url = ?12, blob_dropped_at = NULL, restored_at = NULL, deleted_at = NULL,
+                         header_url = ?12, cue_sheets = ?13, blob_dropped_at = NULL, restored_at = NULL,
+                         deleted_at = NULL,
                          import_seq = (SELECT max(import_seq) + 1 FROM dat_revisions)
                      WHERE sha256 = ?2"
             } else {
                     "INSERT INTO dat_revisions (dat_id, sha256, version, header_date, file_name, imported_at,
                                                 source_url, format, description, author, homepage, header_url,
-                                                import_seq)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                                                cue_sheets, import_seq)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13,
                              (SELECT coalesce(max(import_seq), 0) + 1 FROM dat_revisions))"
             };
             tx.execute(
@@ -439,7 +479,8 @@ impl Store {
                     dat.description,
                     dat.author,
                     dat.homepage,
-                    dat.url
+                    dat.url,
+                    cue_sheets(dat) as i64
                 ],
             )?;
             reorder_revisions(&tx, dat_id)?;

@@ -8,22 +8,35 @@ use leptos_router::components::A;
 use stage_select_api::support::SupportFileImport;
 use stage_select_api::{
     AuditSummary, CuePackImport, CuePackRecord, Dat, DatRevisionRecord, DeletedDatRevision,
-    DeletionBlocker, DeletionBlockerKind, ImportOutcome, ImportedDatRevision, SourceSetRecord,
+    DeletionBlocker, DeletionBlockerKind, ImportOutcome, ImportedDatRevision, RemovedCuePack,
+    SourceSetRecord,
 };
+
+use std::sync::Arc;
+
+use leptos_router::hooks::use_query_map;
 
 use crate::api;
 use crate::app::Loading;
+use crate::dats_model::{
+    self as model, CueRow, DAT, DatsTab, cue_packs_href, origin_label, removal_consequences,
+    removed_message, sheets,
+};
 use crate::events::use_live;
 use crate::model::{imported_message, revision_named, when};
 use crate::parts::help::Help;
 use crate::parts::icon::Glyph;
 use crate::parts::legend::{Legend, present};
 use crate::parts::list::{
-    Clip, Column, List, ListRow, RowAction, ToolAction, Width, last_good_rows,
+    Clip, Column, Keep, List, ListRow, RowAction, ToolAction, Width, last_good_rows,
 };
 use crate::parts::message::{Message, MessageKind, Problem};
 use crate::parts::overlay::Drawer;
-use crate::parts::status::{DatFileStatus, StatusIcon};
+use crate::parts::plan::{KindCounts, use_status_filter};
+use crate::parts::plan_model::kind_counts;
+use crate::parts::status::{CuePackStatus, DatFileStatus, Status, StatusBadge, StatusIcon};
+use crate::parts::tabs::{Tab, Tabs, use_tab};
+use crate::parts::url_state::use_query_edit;
 
 /// An Audit that refers to a DAT Revision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -308,9 +321,45 @@ pub fn RevisionName(
     revision_text(dats_resource(), sha256, version)
 }
 
-/// The DATs and their DAT Revisions, with their provenance, and the form to import another.
+/// The DATs screen: its tabs, the DAT Revisions and the cue packs, each in the URL's `tab`.
 #[component]
 pub fn DatRevisions() -> impl IntoView {
+    let live = use_live();
+    let changed = RwSignal::new(0u32);
+    let cues = LocalResource::new(move || {
+        live.settled.track();
+        changed.track();
+        cue_rows()
+    });
+    let url_tab = use_tab();
+    let open = Memo::new(move |_| DatsTab::parse(url_tab.current().as_deref()));
+    let tabs = Signal::derive(move || {
+        let needed = cues
+            .get()
+            .and_then(Result::ok)
+            .is_some_and(|rows| rows.iter().any(|r| r.status() == CuePackStatus::Needed))
+            .then_some(CuePackStatus::Needed);
+        DatsTab::ALL
+            .into_iter()
+            .map(|t| {
+                let status = (t == DatsTab::CuePacks).then_some(needed).flatten();
+                Tab::new(url_tab.href(t.key()), t.label(), t == open.get()).status(status)
+            })
+            .collect::<Vec<_>>()
+    });
+    view! {
+        <h1>"DATs"</h1>
+        <Tabs label="DATs" tabs />
+        {move || match open.get() {
+            DatsTab::Revisions => view! { <RevisionsTab /> }.into_any(),
+            DatsTab::CuePacks => view! { <CuePacksTab rows=cues changed /> }.into_any(),
+        }}
+    }
+}
+
+/// The DATs and their DAT Revisions, with their provenance, and the forms to import a DAT or a support file.
+#[component]
+fn RevisionsTab() -> impl IntoView {
     let live = use_live();
     let uploaded = RwSignal::new(0u32);
     let items = LocalResource::new(move || {
@@ -322,7 +371,6 @@ pub fn DatRevisions() -> impl IntoView {
     let statuses =
         Signal::derive(move || present(rows.get().iter().map(RevisionItem::file_status)));
     let importing = RwSignal::new(false);
-    let importing_cues = RwSignal::new(false);
     let importing_support = RwSignal::new(false);
     let deleting = RwSignal::new(None::<RevisionItem>);
     let confirming = RwSignal::new(false);
@@ -332,16 +380,12 @@ pub fn DatRevisions() -> impl IntoView {
     });
     let actions = vec![
         ToolAction::page(Glyph::Upload, "Import", move || importing.set(true)),
-        ToolAction::page(Glyph::Upload, "Import cue pack", move || {
-            importing_cues.set(true)
-        }),
         ToolAction::page(Glyph::Upload, "Import support file", move || {
             importing_support.set(true)
         }),
     ];
 
     view! {
-        <h1>"DATs"</h1>
         <p class="lede">"Each import of a DAT file is a DAT revision, newest first within each DAT."</p>
         {move || match items.get() {
             None => view! { <Loading what="the DAT revisions" /> }.into_any(),
@@ -359,22 +403,16 @@ pub fn DatRevisions() -> impl IntoView {
             detail=Callback::new(revision_detail)
             legend=move || view! { <Legend statuses list="dat-revisions" /> }
         />
-        <Help summary="About DAT revisions and cue packs">
+        <Help summary="About DAT revisions">
             <p>
                 "Each revision is shown as its header describes it. When the header doesn't show who publishes the \
                  DAT, its provider is unknown."
             </p>
-            <p>
-                "Import a cue pack, a ZIP of a disc system's cue sheets, and a repair can fill a missing cue sheet, \
-                 or replace one that doesn't match, from it."
-            </p>
+            <p>"Cue packs for a disc system's DAT are on the Cue packs tab."</p>
         </Help>
         <super::fetching::Fetching />
         <Drawer open=importing title="Import a DAT">
             <Upload on_done=Callback::new(move |_| uploaded.update(|n| *n += 1)) />
-        </Drawer>
-        <Drawer open=importing_cues title="Import a cue pack">
-            <CuePackUpload on_done=Callback::new(move |_| uploaded.update(|n| *n += 1)) />
         </Drawer>
         <Drawer open=importing_support title="Import a MAME support file">
             <SupportFileUpload />
@@ -394,6 +432,469 @@ pub fn DatRevisions() -> impl IntoView {
             }}
         </Drawer>
     }
+}
+
+/// Every cue pack, and each DAT that lists cue sheets with no cue pack whose file is kept, as the Cue packs tab lists
+/// them.
+async fn cue_rows() -> Result<Vec<CueRow>, String> {
+    let dats: Vec<Dat> = api::get("/dats").await?;
+    let packs: Vec<CuePackRecord> = api::get("/cue-packs").await?;
+    let sets: Vec<SourceSetRecord> = api::get("/source-sets").await?;
+    Ok(model::cue_rows(
+        &dats,
+        &packs,
+        sets.iter().map(|s| (s.name.as_str(), s.dat.as_str())),
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CueCol {
+    Status,
+    Dat,
+    File,
+    Sheets,
+    Origin,
+    Imported,
+}
+
+impl ListRow for CueRow {
+    type Col = CueCol;
+    const COLUMNS: &'static [CueCol] = &[
+        CueCol::Status,
+        CueCol::Dat,
+        CueCol::File,
+        CueCol::Sheets,
+        CueCol::Origin,
+        CueCol::Imported,
+    ];
+
+    fn column(col: CueCol) -> Column {
+        match col {
+            CueCol::Status => Column::new("status", "File", Width::Fixed(3.5))
+                .sortable()
+                .hint("Whether the store keeps the cue pack's file, or its DAT needs one"),
+            CueCol::Dat => Column::new(
+                "dat",
+                "DAT",
+                Width::Flex {
+                    min: 12.0,
+                    share: 3,
+                },
+            )
+            .sortable()
+            .hint("The DAT its cue sheets are for"),
+            CueCol::File => Column::new(
+                "file",
+                "Cue pack",
+                Width::Flex {
+                    min: 9.0,
+                    share: 2,
+                },
+            )
+            .sortable()
+            .hint("The cue pack's original filename"),
+            CueCol::Sheets => Column::new("sheets", "Cue sheets", Width::Fixed(6.0))
+                .sortable()
+                .numeric()
+                .hint("How many cue sheets the cue pack holds"),
+            CueCol::Origin => Column::new("origin", "Origin", Width::Fixed(6.0))
+                .sortable()
+                .hint("Whether you imported it or it was fetched"),
+            CueCol::Imported => {
+                Column::new("imported", "Imported", Width::Flex { min: 7.0, share: 1 }).sortable()
+            }
+        }
+    }
+
+    fn key(&self) -> String {
+        match self {
+            CueRow::Pack { pack, .. } => pack.sha256.clone(),
+            CueRow::Needs { dat, .. } => format!("needs:{dat}"),
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            CueRow::Pack { pack, .. } => pack.file.clone(),
+            CueRow::Needs { dat, .. } => dat.clone(),
+        }
+    }
+
+    fn search(&self) -> String {
+        match self {
+            CueRow::Pack { pack, .. } => format!(
+                "{} {} {}",
+                pack.dat,
+                pack.file,
+                origin_label(pack.origin)
+            ),
+            CueRow::Needs { dat, .. } => format!("{dat} {}", self.status().look().label),
+        }
+    }
+
+    fn cell(&self, col: CueCol) -> AnyView {
+        let pack = match self {
+            CueRow::Pack { pack, .. } => Some(pack),
+            CueRow::Needs { .. } => None,
+        };
+        match col {
+            CueCol::Status => {
+                view! { <StatusIcon status=self.status() tab_stop=false /> }.into_any()
+            }
+            CueCol::Dat => view! { <Clip text=self.dat().to_string() /> }.into_any(),
+            CueCol::File => pack
+                .map(|p| view! { <Clip text=p.file.clone() /> }.into_any())
+                .unwrap_or_else(|| ().into_any()),
+            CueCol::Sheets => pack.map(|p| p.cues.to_string()).unwrap_or_default().into_any(),
+            CueCol::Origin => pack
+                .map(|p| origin_label(p.origin))
+                .unwrap_or_default()
+                .into_any(),
+            CueCol::Imported => pack
+                .map(|p| view! { <Clip text=when(&p.imported_at) /> }.into_any())
+                .unwrap_or_else(|| ().into_any()),
+        }
+    }
+
+    fn compare(&self, other: &Self, col: CueCol) -> Ordering {
+        let pack = |r: &CueRow| match r {
+            CueRow::Pack { pack, .. } => Some(pack.clone()),
+            CueRow::Needs { .. } => None,
+        };
+        let (a, b) = (pack(self), pack(other));
+        match col {
+            CueCol::Status => self.status().rank().cmp(&other.status().rank()),
+            CueCol::Dat => self.dat().cmp(other.dat()),
+            CueCol::File => a.map(|p| p.file).cmp(&b.map(|p| p.file)),
+            CueCol::Sheets => a.map(|p| p.cues).cmp(&b.map(|p| p.cues)),
+            CueCol::Origin => a
+                .map(|p| origin_label(p.origin))
+                .cmp(&b.map(|p| origin_label(p.origin))),
+            CueCol::Imported => a.map(|p| p.imported_at).cmp(&b.map(|p| p.imported_at)),
+        }
+    }
+}
+
+/// The actions on a Cue packs row: importing a cue pack for a DAT that needs one, or removing a cue pack, which
+/// `ask_remove` asks you to confirm.
+fn cue_actions(
+    row: &CueRow,
+    ask_import: Callback<Option<String>>,
+    ask_remove: Callback<CueRow>,
+) -> Vec<RowAction> {
+    match row {
+        CueRow::Needs { dat, .. } => {
+            let dat = dat.clone();
+            vec![RowAction::run(
+                Glyph::Upload,
+                format!("Import a cue pack for {dat}"),
+                move || ask_import.run(Some(dat.clone())),
+            )]
+        }
+        CueRow::Pack { pack, .. } => {
+            let target = row.clone();
+            let dat = pack.dat.clone();
+            vec![
+                RowAction::run(
+                    Glyph::Upload,
+                    format!("Import another cue pack for {dat}"),
+                    move || ask_import.run(Some(dat.clone())),
+                ),
+                RowAction::destructive(Glyph::Trash2, "Remove cue pack", move || {
+                    ask_remove.run(target.clone())
+                }),
+            ]
+        }
+    }
+}
+
+/// Every cue pack with its DAT, file, cue sheets, origin and whether its file is kept, and the DATs that need one,
+/// with a strip of counts by status that filters the list, and `dat` in the URL narrowing it to one DAT.
+#[component]
+fn CuePacksTab(
+    rows: LocalResource<Result<Vec<CueRow>, String>>,
+    changed: RwSignal<u32>,
+) -> impl IntoView {
+    let all = last_good_rows(move || rows.get());
+    let query = use_query_map();
+    let only_dat = Memo::new(move |_| query.with(|q| q.get(DAT).filter(|d| !d.is_empty())));
+    // The rows of the DAT the URL names, or every row: the counts, the legend and the list all follow it.
+    let shown = Signal::derive(move || {
+        let all = all.get();
+        match only_dat.get() {
+            Some(dat) => Arc::new(all.iter().filter(|r| r.dat() == dat).cloned().collect()),
+            None => all,
+        }
+    });
+    let (only, show_only) = use_status_filter::<CuePackStatus>("status");
+    let counts = Signal::derive(move || shown.with(|r| kind_counts(r.iter().map(CueRow::status))));
+    let statuses = Signal::derive(move || present(shown.get().iter().map(CueRow::status)));
+    let keep = Signal::derive(move || -> Keep<CueRow> {
+        only.get().map(|status| {
+            let keep: Arc<dyn Fn(&CueRow) -> bool + Send + Sync> =
+                Arc::new(move |r: &CueRow| r.status() == status);
+            keep
+        })
+    });
+    let importing = RwSignal::new(false);
+    let import_for = RwSignal::new(None::<String>);
+    let ask_import = Callback::new(move |dat: Option<String>| {
+        import_for.set(dat);
+        importing.set(true);
+    });
+    let removing = RwSignal::new(None::<CueRow>);
+    let confirming = RwSignal::new(false);
+    let ask_remove = Callback::new(move |row: CueRow| {
+        removing.set(Some(row));
+        confirming.set(true);
+    });
+    let actions = vec![ToolAction::page(Glyph::Upload, "Import cue pack", move || {
+        ask_import.run(only_dat.get_untracked())
+    })];
+    let dats = Signal::derive(move || {
+        let mut dats: Vec<String> = all.get().iter().map(|r| r.dat().to_string()).collect();
+        dats.sort();
+        dats.dedup();
+        dats
+    });
+    let done = Callback::new(move |_| changed.update(|n| *n += 1));
+
+    view! {
+        <KindCounts counts active=only on_filter=show_only label="Cue packs by status" />
+        {move || match rows.get() {
+            None => view! { <Loading what="the cue packs" /> }.into_any(),
+            Some(Err(message)) => view! { <Problem message /> }.into_any(),
+            Some(Ok(_)) => ().into_any(),
+        }}
+        <List
+            id="cue-packs"
+            label="Cue packs"
+            rows=shown
+            empty="No cue packs yet, and no DAT you imported lists cue sheets. Choose Import cue pack to add one."
+            placeholder="Filter by DAT, file or origin"
+            actions
+            row_actions=Callback::new(move |row: CueRow| cue_actions(&row, ask_import, ask_remove))
+            detail=Callback::new(cue_detail)
+            filters=move || view! { <DatFilter dats /> }
+            keep
+            legend=move || view! { <Legend statuses list="cue-packs" /> }
+        />
+        <Help summary="About cue packs">
+            <p>
+                "A cue pack is a ZIP of a disc system's cue sheets, such as Redump publishes for each system. With one \
+                 for its DAT, a repair can fill a missing cue sheet, or replace one that doesn't match, from it."
+            </p>
+            <p>
+                "The store keeps a cue pack's file while it's the newest you imported for its DAT, or, for a fetched \
+                 one, the one the latest fetch brought, and while a repair plan refers to it. It deletes the file of \
+                 any other, and the cue pack stays listed without it; importing the same file again restores it."
+            </p>
+            <p>
+                "You can remove a cue pack no repair plan refers to. A DAT needs a cue pack when its newest revision \
+                 lists cue sheets and no cue pack for it keeps its file."
+            </p>
+        </Help>
+        <Drawer open=importing title="Import a cue pack">
+            {move || {
+                importing
+                    .get()
+                    .then(|| view! { <CuePackUpload dat=import_for.get_untracked() on_done=done /> })
+            }}
+        </Drawer>
+        <Drawer open=confirming title="Remove cue pack">
+            {move || {
+                removing
+                    .get()
+                    .map(|row| view! { <RemoveCuePack row on_done=done /> })
+            }}
+        </Drawer>
+    }
+}
+
+/// A select narrowing the Cue packs list to one DAT, kept in the URL's `dat`.
+#[component]
+fn DatFilter(#[prop(into)] dats: Signal<Vec<String>>) -> impl IntoView {
+    let query = use_query_map();
+    let edit = use_query_edit();
+    let current = Memo::new(move |_| query.with(|q| q.get(DAT).unwrap_or_default()));
+    view! {
+        <label>
+            "DAT"
+            <select on:change=move |ev| {
+                let v = event_target_value(&ev);
+                edit.run(vec![
+                    (DAT, (!v.is_empty()).then_some(v)),
+                    ("row", None),
+                    ("sel", None),
+                    ("all", None),
+                ]);
+            }>
+                <option value="" selected=move || current.with(String::is_empty)>
+                    "Any"
+                </option>
+                {move || {
+                    let mut dats = dats.get();
+                    // A DAT the URL names that isn't listed, such as one whose last cue pack you removed, stays chosen.
+                    let named = current.get();
+                    if !named.is_empty() && !dats.contains(&named) {
+                        dats.push(named);
+                    }
+                    dats.into_iter()
+                        .map(|dat| {
+                            let value = dat.clone();
+                            let shown = dat.clone();
+                            view! {
+                                <option
+                                    value=dat
+                                    selected=move || current.with(|c| *c == value)
+                                >
+                                    {shown}
+                                </option>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </select>
+        </label>
+    }
+}
+
+/// The open Cue packs row: a cue pack's provenance and whether its file is kept, or why a DAT needs one and the source
+/// sets it would serve.
+fn cue_detail(row: CueRow) -> AnyView {
+    let status = row.status();
+    match row {
+        CueRow::Needs {
+            dat,
+            cue_sheets,
+            source_sets,
+        } => view! {
+            <dl class="facts">
+                <dt>"DAT"</dt>
+                <dd>{dat}</dd>
+                <dt>"Status"</dt>
+                <dd><StatusBadge status /></dd>
+                <dt>"Cue sheets"</dt>
+                <dd>{format!("Its newest revision lists {}", sheets(cue_sheets))}</dd>
+                <dt>"Source sets"</dt>
+                <dd>{set_links(source_sets)}</dd>
+            </dl>
+        }
+        .into_any(),
+        CueRow::Pack { pack, newest, .. } => view! {
+            <dl class="facts">
+                <dt>"DAT"</dt>
+                <dd>{pack.dat.clone()}</dd>
+                <dt>"File"</dt>
+                <dd>
+                    <code class="path">{pack.file.clone()}</code>
+                </dd>
+                <dt>"Cue sheets"</dt>
+                <dd>{sheets(pack.cues)}</dd>
+                <dt>"Origin"</dt>
+                <dd>{origin_label(pack.origin)}</dd>
+                <dt>"Source URL"</dt>
+                <dd>
+                    {match pack.source_url.clone() {
+                        Some(url) => view! { <code class="path">{url}</code> }.into_any(),
+                        None => "Not recorded".into_any(),
+                    }}
+                </dd>
+                <dt>"Imported"</dt>
+                <dd>{when(&pack.imported_at)}</dd>
+                <dt>"Newest"</dt>
+                <dd>
+                    {if newest {
+                        "It's the newest cue pack for its DAT"
+                    } else {
+                        "A newer cue pack for its DAT was imported or fetched since"
+                    }}
+                </dd>
+                <dt>"File kept"</dt>
+                <dd><StatusBadge status /></dd>
+                <dt>"SHA-256"</dt>
+                <dd>
+                    <code class="path">{pack.sha256.clone()}</code>
+                </dd>
+            </dl>
+        }
+        .into_any(),
+    }
+}
+
+/// The source sets named, each a link to its page, or a line saying there are none.
+fn set_links(names: Vec<String>) -> AnyView {
+    if names.is_empty() {
+        return view! { "No source set uses this DAT" }.into_any();
+    }
+    view! {
+        <ul>
+            {names
+                .into_iter()
+                .map(|name| {
+                    let href = model::set_href(&name);
+                    view! {
+                        <li>
+                            <A href=href>{name}</A>
+                        </li>
+                    }
+                })
+                .collect_view()}
+        </ul>
+    }
+    .into_any()
+}
+
+/// Removing a cue pack after you confirm, or why the service refused.
+#[component]
+fn RemoveCuePack(row: CueRow, on_done: Callback<()>) -> impl IntoView {
+    let CueRow::Pack {
+        pack,
+        newest,
+        others_kept,
+    } = row
+    else {
+        return ().into_any();
+    };
+    let said = RwSignal::new(None::<String>);
+    let problem = RwSignal::new(None::<String>);
+    let sha = pack.sha256.clone();
+    let remove = Action::new_local(move |_: &()| {
+        let sha = sha.clone();
+        async move { api::delete::<RemovedCuePack>(&format!("/cue-packs/{sha}")).await }
+    });
+    Effect::new(move || match remove.value().get() {
+        Some(Ok(removed)) => {
+            said.set(Some(removed_message(&removed)));
+            on_done.run(());
+        }
+        Some(Err(message)) => problem.set(Some(message)),
+        None => {}
+    });
+    let explain = removal_consequences(&pack, newest, others_kept);
+    view! {
+        <section aria-label="Remove cue pack">
+            <p>{explain}</p>
+            <div class="form">
+                <button
+                    type="button"
+                    class="primary"
+                    disabled=move || {
+                        remove.pending().get() || said.with(Option::is_some)
+                            || problem.with(Option::is_some)
+                    }
+                    on:click=move |_| {
+                        remove.dispatch_local(());
+                    }
+                >
+                    "Remove cue pack"
+                </button>
+            </div>
+            {move || said.get().map(|said| view! { <Message kind=MessageKind::DONE>{said}</Message> })}
+            {move || problem.get().map(|message| view! { <Problem message /> })}
+        </section>
+    }
+    .into_any()
 }
 
 /// What you're told deleting a DAT Revision does, before you confirm.
@@ -592,8 +1093,9 @@ fn SupportFileUpload() -> impl IntoView {
     }
 }
 
+/// The form to import a cue pack, for the DAT you choose; `dat`, if given, is chosen to begin with.
 #[component]
-fn CuePackUpload(on_done: Callback<()>) -> impl IntoView {
+fn CuePackUpload(dat: Option<String>, on_done: Callback<()>) -> impl IntoView {
     let form = NodeRef::<Form>::new();
     let outcome = RwSignal::new(None::<Result<CuePackImport, String>>);
     let busy = RwSignal::new(false);
@@ -628,7 +1130,14 @@ fn CuePackUpload(on_done: Callback<()>) -> impl IntoView {
                                 .and_then(Result::ok)
                                 .unwrap_or_default()
                                 .into_iter()
-                                .map(|d| view! { <option value=d.dat.clone()>{d.dat.clone()}</option> })
+                                .map(|d| {
+                                    let chosen = dat.as_deref() == Some(d.dat.as_str());
+                                    view! {
+                                        <option value=d.dat.clone() selected=chosen>
+                                            {d.dat.clone()}
+                                        </option>
+                                    }
+                                })
                                 .collect_view()
                         }}
                     </select>
@@ -656,13 +1165,9 @@ fn CuePackUpload(on_done: Callback<()>) -> impl IntoView {
                                 ImportOutcome::AlreadyImported => "Already imported: cue pack",
                                 ImportOutcome::Restored => "Restored the kept file of cue pack",
                             };
-                            let sheets = match p.cues {
-                                1 => "1 cue sheet".to_string(),
-                                n => format!("{n} cue sheets"),
-                            };
                             view! {
                                 <Message kind=MessageKind::DONE>
-                                    {format!("{what} {} for {} ({sheets}).", p.file, p.dat)}
+                                    {format!("{what} {} for {} ({}).", p.file, p.dat, sheets(p.cues))}
                                 </Message>
                             }
                                 .into_any()
@@ -794,36 +1299,18 @@ fn revision_detail(item: RevisionItem) -> AnyView {
                 })}
             <dt>"Cue packs"</dt>
             <dd>
-                {if item.cue_packs.is_empty() {
-                    view! { "None imported for this DAT" }.into_any()
-                } else {
+                {
+                    let kept = item.cue_packs.iter().filter(|p| p.blob_present).count();
+                    let text = match (item.cue_packs.len(), kept) {
+                        (0, _) => "None for this DAT".to_string(),
+                        (n, k) => format!("{n} for this DAT, {k} with its file kept"),
+                    };
                     view! {
-                        <ul>
-                            {item
-                                .cue_packs
-                                .into_iter()
-                                .map(|p| {
-                                    let sheets = match p.cues {
-                                        1 => "1 cue sheet".to_string(),
-                                        n => format!("{n} cue sheets"),
-                                    };
-                                    let kept = if p.blob_present {
-                                        ""
-                                    } else {
-                                        "; its file was deleted since a later pack replaced it, so import it again to use it"
-                                    };
-                                    view! {
-                                        <li>
-                                            <code class="path">{p.file}</code>
-                                            {format!(", {sheets}, imported {}{kept}", when(&p.imported_at))}
-                                        </li>
-                                    }
-                                })
-                                .collect_view()}
-                        </ul>
+                        {text}
+                        " "
+                        <A href=cue_packs_href(Some(&r.dat))>"Open its cue packs"</A>
                     }
-                        .into_any()
-                }}
+                }
             </dd>
         </dl>
     }
@@ -918,6 +1405,7 @@ mod tests {
                 imported_at: "2026-11-01T10:00:00Z".into(),
                 source_url: None,
                 blob_present: true,
+                cue_sheets: None,
                 blockers: None,
             },
             used_by: Vec::new(),
@@ -987,6 +1475,16 @@ mod tests {
         let widths: Vec<Width> = RevisionItem::COLUMNS
             .iter()
             .map(|&c| RevisionItem::column(c).width)
+            .collect();
+        let (_, min) = crate::parts::list_model::template(2.5, &widths, 2.25);
+        assert!(min <= 50.0, "{min}rem");
+    }
+
+    #[test]
+    fn the_cue_pack_columns_fit_the_list_budget() {
+        let widths: Vec<Width> = CueRow::COLUMNS
+            .iter()
+            .map(|&c| CueRow::column(c).width)
             .collect();
         let (_, min) = crate::parts::list_model::template(2.5, &widths, 2.25);
         assert!(min <= 50.0, "{min}rem");
