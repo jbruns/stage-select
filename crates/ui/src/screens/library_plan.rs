@@ -506,7 +506,7 @@ fn plan_rows(content: &PlanContent, chooser: Option<Choosing<ConflictChoice>>) -
         let to = match r.kind {
             RemovalKind::Keep => "kept files",
             RemovalKind::Forget => "forgotten",
-            RemovalKind::Leave => "left as it is",
+            RemovalKind::Leave => "left in place",
         };
         ItemRow {
             built: Built::Removal(r.target.clone()),
@@ -637,9 +637,22 @@ impl ListRow for ItemRow {
     }
 }
 
-/// Why and how: the item's kind, what it is now and becomes, what else is known of it, and your choice.
+/// Why and how: the item's kind, what it is now and becomes, what else is known of it, and your choice. A file the
+/// plan leaves in place leads with why.
 fn item_view(row: ItemRow) -> AnyView {
     let look = row.kind.look();
+    let (lead, facts): (Vec<_>, Vec<_>) = row
+        .facts
+        .iter()
+        .partition(|(label, _)| row.kind == BuildKind::Leave && *label == "Why");
+    let fact = |(label, text): &&(&'static str, String)| {
+        view! {
+            <dt>{*label}</dt>
+            <dd>{text.clone()}</dd>
+        }
+    };
+    let lead = lead.iter().map(fact).collect_view();
+    let facts = facts.iter().map(fact).collect_view();
     let choice = (!row.offers.is_empty()).then(|| {
         view! { <dt>"Choice"</dt> <dd>{row.choice()}</dd> }
     });
@@ -648,6 +661,7 @@ fn item_view(row: ItemRow) -> AnyView {
     });
     view! {
         <dl class="facts">
+            {lead}
             <dt>"Kind"</dt>
             <dd>{look.label} " — " {look.hint}</dd>
             <dt>"Now"</dt>
@@ -658,14 +672,7 @@ fn item_view(row: ItemRow) -> AnyView {
             <dd>
                 <code class="path">{row.proposed.clone()}</code>
             </dd>
-            {row
-                .facts
-                .iter()
-                .map(|(label, text)| view! {
-                    <dt>{*label}</dt>
-                    <dd>{text.clone()}</dd>
-                })
-                .collect_view()}
+            {facts}
             {choice}
             {done}
         </dl>

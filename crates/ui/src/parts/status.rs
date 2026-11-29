@@ -724,6 +724,8 @@ pub enum BuildKind {
     Unresolved,
     Blocked,
     Remove,
+    Forget,
+    Leave,
     SetAside,
     Acknowledge,
     Restore,
@@ -763,6 +765,8 @@ impl Status for BuildKind {
         BuildKind::Unresolved,
         BuildKind::Blocked,
         BuildKind::Remove,
+        BuildKind::Forget,
+        BuildKind::Leave,
         BuildKind::SetAside,
         BuildKind::Acknowledge,
         BuildKind::Restore,
@@ -834,7 +838,19 @@ impl Status for BuildKind {
                 Glyph::Trash2,
                 Tone::Review,
                 "Remove",
-                "Removes a built file whose game is no longer selected.",
+                "Sets aside a built file whose game is no longer selected, taking it out of the folder.",
+            ),
+            BuildKind::Forget => look(
+                Glyph::FileX,
+                Tone::Neutral,
+                "Forget",
+                "A built file whose game is no longer selected is gone already, so the plan only drops its record.",
+            ),
+            BuildKind::Leave => look(
+                Glyph::Hand,
+                Tone::Neutral,
+                "Leave",
+                "Leaves a built file whose game is no longer selected where it is; its detail says why.",
             ),
             BuildKind::SetAside => look(
                 Glyph::Archive,
@@ -2235,8 +2251,11 @@ pub(crate) mod tests {
 
     #[test]
     fn every_build_item_kind_has_its_own_status() {
-        let kinds: HashSet<BuildKind> = ItemKind::ALL.into_iter().map(BuildKind::from).collect();
+        let mut kinds: HashSet<BuildKind> =
+            ItemKind::ALL.into_iter().map(BuildKind::from).collect();
         assert_eq!(kinds.len(), ItemKind::ALL.len());
+        // Besides the item kinds, the plan's removals that remove nothing: each counted apart (#398).
+        kinds.extend([BuildKind::Forget, BuildKind::Leave]);
         assert_eq!(kinds, BuildKind::ALL.iter().copied().collect());
         assert_eq!(BuildKind::from(ItemKind::NoSource), BuildKind::NoSource);
         assert_eq!(BuildKind::from(ItemKind::KeepAside), BuildKind::SetAside);
