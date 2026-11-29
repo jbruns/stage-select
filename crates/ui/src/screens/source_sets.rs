@@ -38,6 +38,7 @@ use crate::parts::tabs::tab_link;
 use crate::parts::url_state::encode;
 use crate::registration;
 use crate::screens::coverage::{self, CoverageEditor, UNAVAILABLE};
+use crate::screens::library_folders::live_jobs;
 use crate::screens::repair::MAKING_PLAN;
 use crate::source_set_model::{
     self as model, CREATE_SET, CREATE_SET_NOTE, MAY_CHANGE, MAY_CHANGE_NOTE, PageTab,
@@ -226,6 +227,8 @@ pub fn proposing_status(names: &[String]) -> String {
 struct SetRow {
     summary: SourceSetSummary,
     status: SourceSetStatus,
+    /// Its library folders, each with its live status.
+    folders: Vec<model::FolderLine>,
 }
 
 impl SetRow {
@@ -240,6 +243,7 @@ enum SetCol {
     Name,
     Games,
     Coverage,
+    Folders,
     Dat,
     Audited,
 }
@@ -302,6 +306,7 @@ impl ListRow for SetRow {
         SetCol::Name,
         SetCol::Games,
         SetCol::Coverage,
+        SetCol::Folders,
         SetCol::Dat,
         SetCol::Audited,
     ];
@@ -326,6 +331,10 @@ impl ListRow for SetRow {
             SetCol::Coverage => Column::new("coverage", "Coverage", Width::Fixed(9.0))
                 .sortable()
                 .hint("The regions whose games it keeps"),
+            SetCol::Folders => Column::new("folders", "Library folders", Width::Fixed(8.0))
+                .sortable()
+                .numeric()
+                .hint("How many library folders are built from it"),
             SetCol::Dat => Column::new(
                 "dat",
                 "DAT",
@@ -355,15 +364,17 @@ impl ListRow for SetRow {
             .into_iter()
             .map(|(cause, _)| cause.look().label)
             .collect();
+        let folders: Vec<&str> = self.folders.iter().map(|f| f.location.as_str()).collect();
         format!(
-            "{} {} {} {} {} {} {}",
+            "{} {} {} {} {} {} {} {}",
             set.name,
             coverage_model::label(set.coverage.as_deref()),
             set.dat,
             set.root,
             set.path,
             self.status.look().label,
-            causes.join(" ")
+            causes.join(" "),
+            folders.join(" ")
         )
     }
 
@@ -385,6 +396,7 @@ impl ListRow for SetRow {
                 None => "—".into_any(),
             },
             SetCol::Coverage => coverage_cell(s),
+            SetCol::Folders => model::folders_label(s).into_any(),
             SetCol::Dat => view! { <Clip text=s.set.dat.clone() /> }.into_any(),
             SetCol::Audited => match &s.latest {
                 Some(audit) => view! { <Clip text=when(&audit.finished_at) /> }.into_any(),
@@ -401,6 +413,7 @@ impl ListRow for SetRow {
             SetCol::Coverage => coverage_label(a)
                 .cmp(&coverage_label(b))
                 .then_with(|| a.set.name.cmp(&b.set.name)),
+            SetCol::Folders => model::compare_folders(a, b),
             SetCol::Dat => a.set.dat.cmp(&b.set.dat),
             SetCol::Audited => a
                 .latest
@@ -530,6 +543,7 @@ fn set_actions(row: &SetRow, ctx: Ctx) -> Vec<RowAction> {
 /// What the row's cells don't say: why it stands as it does, where it is, its latest audit's revision and what it
 /// left to review, and its open repair. Its status, DAT, coverage, games and when it was audited are in the cells.
 fn set_detail(row: SetRow) -> AnyView {
+    let folders = folder_lines(&row.summary.set.name, row.folders);
     let s = row.summary;
     let outside = s
         .outside_coverage
@@ -545,6 +559,8 @@ fn set_detail(row: SetRow) -> AnyView {
             <dd>
                 <code class="path">{format!("{}: {}", s.set.root, s.set.path)}</code>
             </dd>
+            <dt>"Library folders"</dt>
+            <dd>{folders}</dd>
             <dt>"Registered"</dt>
             <dd>{when(&s.set.added_at)}</dd>
             {s.latest.as_ref().map(|audit| {
@@ -570,6 +586,40 @@ fn set_detail(row: SetRow) -> AnyView {
         </dl>
         {unavailable}
         {outside}
+    }
+    .into_any()
+}
+
+/// The library folders built from the source set `name`, one line each: its status, where it is, its profile and,
+/// for the folder holding its placed games, how many. With none, "None" and where to make one.
+fn folder_lines(name: &str, folders: Vec<model::FolderLine>) -> AnyView {
+    if folders.is_empty() {
+        return view! {
+            "None. "
+            <A href=new_library_href(name)>"New library folder"</A>
+        }
+        .into_any();
+    }
+    view! {
+        <ul class="plain">
+            {folders
+                .into_iter()
+                .map(|f| {
+                    let placed = f.placed.map(|(text, href)| view! { ", " <A href=href>{text}</A> });
+                    view! {
+                        <li>
+                            <StatusIcon status=f.status />
+                            " "
+                            <A href=f.href>
+                                <code class="path">{f.location}</code>
+                            </A>
+                            {format!(", profile {}", f.profile)}
+                            {placed}
+                        </li>
+                    }
+                })
+                .collect_view()}
+        </ul>
     }
     .into_any()
 }
@@ -617,13 +667,16 @@ pub fn SourceSets() -> impl IntoView {
     });
     let latest = last_good_rows(move || loaded.get());
     let rows = Memo::new(move |_| {
-        let running = live
-            .book
-            .with(|b| model::running(b.newest_first().iter().map(|l| &l.job)));
+        let jobs = live_jobs(live);
+        let running = model::running(&jobs);
         let rows: Vec<SetRow> = latest.with(|sets| {
             model::checked_in(sets, &running)
                 .into_iter()
-                .map(|(status, summary)| SetRow { status, summary })
+                .map(|(status, summary)| SetRow {
+                    status,
+                    folders: model::folder_lines(&summary, &jobs),
+                    summary,
+                })
                 .collect()
         });
         Arc::new(rows)

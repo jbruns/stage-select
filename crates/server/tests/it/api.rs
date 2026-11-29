@@ -4103,6 +4103,112 @@ mod selections {
             None
         );
     }
+
+    /// A source set's summary lists the registered library folders bound to it, each with its status's facts and,
+    /// for one holding its placed games, how many.
+    #[test]
+    fn a_source_sets_summary_lists_its_library_folders_and_the_games_placed_in_each() {
+        use stage_select_api::SourceSetSummary;
+        use stage_select_api::build::{LibraryFolder, Plan};
+        use stage_select_api::storage::StoragePolicy;
+        let env = Env::new();
+        let play = env.tmp.path().join("roots/play");
+        std::fs::create_dir_all(&play).unwrap();
+        env.register(&[RootSpec::new("play", &play).library()]);
+        let service = stage_select_server::spawn(env.settings()).unwrap();
+        let client = Client::new(&service);
+        client.upload("Test - System (20260101).dat", &dat(&env, "20260101", true));
+        client.add_set();
+        let job: Job = client.start_audit().body_mut().read_json().unwrap();
+        assert_eq!(client.follow(job.id).1.state, JobState::Succeeded);
+        let summary = || -> SourceSetSummary {
+            let mut all: Vec<SourceSetSummary> = client.json("/source-set-summaries");
+            assert_eq!(all.len(), 1);
+            all.remove(0)
+        };
+
+        assert_eq!(summary().library_folders, [], "none bound yet");
+        let raw: Vec<Value> = client.json("/source-set-summaries");
+        assert_eq!(raw[0]["library_folders"], json!([]), "{raw:?}");
+
+        let (_, selection) = save(&client, json!({"region_order": ["USA", "Europe"]}));
+        let folder = |path: &str| -> LibraryFolder {
+            let (status, folder) = send(
+                client.post("/libraries"),
+                json!({"root": "play", "path": path, "source_set": SET, "profile": "Everyday"}),
+            );
+            assert_eq!(status, 201, "{folder}");
+            serde_json::from_value(folder).unwrap()
+        };
+        let (b, a, gone) = (folder("b"), folder("a"), folder("gone"));
+        let (status, body) = send(
+            client.post(&format!("/libraries/{}/unregistration", gone.id)),
+            json!(null),
+        );
+        assert_eq!(status, 200, "{body}");
+
+        let bound = summary().library_folders;
+        assert_eq!(
+            bound.iter().map(|f| f.folder.id).collect::<Vec<_>>(),
+            [a.id, b.id],
+            "the registered folders, by root and path; the unregistered one is left out"
+        );
+        assert_eq!(bound[0].folder.path, "a");
+        assert_eq!(bound[0].folder.root, "play");
+        assert_eq!(bound[0].folder.profile, "Everyday");
+        assert!(bound[0].folder.build.is_none(), "never built");
+        assert!(
+            bound.iter().all(|f| f.placed.is_none()),
+            "none holds a game"
+        );
+        let raw: Vec<Value> = client.json("/source-set-summaries");
+        assert_eq!(raw[0]["library_folders"][0]["id"], a.id, "{raw:?}");
+        assert!(raw[0]["library_folders"][0].get("placed").is_none());
+
+        let mut policy: StoragePolicy = client.json("/storage-policy");
+        policy.play_libraries.single_copy = true;
+        let (name, value) = client.auth.clone().unwrap();
+        let response = agent()
+            .put(format!("{}/storage-policy", client.base))
+            .header(name.clone(), value.clone())
+            .send_json(serde_json::to_value(&policy).unwrap())
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let response = agent()
+            .put(format!(
+                "{}/source-sets/Test%20-%20System/holding-folder",
+                client.base
+            ))
+            .header(name, value)
+            .send_json(json!({"folder": b.id}))
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let (status, plan) = send(
+            client.post(&format!("/libraries/{}/plans", b.id)),
+            json!({"selection": selection.id}),
+        );
+        assert_eq!(status, 201, "{plan}");
+        let plan: Plan = serde_json::from_value(plan).unwrap();
+        assert!(plan.summary.place > 0, "{:?}", plan.content.notes);
+        let (status, job) = send(
+            client.post(&format!("/plans/{}/approval", plan.id)),
+            json!({"digest": plan.digest}),
+        );
+        assert_eq!(status, 202, "{job}");
+        let job: Job = serde_json::from_value(job).unwrap();
+        assert_eq!(client.follow(job.id).1.state, JobState::Succeeded);
+
+        let bound = summary().library_folders;
+        assert_eq!(bound[0].folder.id, a.id);
+        assert_eq!(bound[0].placed, None);
+        assert_eq!(bound[1].folder.id, b.id);
+        assert_eq!(
+            bound[1].placed,
+            Some(plan.summary.place),
+            "the holding folder counts its placed games"
+        );
+        assert!(bound[1].folder.build.is_some(), "built");
+    }
 }
 
 #[test]

@@ -97,6 +97,35 @@ fn folder_from_row(r: &Row) -> rusqlite::Result<FolderRow> {
     })
 }
 
+/// The registered Library Folders bound to the registered Source Set `name`, by Root and path, each with how many of
+/// the Source Set's Placed Games it holds.
+pub(super) fn bound_folders(
+    c: &Connection,
+    roots: &crate::roots::Roots,
+    name: &str,
+) -> Result<Vec<stage_select_api::BoundFolder>> {
+    let rows = c
+        .prepare_cached(&format!(
+            "{FOLDER_QUERY} WHERE f.unregistered_at IS NULL AND s.unregistered_at IS NULL AND s.name = ?1
+             ORDER BY f.root, f.path"
+        ))?
+        .query_map([name], folder_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter()
+        .map(|row| {
+            let placed: i64 = c
+                .prepare_cached(
+                    "SELECT count(*) FROM placed_games WHERE folder_id = ?1 AND source_set_id = ?2",
+                )?
+                .query_row(params![row.id, row.source_set_id], |r| r.get(0))?;
+            Ok(stage_select_api::BoundFolder {
+                folder: record(c, roots, row)?,
+                placed: (placed > 0).then_some(placed as u64),
+            })
+        })
+        .collect()
+}
+
 pub(super) fn folder_by_id(c: &Connection, id: i64) -> Result<FolderRow> {
     c.query_row(
         &format!("{FOLDER_QUERY} WHERE f.id = ?1"),

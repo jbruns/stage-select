@@ -271,6 +271,7 @@ mod tests {
             outside_coverage: None,
             covered_entries: None,
             coverage_unavailable: false,
+            library_folders: Vec::new(),
         }
     }
 

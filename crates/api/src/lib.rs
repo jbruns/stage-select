@@ -595,6 +595,20 @@ pub struct SourceSetSummary {
     /// as if it had none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub coverage_unavailable: bool,
+    /// Each registered Library Folder bound to it, by Root and path; unregistered ones are left out.
+    #[serde(default)]
+    pub library_folders: Vec<BoundFolder>,
+}
+
+/// A registered Library Folder bound to a Source Set, as its [`SourceSetSummary`] lists it: the folder as
+/// `GET /libraries` shows it, whose status follows from it, and how many of the Source Set's Placed Games it holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundFolder {
+    #[serde(flatten)]
+    pub folder: build::LibraryFolder,
+    /// How many of the Source Set's Games are placed in it under Single Copy; absent when it holds none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<u64>,
 }
 
 /// Entries of an Audit counted under a Coverage: those whose ROMs, matched or named, belong to a covered Game, and
