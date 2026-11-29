@@ -838,7 +838,7 @@ impl Status for BuildKind {
                 Glyph::Trash2,
                 Tone::Review,
                 "Remove",
-                "Takes a built file whose game is no longer selected out of the folder: into its kept files, or deleted if you chose to delete it.",
+                "Takes a built file whose game is no longer selected out of the folder: into its kept files, or deleted if you chose to delete it or the folder.",
             ),
             BuildKind::Forget => look(
                 Glyph::FileX,

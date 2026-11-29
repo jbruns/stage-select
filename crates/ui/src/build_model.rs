@@ -1616,7 +1616,7 @@ mod tests {
             game: "Combat".into(),
             action: RemoveAction::Delete,
         }];
-        let to = |plan: &PlanContent| {
+        let destinations = |plan: &PlanContent| {
             plan.removals
                 .iter()
                 .map(|r| removal_destination(plan, r))
@@ -1624,7 +1624,7 @@ mod tests {
         };
 
         assert_eq!(
-            to(&plan),
+            destinations(&plan),
             ["deleted", "kept files", "forgotten", "not removed"]
         );
         plan.choices = PlanChoices {
@@ -1632,7 +1632,7 @@ mod tests {
             delete_folder: true,
             ..PlanChoices::default()
         };
-        assert_eq!(to(&plan)[..2], ["deleted", "deleted"]);
+        assert_eq!(destinations(&plan)[..2], ["deleted", "deleted"]);
     }
 
     #[test]
