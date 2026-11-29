@@ -865,8 +865,8 @@ fn removals(
                         )
                     )
             });
-            // A conversion put the game's files in place, then stopped before it disposed of the original: only the
-            // same ROMs, every file of the game in place, and only the very file the conversion recorded, for each
+            // A Conversion put the Game's files in place, then stopped before it disposed of the original: only the
+            // same ROMs, every file of the Game in place, and only the very file the Conversion recorded, for each
             // of them, before it wrote any.
             let of_game = files_of_game(items, &built.game);
             let converted = of_game.iter().all(|i| i.kind == ItemKind::Unchanged)
@@ -882,11 +882,7 @@ fn removals(
                         ))
                     })
             };
-            let names = of_game
-                .iter()
-                .map(|i| i.target.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
+            let (names, verb) = named_files(&of_game, ("is", "are"));
             if outcome == Some(FileOutcome::Missing) {
                 removal.kind = RemovalKind::Forget;
                 removal.reason = format!("{target} is gone already; its record is dropped");
@@ -895,10 +891,7 @@ fn removals(
                 removal.reason = format!(
                     "{target} was converted to {names}, in place already; it is set aside{}",
                     match inputs.storage.delete_originals {
-                        true => format!(
-                            ", then deleted once {names} {} verified",
-                            if of_game.len() == 1 { "is" } else { "are" }
-                        ),
+                        true => format!(", then deleted once {names} {verb} verified"),
                         false => String::new(),
                     }
                 );
@@ -2724,10 +2717,10 @@ fn generate(
     item
 }
 
-/// The files built for the game of `items`, its files as the plan lays it out, in another format and under other
+/// The files built for the Game of `items`, its files as the plan lays it out, in another format and under other
 /// names, whose ROMs are exactly the ones `items` hold, however many files hold them on either side (ADR 0032): the
-/// files the game's new files convert. None when no file was built for it so, or the ROMs differ: the new files then
-/// replace them.
+/// files the Game's new files convert. None when no file was built for it so, or the ROMs differ: the new files then
+/// replace them. A Disk of an Arcade DAT's Game is copied as it is, never converted, so it counts on neither side.
 fn originals_of<'a>(
     inputs: &'a Inputs,
     items: &[&PlanItem],
@@ -2740,6 +2733,7 @@ fn originals_of<'a>(
         .filter(|(target, b)| {
             b.game == first.game
                 && !b.roms.is_empty()
+                && !b.disk
                 && !targets.contains(target.as_str())
                 && !b.stored_as(first)
         })
@@ -2752,12 +2746,32 @@ fn originals_of<'a>(
     (!originals.is_empty() && same_roms(&held, &wanted)).then_some(originals)
 }
 
-/// The files of `game` in `items` that hold its ROMs: every one but those generated beside them.
-fn files_of_game<'a>(items: &'a [PlanItem], game: &str) -> Vec<&'a PlanItem> {
+/// The files of the Game `game` in `items` that a Conversion of it converts: every one but those generated beside
+/// them and its Disks, which are copied as they are.
+pub(crate) fn files_of_game<'a>(items: &'a [PlanItem], game: &str) -> Vec<&'a PlanItem> {
     items
         .iter()
-        .filter(|i| i.game == game && i.generated.is_none())
+        .filter(|i| i.game == game && i.generated.is_none() && !i.disk)
         .collect()
+}
+
+/// The files of a Game, `of_game`, as a note names them: the one file, or how many there are, with the verb that
+/// agrees, `one` or `many`.
+pub(crate) fn named_files(
+    of_game: &[&PlanItem],
+    (one, many): (&'static str, &'static str),
+) -> (String, &'static str) {
+    match of_game {
+        [only] => (only.target.clone(), one),
+        _ => (
+            format!(
+                "the {} files of {}",
+                of_game.len(),
+                of_game.first().map_or("", |i| i.game.as_str())
+            ),
+            many,
+        ),
+    }
 }
 
 /// Makes each Game of `items` that changes format with exactly the same ROMs a Conversion (ADR 0032): the files built
@@ -2805,7 +2819,7 @@ fn conversions(
         };
         let first = items
             .iter()
-            .position(|i| i.game == game && i.generated.is_none() && converts(&i))
+            .position(|i| i.game == game && i.generated.is_none() && !i.disk && converts(&i))
             .expect("one is written");
         converting.push((first, kept));
     }

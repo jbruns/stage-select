@@ -1337,10 +1337,13 @@ fn with_delete_originals_on_a_disc_converted_from_torrentzip_to_loose_files_has_
         let removal = items.iter().find(|i| i.target == zip).unwrap();
         let note = removal.error.as_deref().unwrap_or_default();
         assert!(note.contains("was deleted once"), "{removal:?}");
-        // It names every file it was converted to.
-        for file in loose_files_of(game) {
-            assert!(note.contains(file), "{file}: {removal:?}");
-        }
+        // It names the file it was converted to, or how many of them.
+        let files = loose_files_of(game);
+        let named = match files.as_slice() {
+            [only] => only.to_string(),
+            _ => format!("the {} files of {game}", files.len()),
+        };
+        assert!(note.contains(&named), "{named}: {removal:?}");
     }
 }
 
