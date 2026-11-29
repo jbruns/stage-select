@@ -664,6 +664,8 @@ impl Store {
         store.discard_unfinished_audits()?;
         // What a Build that stopped after rewriting an Audit's Entries, or migration 11, left unrecorded.
         store.write(audits::record_content_sha256)?;
+        // What a revision imported before migration 12 lists of cue sheets.
+        dats::count_cue_sheets(&store)?;
         store.collect_garbage()?;
         Ok(store)
     }

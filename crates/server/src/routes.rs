@@ -120,6 +120,7 @@ pub fn router(state: AppState, auth: Arc<Auth>, ui: Option<&std::path::Path>) ->
                 .post(upload_cue_pack)
                 .layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
         )
+        .route("/cue-packs/{sha256}", delete(remove_cue_pack))
         .route(
             "/support-files",
             get(support_files)
@@ -720,6 +721,18 @@ async fn upload_cue_pack(
     Ok((
         status,
         Json(stage_select_api::CuePackImport { pack, outcome }),
+    ))
+}
+
+/// Removes the cue pack `sha256`: its row and its file. Refused with 409, changing nothing, while a repair plan refers
+/// to it or a fetch is bringing it.
+async fn remove_cue_pack(
+    State(state): State<AppState>,
+    sha256: Result<Path<String>, PathRejection>,
+) -> ApiResult<Json<stage_select_api::RemovedCuePack>> {
+    let Path(sha256) = sha256?;
+    Ok(Json(
+        blocking(&state, move |store| store.remove_cue_pack(&sha256)).await?,
     ))
 }
 

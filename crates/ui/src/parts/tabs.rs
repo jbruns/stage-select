@@ -15,8 +15,9 @@ use super::url_state::{edited, query_string};
 /// The query string's keys that belong to one tab's content, such as its list's filter: a link to another tab leaves
 /// them behind. Besides the shared list's own, `finding`, `state`, `algorithm` (an audit's Entries), `covered` (its
 /// Game Statuses), `status`, `availability` and `flag` (a selection's groups, an ingest folder's Items) and `outcome`
-/// (a plan's items once applied) filter one tab's list, and `plan` names the plan one tab shows; no page keeps any of them across its tabs.
-const TAB_STATE: [&str; 16] = [
+/// (a plan's items once applied) and `dat` (the DATs screen's cue packs) filter one tab's list, and `plan` names the plan one
+/// tab shows; no page keeps any of them across its tabs.
+const TAB_STATE: [&str; 17] = [
     "tab",
     "q",
     "sort",
@@ -33,6 +34,7 @@ const TAB_STATE: [&str; 16] = [
     "availability",
     "flag",
     "outcome",
+    "dat",
 ];
 
 /// A scoped list's own keys, such as `changes-q`, which a second list on a page uses, and the kind its review filters

@@ -15,7 +15,7 @@ use super::fetch::{NOT_HELD, hold_pack};
 use super::repairs::planning::CueSheet;
 use super::{Error, Result, Store, io_error, now};
 
-use stage_select_api::{CuePackOrigin, CuePackRecord, ImportOutcome};
+use stage_select_api::{CuePackOrigin, CuePackRecord, ImportOutcome, RemovedCuePack};
 use stage_select_engine::build::CueLimits;
 use stage_select_engine::payload::Checksums;
 
@@ -255,6 +255,81 @@ impl Store {
         })
     }
 
+    /// Removes the cue pack `sha256`, its row, the index of its cue sheets and its file, whatever its origin and even
+    /// the newest for its DAT: the packs before it are then its DAT's, and a repair uses those whose files are kept.
+    /// Refused with [`Error::Conflict`], changing nothing, while a repair plan or step refers to it, as retention keeps
+    /// it for them, naming the plans, or while a running fetch brings it. Removing a pack in the row's transaction
+    /// first, then its file, with the writer held, means a crash leaves only garbage. Returns the pack as it was, and
+    /// how many packs for its DAT still keep their files.
+    pub fn remove_cue_pack(&self, sha256: &str) -> Result<RemovedCuePack> {
+        self.with_writer(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let pack = pack_by_sha(&tx, sha256)?
+                .ok_or_else(|| Error::NotFound(format!("no cue pack {sha256}")))?;
+            let plans: Vec<(i64, String)> = tx
+                .prepare(
+                    "SELECT p.id, s.name FROM repair_plans p JOIN source_sets s ON s.id = p.source_set_id
+                     WHERE instr(p.content, ?1) > 0
+                        OR EXISTS (SELECT 1 FROM repair_steps t
+                                   WHERE t.plan_id = p.id AND instr(t.detail, ?1) > 0)
+                     ORDER BY p.id",
+                )?
+                .query_map([sha256], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?;
+            if !plans.is_empty() {
+                let named: Vec<String> = plans
+                    .iter()
+                    .map(|(id, set)| format!("repair plan #{id} of {set}"))
+                    .collect();
+                let (refer, them) = if plans.len() == 1 {
+                    ("refers", "that plan")
+                } else {
+                    ("refer", "those plans")
+                };
+                return Err(Error::Conflict(format!(
+                    "You can't remove cue pack {}: {} {refer} to it, and the store keeps it for {them}. Nothing was \
+                     changed.",
+                    pack.file,
+                    list(&named)
+                )));
+            }
+            let fetching: bool = tx.query_row(
+                &format!(
+                    "SELECT NOT {}",
+                    NOT_HELD.replace("{pack}", "?1")
+                ),
+                [sha256],
+                |r| r.get(0),
+            )?;
+            if fetching {
+                return Err(Error::Conflict(format!(
+                    "You can't remove cue pack {} while a fetch is bringing it. Try again once the fetch ends. \
+                     Nothing was changed.",
+                    pack.file
+                )));
+            }
+            tx.execute(
+                "DELETE FROM cue_sheets WHERE pack_id = (SELECT id FROM cue_packs WHERE sha256 = ?1)",
+                [sha256],
+            )?;
+            tx.execute("DELETE FROM cue_packs WHERE sha256 = ?1", [sha256])?;
+            let kept: i64 = tx.query_row(
+                "SELECT count(*) FROM cue_packs WHERE dat = ?1 AND blob_dropped_at IS NULL",
+                [&pack.dat],
+                |r| r.get(0),
+            )?;
+            tx.commit()?;
+            // No row holds the file now, and the writer is still held, so no import can restore it in between.
+            if pack.blob_present {
+                remove_blob(&self.cue_pack_path(sha256))?;
+            }
+            Ok(RemovedCuePack {
+                pack,
+                kept: kept as u64,
+            })
+        })
+    }
+
     /// Every cue pack, oldest import first.
     pub fn cue_packs(&self) -> Result<Vec<CuePackRecord>> {
         self.read(|c| {
@@ -273,29 +348,41 @@ impl Store {
     /// Every `.cue` sheet of the cue packs for `dat` whose file is kept, as indexed when each was imported. No pack is
     /// read.
     pub(crate) fn cue_sheets(&self, dat: &str) -> Result<Vec<CueSheet>> {
-        self.read(|c| {
-            let mut stmt = c.prepare(
-                "SELECT p.sha256, p.file_name, s.member, s.size, s.crc, s.md5, s.sha1, s.sha256
-                 FROM cue_sheets s JOIN cue_packs p ON p.id = s.pack_id
-                 WHERE p.dat = ?1 AND p.blob_dropped_at IS NULL
-                 ORDER BY p.id, s.member",
-            )?;
-            let rows = stmt.query_map([dat], |r| {
-                Ok(CueSheet {
-                    pack: r.get(0)?,
-                    file: r.get(1)?,
-                    member: r.get(2)?,
-                    sums: Checksums {
-                        size: r.get::<_, i64>(3)? as u64,
-                        crc: r.get(4)?,
-                        md5: r.get(5)?,
-                        sha1: r.get(6)?,
-                        sha256: r.get(7)?,
-                        header: None,
-                    },
-                })
-            })?;
-            Ok(rows.collect::<Result<_, _>>()?)
+        self.read(|c| kept_cue_sheets(c, dat))
+    }
+}
+
+/// Every `.cue` sheet of the cue packs for `dat` whose file is kept, as [`Store::cue_sheets`] lists them.
+pub(crate) fn kept_cue_sheets(c: &Connection, dat: &str) -> Result<Vec<CueSheet>> {
+    let mut stmt = c.prepare(
+        "SELECT p.sha256, p.file_name, s.member, s.size, s.crc, s.md5, s.sha1, s.sha256
+         FROM cue_sheets s JOIN cue_packs p ON p.id = s.pack_id
+         WHERE p.dat = ?1 AND p.blob_dropped_at IS NULL
+         ORDER BY p.id, s.member",
+    )?;
+    let rows = stmt.query_map([dat], |r| {
+        Ok(CueSheet {
+            pack: r.get(0)?,
+            file: r.get(1)?,
+            member: r.get(2)?,
+            sums: Checksums {
+                size: r.get::<_, i64>(3)? as u64,
+                crc: r.get(4)?,
+                md5: r.get(5)?,
+                sha1: r.get(6)?,
+                sha256: r.get(7)?,
+                header: None,
+            },
         })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// `names` joined as a list: "a", "a and b", "a, b and c".
+fn list(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
     }
 }
