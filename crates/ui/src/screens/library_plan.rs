@@ -461,6 +461,9 @@ impl ItemRow {
     }
 }
 
+/// The label of a row's reason, which a file left in place leads its detail with.
+const WHY: &str = "Why";
+
 /// A build plan's rows: its returns, items and removals.
 fn plan_rows(content: &PlanContent, chooser: Option<Choosing<ConflictChoice>>) -> Vec<ItemRow> {
     let items = content.items.iter().map(|i| {
@@ -471,7 +474,7 @@ fn plan_rows(content: &PlanContent, chooser: Option<Choosing<ConflictChoice>>) -
             chooser,
             current,
             ..ItemRow::new(&i.target, &i.game, proposed)
-                .fact("Why", i.reason.clone())
+                .fact(WHY, i.reason.clone())
                 .fact("Instead", i.available.as_deref().map(available_line))
                 .fact(
                     "Set aside first",
@@ -510,7 +513,7 @@ fn plan_rows(content: &PlanContent, chooser: Option<Choosing<ConflictChoice>>) -
         };
         ItemRow {
             built: Built::Removal(r.target.clone()),
-            ..ItemRow::new(&r.target, &r.game, to).fact("Why", r.reason.clone())
+            ..ItemRow::new(&r.target, &r.game, to).fact(WHY, r.reason.clone())
         }
     });
     with_kinds(content, returns.chain(items).chain(removals))
@@ -644,7 +647,7 @@ fn item_view(row: ItemRow) -> AnyView {
     let (lead, facts): (Vec<_>, Vec<_>) = row
         .facts
         .iter()
-        .partition(|(label, _)| row.kind == BuildKind::Leave && *label == "Why");
+        .partition(|(label, _)| row.kind == BuildKind::Leave && *label == WHY);
     let fact = |(label, text): &&(&'static str, String)| {
         view! {
             <dt>{*label}</dt>

@@ -838,19 +838,19 @@ impl Status for BuildKind {
                 Glyph::Trash2,
                 Tone::Review,
                 "Remove",
-                "Sets aside a built file whose game is no longer selected, taking it out of the folder.",
+                "Takes a built file whose game is no longer selected out of the folder, into its kept files.",
             ),
             BuildKind::Forget => look(
                 Glyph::FileX,
                 Tone::Neutral,
                 "Forget",
-                "A built file whose game is no longer selected is gone already, so the plan only drops its record.",
+                "Drops the record of a built file whose game is no longer selected, as the file is gone already.",
             ),
             BuildKind::Leave => look(
                 Glyph::Hand,
                 Tone::Neutral,
                 "Leave",
-                "Leaves a built file whose game is no longer selected where it is; its detail says why.",
+                "Doesn't remove a built file whose game is no longer selected, for the reason its detail gives.",
             ),
             BuildKind::SetAside => look(
                 Glyph::Archive,
@@ -2250,11 +2250,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_build_item_kind_has_its_own_status() {
+    fn every_build_kind_is_an_item_kind_or_a_removal_that_removes_nothing() {
         let mut kinds: HashSet<BuildKind> =
             ItemKind::ALL.into_iter().map(BuildKind::from).collect();
         assert_eq!(kinds.len(), ItemKind::ALL.len());
-        // Besides the item kinds, the plan's removals that remove nothing: each counted apart (#398).
+        // Besides the item kinds, a plan's removals that remove nothing, each counted apart.
         kinds.extend([BuildKind::Forget, BuildKind::Leave]);
         assert_eq!(kinds, BuildKind::ALL.iter().copied().collect());
         assert_eq!(BuildKind::from(ItemKind::NoSource), BuildKind::NoSource);
