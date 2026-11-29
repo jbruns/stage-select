@@ -215,7 +215,7 @@ pub(super) fn resolve(roots: &crate::roots::Roots, root: &str, rel: &str) -> Res
 }
 
 /// The Source Set folder `rel` in the Root `root`, when nothing is there yet: its path relative to the Root, where it
-/// would be, checked to resolve inside the Root, and the Root, pinned at the canonical path that check compared. `None` when something is there, to be checked by
+/// would be, checked to pass through no symlink and to resolve inside the Root, and the Root, pinned at the canonical path that check compared. `None` when something is there, to be checked by
 /// [`resolve`].
 fn missing(
     roots: &crate::roots::Roots,

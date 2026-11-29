@@ -326,7 +326,7 @@ struct Walked {
 const A_SYMLINK: &str = "a symlink, which an audit never follows";
 
 /// Walks the Source Set at `root` as an Audit does, passing over Stage Select's own entries and confined as
-/// `confine` says. A symlink below `root`, to a file or a folder, is an Unreadable item and is never followed; `root`
+/// `confine` says. A symlink below `root`, to a file or a folder, is an Unreadable Entry and is never followed; `root`
 /// itself is. Stops, returning none, once `keep_going` says no.
 fn walk(
     root: &Path,

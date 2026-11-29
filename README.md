@@ -150,8 +150,8 @@ writes a JSON report to stdout, or to `--output`. It only reads: your source set
   sit side by side in one source set. Every file is streamed while it is hashed, so a file of several gigabytes is
   never held in memory whole.
 - An unreadable file, directory, archive or member becomes an unreadable entry and the audit continues.
-- A symbolic link inside the source set directory, to a file or a folder, is never followed, wherever it leads: it is
-  an unreadable entry that names the link, and counts toward no game. The source set directory itself may be one.
+- A symlink inside the source set directory, to a file or a folder, is never followed, wherever it leads: it is an
+  unreadable entry that names the symlink, and counts toward no game. The source set directory itself may be one.
 - Exits 0 when the audit completes, whatever it found. Exits non-zero with a message on stderr when the DAT
   cannot be read or the source set directory does not exist.
 
@@ -563,15 +563,15 @@ can see; see "Browsing for a folder". Each root has:
   You don't choose whether a root is writable: its kind does. Stage Select checks it can write to the folder when you
   register a root of a writable kind, or change a root's kind or path. A source set goes only in a `sources` root,
   and a play library folder only in a `library` root.
-
-No part of a path inside a root may be a symlink: a source set's, a play library folder's, or where you move a play
-library folder. The root's own path may be one. Registering a path through a symlink, or moving a folder to one, is
-refused, naming the symlink, wherever it leads, so that what an audit reads is the folder a repair or build writes
-to. A source set or play library folder whose folder has become a symlink since you registered it is never read
-through the symlink: its audits and checks are refused or report it unreadable, naming the symlink. Put the real
-folder back at its path, or register the folder the symlink leads to instead.
 - **Its ceilings**, the most every job together may do in it; see "Jobs". You set them with the root, or under
   "Adjust ceilings" in Operations.
+
+No part of a path inside a root may be a symlink: not a source set's, a play library folder's, or where you move a
+play library folder. The root's own path may be one. Registering a path through a symlink, or moving a folder to one,
+is refused, naming the symlink, wherever it leads. An audit and a build or repair then always agree on what a source
+set's folder is. If a folder you registered has since become a symlink, it is never read through it: its audits and
+checks are refused, naming the symlink. Put the real folder back at its path, or register the folder the symlink
+leads to.
 
 Each change records who made it and when: the workbench shows the latest, and `GET /api/v1/roots/{name}/changes`
 lists them all.
@@ -831,7 +831,7 @@ library build writes to, in a writable root pointing at the front end's `roms/` 
 either default under Settings, then Operations, use another template when you register, or type the path yourself.
 
 The proposed path keeps every character of the provider and DAT name as it is. It must be relative to the root, not
-empty and without `..`, and registration refuses a path that resolves outside the root. Folders are separated with
+empty and without `..`, and registration refuses a path through a symlink (see "Roots"). Folders are separated with
 `/`: a path with a `\` or a drive such as `C:` is refused. A template that could never give a valid path, such as an
 empty one or one starting with `/` or `../`, is refused when you save it. A template only proposes: when
 you change it, source sets you already registered keep their paths.
