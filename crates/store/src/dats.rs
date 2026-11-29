@@ -46,6 +46,7 @@ pub(super) fn revision_from_row(row: &Row) -> rusqlite::Result<(i64, DatRevision
             source_url: row.get(7)?,
             blob_present: row.get(8)?,
             cue_sheets: row.get::<_, Option<i64>>(15)?.map(|n| n as u64),
+            cue_sheets_uncovered: None,
             blockers: None,
         },
     ))
@@ -69,12 +70,87 @@ fn revision_by_sha(c: &Connection, sha256: &str) -> Result<Option<(i64, DatRevis
     Ok(c.query_row(&sql, [sha256], revision_from_row).optional()?)
 }
 
-/// How many `.cue` sheets `dat` lists.
-fn cue_sheets(dat: &Dat) -> usize {
+/// The `.cue` sheets `dat` lists.
+fn cue_roms(dat: &Dat) -> impl Iterator<Item = &stage_select_engine::dat::Rom> {
     dat.roms
         .iter()
         .filter(|r| !r.disk && crate::repairs::planning::is_cue(&r.name))
-        .count()
+}
+
+/// How many `.cue` sheets `dat` lists.
+fn cue_sheets(dat: &Dat) -> usize {
+    cue_roms(dat).count()
+}
+
+/// Records the `.cue` sheets `dat` lists, and how many, as the DAT Revision `id`'s, replacing any recorded before.
+fn record_cue_sheets(c: &Connection, id: i64, dat: &Dat) -> Result<()> {
+    c.execute("DELETE FROM dat_cue_sheets WHERE revision_id = ?1", [id])?;
+    let mut insert = c.prepare(
+        "INSERT INTO dat_cue_sheets (revision_id, size, crc, md5, sha1, sha256) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    )?;
+    for rom in cue_roms(dat) {
+        insert.execute(params![
+            id,
+            rom.size as i64,
+            rom.crc,
+            rom.md5,
+            rom.sha1,
+            rom.sha256
+        ])?;
+    }
+    c.execute(
+        "UPDATE dat_revisions SET cue_sheets = ?2 WHERE id = ?1",
+        params![id, cue_sheets(dat) as i64],
+    )?;
+    Ok(())
+}
+
+/// How many of each catalogued DAT Revision's `.cue` sheets, by its id, no cue pack for its DAT whose file is kept
+/// holds, matched as a repair matches them ([`crate::repairs::planning::CueSheet`]): its size and every checksum the
+/// DAT gives. A revision listing none, or never counted, has no entry.
+fn uncovered_cue_sheets(c: &Connection) -> Result<std::collections::HashMap<i64, u64>> {
+    use std::collections::HashMap;
+    let mut stmt = c.prepare(
+        "SELECT r.id, d.provider || '/' || d.name, s.size, s.crc, s.md5, s.sha1, s.sha256
+         FROM dat_cue_sheets s JOIN dat_revisions r ON r.id = s.revision_id JOIN dats d ON d.id = r.dat_id
+         WHERE r.deleted_at IS NULL AND r.cue_sheets > 0",
+    )?;
+    let listed = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                stage_select_api::build::ExpectedRom {
+                    name: String::new(),
+                    size: r.get::<_, i64>(2)? as u64,
+                    crc: r.get(3)?,
+                    md5: r.get(4)?,
+                    sha1: r.get(5)?,
+                    sha256: r.get(6)?,
+                    header: None,
+                },
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // Each DAT's kept cue sheets, by size.
+    let mut kept: HashMap<String, HashMap<u64, Vec<stage_select_engine::payload::Checksums>>> =
+        HashMap::new();
+    let mut uncovered = HashMap::new();
+    for (id, dat, rom) in listed {
+        if !kept.contains_key(&dat) {
+            let mut by_size: HashMap<u64, Vec<_>> = HashMap::new();
+            for sheet in crate::cue_packs::kept_cue_sheets(c, &dat)? {
+                by_size.entry(sheet.sums.size).or_default().push(sheet.sums);
+            }
+            kept.insert(dat.clone(), by_size);
+        }
+        let held = kept[&dat].get(&rom.size).is_some_and(|sums| {
+            sums.iter()
+                .any(|s| stage_select_engine::build::matches(s, &rom))
+        });
+        *uncovered.entry(id).or_insert(0) += u64::from(!held);
+    }
+    Ok(uncovered)
 }
 
 /// Counts the `.cue` sheets of each catalogued DAT Revision imported before they were counted, from its kept file. A
@@ -104,14 +180,7 @@ pub(super) fn count_cue_sheets(store: &Store) -> Result<()> {
         let Ok(dat) = Dat::parse(&bytes, Path::new(&file)) else {
             continue;
         };
-        let n = cue_sheets(&dat) as i64;
-        store.write(|tx| {
-            tx.execute(
-                "UPDATE dat_revisions SET cue_sheets = ?2 WHERE id = ?1",
-                params![id, n],
-            )?;
-            Ok(())
-        })?;
+        store.write(|tx| record_cue_sheets(tx, id, &dat))?;
     }
     Ok(())
 }
@@ -425,16 +494,19 @@ impl Store {
                     return Ok((existing, ImportOutcome::AlreadyImported));
                 }
                 write_blob(&dats, &dat.sha256, bytes)?;
-                // A revision whose file was gone before its cue sheets were counted is counted as it comes back.
-                let counted = existing.cue_sheets.unwrap_or(cue_sheets(dat) as u64);
-                conn.execute(
-                    "UPDATE dat_revisions SET blob_dropped_at = NULL, restored_at = ?2, cue_sheets = ?3
-                     WHERE id = ?1",
-                    params![id, now(), counted as i64],
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute(
+                    "UPDATE dat_revisions SET blob_dropped_at = NULL, restored_at = ?2 WHERE id = ?1",
+                    params![id, now()],
                 )?;
+                // A revision whose file was gone before its cue sheets were counted is counted as it comes back.
+                if existing.cue_sheets.is_none() {
+                    record_cue_sheets(&tx, id, dat)?;
+                }
+                tx.commit()?;
                 let restored = DatRevisionRecord {
                     blob_present: true,
-                    cue_sheets: Some(counted),
+                    cue_sheets: existing.cue_sheets.or(Some(cue_sheets(dat) as u64)),
                     ..existing
                 };
                 return Ok((restored, ImportOutcome::Restored));
@@ -496,6 +568,8 @@ impl Store {
                     cue_sheets(dat) as i64
                 ],
             )?;
+            let id = revision_by_sha(&tx, &dat.sha256)?.expect("just inserted").0;
+            record_cue_sheets(&tx, id, dat)?;
             reorder_revisions(&tx, dat_id)?;
             let record = revision_by_sha(&tx, &dat.sha256)?.expect("just inserted").1;
             crate::stale::note_followed_revisions(&tx)?;
@@ -558,10 +632,12 @@ impl Store {
                 .query_map([], revision_from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
             let mut blockers = crate::dat_deletion::blockers_of(c, None)?;
+            let uncovered = uncovered_cue_sheets(c)?;
             Ok(rows
                 .into_iter()
                 .map(|(id, mut rev)| {
                     rev.blockers = Some(blockers.remove(&id).unwrap_or_default());
+                    rev.cue_sheets_uncovered = uncovered.get(&id).copied();
                     rev
                 })
                 .collect())

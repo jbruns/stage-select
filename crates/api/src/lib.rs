@@ -110,6 +110,11 @@ pub struct DatRevisionRecord {
     /// revision whose file was deleted before Stage Select counted them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue_sheets: Option<u64>,
+    /// How many of its `.cue` sheets no cue pack for its DAT whose file is kept holds, by the DAT's checksums, so a
+    /// repair can't fill them; listed only by the catalogue (`/dats`, `/dat-revisions`), and absent when it lists no
+    /// cue sheets or they were never counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cue_sheets_uncovered: Option<u64>,
     /// What stops you deleting it, as the catalogue lists it (`/dats`, `/dat-revisions`); empty when you can delete
     /// it. Absent where a record names a revision for another purpose, such as an audit's report.
     #[serde(default, skip_serializing_if = "Option::is_none")]

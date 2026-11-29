@@ -1138,7 +1138,7 @@ impl Status for CuePackStatus {
                 Glyph::FileQuestionMark,
                 Tone::Review,
                 "Needs cue pack",
-                "Its DAT lists cue sheets and no cue pack for it keeps its file, so import one for a repair to fill them.",
+                "Its DAT's newest revision lists cue sheets no cue pack whose file is kept holds, so import one for a repair to fill them.",
             ),
             CuePackStatus::Kept => look(
                 Glyph::FileCheck,

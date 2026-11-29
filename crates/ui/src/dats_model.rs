@@ -50,7 +50,8 @@ pub fn cue_packs_href(dat: Option<&str>) -> String {
     tab_link("/dats", DatsTab::CuePacks.key(), &state)
 }
 
-/// A row of the Cue packs tab: a cue pack, or a DAT that lists cue sheets and has no cue pack whose file is kept.
+/// A row of the Cue packs tab: a cue pack, or a DAT whose newest revision lists cue sheets that no cue pack whose file is
+/// kept holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CueRow {
     Pack {
@@ -64,6 +65,8 @@ pub enum CueRow {
         dat: String,
         /// How many cue sheets its newest revision lists.
         cue_sheets: u64,
+        /// How many of them no cue pack whose file is kept holds, so a repair can't fill them.
+        uncovered: u64,
         /// The source sets bound to it, by name.
         source_sets: Vec<String>,
     },
@@ -94,8 +97,8 @@ impl CueRow {
     }
 }
 
-/// The Cue packs tab's rows: first each DAT whose newest revision lists cue sheets and that has no cue pack whose file
-/// is kept, by name, then every cue pack, by DAT and newest first. `sets` are the source sets as `(name, dat)`.
+/// The Cue packs tab's rows: first each DAT whose newest revision lists cue sheets that no cue pack whose file is kept
+/// holds, as the Service matched them by the DAT's checksums, by name, then every cue pack, by DAT and newest first. `sets` are the source sets as `(name, dat)`.
 pub fn cue_rows<'a>(
     dats: &[Dat],
     packs: &[CuePackRecord],
@@ -104,11 +107,13 @@ pub fn cue_rows<'a>(
     let mut needs: Vec<CueRow> = dats
         .iter()
         .filter_map(|d| {
-            let cue_sheets = d.revisions.last()?.cue_sheets.filter(|&n| n > 0)?;
-            let kept = packs.iter().any(|p| p.dat == d.dat && p.blob_present);
-            (!kept).then(|| CueRow::Needs {
+            // A kept pack whose sheets the newest revision changed is no help: a repair matches each by checksum.
+            let newest = d.revisions.last()?;
+            let uncovered = newest.cue_sheets_uncovered.filter(|&n| n > 0)?;
+            Some(CueRow::Needs {
                 dat: d.dat.clone(),
-                cue_sheets,
+                cue_sheets: newest.cue_sheets.unwrap_or(uncovered),
+                uncovered,
                 source_sets: sets
                     .clone()
                     .into_iter()
@@ -143,6 +148,26 @@ pub fn sheets(n: u64) -> String {
     match n {
         1 => "1 cue sheet".into(),
         n => format!("{n} cue sheets"),
+    }
+}
+
+/// The DAT a cue pack import starts with chosen: `wanted`, when `dats` lists it; otherwise none, so you choose one
+/// rather than have a pack bound to a DAT you didn't mean.
+pub fn chosen_dat<'a>(dats: &'a [Dat], wanted: Option<&str>) -> Option<&'a str> {
+    let wanted = wanted?;
+    dats.iter().map(|d| d.dat.as_str()).find(|&d| d == wanted)
+}
+
+/// Why a DAT needs a cue pack: how many cue sheets its newest revision lists, and how many of them no kept cue pack
+/// holds.
+pub fn needed_sheets(cue_sheets: u64, uncovered: u64) -> String {
+    let listed = sheets(cue_sheets);
+    if uncovered >= cue_sheets {
+        format!("Its newest revision lists {listed}, and no cue pack whose file is kept holds them")
+    } else {
+        format!(
+            "Its newest revision lists {listed}, and no cue pack whose file is kept holds {uncovered} of them"
+        )
     }
 }
 
@@ -208,7 +233,8 @@ mod tests {
     const PCE: &str = "Redump/NEC - PC Engine CD";
     const GB: &str = "No-Intro/Nintendo - Game Boy";
 
-    fn dat(name: &str, cue_sheets: Option<u64>) -> Dat {
+    /// A DAT of one revision listing `cue_sheets`, of which no kept cue pack holds `uncovered`.
+    fn dat(name: &str, cue_sheets: Option<u64>, uncovered: Option<u64>) -> Dat {
         let (provider, native) = name.split_once('/').unwrap();
         Dat {
             dat: name.into(),
@@ -232,6 +258,7 @@ mod tests {
                 source_url: None,
                 blob_present: true,
                 cue_sheets,
+                cue_sheets_uncovered: uncovered,
                 blockers: None,
             }],
         }
@@ -260,12 +287,43 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_cue_pack_without_every_cue_sheet_of_the_newest_revision_leaves_its_dat_needing_one() {
+        // Revision 2 changed the only cue sheet's checksum, so the kept pack, which holds revision 1's, can't fill it.
+        let mut catalogue = dat(PSX, Some(1), Some(0));
+        let mut current = catalogue.revisions[0].clone();
+        current.sha256 = "b".repeat(64);
+        current.version = "2".into();
+        current.cue_sheets_uncovered = Some(1);
+        catalogue.revisions.push(current);
+        let mut previous = pack("c", PSX, true);
+        previous.cues = 1;
+
+        let rows = cue_rows(&[catalogue], &[previous], [("psx", PSX)]);
+
+        assert_eq!(
+            shown(&rows),
+            [
+                (CuePackStatus::Needed, PSX.to_string(), String::new()),
+                (CuePackStatus::Kept, PSX.to_string(), "c.zip".to_string()),
+            ]
+        );
+        assert!(matches!(
+            rows[0],
+            CueRow::Needs {
+                cue_sheets: 1,
+                uncovered: 1,
+                ..
+            }
+        ));
+    }
+
+    #[test]
     fn a_dat_listing_cue_sheets_with_no_kept_cue_pack_needs_one_and_leads_the_list() {
         let dats = [
-            dat(PSX, Some(1200)),
-            dat(PCE, Some(400)),
-            dat(GB, Some(0)),
-            dat("Redump/Uncounted", None),
+            dat(PSX, Some(1200), Some(0)),
+            dat(PCE, Some(400), Some(400)),
+            dat(GB, Some(0), None),
+            dat("Redump/Uncounted", None, None),
         ];
         let packs = [
             pack("a", PSX, false),
@@ -291,6 +349,7 @@ mod tests {
             CueRow::Needs {
                 dat: PCE.into(),
                 cue_sheets: 400,
+                uncovered: 400,
                 source_sets: vec!["pce".into(), "pce-jp".into()],
             }
         );
@@ -311,6 +370,14 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn an_import_for_a_dat_no_longer_listed_starts_with_no_dat_chosen() {
+        let dats = [dat(PCE, Some(1), Some(1)), dat(PSX, Some(1), Some(0))];
+        assert_eq!(chosen_dat(&dats, Some(PSX)), Some(PSX));
+        assert_eq!(chosen_dat(&dats, Some(GB)), None, "never another DAT");
+        assert_eq!(chosen_dat(&dats, None), None);
     }
 
     #[test]
@@ -389,6 +456,14 @@ mod tests {
             "Removed cue pack a.zip for Redump/NEC - PC Engine CD."
         );
         assert_eq!(sheets(1), "1 cue sheet");
+        assert_eq!(
+            needed_sheets(400, 400),
+            "Its newest revision lists 400 cue sheets, and no cue pack whose file is kept holds them"
+        );
+        assert_eq!(
+            needed_sheets(1200, 3),
+            "Its newest revision lists 1200 cue sheets, and no cue pack whose file is kept holds 3 of them"
+        );
         assert_eq!(sheets(3), "3 cue sheets");
     }
 }

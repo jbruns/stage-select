@@ -1572,6 +1572,7 @@ mod tests {
             source_url: None,
             blob_present: true,
             cue_sheets: None,
+            cue_sheets_uncovered: None,
             blockers: None,
         }
     }

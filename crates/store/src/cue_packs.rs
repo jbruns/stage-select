@@ -348,31 +348,34 @@ impl Store {
     /// Every `.cue` sheet of the cue packs for `dat` whose file is kept, as indexed when each was imported. No pack is
     /// read.
     pub(crate) fn cue_sheets(&self, dat: &str) -> Result<Vec<CueSheet>> {
-        self.read(|c| {
-            let mut stmt = c.prepare(
-                "SELECT p.sha256, p.file_name, s.member, s.size, s.crc, s.md5, s.sha1, s.sha256
-                 FROM cue_sheets s JOIN cue_packs p ON p.id = s.pack_id
-                 WHERE p.dat = ?1 AND p.blob_dropped_at IS NULL
-                 ORDER BY p.id, s.member",
-            )?;
-            let rows = stmt.query_map([dat], |r| {
-                Ok(CueSheet {
-                    pack: r.get(0)?,
-                    file: r.get(1)?,
-                    member: r.get(2)?,
-                    sums: Checksums {
-                        size: r.get::<_, i64>(3)? as u64,
-                        crc: r.get(4)?,
-                        md5: r.get(5)?,
-                        sha1: r.get(6)?,
-                        sha256: r.get(7)?,
-                        header: None,
-                    },
-                })
-            })?;
-            Ok(rows.collect::<Result<_, _>>()?)
-        })
+        self.read(|c| kept_cue_sheets(c, dat))
     }
+}
+
+/// Every `.cue` sheet of the cue packs for `dat` whose file is kept, as [`Store::cue_sheets`] lists them.
+pub(crate) fn kept_cue_sheets(c: &Connection, dat: &str) -> Result<Vec<CueSheet>> {
+    let mut stmt = c.prepare(
+        "SELECT p.sha256, p.file_name, s.member, s.size, s.crc, s.md5, s.sha1, s.sha256
+         FROM cue_sheets s JOIN cue_packs p ON p.id = s.pack_id
+         WHERE p.dat = ?1 AND p.blob_dropped_at IS NULL
+         ORDER BY p.id, s.member",
+    )?;
+    let rows = stmt.query_map([dat], |r| {
+        Ok(CueSheet {
+            pack: r.get(0)?,
+            file: r.get(1)?,
+            member: r.get(2)?,
+            sums: Checksums {
+                size: r.get::<_, i64>(3)? as u64,
+                crc: r.get(4)?,
+                md5: r.get(5)?,
+                sha1: r.get(6)?,
+                sha256: r.get(7)?,
+                header: None,
+            },
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 /// `names` joined as a list: "a", "a and b", "a, b and c".

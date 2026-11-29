@@ -19,8 +19,8 @@ use leptos_router::hooks::use_query_map;
 use crate::api;
 use crate::app::Loading;
 use crate::dats_model::{
-    self as model, CueRow, DAT, DatsTab, cue_packs_href, origin_label, removal_consequences,
-    removed_message, sheets,
+    self as model, CueRow, DAT, DatsTab, cue_packs_href, needed_sheets, origin_label,
+    removal_consequences, removed_message, sheets,
 };
 use crate::events::use_live;
 use crate::model::{imported_message, revision_named, when};
@@ -351,17 +351,22 @@ pub fn DatRevisions() -> impl IntoView {
         <h1>"DATs"</h1>
         <Tabs label="DATs" tabs />
         {move || match open.get() {
-            DatsTab::Revisions => view! { <RevisionsTab /> }.into_any(),
+            DatsTab::Revisions => view! { <RevisionsTab changed /> }.into_any(),
             DatsTab::CuePacks => view! { <CuePacksTab rows=cues changed /> }.into_any(),
         }}
     }
 }
 
-/// The DATs and their DAT Revisions, with their provenance, and the forms to import a DAT or a support file.
+/// The DATs and their DAT Revisions, with their provenance, and the forms to import a DAT or a support file. Importing
+/// a DAT or deleting a revision bumps `changed`, as what the Cue packs tab lists follows the DATs' newest revisions.
 #[component]
-fn RevisionsTab() -> impl IntoView {
+fn RevisionsTab(changed: RwSignal<u32>) -> impl IntoView {
     let live = use_live();
     let uploaded = RwSignal::new(0u32);
+    let bump = Callback::new(move |_: ()| {
+        uploaded.update(|n| *n += 1);
+        changed.update(|n| *n += 1);
+    });
     let items = LocalResource::new(move || {
         live.settled.track();
         uploaded.track();
@@ -412,7 +417,7 @@ fn RevisionsTab() -> impl IntoView {
         </Help>
         <super::fetching::Fetching />
         <Drawer open=importing title="Import a DAT">
-            <Upload on_done=Callback::new(move |_| uploaded.update(|n| *n += 1)) />
+            <Upload on_done=bump />
         </Drawer>
         <Drawer open=importing_support title="Import a MAME support file">
             <SupportFileUpload />
@@ -423,10 +428,7 @@ fn RevisionsTab() -> impl IntoView {
                     .get()
                     .map(|item| {
                         view! {
-                            <DeleteRevision
-                                item
-                                on_done=Callback::new(move |_| uploaded.update(|n| *n += 1))
-                            />
+                            <DeleteRevision item on_done=bump />
                         }
                     })
             }}
@@ -679,7 +681,8 @@ fn CuePacksTab(
             </p>
             <p>
                 "You can remove a cue pack no repair plan refers to. A DAT needs a cue pack when its newest revision \
-                 lists cue sheets and no cue pack for it keeps its file."
+                 lists a cue sheet that no cue pack whose file is kept holds, as a repair matches each by the DAT's \
+                 checksums."
             </p>
         </Help>
         <Drawer open=importing title="Import a cue pack">
@@ -755,6 +758,7 @@ fn cue_detail(row: CueRow) -> AnyView {
         CueRow::Needs {
             dat,
             cue_sheets,
+            uncovered,
             source_sets,
         } => view! {
             <dl class="facts">
@@ -763,7 +767,7 @@ fn cue_detail(row: CueRow) -> AnyView {
                 <dt>"Status"</dt>
                 <dd><StatusBadge status /></dd>
                 <dt>"Cue sheets"</dt>
-                <dd>{format!("Its newest revision lists {}", sheets(cue_sheets))}</dd>
+                <dd>{needed_sheets(cue_sheets, uncovered)}</dd>
                 <dt>"Source sets"</dt>
                 <dd>{set_links(source_sets)}</dd>
             </dl>
@@ -1102,7 +1106,8 @@ fn CuePackUpload(dat: Option<String>, on_done: Callback<()>) -> impl IntoView {
             busy.set(false);
             if result.is_ok() {
                 el.reset();
-                on_done.run(());
+                // You may have left the page by now, which disposed of the callback.
+                on_done.try_run(());
             }
             outcome.set(Some(result));
         });
@@ -1114,19 +1119,27 @@ fn CuePackUpload(dat: Option<String>, on_done: Callback<()>) -> impl IntoView {
                     "DAT"
                     <select name="dat" required>
                         {move || {
-                            dats.get()
-                                .and_then(Result::ok)
-                                .unwrap_or_default()
+                            let dats = dats.get().and_then(Result::ok).unwrap_or_default();
+                            // A DAT that isn't listed, such as one whose last revision you deleted, is never
+                            // replaced by another: you choose one.
+                            let chosen = model::chosen_dat(&dats, dat.as_deref()).map(str::to_owned);
+                            let choose = view! {
+                                <option value="" disabled selected=chosen.is_none()>
+                                    "Choose a DAT"
+                                </option>
+                            };
+                            let listed = dats
                                 .into_iter()
                                 .map(|d| {
-                                    let chosen = dat.as_deref() == Some(d.dat.as_str());
+                                    let selected = chosen.as_deref() == Some(d.dat.as_str());
                                     view! {
-                                        <option value=d.dat.clone() selected=chosen>
+                                        <option value=d.dat.clone() selected=selected>
                                             {d.dat.clone()}
                                         </option>
                                     }
                                 })
-                                .collect_view()
+                                .collect_view();
+                            (choose, listed)
                         }}
                     </select>
                 </label>
@@ -1303,7 +1316,8 @@ pub(crate) fn Upload(on_done: Callback<()>) -> impl IntoView {
             busy.set(false);
             if result.is_ok() {
                 el.reset();
-                on_done.run(());
+                // You may have left the page by now, which disposed of the callback.
+                on_done.try_run(());
             }
             outcome.set(Some(result));
         });
@@ -1372,6 +1386,7 @@ mod tests {
                 source_url: None,
                 blob_present: true,
                 cue_sheets: None,
+                cue_sheets_uncovered: None,
                 blockers: None,
             },
             used_by: Vec::new(),

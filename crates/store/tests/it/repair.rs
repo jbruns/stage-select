@@ -4868,6 +4868,63 @@ fn a_dat_revision_counts_the_cue_sheets_it_lists_and_a_store_counts_them_when_it
 }
 
 #[test]
+fn a_dat_revision_counts_the_cue_sheets_no_kept_cue_pack_holds() {
+    let uncovered = |store: &Store| {
+        store
+            .dat_revisions()
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.version, r.cue_sheets_uncovered))
+            .collect::<Vec<_>>()
+    };
+    let env = Env::with("Redump", &disc_games());
+    assert_eq!(uncovered(&env.store), [("1".to_string(), Some(3))]);
+    let games = disc_games();
+    let cues: Vec<(String, Vec<u8>)> = games
+        .iter()
+        .map(|(game, roms)| (format!("{game}.cue"), roms[0].payload.clone()))
+        .collect();
+    let named: Vec<(&str, &[u8])> = cues
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    import_cue_pack(&env, &named);
+    assert_eq!(uncovered(&env.store), [("1".to_string(), Some(0))]);
+
+    // Revision 2 changes Quest's cue sheet: the kept pack holds revision 1's, which a repair can't use.
+    let mut changed = disc_games();
+    changed[0].1[0].payload = b"FILE \"Quest (USA) (Track 1).bin\" BINARY\nREM changed\n".to_vec();
+    let dat = write_dat_from(
+        &env.tmp.path().join("dats"),
+        "alpha-2.dat",
+        "2",
+        "Redump",
+        &changed,
+    );
+    env.store.import_dat(&dat, None).unwrap();
+    assert_eq!(
+        uncovered(&env.store),
+        [("1".to_string(), Some(0)), ("2".to_string(), Some(1))]
+    );
+
+    // A revision imported before its cue sheets were recorded has them recorded from its kept file when the store opens.
+    let Env { tmp, store } = env;
+    drop(store);
+    let db = tmp.path().join("store").join("stage-select.sqlite");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute("UPDATE dat_revisions SET cue_sheets = NULL", [])
+        .unwrap();
+    conn.execute("DELETE FROM dat_cue_sheets", []).unwrap();
+    drop(conn);
+    let store = Store::open(&tmp.path().join("store")).unwrap();
+    // Revision 1's file was deleted once revision 2 came, so it can't be counted again.
+    assert_eq!(
+        uncovered(&store),
+        [("1".to_string(), None), ("2".to_string(), Some(1))]
+    );
+}
+
+#[test]
 fn a_cue_pack_a_repair_plan_refers_to_is_not_removed_and_says_which_plan() {
     let env = Env::with("Redump", &disc_games());
     let quest = disc_of("Quest (USA)");

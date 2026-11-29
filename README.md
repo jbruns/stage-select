@@ -2720,7 +2720,8 @@ Its screens:
   newest ListXML DAT revision. **Fetch from Redump now** and **Fetch from MAME now** fetch what is due.
   **Cue packs** (`/dats?tab=cue-packs`, and `&dat=<provider>/<name>` for one DAT's) lists every cue pack with its DAT,
   file, cue sheets, origin (imported or fetched) and import time, and whether its file is kept, and, first, each DAT
-  whose newest revision lists cue sheets and that has no cue pack whose file is kept, with the source sets that use it.
+  whose newest revision lists cue sheets that no cue pack whose file is kept holds, matched by the DAT's checksums, with
+  the source sets that use it.
   A strip of counts by status filters the list, and the tab shows a mark while a DAT needs a cue pack. **Import cue
   pack** imports one for the DAT you choose; a DAT that needs one offers it already chosen. **Remove cue pack**, in a
   pack's ⋯ menu, removes it after you confirm, saying what a repair then uses; it's refused, naming the plan, while a
