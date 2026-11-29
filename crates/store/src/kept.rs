@@ -824,7 +824,8 @@ pub(super) struct Generations<'a> {
     store: &'a Store,
     scope: Scope,
     dir: &'a FolderDir,
-    /// The directories `folder_dirs` records for `scope`, read once, with the first generation opened.
+    /// The directories `folder_dirs` records for `scope`, read once, with the first generation opened. A directory
+    /// recorded again since then no longer matches, so its kept files are left kept, never deleted.
     recorded: HashMap<String, Identity>,
     area: Option<std::result::Result<Option<FolderDir>, String>>,
     opened: HashMap<u64, std::result::Result<Option<FolderDir>, String>>,

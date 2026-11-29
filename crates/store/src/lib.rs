@@ -234,8 +234,9 @@ pub fn statements_run() -> u64 {
     STATEMENTS.with(std::cell::Cell::get)
 }
 
-/// How many bytes of files every store in the process has hashed on this thread, whatever meter, if any, counts them:
-/// so that a read counted to no meter still shows. Only with the `test-seams` feature.
+/// How many bytes of files every store in the process has hashed on this thread through `builds::sha256_of`, the hash
+/// every read of a kept file goes through, whatever meter, if any, counts them: so that a read counted to no meter
+/// still shows. Only with the `test-seams` feature.
 #[cfg(feature = "test-seams")]
 #[doc(hidden)]
 pub fn payload_read() -> u64 {
