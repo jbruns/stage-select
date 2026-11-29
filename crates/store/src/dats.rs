@@ -81,6 +81,15 @@ fn cue_sheets(dat: &Dat) -> usize {
 /// revision whose file is gone, or no longer reads as a DAT, stays uncounted.
 pub(super) fn count_cue_sheets(store: &Store) -> Result<()> {
     let uncounted: Vec<(i64, String, String)> = store.read(|c| {
+        // A store migrated only part of the way, as a test of an earlier migration opens one, has no count to fill.
+        let counts: bool = c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('dat_revisions') WHERE name = 'cue_sheets')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !counts {
+            return Ok(Vec::new());
+        }
         let mut stmt = c.prepare(
             "SELECT id, sha256, file_name FROM dat_revisions
              WHERE cue_sheets IS NULL AND deleted_at IS NULL AND blob_dropped_at IS NULL",
@@ -416,12 +425,16 @@ impl Store {
                     return Ok((existing, ImportOutcome::AlreadyImported));
                 }
                 write_blob(&dats, &dat.sha256, bytes)?;
+                // A revision whose file was gone before its cue sheets were counted is counted as it comes back.
+                let counted = existing.cue_sheets.unwrap_or(cue_sheets(dat) as u64);
                 conn.execute(
-                    "UPDATE dat_revisions SET blob_dropped_at = NULL, restored_at = ?2 WHERE id = ?1",
-                    params![id, now()],
+                    "UPDATE dat_revisions SET blob_dropped_at = NULL, restored_at = ?2, cue_sheets = ?3
+                     WHERE id = ?1",
+                    params![id, now(), counted as i64],
                 )?;
                 let restored = DatRevisionRecord {
                     blob_present: true,
+                    cue_sheets: Some(counted),
                     ..existing
                 };
                 return Ok((restored, ImportOutcome::Restored));

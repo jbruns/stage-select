@@ -282,9 +282,9 @@ impl Store {
                     .map(|(id, set)| format!("repair plan #{id} of {set}"))
                     .collect();
                 let (refer, them) = if plans.len() == 1 {
-                    ("refers", "it")
+                    ("refers", "that plan")
                 } else {
-                    ("refer", "them")
+                    ("refer", "those plans")
                 };
                 return Err(Error::Conflict(format!(
                     "You can't remove cue pack {}: {} {refer} to it, and the store keeps it for {them}. Nothing was \

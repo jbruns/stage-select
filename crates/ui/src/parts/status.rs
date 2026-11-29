@@ -1138,19 +1138,19 @@ impl Status for CuePackStatus {
                 Glyph::FileQuestionMark,
                 Tone::Review,
                 "Needs cue pack",
-                "Its DAT lists cue sheets and no cue pack for it keeps its file, so a repair can't fill them; import one.",
+                "Its DAT lists cue sheets and no cue pack for it keeps its file, so import one for a repair to fill them.",
             ),
             CuePackStatus::Kept => look(
                 Glyph::FileCheck,
                 Tone::Good,
                 "File kept",
-                "Its file is kept in the store, so a repair can fill or replace a cue sheet from it.",
+                "Its file is kept in the store, so your repairs can fill or replace a cue sheet from it.",
             ),
             CuePackStatus::Deleted => look(
                 Glyph::FileX,
                 Tone::Neutral,
                 "File deleted",
-                "Its file was deleted from the store, so a repair doesn't use it; import it again to restore it.",
+                "Its file was deleted from the store, so import it again if you want your repairs to use it.",
             ),
         }
     }

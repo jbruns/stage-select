@@ -4887,7 +4887,10 @@ fn a_cue_pack_a_repair_plan_refers_to_is_not_removed_and_says_which_plan() {
         "{message}"
     );
     assert!(message.contains("Nothing was changed"), "{message}");
-    assert_eq!(env.store.cue_packs().unwrap(), std::slice::from_ref(&planned));
+    assert_eq!(
+        env.store.cue_packs().unwrap(),
+        std::slice::from_ref(&planned)
+    );
     assert!(env.store.cue_pack_path(&planned.sha256).is_file());
 }
 
@@ -4921,7 +4924,10 @@ fn removing_the_newest_cue_pack_leaves_its_dat_the_packs_before_it() {
         &again,
         &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
     );
-    let (back, outcome) = env.store.import_cue_pack(&again, DISC_SYSTEM, None).unwrap();
+    let (back, outcome) = env
+        .store
+        .import_cue_pack(&again, DISC_SYSTEM, None)
+        .unwrap();
     assert_eq!(outcome, ImportOutcome::Added);
     assert_eq!(back.sha256, newest.sha256);
 }

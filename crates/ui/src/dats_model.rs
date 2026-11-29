@@ -5,7 +5,6 @@ use stage_select_api::{CuePackOrigin, CuePackRecord, Dat, RemovedCuePack};
 
 use crate::parts::status::CuePackStatus;
 use crate::parts::tabs::tab_link;
-use crate::parts::url_state::encode;
 
 /// The URL key that narrows the Cue packs tab to one DAT, as `<provider>/<name>`.
 pub const DAT: &str = "dat";
@@ -44,8 +43,8 @@ impl DatsTab {
     }
 }
 
-/// The Cue packs tab, or with `dat`, the tab showing only that DAT's cue packs, and whether it needs one: where a
-/// page that finds a DAT lacking a cue pack sends you to import one.
+/// The Cue packs tab, or with `dat`, the tab narrowed to that DAT: its cue packs, or its row saying it needs one.
+/// Where a page that finds a DAT lacking a cue pack sends you to import one.
 pub fn cue_packs_href(dat: Option<&str>) -> String {
     let state: Vec<(&str, &str)> = dat.map(|d| (DAT, d)).into_iter().collect();
     tab_link("/dats", DatsTab::CuePacks.key(), &state)
@@ -76,6 +75,14 @@ impl CueRow {
             CueRow::Needs { .. } => CuePackStatus::Needed,
             CueRow::Pack { pack, .. } if pack.blob_present => CuePackStatus::Kept,
             CueRow::Pack { .. } => CuePackStatus::Deleted,
+        }
+    }
+
+    /// The cue pack it is, or none for a DAT that needs one.
+    pub fn pack(&self) -> Option<&CuePackRecord> {
+        match self {
+            CueRow::Pack { pack, .. } => Some(pack),
+            CueRow::Needs { .. } => None,
         }
     }
 
@@ -191,11 +198,6 @@ pub fn removed_message(removed: &RemovedCuePack) -> String {
     format!("Removed cue pack {} for {}.{left}", p.file, p.dat)
 }
 
-/// The link to a source set's page.
-pub fn set_href(name: &str) -> String {
-    format!("/source-sets/{}", encode(name))
-}
-
 #[cfg(test)]
 mod tests {
     use stage_select_api::{DatFormat, DatRevisionRecord};
@@ -251,10 +253,7 @@ mod tests {
     fn shown(rows: &[CueRow]) -> Vec<(CuePackStatus, String, String)> {
         rows.iter()
             .map(|r| {
-                let file = match r {
-                    CueRow::Pack { pack, .. } => pack.file.clone(),
-                    CueRow::Needs { .. } => String::new(),
-                };
+                let file = r.pack().map(|p| p.file.clone()).unwrap_or_default();
                 (r.status(), r.dat().to_string(), file)
             })
             .collect()
@@ -268,7 +267,11 @@ mod tests {
             dat(GB, Some(0)),
             dat("Redump/Uncounted", None),
         ];
-        let packs = [pack("a", PSX, false), pack("b", PSX, true), pack("c", PCE, false)];
+        let packs = [
+            pack("a", PSX, false),
+            pack("b", PSX, true),
+            pack("c", PCE, false),
+        ];
         let sets = [("pce", PCE), ("psx", PSX), ("pce-jp", PCE)];
 
         let rows = cue_rows(&dats, &packs, sets.iter().copied());
@@ -292,13 +295,22 @@ mod tests {
             }
         );
         let CueRow::Pack {
-            newest, others_kept, ..
+            newest,
+            others_kept,
+            ..
         } = &rows[3]
         else {
             panic!("{:?}", rows[3]);
         };
         assert_eq!((*newest, *others_kept), (false, 1));
-        assert!(matches!(rows[2], CueRow::Pack { newest: true, others_kept: 0, .. }));
+        assert!(matches!(
+            rows[2],
+            CueRow::Pack {
+                newest: true,
+                others_kept: 0,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -320,11 +332,23 @@ mod tests {
     fn confirming_a_removal_says_what_repairs_use_after_and_whether_it_comes_back() {
         let only = pack("a", PCE, true);
         let text = removal_consequences(&only, true, 0);
-        assert!(text.starts_with("Remove cue pack a.zip for Redump/NEC - PC Engine CD?"), "{text}");
+        assert!(
+            text.starts_with("Remove cue pack a.zip for Redump/NEC - PC Engine CD?"),
+            "{text}"
+        );
         assert!(text.contains("No game file is touched"), "{text}");
-        assert!(text.contains("the one before it, if any, becomes the newest"), "{text}");
-        assert!(text.contains("a repair can't fill its cue sheets until you import one"), "{text}");
-        assert!(text.contains("Importing the same file again adds it back"), "{text}");
+        assert!(
+            text.contains("the one before it, if any, becomes the newest"),
+            "{text}"
+        );
+        assert!(
+            text.contains("a repair can't fill its cue sheets until you import one"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Importing the same file again adds it back"),
+            "{text}"
+        );
 
         let fetched = CuePackRecord {
             origin: CuePackOrigin::Fetch,
@@ -332,11 +356,20 @@ mod tests {
         };
         let text = removal_consequences(&fetched, false, 2);
         assert!(!text.contains("newest"), "{text}");
-        assert!(text.contains("the 2 other cue packs for this DAT whose files are kept"), "{text}");
-        assert!(text.contains("The next fetch of this DAT's cue pack may bring it back"), "{text}");
+        assert!(
+            text.contains("the 2 other cue packs for this DAT whose files are kept"),
+            "{text}"
+        );
+        assert!(
+            text.contains("The next fetch of this DAT's cue pack may bring it back"),
+            "{text}"
+        );
 
         let gone = removal_consequences(&pack("c", PCE, false), false, 0);
-        assert!(!gone.contains("repair"), "a pack without its file changes no repair: {gone}");
+        assert!(
+            !gone.contains("repair"),
+            "a pack without its file changes no repair: {gone}"
+        );
     }
 
     #[test]

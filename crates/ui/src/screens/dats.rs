@@ -451,7 +451,7 @@ async fn cue_rows() -> Result<Vec<CueRow>, String> {
 pub enum CueCol {
     Status,
     Dat,
-    File,
+    Pack,
     Sheets,
     Origin,
     Imported,
@@ -462,7 +462,7 @@ impl ListRow for CueRow {
     const COLUMNS: &'static [CueCol] = &[
         CueCol::Status,
         CueCol::Dat,
-        CueCol::File,
+        CueCol::Pack,
         CueCol::Sheets,
         CueCol::Origin,
         CueCol::Imported,
@@ -483,16 +483,9 @@ impl ListRow for CueRow {
             )
             .sortable()
             .hint("The DAT its cue sheets are for"),
-            CueCol::File => Column::new(
-                "file",
-                "Cue pack",
-                Width::Flex {
-                    min: 9.0,
-                    share: 2,
-                },
-            )
-            .sortable()
-            .hint("The cue pack's original filename"),
+            CueCol::Pack => Column::new("file", "Cue pack", Width::Flex { min: 9.0, share: 2 })
+                .sortable()
+                .hint("The cue pack's original filename"),
             CueCol::Sheets => Column::new("sheets", "Cue sheets", Width::Fixed(6.0))
                 .sortable()
                 .numeric()
@@ -522,30 +515,27 @@ impl ListRow for CueRow {
 
     fn search(&self) -> String {
         match self {
-            CueRow::Pack { pack, .. } => format!(
-                "{} {} {}",
-                pack.dat,
-                pack.file,
-                origin_label(pack.origin)
-            ),
+            CueRow::Pack { pack, .. } => {
+                format!("{} {} {}", pack.dat, pack.file, origin_label(pack.origin))
+            }
             CueRow::Needs { dat, .. } => format!("{dat} {}", self.status().look().label),
         }
     }
 
     fn cell(&self, col: CueCol) -> AnyView {
-        let pack = match self {
-            CueRow::Pack { pack, .. } => Some(pack),
-            CueRow::Needs { .. } => None,
-        };
+        let pack = self.pack();
         match col {
             CueCol::Status => {
                 view! { <StatusIcon status=self.status() tab_stop=false /> }.into_any()
             }
             CueCol::Dat => view! { <Clip text=self.dat().to_string() /> }.into_any(),
-            CueCol::File => pack
+            CueCol::Pack => pack
                 .map(|p| view! { <Clip text=p.file.clone() /> }.into_any())
                 .unwrap_or_else(|| ().into_any()),
-            CueCol::Sheets => pack.map(|p| p.cues.to_string()).unwrap_or_default().into_any(),
+            CueCol::Sheets => pack
+                .map(|p| p.cues.to_string())
+                .unwrap_or_default()
+                .into_any(),
             CueCol::Origin => pack
                 .map(|p| origin_label(p.origin))
                 .unwrap_or_default()
@@ -557,20 +547,16 @@ impl ListRow for CueRow {
     }
 
     fn compare(&self, other: &Self, col: CueCol) -> Ordering {
-        let pack = |r: &CueRow| match r {
-            CueRow::Pack { pack, .. } => Some(pack.clone()),
-            CueRow::Needs { .. } => None,
-        };
-        let (a, b) = (pack(self), pack(other));
+        let (a, b) = (self.pack(), other.pack());
         match col {
             CueCol::Status => self.status().rank().cmp(&other.status().rank()),
             CueCol::Dat => self.dat().cmp(other.dat()),
-            CueCol::File => a.map(|p| p.file).cmp(&b.map(|p| p.file)),
+            CueCol::Pack => a.map(|p| &p.file).cmp(&b.map(|p| &p.file)),
             CueCol::Sheets => a.map(|p| p.cues).cmp(&b.map(|p| p.cues)),
             CueCol::Origin => a
                 .map(|p| origin_label(p.origin))
                 .cmp(&b.map(|p| origin_label(p.origin))),
-            CueCol::Imported => a.map(|p| p.imported_at).cmp(&b.map(|p| p.imported_at)),
+            CueCol::Imported => a.map(|p| &p.imported_at).cmp(&b.map(|p| &p.imported_at)),
         }
     }
 }
@@ -648,9 +634,11 @@ fn CuePacksTab(
         removing.set(Some(row));
         confirming.set(true);
     });
-    let actions = vec![ToolAction::page(Glyph::Upload, "Import cue pack", move || {
-        ask_import.run(only_dat.get_untracked())
-    })];
+    let actions = vec![ToolAction::page(
+        Glyph::Upload,
+        "Import cue pack",
+        move || ask_import.run(only_dat.get_untracked()),
+    )];
     let dats = Signal::derive(move || {
         let mut dats: Vec<String> = all.get().iter().map(|r| r.dat().to_string()).collect();
         dats.sort();
@@ -832,7 +820,7 @@ fn set_links(names: Vec<String>) -> AnyView {
             {names
                 .into_iter()
                 .map(|name| {
-                    let href = model::set_href(&name);
+                    let href = super::source_sets::set_href(&name);
                     view! {
                         <li>
                             <A href=href>{name}</A>
@@ -1231,29 +1219,7 @@ fn revision_detail(item: RevisionItem) -> AnyView {
                 }}
             </dd>
             <dt>"Source sets"</dt>
-            <dd>
-                {if item.source_sets.is_empty() {
-                    view! { "No source set uses this DAT" }.into_any()
-                } else {
-                    view! {
-                        <ul>
-                            {item
-                                .source_sets
-                                .into_iter()
-                                .map(|name| {
-                                    let href = format!("/source-sets/{}", api::segment(&name));
-                                    view! {
-                                        <li>
-                                            <A href=href>{name}</A>
-                                        </li>
-                                    }
-                                })
-                                .collect_view()}
-                        </ul>
-                    }
-                        .into_any()
-                }}
-            </dd>
+            <dd>{set_links(item.source_sets)}</dd>
             <dt>"Audits"</dt>
             <dd>
                 {if item.used_by.is_empty() {
