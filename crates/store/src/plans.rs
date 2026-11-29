@@ -839,7 +839,7 @@ fn removals(
         // A disc's SBI file is an item of its game too, but never replaces a file of the disc's ROMs.
         if let Some(item) = items
             .iter()
-            .find(|i| i.game == built.game && i.generated.is_none())
+            .find(|i| GameId::of(i) == GameId::of_built(built) && i.generated.is_none())
             .filter(|_| !generated)
         {
             let outcome = scan
