@@ -102,7 +102,7 @@ _Avoid_: Source (alone), Downloads
 **Root**:
 A named folder the Operator registers for Stage Select to read, or to write, such as the one holding Source Sets. Its
 name never changes once registered. A Source Set or a Play Library folder is identified by its Root and a path
-relative to it. Its kind says what it holds, and fixes whether it is writable: `sources` (Source Sets; read-only),
+relative to it, and that path never passes through a symlink below the Root. Its kind says what it holds, and fixes whether it is writable: `sources` (Source Sets; read-only),
 `library` (Library Folders; writable), `ingest` (an Ingest Folder; writable) or `additions` (where Additions Sets live;
 writable, at most one). A `sources` Root still names, in its `writable_paths`, the Source Sets Stage Select may change:
 those a Repair may write to, and whose Games Single Copy may place in Library Folders. Each Source Set switches its own
@@ -125,6 +125,12 @@ To end Stage Select's management of a Source Set, Library Folder, Additions Set,
 none of its game files. Something another registration depends on cannot be unregistered. Removing the files as well
 is a separate approved Change Plan that sets them aside as Kept Files.
 _Avoid_: Delete, remove (when no file is set aside)
+
+**Recreate**:
+To rebuild a Library Folder whose folder or marker is gone, through an approved Change Plan that writes a new marker,
+forgets what Stage Select recorded of its files and Kept Files, and abandons any Placed Game whose only copy was lost
+there. Its registration, Removed Games and Selection Profile stay.
+_Avoid_: Reset, re-register, repair (for a Library Folder)
 
 **Retire**:
 To take an Addition or a Selection Profile out of use while forgetting nothing, so it can be restored. A retired
