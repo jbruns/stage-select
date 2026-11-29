@@ -14,7 +14,7 @@ use stage_select_api::Job;
 use stage_select_api::additions::NewAddition;
 use stage_select_api::build::{
     ApprovePlan, BlockerKind, BuildDetail, BuildSummary, FolderCheck, FolderLeftover, KeptFile,
-    LibraryFolder, Plan, PlanChoices, PlanCleanup, PlanContent, RETENTION, RemovalKind,
+    LibraryFolder, Plan, PlanChoices, PlanCleanup, PlanContent, RETENTION,
 };
 
 use crate::api;
@@ -506,11 +506,7 @@ fn plan_rows(content: &PlanContent, chooser: Option<Choosing<ConflictChoice>>) -
         }
     });
     let removals = content.removals.iter().map(|r| {
-        let to = match r.kind {
-            RemovalKind::Keep => "kept files",
-            RemovalKind::Forget => "forgotten",
-            RemovalKind::Leave => "left in place",
-        };
+        let to = build_model::removal_destination(content, r);
         ItemRow {
             built: Built::Removal(r.target.clone()),
             ..ItemRow::new(&r.target, &r.game, to).fact(WHY, r.reason.clone())
