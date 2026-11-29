@@ -738,19 +738,19 @@ fn cancel_member(tx: &Transaction, id: i64) -> Result<bool> {
     )? == 1)
 }
 
-/// Why kept file `kept` of a Source Set may be neither deleted nor restored now, if it may not: an Addition
-/// is still to be published from it.
-pub(crate) fn source_kept_reserved(c: &Connection, kept: i64) -> Result<Option<String>> {
-    let found: Option<(i64, String)> = c
-        .query_row(
-            "SELECT a.id, a.name FROM additions a
-             JOIN repair_steps s ON s.plan_id = a.repair_plan_id AND s.item = a.repair_item
-             WHERE s.kept_id = ?1 AND a.state IN ('pending', 'staging')",
-            [kept],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    Ok(found.map(reserved_for))
+/// Why each kept file of a Source Set that may be neither deleted nor restored now may not, by its id: an Addition is
+/// still being added from it.
+pub(crate) fn source_kept_reservations(c: &Connection) -> Result<HashMap<i64, String>> {
+    reservations(
+        c,
+        (
+            "SELECT s.kept_id, a.id, a.name FROM additions a
+         JOIN repair_steps s ON s.plan_id = a.repair_plan_id AND s.item = a.repair_item
+         WHERE s.kept_id IS NOT NULL AND a.state IN ('pending', 'staging')",
+            [],
+        ),
+        reserved_for,
+    )
 }
 
 /// Why kept file `kept` of a Library Folder may be neither deleted nor restored now, if it may not: an
@@ -769,29 +769,63 @@ pub(crate) fn managed_kept_reserved(c: &Connection, kept: i64) -> Result<Option<
     Ok(found.map(reserved_for))
 }
 
+/// [`managed_kept_reserved`] for every kept file of Library Folder `folder` that is reserved, by its id.
+pub(crate) fn managed_kept_reservations(
+    c: &Connection,
+    folder: i64,
+) -> Result<HashMap<i64, String>> {
+    reservations(
+        c,
+        (
+            "SELECT k.id, a.id, a.name FROM additions a
+          JOIN builds b ON b.plan_id = a.cleanup_plan_id
+          JOIN kept_files k ON k.build_id = b.id AND k.name = a.origin AND k.reason = 'drift'
+          WHERE k.folder_id = ?1 AND a.state IN ('pending', 'staging')",
+            [folder],
+        ),
+        reserved_for,
+    )
+}
+
 fn reserved_for((id, name): (i64, String)) -> String {
     format!(
         "the addition {name} ({id}) is still being added from it; wait until its additions job has ended"
     )
 }
 
-/// Why kept file `kept` of an Additions Set may be neither deleted nor restored now, if it may not: it is being
+/// Why each kept file of an Additions Set that may be neither deleted nor restored now may not, by its id: it is being
 /// retired into, or restored from, the kept files.
-pub(crate) fn additions_kept_reserved(c: &Connection, kept: i64) -> Result<Option<String>> {
-    let found: Option<(i64, String)> = c
-        .query_row(
-            "SELECT a.id, a.name FROM additions a JOIN additions_kept k ON k.addition_id = a.id
-             WHERE k.id = ?1 AND a.state IN ('retiring', 'restoring')",
-            [kept],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    Ok(found.map(|(id, name)| {
-        format!(
-            "the addition {name} ({id}) is being retired or restored; wait until its additions job has \
-             ended"
-        )
-    }))
+pub(crate) fn additions_kept_reservations(c: &Connection) -> Result<HashMap<i64, String>> {
+    reservations(
+        c,
+        ("SELECT k.id, a.id, a.name FROM additions a JOIN additions_kept k ON k.addition_id = a.id
+         WHERE a.state IN ('retiring', 'restoring')", []),
+        |(id, name)| {
+            format!(
+                "the addition {name} ({id}) is being retired or restored; wait until its additions job has \
+                 ended"
+            )
+        },
+    )
+}
+
+/// What `sql`, run with its parameters and selecting a kept file's id and an addition's id and name, finds: each
+/// kept file once, with `why` of the first addition found for it.
+fn reservations<const N: usize>(
+    c: &Connection,
+    (sql, args): (&str, [i64; N]),
+    why: impl Fn((i64, String)) -> String,
+) -> Result<HashMap<i64, String>> {
+    let mut stmt = c.prepare(sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| {
+        Ok((r.get(0)?, (r.get(1)?, r.get(2)?)))
+    })?;
+    let mut found = HashMap::new();
+    for row in rows {
+        let (kept, addition) = row?;
+        found.entry(kept).or_insert_with(|| why(addition));
+    }
+    Ok(found)
 }
 
 /// Why an addition of the Additions Set `set` may not be retired now, if it may not: a build that may read it is

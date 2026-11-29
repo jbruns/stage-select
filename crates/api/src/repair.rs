@@ -384,14 +384,17 @@ pub struct SourceKeptDeletionContent {
     pub reviewed: Vec<KeptFileReviewed>,
 }
 
-/// A kept file as it was read, through a descriptor held open, when its deletion was planned. It is deleted only
-/// while it still reads the same.
+/// A kept file as `fstat` showed it, through a descriptor, when its deletion was planned: its identity, size and mtime
+/// are the ones it was kept with, and this is its ctime. It is deleted only while all four are still the same.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeptFileReviewed {
     pub id: i64,
     /// Nanoseconds since the Unix epoch.
     pub ctime_ns: i128,
-    pub sha256: String,
+    /// The SHA-256 recorded when it was kept, if one was; a plan an earlier release made holds the one it read. What
+    /// recovers its deletion after a stop hashes it against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// A plan to delete kept files of a Source Set, carried out once you approve it with its digest.

@@ -1636,17 +1636,21 @@ game is built again from your source set. Removing every built file ignores the 
 
 Kept files stay until you delete them: list them (`GET /libraries/{id}/kept-files`), plan deleting some or all
 (`POST /libraries/{id}/kept-deletions`), review the plan's digest, and approve it with the digest and the id of
-the folder you reviewed it under; a plan of another folder's kept files is refused. Planning reads each kept
-file and the digest binds what it read, its change time and SHA-256 included. Each kept file is deleted
-only while it is still the file that was kept and still reads as you reviewed it: it is moved, without replacing anything, into the private folder
-`.stage-select/retained/.deleting`, and deleted there only once what was moved is found to be that file and is hashed again. A file that changed since
-you reviewed it is never deleted, and its outcome says so. Anything
+the folder you reviewed it under; a plan of another folder's kept files is refused. Planning reads no kept file:
+it looks at each through an open file, and the digest binds its change time and the SHA-256 it was kept with. A kept
+file with no SHA-256 recorded can't be deleted. Approving opens each kept file once and deletes it only while it is
+still the file that was kept, with the size, modification time and change time you reviewed: it is moved, without
+replacing anything, into the private folder `.stage-select/retained/.deleting`, and deleted there through the same
+open file once what was moved is found to be that file, unchanged; neither planning nor approving reads a kept
+file's contents. A file that changed since you reviewed it is never deleted, and its outcome says so; plan again to
+delete it. Anything
 else, a symlink or a directory included, is left or moved back, and reported. Until it is moved back, it stays
 recorded where it is, and the deletion stays unfinished and blocks plans for the folder; when its name is taken, you
 move what is there out of the way, and the service moves it back when it next starts. A kept file found already gone, with the
 folder's marker checked, is reported gone and no longer listed. A deletion the service stopped during is finished
-when it next starts, once the folder's root is writable and its marker shows it is this store's folder; until then
-its kept files stay recorded and plans for the folder are blocked. Checks and drift never report the retention area.
+when it next starts, once the folder's root is writable and its marker shows it is this store's folder: a kept file
+it had moved aside is deleted then only once it is read whole and hashes as it was kept, and is moved back otherwise.
+Until then its kept files stay recorded and plans for the folder are blocked. Checks and drift never report the retention area.
 
 Planning also checks the folder, as a check job does. A check job (`POST /libraries/{id}/checks`) reads the
 folder and writes only to the store. It reads a built file only when its size or modification time differs from the

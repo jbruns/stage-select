@@ -180,6 +180,8 @@ pub struct Store {
     romm_syncs_waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// What the latest check of each folder found of its permissions, since the service started.
     permissions: permissions::Checked,
+    /// Where what is read for no Job is counted: nowhere, unless a test says ([`Store::meter_outside_jobs`]).
+    outside_jobs: Mutex<stage_select_engine::meter::Tally>,
 }
 
 // The seams let a caller make an entry read as another user's, so no optimized build, which every shipped binary is,
@@ -216,6 +218,19 @@ pub fn pretend_owner(path: &Path, owner: Option<(u32, u32)>) -> std::io::Result<
 #[doc(hidden)]
 pub fn pretend_mount(path: &Path, on: bool) {
     folder_dir::pretend_mount(path, on);
+}
+
+#[cfg(feature = "test-seams")]
+thread_local! {
+    static STATEMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many SQL statements every store in the process has started on this thread: each store runs its statements on
+/// the thread that calls it. Only with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn statements_run() -> u64 {
+    STATEMENTS.with(std::cell::Cell::get)
 }
 
 /// What a test runs at each [`Fault`] point.
@@ -513,7 +528,14 @@ fn lock(dir: &Path) -> Result<Lock> {
 }
 
 /// Settings every connection gets (ADR 0003).
-fn configure(conn: &Connection) -> Result<()> {
+fn configure(conn: &mut Connection) -> Result<()> {
+    #[cfg(feature = "test-seams")]
+    conn.trace_v2(
+        rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+        Some(|_: rusqlite::trace::TraceEvent<'_>| {
+            STATEMENTS.with(|run| run.set(run.get() + 1));
+        }),
+    )?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
@@ -577,7 +599,7 @@ impl Store {
             writer.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
             return Err(refused);
         }
-        configure(&writer)?;
+        configure(&mut writer)?;
         let mode: String = writer.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(Error::Io(format!(
@@ -611,6 +633,7 @@ impl Store {
             copy_across: std::sync::atomic::AtomicBool::new(false),
             free_space: std::sync::atomic::AtomicU64::new(u64::MAX),
             romm_syncs_waiting: std::sync::Arc::default(),
+            outside_jobs: Mutex::default(),
         };
         store.meter.share_limits(store.ceilings.readers.clone());
         let settings = store.settings()?;
@@ -681,6 +704,22 @@ impl Store {
             || e.is_some_and(|e| e.kind() == std::io::ErrorKind::CrossesDevices)
     }
 
+    /// Counts what the store reads for no Job, such as kept files it deletes once you approve it, to Job `job` of
+    /// [`Store::meter`] from now on; with `None`, nowhere, as by default.
+    #[doc(hidden)]
+    pub fn meter_outside_jobs(&self, job: Option<i64>) {
+        *self.outside_jobs.lock().unwrap_or_else(|e| e.into_inner()) =
+            job.map_or_else(Default::default, |job| self.meter.job(job).tally(None));
+    }
+
+    /// Where what the store reads for no Job is counted: see [`Store::meter_outside_jobs`].
+    pub(crate) fn outside_jobs(&self) -> stage_select_engine::meter::Tally {
+        self.outside_jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     #[doc(hidden)]
     pub fn inject_fault(&self, fault: Option<Fault>) {
         self.hook_faults(fault.map(|fault| {
@@ -737,11 +776,11 @@ impl Store {
         let conn = match pooled {
             Some(conn) => conn,
             None => {
-                let conn = Connection::open_with_flags(
+                let mut conn = Connection::open_with_flags(
                     self.dir.join(DATABASE),
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
                 )?;
-                configure(&conn)?;
+                configure(&mut conn)?;
                 conn
             }
         };

@@ -1231,6 +1231,56 @@ fn a_kept_file_rewritten_since_you_reviewed_its_deletion_is_never_deleted() {
 }
 
 #[test]
+fn planning_and_approving_a_kept_deletion_read_no_kept_file_and_plan_in_as_many_queries_for_any_number()
+ {
+    let env = Env::new();
+    let names = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"];
+    for name in names {
+        env.put(name, &[name.as_bytes()[0]; 4096]);
+    }
+    env.audit(AuditEvidence::Full);
+    env.approve(&env.plan());
+    let kept = env.store.source_kept_files("Alpha").unwrap();
+    assert_eq!(kept.len(), names.len(), "{kept:#?}");
+    let plan = |ids: Vec<i64>| {
+        let before = stage_select_store::statements_run();
+        let deletion = env
+            .store
+            .plan_source_kept_deletion("Alpha", &PlanKeptDeletion { ids, all: false })
+            .unwrap();
+        (deletion, stage_select_store::statements_run() - before)
+    };
+    env.store.meter_outside_jobs(Some(-401));
+
+    let (_, one) = plan(vec![kept[0].id]);
+    let (deletion, every) = plan(kept.iter().map(|k| k.id).collect());
+    assert_eq!(
+        one,
+        every,
+        "statements to plan one kept file, and all {}",
+        kept.len()
+    );
+    let done = env
+        .store
+        .approve_source_kept_deletion(
+            deletion.id,
+            deletion.content.source_set,
+            &deletion.digest,
+            "Operator",
+        )
+        .unwrap();
+
+    assert!(
+        done.outcomes.iter().all(|o| o.deleted),
+        "{:#?}",
+        done.outcomes
+    );
+    assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
+    let read = env.store.meter().so_far(-401).unwrap().counted;
+    assert_eq!((read.read, read.files_read), (0, 0), "{read:?}");
+}
+
+#[test]
 fn a_stopped_deletion_of_a_kept_file_is_finished_only_once_both_folders_are_synced() {
     let env = Env::new();
     env.put("readme.txt", b"hello");

@@ -262,7 +262,7 @@ fn place_link(place: &KeptPlace) -> RowAction {
     RowAction::go(glyph, label, place.href())
 }
 
-/// A kept file's reason, where it is, and what it read as: the detail pane, never a cell.
+/// A kept file's reason, where it is, and the SHA-256 it was kept with: the detail pane, never a cell.
 fn kept_detail(row: KeptRow, anywhere: bool) -> AnyView {
     let folder = anywhere.then(|| {
         let (href, name) = (row.place.href(), row.place.name());
@@ -726,9 +726,9 @@ fn deletion_detail(row: DeletionItem) -> AnyView {
             <dt>"Size"</dt>
             <dd class="data">{size(row.size)}</dd>
             {row.reviewed.clone().map(|sha| view! {
-                <dt>"Read as"</dt>
+                <dt>"SHA-256"</dt>
                 <dd>
-                    "SHA-256 " <code class="hash">{sha}</code>
+                    <code class="hash">{sha}</code>
                 </dd>
             })}
         </dl>
