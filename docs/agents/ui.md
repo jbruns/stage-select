@@ -39,13 +39,13 @@ These screens depart from the shape by decision. A reviewer accepts the departur
 the shape; a departure not named here is a defect.
 
 - **Forms and steps**, because the Operator edits or follows them rather than scans rows: the Selection Profile
-  editor, Settings › Storage policy, Settings › Operations (its hand-written tables inside the form included), and
-  First run (`/welcome`). They have no list and no strip of counts.
-- **Prose**: About. It explains, so it has no list.
-- **A list with no strip of counts**, because every row is one kind and a count would filter nothing: Unregistered,
-  Kept Files and Additions.
-- **A table inside a page**: Source Set › Overview's "By region" table stays a plain table, since it is a grid of
-  counts by region, not rows with a detail.
+  editor, Settings › Storage policy, Settings › Operations (the plain tables inside its form included), and First
+  run ("Set up Stage Select", `/welcome`). None has the shared list or a strip of counts.
+- **Prose**: About is prose by design, with no list.
+- **A list with no strip of counts**, because every row is one kind: Settings › Unregistered, Kept files (Activity ›
+  Kept files and each folder's Kept files tab) and Additions (`/additions` and Source Set › Additions).
+- **A table inside a page**: Source Set › Overview's "By region" stays a plain table of counts by region, not rows
+  with a detail.
 
 ## Plan shape
 
