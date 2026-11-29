@@ -1,13 +1,16 @@
 //! DAT import and DAT blob retention.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::blobs::{remove_blob, write_blob};
 use super::{DATS, Error, Result, Store, io_error, now};
+use stage_select_api::build::ExpectedRom;
 use stage_select_api::dat::{known_provider, provider_part};
-use stage_select_engine::dat::Dat;
+use stage_select_engine::dat::{Dat, Rom};
+use stage_select_engine::payload::Checksums;
 
 pub use stage_select_api::{DatFormat, DatRevisionRecord, ImportOutcome};
 
@@ -71,7 +74,7 @@ fn revision_by_sha(c: &Connection, sha256: &str) -> Result<Option<(i64, DatRevis
 }
 
 /// The `.cue` sheets `dat` lists.
-fn cue_roms(dat: &Dat) -> impl Iterator<Item = &stage_select_engine::dat::Rom> {
+fn cue_roms(dat: &Dat) -> impl Iterator<Item = &Rom> {
     dat.roms
         .iter()
         .filter(|r| !r.disk && crate::repairs::planning::is_cue(&r.name))
@@ -108,8 +111,7 @@ fn record_cue_sheets(c: &Connection, id: i64, dat: &Dat) -> Result<()> {
 /// How many of each catalogued DAT Revision's `.cue` sheets, by its id, no cue pack for its DAT whose file is kept
 /// holds, matched as a repair matches them ([`crate::repairs::planning::CueSheet`]): its size and every checksum the
 /// DAT gives. A revision listing none, or never counted, has no entry.
-fn uncovered_cue_sheets(c: &Connection) -> Result<std::collections::HashMap<i64, u64>> {
-    use std::collections::HashMap;
+fn uncovered_cue_sheets(c: &Connection) -> Result<HashMap<i64, u64>> {
     let mut stmt = c.prepare(
         "SELECT r.id, d.provider || '/' || d.name, s.size, s.crc, s.md5, s.sha1, s.sha256
          FROM dat_cue_sheets s JOIN dat_revisions r ON r.id = s.revision_id JOIN dats d ON d.id = r.dat_id
@@ -120,7 +122,7 @@ fn uncovered_cue_sheets(c: &Connection) -> Result<std::collections::HashMap<i64,
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
-                stage_select_api::build::ExpectedRom {
+                ExpectedRom {
                     name: String::new(),
                     size: r.get::<_, i64>(2)? as u64,
                     crc: r.get(3)?,
@@ -133,8 +135,7 @@ fn uncovered_cue_sheets(c: &Connection) -> Result<std::collections::HashMap<i64,
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     // Each DAT's kept cue sheets, by size.
-    let mut kept: HashMap<String, HashMap<u64, Vec<stage_select_engine::payload::Checksums>>> =
-        HashMap::new();
+    let mut kept: HashMap<String, HashMap<u64, Vec<Checksums>>> = HashMap::new();
     let mut uncovered = HashMap::new();
     for (id, dat, rom) in listed {
         if !kept.contains_key(&dat) {
