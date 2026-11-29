@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use crate::common::*;
 use stage_select_api::JobState;
 use stage_select_api::build::{
-    AddLibraryFolder, CleanupAction, DriftKind, FileOutcome, FolderCheck, ItemKind, LibraryFolder,
-    Plan, PlanBuild, PlanCleanup, RETENTION, RemovalKind, STATE,
+    AddLibraryFolder, CleanupAction, DriftKind, FileOutcome, FolderCheck, ItemKind, ItemState,
+    LibraryFolder, Plan, PlanBuild, PlanCleanup, RETENTION, RemovalKind, STATE,
 };
 use stage_select_api::selection::{
     ChoiceStatus, CoverageDrift, GroupChoice, KeptGame, LeftOutGame, Rule, Selection,
@@ -3033,4 +3033,150 @@ fn removing_a_multi_disc_release_by_its_name_removes_each_of_its_discs() {
         matches!(&refused, Err(stage_select_store::Error::Refused(why)) if why.contains("leaves nothing out")),
         "{refused:?}"
     );
+}
+
+#[test]
+fn a_build_cancelled_once_the_first_loose_file_of_a_converted_disc_is_published_finishes_the_disc()
+{
+    let env = Env::new(StorageFormat::TorrentZip);
+    let folder = env.folder();
+    let selection = env.selection(&ALL);
+    env.built(&folder, selection);
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        delete_originals: Some(true),
+        ..Default::default()
+    });
+    let plan = env.plan(&folder, selection);
+    let first = plan
+        .content
+        .items
+        .iter()
+        .filter(|item| item.kind.writes())
+        .position(|item| item.game == CD)
+        .unwrap() as i64;
+
+    // A Game is one unit: a cancel once one of its files is in place puts the rest in place too, and disposes of
+    // its ZIP, so that the Game ends wholly new rather than half converted.
+    let job = env.build_cancelled_at(&plan, move |fault| {
+        fault == stage_select_store::Fault::AfterPublish(first)
+    });
+    assert_eq!(job.state, JobState::Interrupted);
+    let files = env.files();
+    assert!(!files.contains(&"Orbit (USA).zip".to_string()), "{files:?}");
+    for track in [
+        "Orbit (USA).cue/Orbit (USA).cue",
+        "Orbit (USA).cue/Orbit (USA) (Track 1).bin",
+        "Orbit (USA).cue/Orbit (USA) (Track 2).bin",
+    ] {
+        assert!(files.contains(&track.to_string()), "{files:?}");
+    }
+}
+
+#[test]
+fn a_disc_whose_loose_file_breaks_before_its_zip_is_disposed_of_keeps_its_zip_in_place() {
+    let env = Env::new(StorageFormat::TorrentZip);
+    let folder = env.folder();
+    let selection = env.selection(&[CD]);
+    env.built(&folder, selection);
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        delete_originals: Some(true),
+        ..Default::default()
+    });
+    let plan = env.plan(&folder, selection);
+    let last = (plan
+        .content
+        .items
+        .iter()
+        .filter(|i| i.kind.writes())
+        .count()
+        - 1) as i64;
+    let broken = env.dir().join("Orbit (USA).cue/Orbit (USA) (Track 1).bin");
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |fault| {
+            if fault == stage_select_store::Fault::AfterPublish(last) {
+                std::fs::write(&broken, b"broken track").unwrap();
+            }
+        })));
+    let job = env.run(&plan);
+    env.store.hook_faults(None);
+
+    // Every file of the Game is verified before its ZIP goes anywhere, so a broken track leaves the ZIP where it is.
+    assert!(
+        env.dir().join("Orbit (USA).zip").is_file(),
+        "{:?}",
+        env.files()
+    );
+    assert!(env.kept(&folder).is_empty(), "{:?}", env.kept(&folder));
+    let items = env.items(&job);
+    let zip = items
+        .iter()
+        .find(|i| i.target == "Orbit (USA).zip")
+        .expect("the ZIP's disposal is an item");
+    assert_eq!(zip.state, ItemState::Failed, "{items:?}");
+    assert_eq!(
+        zip.error.as_deref(),
+        Some(
+            "Orbit (USA).zip stays as it is: Orbit (USA).cue/Orbit (USA) (Track 1).bin does not verify: \
+             Orbit (USA) (Track 1).bin: it does not hash to the DAT's ROM"
+        ),
+        "{items:?}"
+    );
+}
+
+#[test]
+fn a_conversion_stopped_between_two_deletions_of_its_originals_is_finished_by_the_next_build() {
+    let env = Env::new(StorageFormat::LooseFolder);
+    let folder = env.folder();
+    let selection = env.selection(&[CD]);
+    env.built(&folder, selection);
+    env.set(SystemStorage {
+        format: Some(StorageFormat::TorrentZip),
+        delete_originals: Some(true),
+        ..Default::default()
+    });
+    let plan = env.plan(&folder, selection);
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    env.store.hook_faults(Some(std::sync::Arc::new(|fault| {
+        if matches!(fault, stage_select_store::Fault::AfterUnlink(_)) {
+            panic!("killed at {fault:?}");
+        }
+    })));
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.store.run_build_job(job.id, None)
+    }));
+    assert!(interrupted.is_err());
+    let Env { tmp, store, sha256 } = env;
+    let path = store.dir().to_path_buf();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    store.recover_jobs(WORKERS).unwrap();
+    assert!(store.recover_builds().unwrap().is_empty());
+    assert!(store.recover_kept_deletions().unwrap().is_empty());
+    let env = Env { tmp, store, sha256 };
+
+    // The two originals left still belong to the Conversion, though they hold only part of the Game's ROMs.
+    let plan = env.plan(&folder, selection);
+    assert_eq!(
+        plan.content.removals.len(),
+        2,
+        "{:?}",
+        plan.content.removals
+    );
+    assert!(
+        plan.content
+            .removals
+            .iter()
+            .all(|removal| removal.converts_to.as_deref() == Some("Orbit (USA).zip")),
+        "{:?}",
+        plan.content.removals
+    );
+    env.run(&plan);
+    assert_eq!(env.files(), ["Orbit (USA).zip"]);
+    assert!(env.kept(&folder).is_empty(), "{:?}", env.kept(&folder));
 }

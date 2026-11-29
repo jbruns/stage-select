@@ -6540,7 +6540,7 @@ fn an_original_that_changed_once_it_was_kept_is_never_deleted() {
 }
 
 #[test]
-fn an_original_whose_converted_file_does_not_verify_is_kept() {
+fn an_original_whose_converted_file_does_not_verify_stays_in_place() {
     let env = Env::new();
     let (folder, id) = built_as_zips(&env);
     let dir = env.play().join("atari2600");
@@ -6548,22 +6548,24 @@ fn an_original_whose_converted_file_does_not_verify_is_kept() {
     let plan = env.plan(&folder, id);
     let target = dir.join("Pong (USA).a26");
     let job = build_hooked(&env, &plan, move |fault| {
-        if matches!(fault, Fault::ConversionKept(_)) && target.exists() {
+        if matches!(fault, Fault::AfterPublish(_)) && target.exists() {
             std::fs::write(&target, b"pung").unwrap();
         }
     });
-    assert_eq!(job.state, JobState::Succeeded);
+    // The converted file is verified before its original is kept aside, so the original stays where it is.
+    assert!(dir.join("Pong (USA).zip").is_file());
     let kept = env.store.kept_files(folder.id).unwrap();
-    assert_eq!(
-        kept.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
-        ["Pong (USA).zip"]
-    );
+    assert!(kept.is_empty(), "{kept:?}");
+    let items = items(&env, &folder);
+    let pong = items.iter().find(|i| i.target == "Pong (USA).zip").unwrap();
+    assert_eq!(pong.state, ItemState::Failed, "{items:?}");
     assert!(
-        dir.join(RETAINED)
-            .join("2")
-            .join("Pong (USA).zip.kept")
-            .exists()
+        pong.error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Pong (USA).zip stays as it is: Pong (USA).a26")),
+        "{items:?}"
     );
+    assert_eq!(job.state, JobState::Succeeded);
 }
 
 #[test]

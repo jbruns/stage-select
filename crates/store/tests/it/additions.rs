@@ -2084,3 +2084,38 @@ fn a_drift_addition_is_published_only_where_its_cleanup_plan_said() {
     );
     assert_eq!(std::fs::read(dir.join("Extra.a26")).unwrap(), b"extra");
 }
+
+#[test]
+fn a_game_converted_to_a_loose_file_is_not_held_up_by_an_addition_of_its_name() {
+    use stage_select_api::storage::StorageFormat;
+
+    let env = Env::new();
+    env.audit();
+    env.ingest("hack.bin", |path| write_file(path, b"hack"));
+    env.approve_ingest(&env.plan_ingest("hack.bin", new("Pong (USA)")));
+    env.opt_in(true);
+    let folder = env.folder();
+    let selection = env.record(&pong(&env.sha256));
+    env.build(&env.store.plan_build(folder.id, selection).unwrap());
+    let dir = env.play().join("atari");
+    assert!(dir.join("Pong (USA).zip").is_file());
+
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.format = StorageFormat::Loose;
+    policy.play_libraries.delete_originals = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    let plan = env.store.plan_build(folder.id, selection).unwrap();
+    assert!(
+        plan.content
+            .items
+            .iter()
+            .any(|item| { item.target == "Pong (USA).a26" && item.converts.len() == 1 })
+    );
+    env.build(&plan);
+    assert!(dir.join("Pong (USA).a26").is_file());
+    assert!(dir.join("Pong (USA).bin").is_file());
+    assert!(
+        !dir.join("Pong (USA).zip").exists(),
+        "an addition named as the game is not one of the game's files, so the game's ZIP goes"
+    );
+}
