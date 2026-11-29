@@ -1857,7 +1857,7 @@ fn a_play_library_converts_its_additions_one_at_a_time_deleting_originals_only_w
     for (game, original) in [("My Hack", "My Hack.zip"), ("Demo", "Demo.zip")] {
         let item = plan.content.items.iter().find(|i| i.game == game).unwrap();
         assert_eq!(
-            item.converts.as_ref().map(|k| k.name.as_str()),
+            item.converts.first().map(|k| k.name.as_str()),
             Some(original),
             "{item:#?}"
         );
@@ -1910,7 +1910,7 @@ fn a_play_library_converts_its_additions_one_at_a_time_deleting_originals_only_w
             .items
             .iter()
             .filter(|i| i.addition.is_some())
-            .all(|i| i.converts.is_some()),
+            .all(|i| !i.converts.is_empty()),
         "{:#?}",
         plan.content.items
     );

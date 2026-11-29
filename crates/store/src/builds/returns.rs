@@ -214,7 +214,7 @@ fn output_item(f: &ReturnFile) -> PlanItem {
         adoptable: false,
         keepable: false,
         keep: None,
-        converts: None,
+        converts: Vec::new(),
         addition: None,
         generated: None,
         place: None,

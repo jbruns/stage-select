@@ -354,7 +354,7 @@ fn placement(
     sources: &mut Sources,
     item: &PlanItem,
 ) -> Result<Found, Option<&'static str>> {
-    if item.keep.is_some() || item.converts.is_some() {
+    if item.keep.is_some() || !item.converts.is_empty() {
         return Err(Some(REPLACING));
     }
     let built = match item.kind {

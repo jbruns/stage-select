@@ -1262,9 +1262,11 @@ fn a_disc_built_as_torrentzip_is_laid_out_once_the_policy_stores_it_loose() {
         format: Some(StorageFormat::LooseFolder),
         ..Default::default()
     });
-    env.built(&folder, selection);
+    let plan = env.plan(&folder, selection);
+    assert_converts_each_zip(&plan);
+    env.build(&plan);
     assert_eq!(env.files(), ES_DE_LOOSE);
-    // Each ZIP is kept aside once the files that replace it are in place.
+    // Each ZIP is kept aside once the files it was converted to are in place.
     assert_eq!(
         env.kept(&folder),
         [
@@ -1274,6 +1276,290 @@ fn a_disc_built_as_torrentzip_is_laid_out_once_the_policy_stores_it_loose() {
             "Saga (USA) (Disc 2).zip",
         ]
     );
+}
+
+/// Asserts that `plan` converts each disc's TorrentZip to its loose files: the first file of the disc names the ZIP,
+/// and no removal sets the ZIP aside as replaced.
+fn assert_converts_each_zip(plan: &Plan) {
+    for game in [DVD, CD, SAGA[0], SAGA[1]] {
+        let zip = format!("{game}.zip");
+        let items = items_of(plan, game);
+        let converts: Vec<&str> = items
+            .iter()
+            .flat_map(|i| &i.converts)
+            .map(|k| k.name.as_str())
+            .collect();
+        assert_eq!(converts, [zip.as_str()], "{game}: {items:#?}");
+        assert_eq!(
+            items[0].converts.len(),
+            1,
+            "{game}: its first file reads the ZIP"
+        );
+        assert!(
+            !plan.content.removals.iter().any(|r| r.target == zip),
+            "{game}: {:#?}",
+            plan.content.removals
+        );
+    }
+}
+
+/// The files of a disc, by its game: those of the ES-DE layout, loose.
+fn loose_files_of(game: &str) -> Vec<&'static str> {
+    ES_DE_LOOSE
+        .iter()
+        .copied()
+        .filter(|f| f.contains(&format!("{game}.")) || f.contains(&format!("{game} (")))
+        .collect()
+}
+
+#[test]
+fn with_delete_originals_on_a_disc_converted_from_torrentzip_to_loose_files_has_its_zip_deleted() {
+    let env = Env::new(StorageFormat::TorrentZip);
+    let folder = env.folder();
+    let selection = env.selection(&ALL);
+    env.built(&folder, selection);
+
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        delete_originals: Some(true),
+        ..Default::default()
+    });
+    let plan = env.plan(&folder, selection);
+    assert_converts_each_zip(&plan);
+    let job = env.run(&plan);
+
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert!(env.kept(&folder).is_empty(), "{:?}", env.kept(&folder));
+    let items = env.items(&job);
+    for game in [DVD, CD, SAGA[0], SAGA[1]] {
+        let zip = format!("{game}.zip");
+        let removal = items.iter().find(|i| i.target == zip).unwrap();
+        let note = removal.error.as_deref().unwrap_or_default();
+        assert!(note.contains("was deleted once"), "{removal:?}");
+        // It names every file it was converted to.
+        for file in loose_files_of(game) {
+            assert!(note.contains(file), "{file}: {removal:?}");
+        }
+    }
+}
+
+#[test]
+fn a_disc_whose_roms_differ_from_its_torrentzip_is_replaced_not_converted() {
+    let mut env = Env::new(StorageFormat::TorrentZip);
+    let folder = env.folder();
+    env.built(&folder, env.selection(&ALL));
+
+    // The newer revision lists another second track for Orbit, under the same name, which the source set now holds:
+    // its loose files hold other ROMs than its ZIP.
+    let track = rom("Orbit (USA) (Track 2).bin", &noise(40, 2352 * 200));
+    write_loose_folder(
+        &env.tmp.path().join("roots/sets").join(SET),
+        CD,
+        std::slice::from_ref(&track),
+    );
+    let mut newer = games();
+    newer.iter_mut().find(|(g, _)| *g == CD).unwrap().1[2] = track;
+    let dat = write_dat_from(
+        &env.tmp.path().join("in"),
+        "test-2.dat",
+        "2",
+        "Redump",
+        &newer,
+    );
+    env.sha256 = env.store.import_dat(&dat, None).unwrap().0.sha256;
+    env.store
+        .audit_source_set(
+            SET,
+            Some(&env.sha256),
+            stage_select_engine::AuditEvidence::Full,
+        )
+        .unwrap();
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        delete_originals: Some(true),
+        ..Default::default()
+    });
+    let plan = env.plan(&folder, env.selection(&ALL));
+    let orbit = items_of(&plan, CD);
+    assert!(orbit.iter().all(|i| i.converts.is_empty()), "{orbit:#?}");
+    let removal = plan
+        .content
+        .removals
+        .iter()
+        .find(|r| r.target == "Orbit (USA).zip")
+        .unwrap();
+    assert_eq!(
+        (removal.kind, removal.converts_to.as_deref()),
+        (RemovalKind::Keep, None),
+        "{removal:?}"
+    );
+    let job = env.run(&plan);
+
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    // Delete Originals After Conversion never applies to a replacement: the ZIP is only kept aside.
+    assert_eq!(env.kept(&folder), ["Orbit (USA).zip"]);
+}
+
+#[test]
+fn a_disc_converted_from_loose_files_to_torrentzip_has_each_loose_file_deleted() {
+    let env = Env::new(StorageFormat::LooseFolder);
+    let folder = env.folder();
+    let selection = env.selection(&ALL);
+    env.built(&folder, selection);
+
+    env.set(SystemStorage {
+        format: Some(StorageFormat::TorrentZip),
+        delete_originals: Some(true),
+        ..Default::default()
+    });
+    let plan = env.plan(&folder, selection);
+    let orbit = items_of(&plan, CD);
+    assert_eq!(orbit.len(), 1, "{orbit:#?}");
+    let mut converts: Vec<&str> = orbit[0].converts.iter().map(|k| k.name.as_str()).collect();
+    converts.sort();
+    assert_eq!(converts, loose_files_of(CD));
+    let job = env.run(&plan);
+
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert_eq!(
+        env.files(),
+        [
+            "Atlas (USA).zip",
+            "Orbit (USA).zip",
+            "Saga (USA) (Disc 1).zip",
+            "Saga (USA) (Disc 2).zip",
+        ]
+    );
+    // Only the playlist, which no ZIP holds, is kept aside.
+    assert_eq!(env.kept(&folder), [M3U]);
+}
+
+#[test]
+fn a_build_cancelled_inside_a_disc_converted_to_loose_files_leaves_its_zip_and_the_next_build_finishes_it()
+ {
+    let env = Env::new(StorageFormat::TorrentZip);
+    let folder = env.folder();
+    let selection = env.selection(&ALL);
+    env.built(&folder, selection);
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        delete_originals: Some(true),
+        ..Default::default()
+    });
+    let plan = env.plan(&folder, selection);
+    // Cancelled once Orbit's first loose file is written, before its second.
+    let first = plan
+        .content
+        .items
+        .iter()
+        .position(|i| i.game == CD)
+        .unwrap() as i64;
+    let ended = env.build_cancelled_at(&plan, move |f| {
+        f == stage_select_store::Fault::Staged(first)
+    });
+
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+    let files = env.files();
+    assert!(files.iter().any(|f| f == "Orbit (USA).zip"), "{files:?}");
+    assert!(
+        !files.iter().any(|f| f.starts_with("Orbit (USA).cue/")),
+        "{files:?}"
+    );
+    assert!(
+        !env.kept(&folder).iter().any(|k| k == "Orbit (USA).zip"),
+        "{:?}",
+        env.kept(&folder)
+    );
+
+    let again = env.plan(&folder, selection);
+    let converts: Vec<&str> = items_of(&again, CD)
+        .iter()
+        .flat_map(|i| &i.converts)
+        .map(|k| k.name.as_str())
+        .collect();
+    assert_eq!(converts, ["Orbit (USA).zip"], "{:#?}", again.content);
+    let job = env.run(&again);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert!(env.kept(&folder).is_empty(), "{:?}", env.kept(&folder));
+}
+
+#[test]
+fn a_zip_left_by_a_conversion_the_service_stopped_once_its_loose_files_were_in_place_is_deleted_by_the_next_build()
+ {
+    let env = Env::new(StorageFormat::TorrentZip);
+    let folder = env.folder();
+    let selection = env.selection(&ALL);
+    env.built(&folder, selection);
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        delete_originals: Some(true),
+        ..Default::default()
+    });
+    let plan = env.plan(&folder, selection);
+    let last = plan
+        .content
+        .items
+        .iter()
+        .rposition(|i| i.game == CD)
+        .unwrap() as i64;
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |fault| {
+            if fault == stage_select_store::Fault::AfterPublish(last) {
+                panic!("killed at {fault:?}");
+            }
+        })));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.store.run_build_job(job.id, None)
+    }));
+    env.store.hook_faults(None);
+    assert!(ran.is_err(), "{ran:?}");
+    // The service starts again, and recovers.
+    let Env { tmp, store, sha256 } = env;
+    let path = store.dir().to_path_buf();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    store.recover_jobs(WORKERS).unwrap();
+    assert!(store.recover_builds().unwrap().is_empty());
+    let env = Env { tmp, store, sha256 };
+    let files = env.files();
+    assert!(files.iter().any(|f| f == "Orbit (USA).zip"), "{files:?}");
+    for file in loose_files_of(CD) {
+        assert!(files.iter().any(|f| f == file), "{file}: {files:?}");
+    }
+
+    let next = env.plan(&folder, selection);
+    assert!(
+        items_of(&next, CD)
+            .iter()
+            .all(|i| i.kind == ItemKind::Unchanged),
+        "{:#?}",
+        items_of(&next, CD)
+    );
+    let removal = next
+        .content
+        .removals
+        .iter()
+        .find(|r| r.target == "Orbit (USA).zip")
+        .unwrap();
+    assert_eq!(
+        (removal.kind, removal.converts_to.as_deref()),
+        (
+            RemovalKind::Keep,
+            Some(items_of(&next, CD)[0].target.as_str())
+        ),
+        "{removal:?}"
+    );
+    let job = env.run(&next);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert!(env.kept(&folder).is_empty(), "{:?}", env.kept(&folder));
 }
 
 #[test]

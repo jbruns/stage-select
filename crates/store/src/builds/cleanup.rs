@@ -131,7 +131,7 @@ fn built_item(
         adoptable: false,
         keepable: false,
         keep: None,
-        converts: None,
+        converts: Vec::new(),
         addition: None,
         generated: None,
         place: None,

@@ -801,7 +801,7 @@ fn a_chd_damaged_once_in_place_never_lets_its_original_be_deleted() {
             plan.content
                 .items
                 .iter()
-                .any(|i| i.chd && i.converts.is_some()),
+                .any(|i| i.chd && !i.converts.is_empty()),
             "{:?}",
             plan.content.items
         );
@@ -911,7 +911,7 @@ fn saga_converting_over(env: &Env, foreign: bool) -> (LibraryFolder, i64, Plan) 
         .content
         .items
         .iter()
-        .filter(|i| i.chd && i.converts.is_some())
+        .filter(|i| i.chd && !i.converts.is_empty())
         .count();
     assert_eq!(converting, 2, "{:?}", plan.content.items);
     let keeping = plan

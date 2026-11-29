@@ -476,11 +476,50 @@ pub struct PlanRemoval {
     /// The file kept aside, for a removal that keeps one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<KeepAside>,
-    /// For the original of a conversion that stopped before it was disposed of: its game's file, in place already
-    /// in the format the storage policy says. With delete originals after conversion on, the original is deleted
-    /// once that file verifies.
+    /// For the original of a conversion that stopped before it was disposed of: the first of its game's files, all
+    /// in place already in the format the storage policy says. With delete originals after conversion on, the
+    /// original is deleted once every one of them verifies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub converts_to: Option<String>,
+}
+
+/// A list, or, as plans before it was a list held it, one value or none. Read without buffering, which would lose the
+/// nanosecond times a value holds.
+fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+    struct OneOrMany<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for OneOrMany<T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a list, one value, or null")
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Vec<T>, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Vec<T>, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Vec<T>, D::Error> {
+            d.deserialize_any(self)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Vec<T>, A::Error> {
+            Vec::deserialize(SeqAccessDeserializer::new(seq))
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Vec<T>, A::Error> {
+            Ok(vec![T::deserialize(MapAccessDeserializer::new(map))?])
+        }
+    }
+    deserializer.deserialize_any(OneOrMany(std::marker::PhantomData))
 }
 
 /// A file's size and modification time, as a plan saw it.
@@ -569,10 +608,17 @@ pub struct PlanItem {
     /// chose to keep aside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<KeepAside>,
-    /// The game's file built in the other format, under its other name, that this one converts: kept aside once
-    /// this one is in place, and, when the storage policy says so, deleted once this one is verified.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub converts: Option<KeepAside>,
+    /// The game's files built in the other format, under their other names, that the game's new files convert,
+    /// listed on the first of the game's files the plan writes: the game's ROMs as those files hold them are exactly
+    /// its ROMs as the new files will, however many files hold them on either side. Each is read once, before any new
+    /// file of the game is written, kept aside once every new file of the game is in place, and, when the storage
+    /// policy says so, deleted once every one of them is verified. A plan from before held at most one, as an object.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "one_or_many"
+    )]
+    pub converts: Vec<KeepAside>,
     /// For an Addition: which, read from its Additions Set. Its `game` is the addition's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addition: Option<PlanAddition>,
@@ -1799,6 +1845,25 @@ fn reserved_device(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_items_converts_reads_one_original_or_a_list_of_them() {
+        let keep = r#"{"reason":"replacement","name":"A.zip","file":{"size":1,"mtime_ns":1764000000123456789},"identity":{"dev":3,"ino":4}}"#;
+        let item = |converts: &str| {
+            let json = format!(
+                r#"{{"group":"g","game":"A","target":"A.bin","kind":"repack","roms":[]{converts}}}"#
+            );
+            serde_json::from_str::<PlanItem>(&json).unwrap().converts
+        };
+        assert!(item("").is_empty());
+        assert!(item(r#","converts":null"#).is_empty());
+        let one = item(&format!(r#","converts":{keep}"#));
+        assert_eq!(
+            one.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+            ["A.zip"]
+        );
+        assert_eq!(item(&format!(r#","converts":[{keep},{keep}]"#)).len(), 2);
+    }
 
     #[test]
     fn a_kept_name_never_ends_in_an_es_de_system_extension() {

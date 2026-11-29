@@ -481,10 +481,15 @@ fn plan_rows(content: &PlanContent, chooser: Option<Choosing<ConflictChoice>>) -
                 )
                 .fact(
                     "Converts",
-                    i.converts.as_ref().map(|c| {
+                    (!i.converts.is_empty()).then(|| {
                         format!(
-                            "{}, stored the other way, set aside once this is written",
-                            c.name
+                            "{}, stored the other way, set aside once every file of {} is written",
+                            i.converts
+                                .iter()
+                                .map(|c| c.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", "),
+                            i.game
                         )
                     }),
                 )

@@ -634,22 +634,37 @@ pub(super) fn still_sha256(file: &File, ctime: i128, tally: &Tally) -> io::Resul
     Ok((at(&before) == at(&after)).then_some(sha256))
 }
 
-/// Reads `keep`, the original that writing `converts_to` converts, whole through one descriptor while its ctime, size
-/// and mtime hold still, and records what it read as the conversion's record of it, which nothing updates: before the
-/// converted file is put in place, so that the original may later be deleted only while it is still exactly that.
-/// Returns why it was not recorded, when it is not the file the plan was made with or did not hold still.
+/// The files of the game `item` is a file of, as `items` lay it out: every one but those generated beside them.
+fn game_files<'a>(items: &'a [PlanItem], item: &PlanItem) -> Vec<&'a PlanItem> {
+    items
+        .iter()
+        .filter(|i| i.game == item.game && i.generated.is_none())
+        .collect()
+}
+
+/// Reads `keep`, the original that writing `converts_to`, every file of its game, converts, whole through one
+/// descriptor while its ctime, size and mtime hold still, and records what it read as the conversion's record of it
+/// for each of them, which nothing updates: once, before any converted file is put in place, so that the original may
+/// later be deleted only while it is still exactly that. Returns why it was not recorded, when it is not the file the
+/// plan was made with or did not hold still.
 fn record_original(
     store: &Store,
     (dir, tally): (&FolderDir, &Tally),
     folder: i64,
     build: i64,
     keep: &stage_select_api::build::KeepAside,
-    converts_to: &str,
+    converts_to: &[&str],
 ) -> Result<std::result::Result<Original, String>> {
     let name = keep.name.as_str();
     let changed = || {
         Ok(Err(format!(
-            "{name} changed since you approved the plan; {converts_to} was not written, and {name} stays as it is"
+            "{name} changed since you approved the plan; {} {} not written, and {name} stays as it is",
+            converts_to.join(", "),
+            if converts_to.len() == 1 {
+                "was"
+            } else {
+                "were"
+            }
         )))
     };
     let Ok(file) = dir.open_file(name) else {
@@ -673,24 +688,26 @@ fn record_original(
     }
     let (dev, ino) = before.identity.to_sql();
     store.write(|tx| {
-        tx.execute(
-            "INSERT INTO conversion_originals (folder_id, build_id, target, converts_to, sha256, size, mtime_ns,
-                                               ctime_ns, dev, ino, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                folder,
-                build,
-                name,
-                converts_to,
-                sha256,
-                before.file.size as i64,
-                before.file.mtime_ns as i64,
-                before.ctime_ns as i64,
-                dev,
-                ino,
-                now()
-            ],
-        )?;
+        for converts_to in converts_to {
+            tx.execute(
+                "INSERT INTO conversion_originals (folder_id, build_id, target, converts_to, sha256, size, mtime_ns,
+                                                   ctime_ns, dev, ino, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    folder,
+                    build,
+                    name,
+                    converts_to,
+                    sha256,
+                    before.file.size as i64,
+                    before.file.mtime_ns as i64,
+                    before.ctime_ns as i64,
+                    dev,
+                    ino,
+                    now()
+                ],
+            )?;
+        }
         Ok(())
     })?;
     Ok(Ok(Original {
@@ -2218,11 +2235,11 @@ impl Store {
             .enumerate()
             .map(|(i, r)| ((all.len() + i) as i64, r))
             .collect();
-        // Then the originals of the conversions: each the file built for a game in the other format, kept aside once
-        // its game's new file is in place.
+        // Then the originals of the conversions: each a file built for a game in the other format, kept aside once
+        // every new file of its game is in place.
         let conversions: Vec<(i64, &Work, &stage_select_api::build::KeepAside)> = work
             .iter()
-            .filter_map(|w| w.item.converts.as_ref().map(|k| (w, k)))
+            .flat_map(|w| w.item.converts.iter().map(move |k| (w, k)))
             .enumerate()
             .map(|(i, (w, k))| ((all.len() + removals.len() + i) as i64, w, k))
             .collect();
@@ -2333,10 +2350,12 @@ impl Store {
         // conversion that stopped before it was disposed of.
         let survivor = |removal: &PlanRemoval| {
             removal.converts_to.as_ref().and_then(|target| {
-                content
-                    .items
+                let item = content.items.iter().find(|i| i.target == *target)?;
+                let of_game = game_files(&content.items, item);
+                of_game
                     .iter()
-                    .find(|i| i.target == *target && i.kind == ItemKind::Unchanged)
+                    .all(|i| i.kind == ItemKind::Unchanged)
+                    .then_some(of_game)
             })
         };
         let remove = |seq: i64,
@@ -2361,8 +2380,8 @@ impl Store {
             let outcome = match (&removal.kind, &removal.keep) {
                 (RemovalKind::Keep, Some(keep)) if survivor(removal).is_some() => {
                     open_area(retention)?;
-                    let item = survivor(removal).expect("matched above");
-                    let original = self.read(|c| conversion_record(c, folder, keep, &item.target))?;
+                    let of_game = survivor(removal).expect("matched above");
+                    let original = self.read(|c| conversion_record(c, folder, keep, &of_game[0].target))?;
                     let k = Keep {
                         folder,
                         build: id,
@@ -2377,7 +2396,7 @@ impl Store {
                         self,
                         id,
                         seq,
-                        self.dispose_original((&dir, &library), area, &k, item, delete, &approved.actor)?,
+                        self.dispose_original((&dir, &library), area, &k, &of_game, delete, &approved.actor)?,
                     )?;
                     Ok(())
                 }
@@ -2673,14 +2692,19 @@ impl Store {
                     break;
                 }
                 let name = format!("{}.zip", w.seq);
-                let target = &w.item.target;
-                if let Some(keep) = &w.item.converts {
+                // The originals of a conversion are each read once, before the first file of their game is
+                // written, and that read stands for every file of the game.
+                let converts_to: Vec<&str> = game_files(&content.items, w.item)
+                    .iter()
+                    .map(|i| i.target.as_str())
+                    .collect();
+                for keep in &w.item.converts {
                     check_marker(&dir, &expected).map_err(Error::Refused)?;
                     // Reading the original changes nothing, so a cancel stops it as it stops staging: the unit is
                     // then left as one the Build never got to.
                     let interruptible = Interruptible::new();
                     let recorded =
-                        record_original(self, (&dir, &library), folder, id, keep, target)?;
+                        record_original(self, (&dir, &library), folder, id, keep, &converts_to)?;
                     let interrupted = interruptible.interrupted();
                     drop(interruptible);
                     match recorded {
@@ -2689,13 +2713,16 @@ impl Store {
                             break;
                         }
                         Ok(read) => {
-                            originals.insert(w.seq, read);
+                            originals.insert(keep.name.clone(), read);
                         }
                         Err(error) => {
                             failed = Some((w.seq, error));
                             break;
                         }
                     }
+                }
+                if cancelled || failed.is_some() {
+                    break;
                 }
                 let created = staging.create_new(&name).and_then(|file| {
                     let id = Identity::of_fd(&file)?;
@@ -3029,39 +3056,50 @@ impl Store {
             }
             for w in unit {
                 tick(&mut done);
-                let Some((seq, _, keep)) = conversions.iter().find(|(_, c, _)| c.seq == w.seq)
-                else {
-                    continue;
-                };
-                check_marker(&dir, &expected).map_err(Error::Refused)?;
-                let outcome = if item_state(self, id, w.seq)?.as_deref() != Some("applied") {
-                    Err(format!(
-                        "{} was not written, so {} stays as it is",
-                        w.item.target, keep.name
-                    ))
-                } else {
-                    open_area(&mut retention)?;
-                    let k = Keep {
-                        folder,
-                        build: id,
-                        seq: *seq,
-                        generation,
-                        keep,
-                        hashed: None,
-                        original: originals.remove(&w.seq),
+                // A conversion's originals go only once every file of their game is in place: one the Build wrote
+                // now, or one in place already.
+                let of_game = game_files(&content.items, w.item);
+                for (seq, _, keep) in conversions.iter().filter(|(_, c, _)| c.seq == w.seq) {
+                    check_marker(&dir, &expected).map_err(Error::Refused)?;
+                    let mut unwritten = None;
+                    for g in work.iter().filter(|g| {
+                        g.item.kind != ItemKind::Unchanged
+                            && of_game.iter().any(|i| i.target == g.item.target)
+                    }) {
+                        if item_state(self, id, g.seq)?.as_deref() != Some("applied") {
+                            unwritten = Some(&g.item.target);
+                            break;
+                        }
+                    }
+                    let outcome = if let Some(unwritten) = unwritten {
+                        Err(format!(
+                            "{unwritten} was not written, so {} stays as it is",
+                            keep.name
+                        ))
+                    } else {
+                        open_area(&mut retention)?;
+                        let k = Keep {
+                            folder,
+                            build: id,
+                            seq: *seq,
+                            generation,
+                            keep,
+                            hashed: None,
+                            original: originals.remove(&keep.name),
+                        };
+                        let area = retention.as_ref().expect("opened above");
+                        self.dispose_original(
+                            (&dir, &library),
+                            area,
+                            &k,
+                            &of_game,
+                            delete,
+                            &approved.actor,
+                        )?
                     };
-                    let area = retention.as_ref().expect("opened above");
-                    self.dispose_original(
-                        (&dir, &library),
-                        area,
-                        &k,
-                        w.item,
-                        delete,
-                        &approved.actor,
-                    )?
-                };
-                record_disposal(self, id, *seq, outcome)?;
-                tick(&mut done);
+                    record_disposal(self, id, *seq, outcome)?;
+                    tick(&mut done);
+                }
             }
         }
         // The releases placed here that go home go last, each whole or not at all, once every file the plan reads from
@@ -3217,16 +3255,16 @@ impl Store {
         })
     }
 
-    /// Keeps aside, as item `k.seq` of its Build, the original a conversion replaced with `item`'s file, now in place.
-    /// With `delete`, it is then deleted from the kept files, but only once `item`'s file verifies, and only while
-    /// the original, read back, is still what the store recorded of it. Returns what became of it, or why it was
-    /// left where it is.
+    /// Keeps aside, as item `k.seq` of its Build, the original a conversion replaced with the files of its game, `of_game`,
+    /// now all in place. With `delete`, it is then deleted from the kept files, but only once every one of those files
+    /// verifies, and only while the original, read back, is still what the store recorded of it. Returns what became
+    /// of it, or why it was left where it is.
     fn dispose_original(
         &self,
         (dir, tally): (&FolderDir, &Tally),
         area: &Retention,
         k: &Keep,
-        item: &PlanItem,
+        of_game: &[&PlanItem],
         delete: bool,
         actor: &str,
     ) -> Result<std::result::Result<Option<String>, String>> {
@@ -3244,6 +3282,37 @@ impl Store {
                 "{name} stays in the kept files: the conversion has no record of it as it read it"
             ))));
         }
+        for item in of_game {
+            if let Err(why) = self.converted_holds((dir, tally), k.folder, item)? {
+                return Ok(Ok(Some(format!("{name} stays in the kept files: {why}"))));
+            }
+        }
+        let targets = of_game
+            .iter()
+            .map(|i| i.target.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let note = match self.delete_converted_kept((dir, tally), kept, actor)? {
+            outcome if outcome.deleted => format!(
+                "{name} was deleted once {targets} {} verified",
+                if of_game.len() == 1 { "was" } else { "were" }
+            ),
+            outcome => format!(
+                "{name} stays in the kept files: {}",
+                outcome.detail.unwrap_or_default()
+            ),
+        };
+        Ok(Ok(Some(note)))
+    }
+
+    /// Whether the file a conversion wrote for `item`, in Library Folder `folder`, verifies, as
+    /// [`converted_verified`] says; a CHD by what the Build that wrote it recorded as it verified it.
+    fn converted_holds(
+        &self,
+        (dir, tally): (&FolderDir, &Tally),
+        folder: i64,
+        item: &PlanItem,
+    ) -> Result<std::result::Result<(), String>> {
         // The CHD as the Build that wrote it verified it: its header's SHA-1, and the stamp it recorded once the file
         // was written, with its SHA-256, before it was put in place.
         let chd: Option<Verified> = match item.chd {
@@ -3254,7 +3323,7 @@ impl Store {
                      JOIN build_items i ON i.build_id = f.build_id AND i.target = f.target AND i.sha256 = f.sha256
                      WHERE f.folder_id = ?1 AND f.target = ?2 AND f.chd_sha1 IS NOT NULL AND i.dev IS NOT NULL
                        AND i.ino IS NOT NULL AND i.size IS NOT NULL AND i.mtime_ns IS NOT NULL",
-                    params![k.folder, item.target],
+                    params![folder, item.target],
                     |r| {
                         Ok(Verified {
                             sha1: r.get(0)?,
@@ -3271,19 +3340,7 @@ impl Store {
             })?,
             false => None,
         };
-        let note = match converted_verified(dir, item, chd.as_ref(), tally)? {
-            Err(why) => format!("{name} stays in the kept files: {why}"),
-            Ok(()) => match self.delete_converted_kept((dir, tally), kept, actor)? {
-                outcome if outcome.deleted => {
-                    format!("{name} was deleted once {} was verified", item.target)
-                }
-                outcome => format!(
-                    "{name} stays in the kept files: {}",
-                    outcome.detail.unwrap_or_default()
-                ),
-            },
-        };
-        Ok(Ok(Some(note)))
+        converted_verified(dir, item, chd.as_ref(), tally)
     }
 
     /// Cleans up the folder of the unfinished Build `build`: settles each item it was renaming into place, removes

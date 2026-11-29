@@ -769,10 +769,10 @@ fn removals(
     };
     let targets: HashSet<&str> = items.iter().map(|i| i.target.as_str()).collect();
     let lowered: HashSet<String> = items.iter().map(|i| name_key(&i.target)).collect();
-    // Files a selected game's item converts, kept aside by that item once its new file is written.
+    // Files a selected game's new files convert, kept aside once every one of them is written.
     let converted: HashSet<&str> = items
         .iter()
-        .filter_map(|i| i.converts.as_ref().map(|k| k.name.as_str()))
+        .flat_map(|i| i.converts.iter().map(|k| k.name.as_str()))
         .collect();
     // The game's files in a disc layout the storage policy no longer says: where a format or a layout moved them.
     let moved = |built: &Built, target: &str, item: &PlanItem| {
@@ -865,28 +865,40 @@ fn removals(
                         )
                     )
             });
-            // A conversion put the game's file in place, then stopped before it disposed of the original: only the
-            // same ROMs, and only the very file the conversion recorded before it did.
+            // A conversion put the game's files in place, then stopped before it disposed of the original: only the
+            // same ROMs, every file of the game in place, and only the very file the conversion recorded, for each
+            // of them, before it wrote any.
+            let of_game = files_of_game(items, &built.game);
+            let converted = of_game.iter().all(|i| i.kind == ItemKind::Unchanged)
+                && originals_of(inputs, &of_game)
+                    .is_some_and(|o| o.iter().any(|(t, _)| *t == target));
             let recorded = |found: &Found| {
-                same_roms(&built.roms, &item.roms)
-                    && inputs.originals.contains(&(
-                        target.clone(),
-                        item.target.clone(),
-                        found.identity,
-                    ))
+                converted
+                    && of_game.iter().all(|i| {
+                        inputs.originals.contains(&(
+                            target.clone(),
+                            i.target.clone(),
+                            found.identity,
+                        ))
+                    })
             };
+            let names = of_game
+                .iter()
+                .map(|i| i.target.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             if outcome == Some(FileOutcome::Missing) {
                 removal.kind = RemovalKind::Forget;
                 removal.reason = format!("{target} is gone already; its record is dropped");
-            } else if let Some(found) = intact.filter(|f| {
-                item.kind == ItemKind::Unchanged && !built.stored_as(item) && recorded(f)
-            }) {
+            } else if let Some(found) = intact.filter(|f| recorded(f)) {
                 removal.kind = RemovalKind::Keep;
                 removal.reason = format!(
-                    "{target} was converted to {}, which is in place; it is set aside{}",
-                    item.target,
+                    "{target} was converted to {names}, in place already; it is set aside{}",
                     match inputs.storage.delete_originals {
-                        true => format!(", then deleted once {} is verified", item.target),
+                        true => format!(
+                            ", then deleted once {names} {} verified",
+                            if of_game.len() == 1 { "is" } else { "are" }
+                        ),
                         false => String::new(),
                     }
                 );
@@ -1811,7 +1823,7 @@ fn plan_items(
             adoptable: false,
             keepable: false,
             keep: None,
-            converts: None,
+            converts: Vec::new(),
             addition: None,
             generated: None,
             place: None,
@@ -1999,8 +2011,6 @@ fn plan_items(
                 parent: a.addition.parent.clone(),
                 loose: a.addition.loose,
             });
-            // Converting it between formats keeps aside, and may delete, its old file as a game's conversion does.
-            item.converts = converts(inputs, files, scan, &item);
             items.push(item);
             continue;
         }
@@ -2102,7 +2112,6 @@ fn plan_items(
                         ctime_ns: by_fd.then_some(c.ctime_ns),
                     })
                     .collect();
-                item.converts = converts(inputs, files, scan, &item);
             }
         }
         items.push(item);
@@ -2112,7 +2121,7 @@ fn plan_items(
         wanted_len,
         "one item for each file wanted with something to build"
     );
-    let additions = items.split_off(officials - nothing.games.len());
+    let mut additions = items.split_off(officials - nothing.games.len());
     let unbuilt_of = |title: &str| -> Vec<String> {
         files_of(title)
             .into_iter()
@@ -2263,6 +2272,8 @@ fn plan_items(
         items.insert(at, item);
     }
     whole_releases(&mut items, &nothing.held);
+    conversions(inputs, files, scan, &mut items);
+    conversions(inputs, files, scan, &mut additions);
     place::place(
         roots,
         inputs,
@@ -2425,7 +2436,7 @@ fn whole_releases(items: &mut [PlanItem], held: &BTreeMap<String, String>) {
                 item.target
             ));
             item.keep = None;
-            item.converts = None;
+            item.converts.clear();
         }
     }
 }
@@ -2588,7 +2599,7 @@ fn generate(
         adoptable: false,
         keepable: false,
         keep: None,
-        converts: None,
+        converts: Vec::new(),
         addition: None,
         generated: Some(file),
         place: None,
@@ -2713,31 +2724,94 @@ fn generate(
     item
 }
 
-/// The file built for `item`'s game in the other format, under its other name, that writing `item` converts: only
-/// while the check found it as it was built, so that it can be kept aside.
-fn converts(
+/// The files built for the game of `items`, its files as the plan lays it out, in another format and under other
+/// names, whose ROMs are exactly the ones `items` hold, however many files hold them on either side (ADR 0032): the
+/// files the game's new files convert. None when no file was built for it so, or the ROMs differ: the new files then
+/// replace them.
+fn originals_of<'a>(
+    inputs: &'a Inputs,
+    items: &[&PlanItem],
+) -> Option<Vec<(&'a String, &'a Built)>> {
+    let first = items.first()?;
+    let targets: HashSet<&str> = items.iter().map(|i| i.target.as_str()).collect();
+    let originals: Vec<(&String, &Built)> = inputs
+        .built
+        .iter()
+        .filter(|(target, b)| {
+            b.game == first.game
+                && !b.roms.is_empty()
+                && !targets.contains(target.as_str())
+                && !b.stored_as(first)
+        })
+        .collect();
+    let held: Vec<ExpectedRom> = originals
+        .iter()
+        .flat_map(|(_, b)| b.roms.iter().cloned())
+        .collect();
+    let wanted: Vec<ExpectedRom> = items.iter().flat_map(|i| i.roms.iter().cloned()).collect();
+    (!originals.is_empty() && same_roms(&held, &wanted)).then_some(originals)
+}
+
+/// The files of `game` in `items` that hold its ROMs: every one but those generated beside them.
+fn files_of_game<'a>(items: &'a [PlanItem], game: &str) -> Vec<&'a PlanItem> {
+    items
+        .iter()
+        .filter(|i| i.game == game && i.generated.is_none())
+        .collect()
+}
+
+/// Makes each Game of `items` that changes format with exactly the same ROMs a Conversion (ADR 0032): the files built
+/// for it in the other format go on the first of its files the plan writes, to be read before any is written and
+/// kept aside once all are in place. Only while every file of the Game is written or in place already, and the check
+/// found each original as it was built, so that it can be kept aside.
+fn conversions(
     inputs: &Inputs,
     files: Option<&Files>,
     scan: Option<&Scan>,
-    item: &PlanItem,
-) -> Option<KeepAside> {
-    let (target, built) = inputs.built.iter().find(|(t, b)| {
-        **t != item.target
-            && b.game == item.game
-            && !b.stored_as(item)
-            && same_roms(&b.roms, &item.roms)
-    })?;
-    let found = files?
-        .get(&name_key(target))
-        .filter(|f| f.regular && f.name == *target)?;
-    let intact = scan?.files.iter().any(|c| {
-        c.target == *target
-            && matches!(
-                c.outcome,
-                FileOutcome::Unchanged | FileOutcome::Refreshed | FileOutcome::Repacked
-            )
-    });
-    intact.then(|| keep_of(KeepReason::Replacement, found, scan, built.sha256.as_ref()))
+    items: &mut [PlanItem],
+) {
+    let mut games: Vec<&str> = Vec::new();
+    for item in items.iter().filter(|i| i.generated.is_none()) {
+        if !games.contains(&item.game.as_str()) {
+            games.push(&item.game);
+        }
+    }
+    let mut converting: Vec<(usize, Vec<KeepAside>)> = Vec::new();
+    for game in games {
+        let of_game = files_of_game(items, game);
+        let converts = |i: &&PlanItem| matches!(i.kind, ItemKind::Copy | ItemKind::Repack);
+        if !of_game.iter().any(converts)
+            || !of_game
+                .iter()
+                .all(|i| converts(i) || i.kind == ItemKind::Unchanged)
+        {
+            continue;
+        }
+        let Some(originals) = originals_of(inputs, &of_game) else {
+            continue;
+        };
+        let kept: Option<Vec<KeepAside>> = originals
+            .iter()
+            .map(|(target, built)| {
+                let found = files?
+                    .get(&name_key(target))
+                    .filter(|f| f.regular && f.name == **target)?;
+                as_built(scan, target)
+                    .then(|| keep_of(KeepReason::Replacement, found, scan, built.sha256.as_ref()))
+            })
+            .collect();
+        let Some(kept) = kept else {
+            continue;
+        };
+        let first = items
+            .iter()
+            .position(|i| i.game == game && i.generated.is_none() && converts(&i))
+            .expect("one is written");
+        converting.push((first, kept));
+    }
+    for (at, kept) in converting {
+        items[at].converts = kept;
+    }
 }
 
 /// How the storage policy stores each game of `dat`, as [`lay_out`] decides.

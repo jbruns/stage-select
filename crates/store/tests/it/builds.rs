@@ -6294,7 +6294,7 @@ fn a_play_library_is_converted_to_loose_and_back_with_each_original_kept() {
         (pong.target.as_str(), pong.loose, pong.kind),
         ("Pong (USA).a26", true, ItemKind::Repack)
     );
-    let converts = pong.converts.as_ref().unwrap();
+    let converts = pong.converts.first().unwrap();
     assert_eq!(
         (converts.reason, converts.name.as_str()),
         (KeepReason::Replacement, "Pong (USA).zip")
@@ -6374,7 +6374,7 @@ fn a_play_library_is_converted_to_loose_and_back_with_each_original_kept() {
     let plan = env.plan(&folder, id);
     assert!(plan.content.notes.is_empty());
     assert_eq!(
-        item(&plan, "Pong (USA)").converts.as_ref().unwrap().name,
+        item(&plan, "Pong (USA)").converts.first().unwrap().name,
         "Pong (USA).a26"
     );
     assert_eq!(env.build(&plan).state, JobState::Succeeded);
@@ -6574,7 +6574,7 @@ fn each_conversion_disposes_of_its_original_before_the_next_is_written() {
         let dir = env.play().join("atari2600");
         set_play_policy(&env, StorageFormat::Loose, None, delete);
         let plan = env.plan(&folder, id);
-        let converted = plan.content.items.iter().filter(|i| i.converts.is_some());
+        let converted = plan.content.items.iter().filter(|i| !i.converts.is_empty());
         assert_eq!(converted.count(), 2);
         // Never both of one game's files at once: the folder needs room for one more file, not a second library.
         let both = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -6843,7 +6843,7 @@ fn a_game_whose_roms_changed_is_replaced_not_converted_and_its_original_is_never
     assert!(plan.approvable(), "{:?}", plan.content.blockers);
     let pong = item(&plan, "Pong (USA)");
     assert!(pong.kind.writes() && pong.loose, "{pong:?}");
-    assert_eq!(pong.converts, None, "another payload is no conversion");
+    assert_eq!(pong.converts, [], "another payload is no conversion");
     let removal = plan
         .content
         .removals
@@ -6900,7 +6900,7 @@ fn surviving_originals_are_disposed_of_before_the_next_conversion_is_written() {
 
     let next = env.plan(&folder, id);
     assert!(next.approvable(), "{:?}", next.content.blockers);
-    assert!(next.content.items.iter().any(|i| i.converts.is_some()));
+    assert!(next.content.items.iter().any(|i| !i.converts.is_empty()));
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let (at, survivor) = (seen.clone(), dir.join(&survivors[0]));
     let job = build_hooked(&env, &next, move |fault| {

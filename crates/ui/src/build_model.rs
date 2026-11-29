@@ -1200,7 +1200,7 @@ mod tests {
             adoptable: false,
             loose: false,
             chd: false,
-            converts: None,
+            converts: Vec::new(),
             addition: None,
             generated: None,
             place: None,
