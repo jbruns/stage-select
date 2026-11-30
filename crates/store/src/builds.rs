@@ -2355,13 +2355,19 @@ impl Store {
          -> Result<()> {
             check_marker(&dir, &expected).map_err(Error::Refused)?;
             // A file its release's new files replace is kept aside only once every one of them is in place: the
-            // release's whole unit committed and finished. If it rolled back, the file stays.
+            // release's whole unit committed and finished. If it rolled back, the file stays. An Addition's file is
+            // replaced by the Addition's own new file alone, never by a DAT Game's of its name.
             let release = stage_select_api::storage::release_of(&removal.game);
             let mut replacing = None;
             for w in all.iter().filter(|w| {
                 w.item.kind.writes()
-                    && w.item.addition_of().is_none()
-                    && stage_select_api::storage::release_of(&w.item.game) == release
+                    && match removal.addition_id {
+                        Some(addition) => w.item.addition_of() == Some(addition),
+                        None => {
+                            w.item.addition_of().is_none()
+                                && stage_select_api::storage::release_of(&w.item.game) == release
+                        }
+                    }
             }) {
                 if item_state(self, id, w.seq)?.as_deref() != Some("applied") {
                     replacing = Some(w);

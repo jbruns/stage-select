@@ -2317,7 +2317,8 @@ fn an_adopted_addition_is_converted_as_an_addition_later() {
 
 /// Forgets which Addition the folder's files were built from, as a build before builds recorded it left them.
 fn forget_additions(env: &Env) {
-    let db = rusqlite::Connection::open(env.store.dir().join("stage-select.sqlite")).unwrap();
+    let db =
+        rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
     db.execute("UPDATE built_files SET addition_id = NULL", [])
         .unwrap();
 }
@@ -2359,7 +2360,7 @@ fn an_addition_built_before_builds_recorded_it_is_still_converted() {
 }
 
 #[test]
-fn a_file_built_before_builds_recorded_additions_is_no_additions_when_a_game_has_its_name() {
+fn a_file_built_before_builds_recorded_additions_is_of_no_addition_when_a_game_has_its_name() {
     use stage_select_api::storage::StorageFormat;
 
     let env = Env::new();
@@ -2387,4 +2388,54 @@ fn a_file_built_before_builds_recorded_additions_is_no_additions_when_a_game_has
         .find(|i| i.target == "Pong (USA).zip" && i.kind.writes())
         .unwrap();
     assert!(game.converts.is_empty(), "{game:?}");
+}
+
+#[test]
+fn an_additions_old_file_stays_while_its_new_file_is_not_written() {
+    use stage_select_api::build::RemovalKind;
+
+    let env = Env::new();
+    env.audit();
+    env.ingest("hack.bin", |path| write_file(path, b"hack"));
+    env.approve_ingest(&env.plan_ingest("hack.bin", new("My Hack")));
+    env.opt_in(true);
+    let addition = env.only_addition();
+    let folder = env.folder();
+    let selection = env.record(&pong(&env.sha256));
+    env.build(&env.store.plan_build(folder.id, selection).unwrap());
+    let dir = env.play().join("atari");
+    assert!(dir.join("My Hack.zip").is_file());
+
+    // The addition is built under another name now, and its file in the additions set changes before the build
+    // reads it.
+    let db =
+        rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
+    db.execute(
+        "UPDATE additions SET name = 'Your Hack' WHERE id = ?1",
+        [addition.id],
+    )
+    .unwrap();
+    let plan = env.store.plan_build(folder.id, selection).unwrap();
+    let removal = plan
+        .content
+        .removals
+        .iter()
+        .find(|r| r.target == "My Hack.zip")
+        .unwrap();
+    assert_eq!(removal.kind, RemovalKind::Keep, "{removal:?}");
+    assert_eq!(removal.addition_id, Some(addition.id), "{removal:?}");
+    let source = env.additions().join(&addition.file_name);
+    std::fs::remove_file(&source).unwrap();
+    write_file(&source, b"not the addition");
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    assert_eq!(env.store.claim_job().unwrap().unwrap().id, job.id);
+    env.store.run_build_job(job.id, None).unwrap();
+    assert!(!dir.join("Your Hack.zip").exists());
+    assert!(
+        dir.join("My Hack.zip").is_file(),
+        "the addition's old file stays while its new file is not in place"
+    );
 }

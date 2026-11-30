@@ -481,6 +481,9 @@ pub struct PlanRemoval {
     /// original is deleted once every one of them verifies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub converts_to: Option<String>,
+    /// For a file built from an Addition: its id, so that it is told apart from a DAT Game's file of the same name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addition_id: Option<i64>,
 }
 
 /// A list, or, as plans before it was a list held it, one value or none. Read without buffering, which would lose the

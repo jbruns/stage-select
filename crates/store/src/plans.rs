@@ -794,6 +794,7 @@ fn removals(
             reason,
             keep: None,
             converts_to: None,
+            addition_id: built.addition,
         };
         // A placed game you removed to delete is kept aside, then deleted, as any other built file.
         if let Some(placed) = inputs.placed.iter().find(|p| p.path == *target)
@@ -867,6 +868,7 @@ fn removals(
                 ),
                 keep: None,
                 converts_to: None,
+                addition_id: built.addition,
             };
             let intact = folder.files.get(&name_key(target)).filter(|f| {
                 f.regular
@@ -960,6 +962,7 @@ fn removals(
             reason: String::new(),
             keep: None,
             converts_to: None,
+            addition_id: built.addition,
         };
         let outcome = checked.map(|c| c.outcome);
         let removed = removed_as(inputs, &built.game);
@@ -2781,10 +2784,10 @@ fn identify_additions(
         if b.addition.is_some() || b.roms.len() != 1 || listed.contains(b.game.as_str()) {
             continue;
         }
-        let mut of = known
+        let mut named = known
             .iter()
             .filter(|a| a.addition.name == b.game && a.addition.rom.as_ref() == b.roms.first());
-        if let (Some(a), None) = (of.next(), of.next()) {
+        if let (Some(a), None) = (named.next(), named.next()) {
             b.addition = Some(a.addition.id);
         }
     }
