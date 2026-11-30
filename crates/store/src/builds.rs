@@ -1728,43 +1728,81 @@ pub(super) fn end_cancelled(
     build: i64,
     folder: i64,
 ) -> Result<()> {
-    tx.execute(
-        "UPDATE build_items SET error = ?2 WHERE build_id = ?1 AND state = 'pending'",
-        params![build, CANCELLED_ITEM],
-    )?;
-    tx.execute(
-        "UPDATE builds SET state = 'interrupted', finished_at = ?2, cleaned_at = ?2 WHERE id = ?1",
-        params![build, now()],
-    )?;
-    tx.execute("DELETE FROM folder_temps WHERE folder_id = ?1", [folder])?;
-    finish_running(tx, meter, job, JobState::Interrupted, Some(CANCELLED_BUILD))
+    end_early(
+        tx,
+        meter,
+        (job, build, folder),
+        JobState::Interrupted,
+        CANCELLED_BUILD,
+    )
 }
 
-/// Ends Build `build` of `folder`, and its Job `job`, Failed: it did the rest, but couldn't remove a file, for each
-/// reason in `unremoved`. Each item it did stays done, and any it never got to, as you cancelled it, says so. The
-/// folder stays at its generation, and a new plan tries the removals again.
+/// Ends Build `build` of `folder`, and its Job `job`, Failed: it did the rest, but couldn't remove the files in
+/// `unremoved`, each by its target with why. Each item it did stays done, and any it never got to, as the Operator
+/// cancelled it, says so. The folder stays at its generation, and a new plan tries the removals again.
 fn end_unremoved(
     tx: &Transaction,
     meter: &Meter,
     (job, build, folder): (i64, i64, i64),
-    unremoved: &[String],
+    unremoved: &[(String, String)],
+) -> Result<()> {
+    end_early(
+        tx,
+        meter,
+        (job, build, folder),
+        JobState::Failed,
+        &unremoved_error(unremoved),
+    )
+}
+
+/// The error a Build ends with that couldn't remove the files in `unremoved`: its first line names each, as the
+/// outcome shows only that, and the lines after it say why.
+fn unremoved_error(unremoved: &[(String, String)]) -> String {
+    let whys = unremoved.iter().map(|(_, why)| why.as_str());
+    match unremoved {
+        [_] => whys.collect(),
+        _ => std::iter::once(format!(
+            "{} files weren't removed: {}. Each was left as it is, and a new plan tries again",
+            unremoved.len(),
+            unremoved
+                .iter()
+                .map(|(target, _)| target.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+        .chain(whys.map(str::to_string))
+        .collect::<Vec<_>>()
+        .join("\n"),
+    }
+}
+
+/// Ends Build `build` of `folder`, stopped early, and its Job `job` as `state` with `error`: each item it did stays
+/// done, and each it never got to says the Operator cancelled it. The folder stays at its generation; nothing is
+/// left to recover.
+fn end_early(
+    tx: &Transaction,
+    meter: &Meter,
+    (job, build, folder): (i64, i64, i64),
+    state: JobState,
+    error: &str,
 ) -> Result<()> {
     tx.execute(
         "UPDATE build_items SET error = ?2 WHERE build_id = ?1 AND state = 'pending'",
         params![build, CANCELLED_ITEM],
     )?;
     tx.execute(
-        "UPDATE builds SET state = 'failed', finished_at = ?2, cleaned_at = ?2 WHERE id = ?1",
-        params![build, now()],
+        "UPDATE builds SET state = ?3, finished_at = ?2, cleaned_at = ?2 WHERE id = ?1",
+        params![
+            build,
+            now(),
+            match state {
+                JobState::Interrupted => "interrupted",
+                _ => "failed",
+            }
+        ],
     )?;
     tx.execute("DELETE FROM folder_temps WHERE folder_id = ?1", [folder])?;
-    finish_running(
-        tx,
-        meter,
-        job,
-        JobState::Failed,
-        Some(&unremoved.join("\n")),
-    )
+    finish_running(tx, meter, job, state, Some(error))
 }
 
 /// The state of item `seq` of Build `build`.
@@ -2564,8 +2602,8 @@ impl Store {
             std::fs::create_dir_all(&chd_work.tmp).map_err(|e| Error::Io(e.to_string()))?;
         }
         let mut cancelled = false;
-        // Why each removal that failed did, which ends the Build Failed once the rest is done.
-        let mut unremoved: Vec<String> = Vec::new();
+        // Each removal that failed, by its target with why, which ends the Build Failed once the rest is done.
+        let mut unremoved: Vec<(String, String)> = Vec::new();
         // The removals carried out, or tried.
         let mut settled: HashSet<i64> = HashSet::new();
         // The originals earlier conversions left are disposed of first, before any new file is written; then the
@@ -2584,7 +2622,9 @@ impl Store {
                 break;
             }
             settled.insert(*seq);
-            unremoved.extend(remove(*seq, removal, &mut retention)?);
+            unremoved.extend(
+                remove(*seq, removal, &mut retention)?.map(|e| (removal.target.clone(), e)),
+            );
             tick(&mut done);
         }
         // Each game's removals run once every file of it the Build writes is done: the files they replace are kept
@@ -2594,7 +2634,7 @@ impl Store {
                       settled: &mut HashSet<i64>,
                       cleared: &HashSet<i64>,
                       retention: &mut Option<Retention>,
-                      unremoved: &mut Vec<String>,
+                      unremoved: &mut Vec<(String, String)>,
                       done: &mut usize|
          -> Result<()> {
             for (seq, removal) in &removals {
@@ -2609,7 +2649,8 @@ impl Store {
                     continue;
                 }
                 settled.insert(*seq);
-                unremoved.extend(remove(*seq, removal, retention)?);
+                unremoved
+                    .extend(remove(*seq, removal, retention)?.map(|e| (removal.target.clone(), e)));
                 tick(done);
             }
             Ok(())
@@ -3280,7 +3321,9 @@ impl Store {
                 cancelled = true;
                 break;
             }
-            unremoved.extend(remove(*seq, removal, &mut retention)?);
+            unremoved.extend(
+                remove(*seq, removal, &mut retention)?.map(|e| (removal.target.clone(), e)),
+            );
             tick(&mut done);
         }
         // A disc layout folder a Build made, whose every file was kept aside, goes too.
@@ -4055,5 +4098,31 @@ impl Store {
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unremoved_error;
+
+    #[test]
+    fn a_build_that_couldnt_remove_files_names_each_in_its_first_line_and_says_why_after() {
+        let one = [(
+            "A.zip".to_string(),
+            "A.zip was not set aside: why".to_string(),
+        )];
+        assert_eq!(unremoved_error(&one), "A.zip was not set aside: why");
+        let two = [
+            one[0].clone(),
+            (
+                "B.zip".to_string(),
+                "B.zip is back in the folder".to_string(),
+            ),
+        ];
+        assert_eq!(
+            unremoved_error(&two),
+            "2 files weren't removed: A.zip, B.zip. Each was left as it is, and a new plan tries again\n\
+             A.zip was not set aside: why\nB.zip is back in the folder"
+        );
     }
 }

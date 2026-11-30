@@ -1305,7 +1305,8 @@ pub struct BuildItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// For a `remove` item, what it does with the built file: keeps it aside, or forgets the record of one gone
-    /// already, which removes nothing. None for other items, and for removals recorded before Builds recorded it.
+    /// already, which removes nothing. A plan's `leave` removals are never Build items. None for other items, and
+    /// for removals recorded before Builds recorded it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removal: Option<RemovalKind>,
 }

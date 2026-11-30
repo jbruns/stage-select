@@ -1348,7 +1348,7 @@ fn with_delete_originals_on_a_disc_converted_from_torrentzip_to_loose_files_has_
 }
 
 /// Builds every game as a TorrentZip, then imports a newer revision listing another second track for Orbit, under
-/// the same name, which the source set now holds, and stores the games loose: Orbit's loose files hold other ROMs than
+/// the same name, which the Source Set now holds, and stores the games loose: Orbit's loose files hold other ROMs than
 /// its ZIP, so the ZIP is replaced, not converted. `delete` is Delete Originals After Conversion.
 fn built_as_zips_then_orbit_revised(delete: bool) -> (Env, LibraryFolder) {
     let mut env = Env::new(StorageFormat::TorrentZip);
