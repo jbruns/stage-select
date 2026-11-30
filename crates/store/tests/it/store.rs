@@ -243,6 +243,7 @@ fn a_source_set_path_that_escapes_its_root_is_refused() {
         outside.to_str().unwrap(),
         "/No-Intro",
         "escape",
+        "alias",
         "",
         r"C:\root\folder",
         "C:folder",
@@ -259,12 +260,6 @@ fn a_source_set_path_that_escapes_its_root_is_refused() {
         );
     }
     assert!(env.store.source_sets().unwrap().is_empty());
-
-    let inside = env
-        .store
-        .add_source_set("sets", "alias", "No-Intro/Test - System")
-        .unwrap();
-    assert_eq!(inside.name, "alias");
 }
 
 #[test]
@@ -703,7 +698,7 @@ fn an_audit_that_fails_leaves_no_row() {
 }
 
 #[test]
-fn a_stored_audit_does_not_follow_symlinks_out_of_the_root() {
+fn an_audit_stored_or_stateless_follows_no_symlink_in_the_source_set() {
     let env = Env::new(20);
     env.import(1);
     env.add_set();
@@ -724,24 +719,31 @@ fn a_stored_audit_does_not_follow_symlinks_out_of_the_root() {
         let entry = stored.entries.iter().find(|e| e.path == path).unwrap();
         (entry.finding, entry.reason.clone())
     };
-    let escaped = (
+    let linked = (
         stage_select_engine::Finding::Unreadable,
-        Some("resolves outside the Root".to_owned()),
+        Some("a symlink, which an audit never follows".to_owned()),
     );
-    assert_eq!(finding("Pong (USA).a26"), escaped);
-    assert_eq!(finding("elsewhere"), escaped);
-    assert_eq!(
-        finding("shared/Combat (USA).a26").0,
-        stage_select_engine::Finding::Matched,
-        "a symlink inside the Root is followed"
-    );
-    assert_eq!(stored.entries.len(), 3, "nothing under `elsewhere` is read");
+    // Wherever the symlink leads, outside the Root or inside it.
+    for link in ["Pong (USA).a26", "elsewhere", "shared"] {
+        assert_eq!(finding(link), linked, "{link}");
+    }
+    assert_eq!(stored.entries.len(), 3, "nothing through a symlink is read");
+    let complete = stored
+        .summary
+        .games
+        .get(&stage_select_engine::GameStatus::Complete);
+    assert_eq!(complete.copied().unwrap_or(0), 0);
 
     let stateless = stage_select_engine::audit(&env.dat(1), &env.set_dir()).unwrap();
     assert_eq!(
-        stateless.summary.findings[&stage_select_engine::Finding::Matched],
+        stateless.summary.findings[&stage_select_engine::Finding::Unreadable],
         3
     );
+    let matched = stateless
+        .summary
+        .findings
+        .get(&stage_select_engine::Finding::Matched);
+    assert_eq!(matched.copied().unwrap_or(0), 0);
 }
 
 #[test]

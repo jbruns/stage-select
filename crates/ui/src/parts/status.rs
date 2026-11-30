@@ -341,6 +341,8 @@ impl Status for StaleCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceSetStatus {
     Running,
+    /// Its folder can't be used, so its Audits are refused: a part of its path is a symlink, or it is gone.
+    FolderUnusable,
     RepairOpen,
     NeedsReview,
     Stale,
@@ -363,12 +365,15 @@ pub struct SourceSetFacts {
     /// Some Entries of its latest Audit rest on Claim Evidence, or it can't be told which.
     pub claims: bool,
     pub audited: bool,
+    /// Its folder can't be used now: a part of its path is a symlink, or it is gone.
+    pub folder_problem: bool,
 }
 
 impl SourceSetStatus {
     pub fn of(facts: SourceSetFacts) -> Self {
         let applying = [
             (facts.running, SourceSetStatus::Running),
+            (facts.folder_problem, SourceSetStatus::FolderUnusable),
             (facts.repair_open, SourceSetStatus::RepairOpen),
             (
                 facts.audited && facts.needs_review,
@@ -387,6 +392,7 @@ impl SourceSetStatus {
 impl Status for SourceSetStatus {
     const ALL: &'static [Self] = &[
         SourceSetStatus::Running,
+        SourceSetStatus::FolderUnusable,
         SourceSetStatus::RepairOpen,
         SourceSetStatus::NeedsReview,
         SourceSetStatus::Stale,
@@ -402,6 +408,12 @@ impl Status for SourceSetStatus {
                 Tone::Active,
                 "Running",
                 "A job is running for it.",
+            ),
+            SourceSetStatus::FolderUnusable => look(
+                Glyph::FolderX,
+                Tone::Failed,
+                "Folder unusable",
+                "Its folder is gone, or a part of its path is a symlink, so its audits are refused.",
             ),
             SourceSetStatus::RepairOpen => look(
                 Glyph::Wrench,
@@ -489,6 +501,8 @@ impl Status for AuditState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LibraryStatus {
     Running,
+    /// Its latest check found its folder can't be used: a part of its path is a symlink.
+    FolderUnusable,
     PlanOpen,
     Drift,
     Incomplete,
@@ -510,6 +524,7 @@ impl From<LibraryFolderStatus> for LibraryStatus {
     fn from(status: LibraryFolderStatus) -> Self {
         match status {
             LibraryFolderStatus::Running => LibraryStatus::Running,
+            LibraryFolderStatus::FolderUnusable => LibraryStatus::FolderUnusable,
             LibraryFolderStatus::PlanOpen => LibraryStatus::PlanOpen,
             LibraryFolderStatus::Drift => LibraryStatus::Drift,
             LibraryFolderStatus::Incomplete => LibraryStatus::Incomplete,
@@ -523,6 +538,7 @@ impl From<LibraryFolderStatus> for LibraryStatus {
 impl Status for LibraryStatus {
     const ALL: &'static [Self] = &[
         LibraryStatus::Running,
+        LibraryStatus::FolderUnusable,
         LibraryStatus::PlanOpen,
         LibraryStatus::Drift,
         LibraryStatus::Incomplete,
@@ -538,6 +554,12 @@ impl Status for LibraryStatus {
                 Tone::Active,
                 "Running",
                 "A job is running for it.",
+            ),
+            LibraryStatus::FolderUnusable => look(
+                Glyph::FolderX,
+                Tone::Failed,
+                "Folder unusable",
+                "Its latest check found a part of its path is a symlink, so it can't be checked or built.",
             ),
             LibraryStatus::PlanOpen => look(
                 Glyph::ClipboardList,
@@ -2346,9 +2368,26 @@ pub(crate) mod tests {
             ..review
         };
         assert_eq!(SourceSetStatus::of(repair), SourceSetStatus::RepairOpen);
+        let unusable = SourceSetFacts {
+            folder_problem: true,
+            ..repair
+        };
+        assert_eq!(
+            SourceSetStatus::of(unusable),
+            SourceSetStatus::FolderUnusable
+        );
+        // Never audited, and its folder can't be used.
+        let unusable_first = SourceSetFacts {
+            folder_problem: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            SourceSetStatus::of(unusable_first),
+            SourceSetStatus::FolderUnusable
+        );
         let running = SourceSetFacts {
             running: true,
-            ..repair
+            ..unusable
         };
         assert_eq!(SourceSetStatus::of(running), SourceSetStatus::Running);
         // Its first audit running.
@@ -2395,9 +2434,22 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert_eq!(LibraryStatus::of(first), LibraryStatus::PlanOpen);
+        let unusable = LibraryFacts {
+            folder_problem: true,
+            ..plan
+        };
+        assert_eq!(LibraryStatus::of(unusable), LibraryStatus::FolderUnusable);
+        let unusable_first = LibraryFacts {
+            folder_problem: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            LibraryStatus::of(unusable_first),
+            LibraryStatus::FolderUnusable
+        );
         let running = LibraryFacts {
             running: true,
-            ..plan
+            ..unusable
         };
         assert_eq!(LibraryStatus::of(running), LibraryStatus::Running);
     }

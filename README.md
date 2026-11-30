@@ -150,7 +150,8 @@ writes a JSON report to stdout, or to `--output`. It only reads: your source set
   sit side by side in one source set. Every file is streamed while it is hashed, so a file of several gigabytes is
   never held in memory whole.
 - An unreadable file, directory, archive or member becomes an unreadable entry and the audit continues.
-  Symbolic links are followed.
+- A symlink inside the source set directory, to a file or a folder, is never followed, wherever it leads: it is an
+  unreadable entry that names the symlink, and counts toward no game. The source set directory itself may be one.
 - Exits 0 when the audit completes, whatever it found. Exits non-zero with a message on stderr when the DAT
   cannot be read or the source set directory does not exist.
 
@@ -569,6 +570,15 @@ can see; see "Browsing for a folder". Each root has:
 - **Its ceilings**, the most every job together may do in it; see "Jobs". You set them with the root, or under
   "Adjust ceilings" in Operations.
 
+No part of a path inside a root may be a symlink: not a source set's, a play library folder's, or where you move a
+play library folder. The root's own path may be one. Registering a path through a symlink, or moving a folder to one,
+is refused, naming the symlink, wherever it leads. An audit and a build or repair then always agree on what a source
+set's folder is. If a folder you registered has since become a symlink, it is never read through it. A source set's
+audits and checks for changes are refused, naming the symlink. A play library folder's check records that it can't be
+used, naming the symlink, and reads nothing in it. The workbench shows either as "Folder unusable" with those words,
+and a source set whose folder is gone shows the same way. Put the real folder back at its path, or register the
+folder the symlink leads to.
+
 Each change records who made it and when: the workbench shows the latest, and `GET /api/v1/roots/{name}/changes`
 lists them all.
 
@@ -827,7 +837,7 @@ library build writes to, in a writable root pointing at the front end's `roms/` 
 either default under Settings, then Operations, use another template when you register, or type the path yourself.
 
 The proposed path keeps every character of the provider and DAT name as it is. It must be relative to the root, not
-empty and without `..`, and registration refuses a path that resolves outside the root. Folders are separated with
+empty and without `..`, and registration refuses a path through a symlink (see "Roots"). Folders are separated with
 `/`: a path with a `\` or a drive such as `C:` is refused. A template that could never give a valid path, such as an
 empty one or one starting with `/` or `../`, is refused when you save it. A template only proposes: when
 you change it, source sets you already registered keep their paths.
@@ -920,7 +930,7 @@ stage-select set history <source set>
 `set add` registers a folder in a root, such as `sets "No-Intro/Atari - 2600"`, as a source set bound to an imported
 DAT. The source set is named by its folder (`Atari - 2600`). Without a path, it registers the path the path template
 proposes for the DAT: `--template`, else your source set path template, by default `{provider}/{dat}` (see "Path
-templates"). An absolute path, `..`, or a symlink that resolves outside the root is refused. Source sets never nest:
+templates"). An absolute path, `..`, or a path through a symlink is refused (see "Roots"). Source sets never nest:
 a folder inside another source set's folder, or holding one, is refused, naming that source set, in any root. Moving a
 root is refused for the same reason when a source set in it would come to sit inside, or hold, one in another root. `--coverage-preset` and
 `--coverage-region` give it a coverage, the regions of its DAT's games you keep (see "Coverage"); repeat either and
@@ -948,8 +958,8 @@ stage-select audit --set <source set> [--revision <sha256 prefix>] [--evidence <
   [--output <report file>]
 ```
 
-Audits a registered source set, read-only, and records it. Unlike the stateless audit, it does not follow a symlink
-that resolves outside the root: such a file or folder is an unreadable entry with that reason. Without `--revision`,
+Audits a registered source set, read-only, and records it. Like the stateless audit, it never follows a symlink in
+the source set: a symlinked file or folder is an unreadable entry that names the link. Without `--revision`,
 the DAT revision is the latest audit's, else the newest revision of the bound DAT (also when the latest audit was
 against a DAT the source set is no longer bound to), so a newer DAT revision is
 adopted only when you name it. The entries and game statuses are written in one transaction when the audit finishes,
@@ -1222,13 +1232,13 @@ clears each:
 - **Files changed.** A check for changes, a job of kind `stat_walk`, walks the source set and compares each file's
   size and times with its latest audit, by the change test an incremental audit uses. It reads no payload and writes
   nothing, so it is cheap. A changed, added or removed file makes the source set stale, as does a file the audit
-  stamped that can no longer be reached, such as a symlink whose target is gone or that now leaves the root. Its
-  history records the check with how many files changed, were added and were removed. The Service checks each audited
-  source set once its last check, or else its latest audit, is older than your checking setting (360 minutes by
-  default; 0 checks only when you ask), so a restart doesn't check everything again, and you can check one or more at
-  any time. A check runs after every other queued job, never starts while a repair or build of its source set is
-  queued or running, and stops, recording nothing, as soon as a repair or build is queued, or one of its source set
-  starts, so it never holds a source set against one. A stopped check ends `interrupted`; the next one starts afresh.
+  stamped that can no longer be reached, such as one that is now a symlink. Its history records the check with how
+  many files changed, were added and were removed. The Service checks each audited source set once its last check,
+  or else its latest audit, is older than your checking setting (360 minutes by default; 0 checks only when you ask),
+  so a restart doesn't check everything again, and you can check one or more at any time. A check runs after every
+  other queued job, never starts while a repair or build of its source set is queued or running, and stops,
+  recording nothing, as soon as a repair or build is queued, or one of its source set starts, so it never holds a
+  source set against one. A stopped check ends `interrupted`; the next one starts afresh.
 - **A newer DAT revision.** A source set you follow becomes stale when a newer revision of its DAT is imported.
   Following never starts an audit; you choose when to audit against the new revision. A source set you don't follow
   never goes stale on a newer revision. Its history keeps each revision that made it stale, after an audit clears it
@@ -2211,7 +2221,7 @@ What these versions promise you:
 | `GET /api/v1/source-sets`                          | the source sets, with the DAT revision last verified against, `follow`, and `stale`: why each is stale, each `{"kind": "files_changed", "walk", "found_at", "changed", "added", "removed"}` or `{"kind": "newer_revision", "sha256", "version", "imported_at"}` or `{"kind": "dat_changed", "from", "changed_at"}`, `coverage`: the regions it covers, absent when it covers every game, `repairs_may_change`: whether Stage Select may change it (repairs, and single copy placing its games), as its root's `writable_paths` list its path, and `folder_created`: `{"by", "at"}`, when Stage Select created its folder |
 | `GET /api/v1/path-templates`                       | the default path templates: `{"source_set", "library_folder"}` |
 | `POST /api/v1/source-sets`                         | register one: `{"root", "path"?, "template"?, "dat", "coverage"?, "repairs_may_change"?}`; with no `path`, the path `template`, else the default, proposes; `coverage` is a list of region names, by default every game; `repairs_may_change`, by default `true`, adds its path to its root's `writable_paths` in the same transaction; `"create": true` creates its folder, and the missing folders above it in the root, when it is missing, refused unless `repairs_may_change` is `true` and the folder resolves inside the root |
-| `GET /api/v1/source-set-summaries`                 | each source set with its latest audit (with `claimed`, its entries on claim evidence) and its open repair, if any: what the list of source sets shows. With a coverage, the latest audit's `games` counts only the games it covers, `outside_coverage` (`{"games", "unknown_region"}`) counts the rest by game status and how many of them have the region `Unknown`, and `covered_entries` (`{"findings", "claimed"}`) counts the entries its status ranks on, those of covered games and of no game, while `latest.findings` and `latest.claimed` still count every entry; `coverage_unavailable` is `true` when the coverage couldn't be applied, and its counts are then whole; `library_folders` lists each registered library folder bound to it, by root and path, as `{"id", "root", "path", "profile", "status", "placed"?}`: `status` is the folder's status as the library folders list shows it, one of `running`, `plan_open`, `drift`, `incomplete`, `stale`, `current` and `never_built`, and `placed` how many of the source set's games are placed there under single copy, absent when none |
+| `GET /api/v1/source-set-summaries`                 | each source set with its latest audit (with `claimed`, its entries on claim evidence) and its open repair, if any: what the list of source sets shows. With a coverage, the latest audit's `games` counts only the games it covers, `outside_coverage` (`{"games", "unknown_region"}`) counts the rest by game status and how many of them have the region `Unknown`, and `covered_entries` (`{"findings", "claimed"}`) counts the entries its status ranks on, those of covered games and of no game, while `latest.findings` and `latest.claimed` still count every entry; `coverage_unavailable` is `true` when the coverage couldn't be applied, and its counts are then whole; `library_folders` lists each registered library folder bound to it, by root and path, as `{"id", "root", "path", "profile", "status", "placed"?}`: `status` is the folder's status as the library folders list shows it, one of `running`, `folder_unusable`, `plan_open`, `drift`, `incomplete`, `stale`, `current` and `never_built`, and `placed` how many of the source set's games are placed there under single copy, absent when none |
 | `GET /api/v1/source-sets/{name}`                   | one source set                                               |
 | `GET /api/v1/source-sets/{name}/history`           | its audits, latest first                                     |
 | `GET /api/v1/source-sets/{name}/fixdat`            | a fixdat of what its latest audit found missing; `?scope=coverage` lists only the games in its coverage, the default when it has one, and `?scope=dat` every game of the DAT, the default otherwise; `?selection=<id>` limits it to the games that selection kept instead; `400` for both a scope and a selection, or `scope=coverage` without a coverage |

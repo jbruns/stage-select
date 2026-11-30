@@ -170,10 +170,17 @@ pub(super) fn bound_folders(
 pub(super) fn status_facts(c: &Connection, row: &FolderRow) -> Result<LibraryFolderFacts> {
     let mut facts = LibraryFolderFacts {
         running: row.active_job.is_some(),
-        plan_open: plan_open(c, row)?,
         ..LibraryFolderFacts::default()
     };
-    if facts.running || facts.plan_open {
+    if facts.running {
+        return Ok(facts);
+    }
+    let latest = latest_summary(c, row.id)?;
+    facts.folder_problem = latest
+        .as_ref()
+        .is_some_and(|check| check.folder_problem.is_some());
+    facts.plan_open = !facts.folder_problem && plan_open(c, row)?;
+    if facts.folder_problem || facts.plan_open {
         return Ok(facts);
     }
     let unfinished = unfinished_build(c, row.id)?;
@@ -187,7 +194,7 @@ pub(super) fn status_facts(c: &Connection, row: &FolderRow) -> Result<LibraryFol
         [build],
         |r| r.get(0),
     )?;
-    facts.drift = latest_summary(c, row.id)?.is_some_and(|check| check.drifted_from(&built_at));
+    facts.drift = latest.is_some_and(|check| check.drifted_from(&built_at));
     if facts.drift {
         return Ok(facts);
     }
@@ -593,8 +600,11 @@ pub(super) fn incomplete(c: &Connection, row: &FolderRow) -> Result<Incomplete> 
         [build],
         |r| r.get(0),
     )?;
-    let check = latest_check(c, row.id)?
-        .filter(|check| check.generation == row.generation && check.summary.marker.is_none());
+    let check = latest_check(c, row.id)?.filter(|check| {
+        check.generation == row.generation
+            && check.summary.marker.is_none()
+            && check.summary.folder_problem.is_none()
+    });
     let no_source = |i: &IncompleteItem| i.reason == IncompleteReason::NoSource;
     if check.is_some() || out.items.iter().any(no_source) {
         let content = build_plan(c, build)?;
@@ -929,7 +939,7 @@ fn overlaps(a: &Path, b: &Path) -> bool {
 }
 
 /// Checks that `rel` in the Root `root_name` may be a Library Folder: a `library` Root, a
-/// relative path, not a registered Library Folder's, and overlapping no folder Stage Select reads or writes nor the
+/// relative path through no symlink below the Root, not a registered Library Folder's, and overlapping no folder Stage Select reads or writes nor the
 /// destination of a move under way. Returns it normalized.
 pub(super) fn check_library_path(
     c: &Connection,
@@ -948,6 +958,7 @@ pub(super) fn check_library_path(
         )));
     }
     let beneath = resolve_beneath(root, rel, "a library folder's path")?;
+    beneath.no_symlink()?;
     let rel = &beneath.rel;
     let clash: Option<i64> = c
         .query_row(

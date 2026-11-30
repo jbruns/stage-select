@@ -1466,6 +1466,28 @@ fn an_audit_never_follows_its_library_folder_itself_replaced_by_a_symbolic_link(
 }
 
 #[test]
+fn an_audit_is_refused_while_the_library_folder_holding_its_placed_games_is_gone() {
+    let env = Env::new();
+    env.place("Pong (USA)", &[("Pong (USA).a26", b"pong")]);
+    env.audit(AuditEvidence::Full);
+    // As an unmounted share would leave it: the folder gone, its Root still there.
+    std::fs::remove_dir_all(env.library()).unwrap();
+
+    for evidence in [AuditEvidence::Incremental, AuditEvidence::Full] {
+        let refused = env.store.audit_source_set(SET, None, evidence).map(|_| ());
+        let Err(Error::Refused(why)) = refused else {
+            panic!("not refused: {refused:?}");
+        };
+        assert!(
+            why.starts_with(
+                "library folder atari in root play holds placed games of this source set and can't be read: "
+            ),
+            "{why}"
+        );
+    }
+}
+
+#[test]
 fn a_check_reads_again_a_file_both_built_and_placed_put_in_place_with_its_size_and_modification_time_kept()
  {
     let env = Env::new();

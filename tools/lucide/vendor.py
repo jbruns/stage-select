@@ -104,6 +104,8 @@ ICONS = [
     "folder",
     "folder-symlink",
     "corner-left-up",
+    # A source set's or a play library folder's folder that can't be used.
+    "folder-x",
 ]
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]

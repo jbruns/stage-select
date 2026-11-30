@@ -52,8 +52,8 @@ use crate::screens::lifecycle::{LifecycleSection, Paths, PlanAction, UnregisterA
 use crate::screens::permissions::{PermissionsTab, Place};
 use crate::screens::repair::{RepairDesk, RepairTab};
 use crate::screens::source_sets::{
-    Proposal, ProposalStatus, RepairNow, new_library_href, preview_href, repair_plan_href,
-    stale_lines, start_audit, start_check, tab_href,
+    Proposal, ProposalStatus, RepairNow, folder_notice, new_library_href, preview_href,
+    repair_plan_href, stale_lines, start_audit, start_check, tab_href,
 };
 use crate::source_set_model::{
     self as model, ExportScope, Happened, MAY_CHANGE, MAY_CHANGE_NOTE, MissingExport, Moment,
@@ -350,6 +350,7 @@ fn SetPage(set: SourceSetRecord) -> impl IntoView {
                         revisions
                         outside=summary.outside_coverage.clone()
                         unavailable=summary.coverage_unavailable
+                        folder_problem=model::folder_problem_line(&summary)
                         present=present_games(&summary)
                         editing
                         follows
@@ -417,6 +418,8 @@ fn Overview(
     revisions: Vec<stage_select_api::DatRevisionRecord>,
     outside: Option<OutsideCoverage>,
     unavailable: bool,
+    /// Why its folder can't be used, when it can't.
+    folder_problem: Option<String>,
     present: Option<u64>,
     editing: RwSignal<bool>,
     follows: Memo<bool>,
@@ -481,6 +484,7 @@ fn Overview(
         ),
     };
     view! {
+        {folder_notice(folder_problem)}
         {stale_lines(&set)}
         {counts}
         <SingleCopy name=set.name.clone() present />
