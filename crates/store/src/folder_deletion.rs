@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use rustix::fs::FileType;
 use stage_select_api::build::{
     FolderDeletion, FolderDeletionOutcome, FolderLeftover, KeptFile, KeptSeen, MARKER, Plan,
-    PlanBuild, PlanContent, PlanKeptDeletion, RETENTION, RemovalKind, STATE,
+    PlanBuild, PlanContent, RETENTION, RemovalKind, STATE,
 };
 use stage_select_api::lifecycle::RegistrationKind;
 
@@ -308,28 +308,58 @@ impl Store {
         }
         if removing.is_none() {
             self.fault_point(Fault::FolderDeleting);
-            self.delete_all_kept(folder, &actor)?;
+            self.delete_all_kept(plan, folder, &actor)?;
         }
         let _lifecycle = self.lifecycle_lock();
         self.remove_folder(&self.plan(plan)?, folder, removing.is_some())
     }
 
-    /// Deletes every kept file of Library Folder `folder`, by `actor`. One that is no longer the file kept stays, and
-    /// is left in the folder.
-    fn delete_all_kept(&self, folder: i64, actor: &str) -> Result<()> {
-        if self.kept_files(folder)?.iter().all(|k| k.directory) {
+    /// Deletes every kept file of Library Folder `folder`, by `actor`, as plan `plan`, which deletes the folder, was
+    /// approved: each by the stamp it was reviewed with in the plan, or, once its Build set it aside, recorded then;
+    /// nothing of them is read. One that is no longer the file kept, or has no stamp, stays, and is left in the folder.
+    fn delete_all_kept(&self, plan: i64, folder: i64, actor: &str) -> Result<()> {
+        let kept = self.kept_files(folder)?;
+        if kept.iter().all(|k| k.directory) {
             return Ok(());
         }
-        let all = PlanKeptDeletion {
-            ids: Vec::new(),
-            all: true,
-        };
-        let deletion = match self.plan_kept_deletion(folder, &all) {
-            Ok(deletion) => deletion,
-            Err(Error::Refused(_)) => return Ok(()),
-            Err(err) => return Err(err),
-        };
-        match self.approve_kept_deletion(deletion.id, folder, &deletion.digest, actor) {
+        let reviewed = self
+            .plan(plan)?
+            .content
+            .folder_deletion
+            .map(|d| d.seen)
+            .unwrap_or_default();
+        let mut stamps = self.read(|c| {
+            let build: Option<i64> = c
+                .query_row(
+                    "SELECT b.id FROM jobs j JOIN builds b ON b.job_id = j.id
+                     WHERE j.plan_id = ?1 AND j.kind = 'build' ORDER BY j.id DESC LIMIT 1",
+                    [plan],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match build {
+                Some(build) => crate::kept::kept_stamps(c, build),
+                None => Ok(Default::default()),
+            }
+        })?;
+        // A kept file you reviewed with the plan is deleted only as you reviewed it.
+        for seen in reviewed {
+            let Some(file) = kept.iter().find(|k| k.id == seen.id) else {
+                continue;
+            };
+            match seen.ctime_ns {
+                Some(ctime)
+                    if seen.size == Some(file.file.size)
+                        && seen.mtime_ns == Some(file.file.mtime_ns) =>
+                {
+                    stamps.insert(seen.id, ctime);
+                }
+                _ => {
+                    stamps.remove(&seen.id);
+                }
+            }
+        }
+        match self.delete_kept_as_approved(folder, &stamps, actor) {
             Ok(_) | Err(Error::Refused(_)) => Ok(()),
             Err(err) => Err(err),
         }

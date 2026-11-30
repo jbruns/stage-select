@@ -985,16 +985,16 @@ fn removals(
             removal.kind = RemovalKind::Keep;
             removal.reason = format!(
                 "{gone}; {target} is set aside in the folder's retention area{}",
-                match removed {
-                    Some(RemoveAction::Delete)
-                        if inputs.placed.iter().any(|p| p.path == *target) =>
-                        format!(
-                            ", then deleted; it is the only copy of {}, placed here from source set {}, so the game is \
+                // Only a game this plan removes to delete is deleted once its Build sets it aside: one an earlier
+                // plan removed is only kept.
+                match deletes(inputs, &built.game) {
+                    true if inputs.placed.iter().any(|p| p.path == *target) => format!(
+                        ", then deleted; it is the only copy of {}, placed here from source set {}, so the game is \
                          lost, not returned there",
-                            built.game, inputs.folder.source_set
-                        ),
-                    Some(RemoveAction::Delete) => ", then deleted".to_owned(),
-                    _ => String::new(),
+                        built.game, inputs.folder.source_set
+                    ),
+                    true => ", then deleted".to_owned(),
+                    false => String::new(),
                 }
             );
             removal.keep = Some(keep_of(
@@ -1019,6 +1019,15 @@ fn removals(
         out.push(removal);
     }
     out
+}
+
+/// Whether the Build of this plan deletes the files of `game` once it sets them aside: when the plan deletes the
+/// folder, or removes `game` to delete, by its name or, when the file is its release's, by one of its discs.
+fn deletes(inputs: &Inputs, game: &str) -> bool {
+    inputs.choices.delete_folder
+        || inputs.choices.remove.iter().any(|r| {
+            r.action == RemoveAction::Delete && (r.game == game || release_of(&r.game) == game)
+        })
 }
 
 /// What becomes of the files of `game` if you removed it from the folder, or this plan removes it: by its name, or,

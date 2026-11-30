@@ -974,6 +974,26 @@ pub(super) fn settle_kept(tx: &Transaction, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// The ctime of each kept file Build `build` set aside, read through the descriptor it held across the rename that
+/// kept it: what a deletion its plan approved deletes the file by (ADR 0033). A file kept without one is left out.
+pub(super) fn kept_stamps(c: &Connection, build: i64) -> Result<HashMap<i64, i128>> {
+    let mut stmt = c.prepare(
+        "SELECT id, kept_ctime_ns FROM kept_files
+         WHERE build_id = ?1 AND state = 'kept' AND kept_ctime_ns IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([build], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut stamps = HashMap::new();
+    for row in rows {
+        let (id, ctime) = row?;
+        if let Ok(ctime) = ctime.parse() {
+            stamps.insert(id, ctime);
+        }
+    }
+    Ok(stamps)
+}
+
 /// Why a selected game's file is missing that a cleanup kept aside to repack, while its repacked copy is not in place.
 pub(super) const REPACK_UNPUBLISHED: &str =
     "it was set aside to be repacked, but the repacked copy is not in place";
@@ -1601,6 +1621,80 @@ impl Store {
             Ok(())
         })?;
         drop(lifecycle);
+        self.carry_out_deletion(id, content)
+    }
+
+    /// Deletes kept files of Library Folder `folder` as a deletion `actor` approved with the plan that deletes them,
+    /// with no plan of its own and nothing read (ADR 0033): each by `stamps`, the ctime it was recorded with when this
+    /// plan's Build set it aside, or when you reviewed the plan. A kept file with no stamp, or reserved by an
+    /// Addition, stays kept. Returns the deletion carried out, if any file had a stamp. A conflict while a Build of the
+    /// folder is queued or running, or another deletion of its kept files is under way.
+    pub(super) fn delete_kept_as_approved(
+        &self,
+        folder: i64,
+        stamps: &HashMap<i64, i128>,
+        actor: &str,
+    ) -> Result<Option<KeptDeletion>> {
+        let lifecycle = self.lifecycle_lock();
+        let deletion = self.write(|tx| {
+            let active: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM jobs WHERE library_folder_id = ?1 AND kind = 'build'
+                     AND state IN ('queued', 'running')",
+                    [folder],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(job) = active {
+                return Err(Error::Conflict(format!(
+                    "library folder {folder} has a build queued or running: job {job}"
+                )));
+            }
+            if let Some(busy) = deletion_active(tx, folder)? {
+                return Err(Error::Conflict(busy));
+            }
+            let reserved = crate::additions::managed_kept_reservations(tx, folder)?;
+            let files: Vec<KeptFile> =
+                kept_where(tx, "k.folder_id = ?1 AND k.state = 'kept'", [folder])?
+                    .into_iter()
+                    .filter(|k| !k.directory && !reserved.contains_key(&k.id))
+                    .filter(|k| stamps.contains_key(&k.id))
+                    .collect();
+            if files.is_empty() {
+                return Ok(None);
+            }
+            let reviewed = files
+                .iter()
+                .map(|f| KeptFileReviewed {
+                    id: f.id,
+                    ctime_ns: stamps[&f.id],
+                    sha256: f.sha256.clone(),
+                })
+                .collect();
+            let content = KeptDeletionContent {
+                folder,
+                files,
+                reviewed,
+            };
+            let digest = digest(&content);
+            tx.execute(
+                "INSERT INTO kept_deletions (folder_id, content, digest, created_at, approval_digest, actor,
+                                             approved_at)
+                 VALUES (?1, ?2, ?3, ?4, ?3, ?5, ?4)",
+                params![folder, to_json(&content), digest, now(), actor],
+            )?;
+            Ok(Some((tx.last_insert_rowid(), content)))
+        })?;
+        drop(lifecycle);
+        match deletion {
+            Some((id, content)) => self.carry_out_deletion(id, &content).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Carries out approved deletion `id` of kept files, `content`, and records its outcomes.
+    fn carry_out_deletion(&self, id: i64, content: &KeptDeletionContent) -> Result<KeptDeletion> {
+        let folder = content.folder;
         let outcomes = match self.delete_kept(id, content) {
             Ok(outcomes) => outcomes,
             // A kept file may have been mid-deletion: the deletion stays unfinished, and recovery settles it.
