@@ -192,7 +192,7 @@ pub(crate) fn folder_hold(c: &Connection, folder: i64) -> Result<Option<String>>
     }))
 }
 
-fn games(n: i64) -> String {
+pub(crate) fn games(n: i64) -> String {
     match n {
         1 => "1 game".to_owned(),
         n => format!("{n} games"),
@@ -473,6 +473,21 @@ pub(crate) fn laid_beside(c: &Connection, set: i64) -> Result<Vec<(i64, String, 
         }
     }
     Ok(found)
+}
+
+/// The Source Set and Game the Placed Game's file `path` in Library Folder `folder` is a file of; none when it is no
+/// such file.
+pub(crate) fn placed_owner(
+    c: &Connection,
+    folder: i64,
+    path: &str,
+) -> Result<Option<(i64, String)>> {
+    Ok(c.query_row(
+        "SELECT source_set_id, game FROM placed_files WHERE folder_id = ?1 AND path = ?2",
+        params![folder, path],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?)
 }
 
 /// The Game the Placed Game's file `path` in Library Folder `folder` is a file of; none when it is no such file.
