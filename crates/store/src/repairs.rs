@@ -4585,7 +4585,7 @@ impl Store {
             (Some(sha256), Some(ctime_ns)) => KeptFileReviewed {
                 id: kept_id,
                 ctime_ns,
-                sha256,
+                sha256: Some(sha256),
             },
             _ => {
                 self.step_done(

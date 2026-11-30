@@ -35,6 +35,18 @@ A screen leads with what needs a decision: integrity, unresolved review items an
 fact is shown once. Whatever starts a Job shows its state where it was started, and becomes a link to the result
 when the Job ends; a failure shows first, with its count.
 
+These screens depart from the shape by decision. A reviewer accepts the departure named here and checks the rest of
+the shape; a departure not named here is a defect.
+
+- **Forms and steps**, because the Operator edits or follows them rather than scans rows: the Selection Profile
+  editor, Settings › Storage policy, Settings › Operations (the plain tables inside its form included), and First
+  run ("Set up Stage Select", `/welcome`). None has the shared list or a strip of counts.
+- **Prose**: About is prose by design, with no list.
+- **A list with no strip of counts**, because every row is one kind: Settings › Unregistered, Kept files (Activity ›
+  Kept files and each folder's Kept files tab) and Additions (`/additions` and Source Set › Additions).
+- **A table inside a page**: Source Set › Overview's "By region" stays a plain table of counts by region, not rows
+  with a detail.
+
 ## Plan shape
 
 Every plan (repair, build, cleanup, ingest, deleting kept files, setting aside) is a `PlanReview` in this order:
@@ -138,7 +150,8 @@ nothing is fetched at runtime. The licence ships at `/licences/lucide.txt` and i
 `parts::status` maps every status to a `Look { glyph, tone, label, hint }`. Colour and shape both differ, so no state
 is told apart by colour alone. Vocabularies: `FindingStatus`, `GameStatus`, `SourceSetStatus`, `LibraryStatus`,
 `PlanKind` (repair plans, `From<RepairKind>`), `BuildKind` (build plans, builds and cleanups, `From<ItemKind>`),
-`IngestStatus`, `KeptDeletionKind` (a kept file in a deletion plan), `JobState`, `DatFileStatus`, `SupportFileStatus` (an arcade selection's support files), `StepStatus`
+`IngestStatus`, `KeptDeletionKind` (a kept file in a deletion plan), `JobState`, `DatFileStatus`, `CuePackStatus` (a
+row of the DATs screen's Cue packs tab), `SupportFileStatus` (an arcade selection's support files), `StepStatus`
 (a first-run step), `Outcome` (a game's selection outcome), `AvailabilityStatus` (what you have of a game, on claims or
 verified, `of(status, claimed)`), `ChoiceStatus`, `SelectionFlag` (a group's flags), `Derived` (an audit entry),
 `AdditionState`, `CheckFlag` (a folder check older than the build), `FileOutcome` (a folder check's file), build

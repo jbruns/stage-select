@@ -1231,6 +1231,73 @@ fn a_kept_file_rewritten_since_you_reviewed_its_deletion_is_never_deleted() {
 }
 
 #[test]
+fn planning_and_approving_a_kept_deletion_read_no_kept_file_and_plan_in_as_many_queries_for_any_number()
+ {
+    let env = Env::new();
+    // Two repairs, each keeping files in a generation of its own: planning must not query once per generation.
+    let batches = [
+        &["a.txt", "b.txt", "c.txt"][..],
+        &["d.txt", "e.txt", "f.txt"],
+    ];
+    for (i, names) in batches.iter().enumerate() {
+        for name in *names {
+            env.put(name, &[name.as_bytes()[0]; 4096]);
+        }
+        env.audit(AuditEvidence::Full);
+        let done = env.approve(&env.plan());
+        if i + 1 < batches.len() {
+            env.run_queued_audit(&env.store.repair_plan(done.id).unwrap());
+        }
+    }
+    let kept = env.store.source_kept_files("Alpha").unwrap();
+    assert_eq!(kept.len(), 6, "{kept:#?}");
+    let generations: std::collections::BTreeSet<u64> = kept.iter().map(|k| k.generation).collect();
+    assert_eq!(generations.len(), batches.len(), "{kept:#?}");
+    let plan = |ids: Vec<i64>| {
+        let before = stage_select_store::statements_run();
+        let deletion = env
+            .store
+            .plan_source_kept_deletion("Alpha", &PlanKeptDeletion { ids, all: false })
+            .unwrap();
+        (deletion, stage_select_store::statements_run() - before)
+    };
+    env.store.meter_outside_jobs(Some(-401));
+    let hashed = stage_select_store::payload_read();
+
+    let (_, one) = plan(vec![kept[0].id]);
+    let (deletion, every) = plan(kept.iter().map(|k| k.id).collect());
+    assert_eq!(
+        one,
+        every,
+        "statements to plan one kept file, and all {}",
+        kept.len()
+    );
+    let done = env
+        .store
+        .approve_source_kept_deletion(
+            deletion.id,
+            deletion.content.source_set,
+            &deletion.digest,
+            "Operator",
+        )
+        .unwrap();
+
+    assert!(
+        done.outcomes.iter().all(|o| o.deleted),
+        "{:#?}",
+        done.outcomes
+    );
+    assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
+    let read = env.store.meter().so_far(-401).unwrap().counted;
+    assert_eq!((read.read, read.files_read), (0, 0), "{read:?}");
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        0,
+        "bytes of kept files read to plan and approve"
+    );
+}
+
+#[test]
 fn a_stopped_deletion_of_a_kept_file_is_finished_only_once_both_folders_are_synced() {
     let env = Env::new();
     env.put("readme.txt", b"hello");
@@ -4836,6 +4903,185 @@ fn an_older_cue_pack_is_deleted_unless_a_repair_plan_refers_to_it() {
     assert!(restored.blob_present);
     env.store.retain_blobs().unwrap();
     assert!(env.store.cue_pack_path(&restored.sha256).is_file());
+}
+
+#[test]
+fn a_dat_revision_counts_the_cue_sheets_it_lists_and_a_store_counts_them_when_it_opens() {
+    let counted = |store: &Store| {
+        store
+            .dat_revisions()
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.dat, r.cue_sheets))
+            .collect::<Vec<_>>()
+    };
+    let carts = Env::new();
+    assert_eq!(
+        counted(&carts.store),
+        [("No-Intro/Test - System".to_string(), Some(0))]
+    );
+    let Env { tmp, store } = Env::with("Redump", &disc_games());
+    assert_eq!(counted(&store), [(DISC_SYSTEM.to_string(), Some(3))]);
+
+    // A revision imported before its cue sheets were counted is counted from its kept file.
+    drop(store);
+    let db = tmp.path().join("store").join("stage-select.sqlite");
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute("UPDATE dat_revisions SET cue_sheets = NULL", [])
+        .unwrap();
+    let store = Store::open(&tmp.path().join("store")).unwrap();
+    assert_eq!(counted(&store), [(DISC_SYSTEM.to_string(), Some(3))]);
+}
+
+#[test]
+fn a_dat_revision_counts_the_cue_sheets_no_kept_cue_pack_holds() {
+    let uncovered = |store: &Store| {
+        store
+            .dat_revisions()
+            .unwrap()
+            .into_iter()
+            .map(|r| (r.version, r.cue_sheets_uncovered))
+            .collect::<Vec<_>>()
+    };
+    let env = Env::with("Redump", &disc_games());
+    assert_eq!(uncovered(&env.store), [("1".to_string(), Some(3))]);
+    let games = disc_games();
+    let cues: Vec<(String, Vec<u8>)> = games
+        .iter()
+        .map(|(game, roms)| (format!("{game}.cue"), roms[0].payload.clone()))
+        .collect();
+    let named: Vec<(&str, &[u8])> = cues
+        .iter()
+        .map(|(n, b)| (n.as_str(), b.as_slice()))
+        .collect();
+    import_cue_pack(&env, &named);
+    assert_eq!(uncovered(&env.store), [("1".to_string(), Some(0))]);
+
+    // Revision 2 changes Quest's cue sheet: the kept pack holds revision 1's, which a repair can't use.
+    let mut changed = disc_games();
+    changed[0].1[0].payload = b"FILE \"Quest (USA) (Track 1).bin\" BINARY\nREM changed\n".to_vec();
+    let dat = write_dat_from(
+        &env.tmp.path().join("dats"),
+        "alpha-2.dat",
+        "2",
+        "Redump",
+        &changed,
+    );
+    env.store.import_dat(&dat, None).unwrap();
+    assert_eq!(
+        uncovered(&env.store),
+        [("1".to_string(), Some(0)), ("2".to_string(), Some(1))]
+    );
+
+    // A revision imported before its cue sheets were recorded has them recorded from its kept file when the store opens.
+    let Env { tmp, store } = env;
+    drop(store);
+    let db = tmp.path().join("store").join("stage-select.sqlite");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute("UPDATE dat_revisions SET cue_sheets = NULL", [])
+        .unwrap();
+    conn.execute("DELETE FROM dat_cue_sheets", []).unwrap();
+    drop(conn);
+    let store = Store::open(&tmp.path().join("store")).unwrap();
+    // Revision 1's file was deleted once revision 2 came, so it can't be counted again.
+    assert_eq!(
+        uncovered(&store),
+        [("1".to_string(), None), ("2".to_string(), Some(1))]
+    );
+}
+
+#[test]
+fn a_cue_pack_a_repair_plan_refers_to_is_not_removed_and_says_which_plan() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+    import_cue_pack(&env, &[("Quest (USA).cue", quest[0].payload.as_slice())]);
+    let planned = env.store.cue_packs().unwrap().remove(0);
+    let plan = env.plan();
+
+    let refused = env.store.remove_cue_pack(&planned.sha256);
+
+    let Err(Error::Conflict(message)) = refused else {
+        panic!("expected a conflict, got {refused:?}");
+    };
+    assert!(
+        message.contains(&format!("repair plan #{} of Alpha", plan.id)),
+        "{message}"
+    );
+    assert!(message.contains("Nothing was changed"), "{message}");
+    assert_eq!(
+        env.store.cue_packs().unwrap(),
+        std::slice::from_ref(&planned)
+    );
+    assert!(env.store.cue_pack_path(&planned.sha256).is_file());
+}
+
+#[test]
+fn removing_the_newest_cue_pack_leaves_its_dat_the_packs_before_it() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+    import_cue_pack(&env, &[("Quest (USA).cue", quest[0].payload.as_slice())]);
+    env.plan();
+    import_cue_pack(
+        &env,
+        &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
+    );
+    let packs = env.store.cue_packs().unwrap();
+    let (older, newest) = (packs[0].clone(), packs[1].clone());
+
+    let removed = env.store.remove_cue_pack(&newest.sha256).unwrap();
+
+    assert_eq!(removed.pack, newest);
+    assert_eq!(removed.kept, 1, "the planned pack still keeps its file");
+    assert_eq!(env.store.cue_packs().unwrap(), std::slice::from_ref(&older));
+    assert!(!env.store.cue_pack_path(&newest.sha256).exists());
+    env.store.retain_blobs().unwrap();
+    assert!(env.store.cue_pack_path(&older.sha256).is_file());
+
+    // The same file imported again is a new pack, the newest.
+    let again = env.tmp.path().join("again.zip");
+    write_zip(
+        &again,
+        &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
+    );
+    let (back, outcome) = env
+        .store
+        .import_cue_pack(&again, DISC_SYSTEM, None)
+        .unwrap();
+    assert_eq!(outcome, ImportOutcome::Added);
+    assert_eq!(back.sha256, newest.sha256);
+}
+
+#[test]
+fn a_fetched_cue_pack_is_removed_and_an_unknown_one_is_not_found() {
+    let env = Env::with("Redump", &disc_games());
+    let pack = env.tmp.path().join("fetched.zip");
+    write_zip(&pack, &[("A (USA).cue", b"FILE \"A (USA).bin\" BINARY\n")]);
+    let bytes = std::fs::read(&pack).unwrap();
+    let (fetched, _) = env
+        .store
+        .import_cue_pack_bytes(
+            &bytes,
+            "fetched.zip",
+            DISC_SYSTEM,
+            Some("https://example.invalid/cues"),
+            stage_select_api::CuePackOrigin::Fetch,
+        )
+        .unwrap();
+
+    let removed = env.store.remove_cue_pack(&fetched.sha256).unwrap();
+
+    assert_eq!(removed.kept, 0);
+    assert!(env.store.cue_packs().unwrap().is_empty());
+    assert!(!env.store.cue_pack_path(&fetched.sha256).exists());
+    assert!(matches!(
+        env.store.remove_cue_pack(&fetched.sha256),
+        Err(Error::NotFound(_))
+    ));
 }
 
 #[test]
