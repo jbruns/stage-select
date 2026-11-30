@@ -538,3 +538,44 @@ fn a_cleanup_forgets_a_built_file_missing_from_a_folder_whose_first_build_was_in
         ["Combat (USA).zip", "Pong (USA).zip", "Yars (USA).zip"]
     );
 }
+
+/// Pong, alone in the Source Set as TorrentZip, planned under Single Copy to be placed by a rename. Returns the plan.
+fn pong_placed_by_rename(env: &Env) -> Plan {
+    write_torrentzip(
+        &env.set().join(format!("{PONG}.zip")),
+        &[(&format!("{PONG}.a26"), b"pong".as_slice())],
+    );
+    env.audit(AuditEvidence::Full);
+    env.single_copy(StorageFormat::TorrentZip);
+    let selection = env.select(&[PONG]);
+    env.plan(&env.folder, selection)
+}
+
+#[test]
+fn a_build_stopped_once_it_moved_a_games_only_copy_is_recovered_not_given_up_when_the_folder_is_recreated()
+ {
+    let env = Env::with(&games());
+    let plan = pong_placed_by_rename(&env);
+    env.build_until(&plan, |f| matches!(f, stage_select_store::Fault::PlaceMoved(_)));
+    let moved = env.library().join(format!("{PONG}.zip"));
+    assert!(moved.is_file(), "the only copy is in the folder, its placement not recorded");
+    std::fs::remove_file(env.library().join(".stage-select/marker")).unwrap();
+    let (env, blocked) = env.restart();
+    assert_eq!(blocked.len(), 1, "recovery needs the marker: {blocked:?}");
+
+    let recreation = plan_recreation(&env);
+    assert_eq!(recreation.gone, RecreateGone::Marker);
+    assert!(abandoned(&recreation).is_empty(), "{recreation:?}");
+    match approve(&env, &recreation, &[]) {
+        Ok(done) => assert_eq!(done.outcome.as_deref(), Some("recreated"), "{done:?}"),
+        Err(e) => assert!(e.to_string().contains("recover"), "{e}"),
+    }
+
+    // Wherever the move left Pong, the source set still knows where its only copy is.
+    assert_eq!(statuses(&env)[PONG], GameStatus::Complete);
+    let placed = env.store.placed_files(SET).unwrap();
+    assert!(
+        moved.is_file() == placed.iter().any(|p| p.game == PONG),
+        "{placed:?}"
+    );
+}

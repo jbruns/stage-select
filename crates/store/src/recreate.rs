@@ -569,12 +569,6 @@ impl Store {
                     params![kept, "it was gone when its folder was recreated"],
                 )?;
             }
-            for build in &content.builds {
-                tx.execute(
-                    "UPDATE builds SET cleaned_at = ?2, recovery_error = NULL WHERE id = ?1",
-                    params![build, now()],
-                )?;
-            }
             for game in &content.abandons {
                 for file in &game.files {
                     crate::placements::forget_placed(tx, content.folder, &file.path)?;
@@ -607,7 +601,36 @@ impl Store {
         }
         let _ = dir.sync();
         self.write(|tx| finish(tx, id, "recreated"))?;
+        self.settle_builds(&dir, &content)?;
         self.library_folder_recreation(id)
+    }
+
+    /// Settles each Build the recreation `content` found left unrecovered, through the folder `dir` with its marker
+    /// back: recovered as when the service starts, which settles each release it was moving into the folder and
+    /// removes its staging. One whose recovery still can't finish is given up only while nothing of it is left to
+    /// settle: no release part way into the folder, whose only copy may be there, and no staging directory. Any other
+    /// is left for recovery, which the folder's plan then names.
+    fn settle_builds(&self, dir: &FolderDir, content: &Content) -> Result<()> {
+        if content.builds.is_empty() {
+            return Ok(());
+        }
+        self.retry_recovery(content.folder)?;
+        let staging = dir
+            .stat(stage_select_api::build::STAGING)
+            .map_err(|e| Error::Io(e.to_string()))?
+            .is_some();
+        self.write(|tx| {
+            for build in &content.builds {
+                tx.execute(
+                    "UPDATE builds SET cleaned_at = ?2, recovery_error = NULL
+                     WHERE id = ?1 AND cleaned_at IS NULL AND NOT ?3
+                       AND NOT EXISTS (SELECT 1 FROM build_items WHERE build_id = ?1
+                                        AND place_state IN ('renaming', 'copying', 'converting', 'disposing'))",
+                    params![build, now(), staging],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     fn recreation_failed(&self, id: i64, reason: String) -> Result<Recreation> {
