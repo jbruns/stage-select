@@ -1,7 +1,7 @@
 //! Returning Placed Games (ADR 0023): a Build item of kind `return` takes one release placed in the Library Folder
 //! back to its Source Set's folder, whole: every placed file of each of its Games, or none.
 //!
-//! - **Rename**: each placed file is the file the Source Set stores, on the same filesystem. Each is held open,
+//! - **Rename**: each placed file is the file the Source Set stores, on one mount with its home. Each is held open,
 //!   checked to be the file the plan found by its device, inode, size, modification time and change time, and renamed
 //!   home by a rename that never replaces anything. Each is checked again through the descriptor held across the
 //!   rename, below the folders recorded in the Source Set's folder, then the release is recorded home.
@@ -495,9 +495,22 @@ impl Store {
             let after = renamed.as_ref().ok().map(|()| rustix::fs::fstat(&held[i]));
             if let Err(e) = renamed {
                 if moved.is_empty() && self.across_filesystems(Some(&e)) {
-                    // No rename reaches the Source Set's folder from here: the release is copied home instead.
+                    // No rename reaches the Source Set's folder from here: the release is copied home instead, only
+                    // while the copy, which its plan didn't count, fits.
                     drop(held);
                     self.write(|tx| set_return_state(tx, p.build, seq, None))?;
+                    let needs: u64 = (r.placed.iter())
+                        .map(|pl| crate::plans::returns::rounded(pl.file.size))
+                        .sum();
+                    if let Some(short) = homes.iter().find_map(|h| self.short_in(&h.dir, needs)) {
+                        let why = format!(
+                            "no rename reaches source set {}'s folder from here, and copying its files there needs \
+                             {} free, but {short}",
+                            p.set_name,
+                            crate::plans::returns::bytes(needs)
+                        );
+                        return self.fail_return(p, seq, r, &why);
+                    }
                     return self.return_write(p, set, seq, r, built_at);
                 }
                 let why = format!("{} could not be moved home: {e}", pl.path);

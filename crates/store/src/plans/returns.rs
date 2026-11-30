@@ -2,9 +2,9 @@
 //! Set's folder, and how. A release goes back whole, every placed file of each of its Games, or not at all, when the
 //! folder's Selection no longer chooses one of its Games, when Single Copy is off for the folder's system, when the
 //! folder no longer holds the Source Set's Placed Games, or when you remove every built file. It goes back in the
-//! format the Source Set's Storage Policy says: renamed when each placed file is a file of that format on the same
-//! filesystem, otherwise written there, from its placed files, and verified against the DAT: a CHD's tracks extracted
-//! from it, and a CD's cue sheet kept in the store. An Arcade DAT's Source Set keeps ZIPs (ADR 0026): its placed
+//! format the Source Set's Storage Policy says: renamed when each placed file is a file of that format on one mount
+//! with its home, otherwise written there, from its placed files, and verified against the DAT: a CHD's tracks
+//! extracted from it, and a CD's cue sheet kept in the store. An Arcade DAT's Source Set keeps ZIPs (ADR 0026): its placed
 //! self-contained ZIP goes home as that ZIP, whatever format the policy gives other Source Sets. A Game still selected
 //! in the folder keeps its file there, as a built copy.
 
@@ -18,7 +18,7 @@ use stage_select_api::storage::{Placement, placement_writing, release_of};
 use stage_select_engine::dat::Dat;
 
 use super::{Built, Folder, Inputs, roms_of, same_roms};
-use crate::folder_dir::{FolderDir, Identity, ctime_ns, file_stat};
+use crate::folder_dir::{FolderDir, Identity, Renames, ctime_ns, file_stat};
 use crate::folders::open_folder;
 
 /// How much a file written home is rounded up to, in what a return needs: more than any filesystem's block, so that
@@ -84,13 +84,12 @@ pub(super) fn returns(
         .root(&inputs.set_root)
         .is_some_and(|r| r.may_write(&inputs.set_path));
     let set_dir = open_folder(roots, &inputs.set_root, &inputs.set_path);
-    // A rename moves a file only within one filesystem; a test may say they are two.
-    let same_fs = match (&set_dir, folder.dir.identity()) {
-        (Ok(set), Ok(here)) => {
-            set.identity().is_ok_and(|s| s.dev == here.dev) && !inputs.copy_across
-        }
-        _ => false,
-    };
+    // A rename moves a file only within one mount, proven for each file; a test may say it never is.
+    let mut renames = set_dir
+        .as_ref()
+        .ok()
+        .filter(|_| !inputs.copy_across)
+        .map(|set| Renames::new(&folder.dir, set));
     let mut paths: HashSet<String> = HashSet::new();
     let (mut renamed, mut copied, mut converted, mut needs) = (0usize, 0usize, 0usize, 0u64);
     for (release, placed) in &releases {
@@ -166,8 +165,16 @@ pub(super) fn returns(
                             .count()
                             == 1
                     });
+                let by_rename = one_each
+                    && renames.as_mut().is_some_and(|r| {
+                        files.iter().all(|f| {
+                            f.from
+                                .as_deref()
+                                .is_some_and(|from| r.proven(from, &f.path))
+                        })
+                    });
                 let how = match (whole, keeps) {
-                    (true, false) if same_fs && one_each => ReturnHow::Rename,
+                    (true, false) if by_rename => ReturnHow::Rename,
                     (true, _) => ReturnHow::Copy,
                     (false, _) => ReturnHow::Convert,
                 };

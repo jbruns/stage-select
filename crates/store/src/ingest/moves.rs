@@ -4,10 +4,9 @@
 //! Others write to an Ingest Folder too, so every step allows for an entry being changed or swapped at any moment,
 //! and each doubt ends with the data kept:
 //!
-//! - Within one filesystem and mount, it is one rename that never replaces anything, made only while the entry is
-//!   still the file planned: the same identity, size, modification and change times, and no other links. What was
-//!   moved is then read back; anything other than the file planned is put back, or kept aside when its name was
-//!   taken meanwhile.
+//! - Proven on one mount, it is one rename that never replaces anything, made only while the entry is still the file
+//!   planned: the same identity, size, modification and change times, and no other links. What was moved is then
+//!   read back; anything other than the file planned is put back, or kept aside when its name was taken meanwhile.
 //! - Otherwise it is copied to a staged name recorded first, the copy is read back and its hash checked, and the copy
 //!   is renamed into place without replacing anything. The original is deleted only when the published copy reads as
 //!   exactly the ROM the move names: a file that already matches a ROM exactly is complete, so a write to it after
@@ -493,7 +492,12 @@ impl Store {
         let kind = match (&mv.repack, &mv.dest) {
             (Some(_), _) => "repack",
             (None, Destination::Kept { .. }) => "rename",
-            (None, Destination::Path { root, rel, .. }) => {
+            (
+                None,
+                Destination::Path {
+                    root, rel, name, ..
+                },
+            ) => {
                 let opened;
                 let dest = match into {
                     Some(dest) => dest,
@@ -505,8 +509,10 @@ impl Store {
                         Err(why) => return Ok(Err(why)),
                     },
                 };
-                let same = src.identity().map_err(io)?.dev == dest.identity().map_err(io)?.dev;
-                if same && !force_copy() && !self.across_filesystems(None) {
+                // Only a rename proven to stay on one mount, from the folder the item is in to the one it goes
+                // into, is made as one.
+                let proven = crate::folder_dir::Renames::new(&src, dest).proven(mv.name, name);
+                if proven && !force_copy() && !self.across_filesystems(None) {
                     "rename"
                 } else {
                     "copy"
@@ -883,6 +889,20 @@ impl Store {
                         );
                     }
                     Err(e) if e.kind() == ErrorKind::CrossesDevices => {
+                        // A copy no plan counted is made only while it fits.
+                        let needs = crate::plans::returns::rounded(m.seen.file.size);
+                        if let Some(short) = self.short_in(dest, needs) {
+                            return self.fail_move(
+                                m.id,
+                                format!(
+                                    "no rename reaches {} from {}, and copying it there needs {} free, but \
+                                     {short}; it was left as it is",
+                                    dest.path().display(),
+                                    m.name,
+                                    crate::plans::returns::bytes(needs)
+                                ),
+                            );
+                        }
                         self.write(|tx| {
                             tx.execute(
                                 "UPDATE ingest_moves SET kind = 'copy', state = 'pending' WHERE id = ?1",
@@ -2520,6 +2540,69 @@ mod tests {
             assert_eq!(env.unfinished(), 0);
         }
         FORCE_COPY.with(|f| f.set(false));
+    }
+
+    #[test]
+    fn a_move_into_a_folder_mounted_below_its_destination_is_made_as_a_copy() {
+        let env = env();
+        env.put("pong.a26", b"pong");
+        let nested = env.tmp.path().join("lib/Atari/Pong (USA)");
+        std::fs::create_dir(&nested).unwrap();
+        crate::folder_dir::pretend_mount(&nested, true);
+
+        let id = env
+            .store
+            .record_move(
+                env.mv("pong.a26", atari("Pong (USA)/Pong (USA).a26"), None),
+                None,
+                &mut |_, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap();
+        let moved = env.store.drive_move(id);
+
+        crate::folder_dir::pretend_mount(&nested, false);
+        assert_eq!(moved.unwrap().unwrap().kind, "copy");
+        assert_eq!(
+            std::fs::read(nested.join("Pong (USA).a26")).unwrap(),
+            b"pong"
+        );
+    }
+
+    #[test]
+    fn a_rename_that_fails_across_mounts_is_copied_only_while_the_copy_fits() {
+        let env = env();
+        env.put("pong.a26", b"pong");
+        let id = env
+            .store
+            .record_move(
+                env.mv("pong.a26", atari("Pong (USA).a26"), None),
+                None,
+                &mut |_, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap();
+        // Mounted on its own once the move was recorded, with no room for a copy.
+        let atari_dir = env.tmp.path().join("lib/Atari");
+        crate::folder_dir::pretend_mount(&atari_dir, true);
+        env.store.pretend_free_space(Some(0));
+
+        let moved = env.store.drive_move(id);
+
+        env.store.pretend_free_space(None);
+        crate::folder_dir::pretend_mount(&atari_dir, false);
+        let why = moved.unwrap().unwrap_err();
+        assert!(
+            why.contains("copying it there needs 65536 bytes free, but it has 0 bytes free")
+                && why.ends_with("it was left as it is"),
+            "{why}"
+        );
+        assert_eq!(env.listing(), ["in/pong.a26"]);
+        let (state, error, _) = last_move(&env);
+        assert_eq!(
+            (state.as_str(), error.as_deref()),
+            ("failed", Some(why.as_str()))
+        );
     }
 
     #[test]

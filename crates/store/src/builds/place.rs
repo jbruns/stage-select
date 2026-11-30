@@ -2,7 +2,7 @@
 //! holding its Source Set's Placed Games their Games' only copy, and so change the Source Set. A release is placed
 //! whole, every file of it the one way, or not at all.
 //!
-//! - **Rename**: each Source Set file is the file the folder stores, on the same filesystem. Each is held open,
+//! - **Rename**: each Source Set file is the file the folder stores, on one mount with it. Each is held open,
 //!   checked to be the file the plan found by its device, inode, size, modification time and change time, and renamed
 //!   into place by a rename that never replaces anything. Each is checked again through the descriptor held across the
 //!   rename, and its new change time read through it is recorded: it is never read, and its Audit's Entries and the
@@ -726,7 +726,8 @@ impl Store {
             });
             if let Err(e) = renamed {
                 if moved.is_empty() && self.across_filesystems(Some(&e)) {
-                    // No rename reaches the folder from here: the release is copied instead.
+                    // No rename reaches the folder from here: the release is copied instead, only while the copy,
+                    // which its plan didn't count, fits.
                     drop(held);
                     self.write(|tx| {
                         for w in unit {
@@ -734,6 +735,21 @@ impl Store {
                         }
                         Ok(())
                     })?;
+                    let mut needs = 0;
+                    for w in unit {
+                        needs += (placement(w)?.originals.iter())
+                            .map(|o| crate::plans::returns::rounded(o.file.size))
+                            .sum::<u64>();
+                    }
+                    if let Some(short) = spots.iter().find_map(|s| self.short_in(&s.dir, needs)) {
+                        let why = format!(
+                            "no rename reaches this folder from source set {}, and copying its files here needs {} \
+                             free, but {short}",
+                            p.set_name,
+                            crate::plans::returns::bytes(needs)
+                        );
+                        return self.fail_unit(p, unit, &why);
+                    }
                     return self.place_copy(p, set, unit, spots);
                 }
                 let why = format!("{} could not be moved into the folder: {e}", o.path);

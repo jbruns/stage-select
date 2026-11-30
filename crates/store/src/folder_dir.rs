@@ -117,9 +117,51 @@ impl From<stage_select_api::build::FileIdentity> for Identity {
 
 /// Whether a rename between the open directories `a` and `b` is proven to work, as both are on one mount. One device
 /// alone doesn't prove it: two bind mounts of one filesystem share a device, yet a rename between them fails with
-/// `EXDEV`. Where the mount can't be told, a rename isn't proven, and whoever plans for one counts a copy instead.
-pub(super) fn one_mount(a: impl AsFd, b: impl AsFd) -> bool {
-    mount_of(a.as_fd()).is_some_and(|a| mount_of(b.as_fd()) == Some(a))
+/// `EXDEV`. Where the mount can't be told, a rename isn't proven, and whoever plans for one counts a copy instead. A
+/// folder a test says is a mount of its own ([`pretend_mount`]) is one here too.
+pub(super) fn one_mount(a: &FolderDir, b: &FolderDir) -> bool {
+    !crosses_mount(&a.path, &b.path)
+        && mount_of(a.fd.as_fd()).is_some_and(|m| mount_of(b.fd.as_fd()) == Some(m))
+}
+
+/// Whether a rename is proven to take files between two folders, as [`one_mount`] says, for Builds and Ingest
+/// alike, as a Repair's release proves it with [`one_mount`] too: of each file, the folder it is in and the folder it goes into, or the nearest folder of the way there
+/// that is there now, as a folder made below that one is on its mount. Never the folders a plan registered alone: a
+/// mount below one, such as a release's folder, is a mount of its own. Each pair of folders is looked at once.
+pub(super) struct Renames<'a> {
+    from: &'a FolderDir,
+    to: &'a FolderDir,
+    proven: std::collections::HashMap<(String, String), bool>,
+}
+
+impl<'a> Renames<'a> {
+    /// Renames from files below `from` to files below `to`.
+    pub fn new(from: &'a FolderDir, to: &'a FolderDir) -> Renames<'a> {
+        Renames {
+            from,
+            to,
+            proven: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Whether a rename is proven to take `from_rel`, a `/`-separated path below `from`, to `to_rel` below `to`.
+    pub fn proven(&mut self, from_rel: &str, to_rel: &str) -> bool {
+        let key = (folder_of(from_rel).to_owned(), folder_of(to_rel).to_owned());
+        if let Some(proven) = self.proven.get(&key) {
+            return *proven;
+        }
+        let proven = match (self.from.nearest(&key.0), self.to.nearest(&key.1)) {
+            (Ok(a), Ok(b)) => one_mount(&a, &b),
+            _ => false,
+        };
+        self.proven.insert(key, proven);
+        proven
+    }
+}
+
+/// The folder holding `rel`, a `/`-separated path: empty for one directly in its folder.
+fn folder_of(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(dir, _)| dir)
 }
 
 /// The mount holding `fd`: its mount ID, and the device, from `statx`.
@@ -860,6 +902,21 @@ impl FolderDir {
         .map_err(Unusable::Access))
     }
 
+    /// The folder `rel` below this one, a `/`-separated path, or, where a folder of the way there isn't there, the
+    /// nearest one that is: this one itself, when the first isn't. One there that can't be opened, such as a
+    /// symlink, is an error: what is below it is unknown.
+    pub fn nearest(&self, rel: &str) -> io::Result<FolderDir> {
+        let mut at = self.try_clone()?;
+        for part in rel.split('/').filter(|p| !p.is_empty()) {
+            match at.sub(part) {
+                Ok(sub) => at = sub,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(at)
+    }
+
     /// This same open directory, on a descriptor of its own.
     pub fn try_clone(&self) -> io::Result<FolderDir> {
         Ok(FolderDir {
@@ -1437,5 +1494,33 @@ mod tests {
         assert!(one_mount(&a, &b));
         let dev = FolderDir::open(Path::new("/dev"), "").unwrap();
         assert!(!one_mount(&a, &dev));
+    }
+
+    /// A rename is proven by the folders a file is in and goes into, the nearest there when one isn't yet: a mount
+    /// below the folders a plan registered isn't on theirs.
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+    #[test]
+    fn a_rename_is_proven_by_the_folders_each_file_is_in_and_goes_into() {
+        let tmp = tempfile::tempdir().unwrap();
+        for dir in ["set/deep", "lib/Release.m3u"] {
+            std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
+        }
+        let set = FolderDir::open(tmp.path(), "set").unwrap();
+        let lib = FolderDir::open(tmp.path(), "lib").unwrap();
+        let nested = tmp.path().join("lib/Release.m3u");
+        pretend_mount(&nested, true);
+        let mut renames = Renames::new(&set, &lib);
+
+        assert!(renames.proven("deep/a.bin", "a.bin"));
+        assert!(
+            renames.proven("a.bin", "not/yet/made/a.bin"),
+            "made below lib, on its mount"
+        );
+        assert!(!renames.proven("a.bin", "Release.m3u/a.bin"));
+        assert!(!renames.proven("deep/a.bin", "Release.m3u/below/a.bin"));
+        // A folder of the way there that can't be opened proves nothing of what is below it.
+        std::os::unix::fs::symlink(tmp.path().join("lib"), tmp.path().join("lib/link")).unwrap();
+        assert!(!renames.proven("a.bin", "link/a.bin"));
+        pretend_mount(&nested, false);
     }
 }
