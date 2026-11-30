@@ -83,10 +83,7 @@ fn ceiling_source(source: Option<CeilingSource>, own: bool) -> &'static str {
 /// One ceiling the Service applies, with where it comes from: "4 (CPU count)", or "no ceiling" when nothing sets it.
 fn effective(ceiling: &Ceiling, own: bool, unit: &str) -> String {
     match ceiling.ceiling {
-        Some(value) => format!(
-            "{value}{unit} ({})",
-            ceiling_source(ceiling.source, own)
-        ),
+        Some(value) => format!("{value}{unit} ({})", ceiling_source(ceiling.source, own)),
         None => "no ceiling".into(),
     }
 }
@@ -106,8 +103,10 @@ pub fn ceilings_line(row: &RootRow) -> String {
             own(root.readers, ""),
             own(root.read_mib_per_s, " MiB/s"),
             // Only ever yours: writes are never measured.
-            root.write_mib_per_s
-                .map_or_else(|| "no ceiling".to_string(), |v| format!("{v} MiB/s (yours)")),
+            root.write_mib_per_s.map_or_else(
+                || "no ceiling".to_string(),
+                |v| format!("{v} MiB/s (yours)")
+            ),
         );
     };
     format!(

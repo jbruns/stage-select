@@ -220,11 +220,7 @@ pub fn Roots() -> impl IntoView {
         refresh.get();
         api::get::<SettingsView>("/settings")
     });
-    let ceilings = Signal::derive(move || {
-        jobs.get()
-            .and_then(Result::ok)
-            .map(|s| s.jobs.roots)
-    });
+    let ceilings = Signal::derive(move || jobs.get().and_then(Result::ok).map(|s| s.jobs.roots));
     let rows = last_good_rows(move || {
         roots.get().map(|r| {
             r.map(|roots| {
@@ -717,7 +713,8 @@ fn PolicyForm(roots: Signal<Vec<Root>>) -> impl IntoView {
             </tr>
         }
     };
-    let form = move || match settings.get() {
+    let form = move || {
+        match settings.get() {
         Some(Err(message)) => view! {
             <Problem message=format!("Couldn't load the permission policy, so you can't change it here: {message}") />
         }
@@ -751,6 +748,7 @@ fn PolicyForm(roots: Signal<Vec<Root>>) -> impl IntoView {
         </div>
         }
         .into_any(),
+    }
     };
     view! {
         <h2 id="permission-policy">"Permission policy"</h2>

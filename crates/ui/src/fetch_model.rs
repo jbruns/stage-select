@@ -675,7 +675,11 @@ mod tests {
     #[test]
     fn what_the_store_holds_changes_when_a_fetch_brings_something() {
         let ok = |id| {
-            let mut a = attempt(FetchArtifact::Dat, Some(FetchOutcome::Added), "2026-01-01T00:00:00Z");
+            let mut a = attempt(
+                FetchArtifact::Dat,
+                Some(FetchOutcome::Added),
+                "2026-01-01T00:00:00Z",
+            );
             a.id = id;
             a
         };
@@ -692,11 +696,22 @@ mod tests {
         let before = held(Some(ok(4)), None);
         assert_eq!(succeeded(&before), [4]);
         assert_eq!(succeeded(&before), succeeded(&held(Some(ok(4)), None)));
-        assert_ne!(succeeded(&before), succeeded(&held(Some(ok(4)), Some(ok(5)))));
+        assert_ne!(
+            succeeded(&before),
+            succeeded(&held(Some(ok(4)), Some(ok(5))))
+        );
         assert_ne!(succeeded(&before), succeeded(&held(Some(ok(6)), None)));
-        let failed = attempt(FetchArtifact::Cues, Some(FetchOutcome::Failed), "2026-01-02T00:00:00Z");
+        let failed = attempt(
+            FetchArtifact::Cues,
+            Some(FetchOutcome::Failed),
+            "2026-01-02T00:00:00Z",
+        );
         let mut after_failure = before.clone();
         after_failure.providers[0].systems[0].artifacts[1].last_attempt = Some(failed);
-        assert_eq!(succeeded(&before), succeeded(&after_failure), "a failure brings nothing");
+        assert_eq!(
+            succeeded(&before),
+            succeeded(&after_failure),
+            "a failure brings nothing"
+        );
     }
 }
