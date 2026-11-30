@@ -3596,10 +3596,8 @@ fn a_torrentzip_whose_members_are_misnamed_is_rewritten_by_copying_their_deflate
     );
     assert!(is_torrentzip(&zip));
     // The original is read once, with its directory, end records and local headers again, as it is checked to be
-    // TorrentZip; the new file's payloads are read once, inflated to verify them, and the new file once more, as it
-    // is, to stamp it.
+    // TorrentZip; the new file is read once, its payloads inflated to verify them as it is hashed whole to stamp it.
     let sets = env.store.meter().root("sets") - sets;
-    let stored: u64 = after.iter().map(|(_, data)| data.len() as u64).sum();
     let new = std::fs::metadata(&zip).unwrap().len();
     let headers: u64 = before
         .iter()
@@ -3607,7 +3605,7 @@ fn a_torrentzip_whose_members_are_misnamed_is_rewritten_by_copying_their_deflate
         .sum();
     assert_eq!(
         sets.read,
-        original + headers + 2 * 44 + 22 + stored + new,
+        original + headers + 2 * 44 + 22 + new,
         "{sets:?}"
     );
     // With Delete Originals After Conversion off, the original is kept.
@@ -4067,14 +4065,14 @@ fn with_delete_originals_on_an_original_is_deleted_once_its_converted_file_verif
 
     // Each read of the Repair Job is counted to the source set's root. The original's four bytes are read once, as
     // the new ZIP is written from them: the descriptor that read them, held through the rename that keeps the
-    // original aside, the rename into `.deleting` and the unlink, stands in for any later read. The new ZIP is
-    // checked once, reading its member's 6 deflated bytes, and hashed whole once, to stamp it; then the descriptor
-    // that wrote it, held through its publish, proves it before the original is set aside and before it is deleted.
+    // original aside, the rename into `.deleting` and the unlink, stands in for any later read. The new ZIP is read
+    // once, checked and hashed whole to stamp it in one pass; then the descriptor that wrote it, held through its
+    // publish, proves it before the original is set aside and before it is deleted.
     let sets = env.store.meter().root("sets") - sets;
     let zip = std::fs::metadata(env.set().join("Pong (USA).zip"))
         .unwrap()
         .len();
-    assert_eq!(sets.read, zip + b"pong".len() as u64 + 6);
+    assert_eq!(sets.read, zip + b"pong".len() as u64);
     assert_eq!(
         stage_select_store::payload_read() - hashed,
         sets.read,
@@ -4421,14 +4419,14 @@ fn with_delete_originals_off_an_original_is_kept_once_its_converted_file_verifie
     let hashed = stage_select_store::payload_read();
     let done = env.approve(&plan);
 
-    // The original is read once, as the new ZIP is written from it. The new ZIP is checked once, reading its
-    // member's 6 deflated bytes, and hashed whole once, to stamp it; then the descriptor that wrote it, held through
-    // its publish, proves it before the original is set aside, with nothing read again.
+    // The original is read once, as the new ZIP is written from it. The new ZIP is read once, checked and hashed
+    // whole to stamp it in one pass; then the descriptor that wrote it, held through its publish, proves it before
+    // the original is set aside, with nothing read again.
     let sets = env.store.meter().root("sets") - sets;
     let zip = std::fs::metadata(env.set().join("Pong (USA).zip"))
         .unwrap()
         .len();
-    assert_eq!(sets.read, zip + b"pong".len() as u64 + 6);
+    assert_eq!(sets.read, zip + b"pong".len() as u64);
     assert_eq!(stage_select_store::payload_read() - hashed, sets.read);
     assert!(
         env.listing()

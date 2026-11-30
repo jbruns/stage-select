@@ -447,7 +447,10 @@ pub fn root<F: Files + ?Sized>(
                             Ok(n) => {
                                 batch.bytes.fetch_add(n as u64, Ordering::Relaxed);
                                 read.fetch_add(n as u64, Ordering::Relaxed);
-                                tally.read(n);
+                                if let Err(err) = tally.read(n) {
+                                    fail(err);
+                                    break;
+                                }
                             }
                             Err(err) => {
                                 fail(err);

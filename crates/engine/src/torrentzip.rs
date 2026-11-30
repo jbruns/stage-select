@@ -333,7 +333,7 @@ impl<W: Write + Seek> Writer<W> {
         let mut got = vec![0; want.len()];
         source
             .read_exact(&mut got)
-            .map_err(|_| invalid(format!("{}: the archive is cut short", member.name)))?;
+            .map_err(|e| cut_short(e, || format!("{}: the archive is cut short", member.name)))?;
         if got != want {
             return Err(invalid(format!(
                 "{}: its local header differs from TorrentZip's for its central directory entry",
@@ -568,8 +568,17 @@ fn read_at(file: &mut (impl Read + Seek), at: u64, len: u64) -> Result<Vec<u8>, 
     file.seek(SeekFrom::Start(at))?;
     let mut buf = vec![0; len as usize];
     file.read_exact(&mut buf)
-        .map_err(|_| invalid("the archive is cut short"))?;
+        .map_err(|e| cut_short(e, || "the archive is cut short".into()))?;
     Ok(buf)
+}
+
+/// `e`, a read that came up short, as `why`, the archive being cut short; any other failure, such as a cancel, as
+/// itself.
+fn cut_short(e: io::Error, why: impl FnOnce() -> String) -> Error {
+    match e.kind() {
+        io::ErrorKind::UnexpectedEof => invalid(why()),
+        _ => e.into(),
+    }
 }
 
 /// The central directory's location, as the end records give it.

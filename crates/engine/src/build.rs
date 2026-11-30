@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use stage_select_api::HeaderRule;
 use stage_select_api::build::ExpectedRom;
 
+use crate::FileStamp;
 use crate::dat::Dat;
 use crate::meter::{Metered, Reading as Counting, Switched, Tally};
 use crate::payload::{Checksums, Hasher};
@@ -289,6 +290,9 @@ pub(crate) struct Hashing<'a> {
     pos: u64,
     hashed: u64,
     sha256: Sha256,
+    /// Whether a byte is counted only as it is hashed, so each is counted once: a header or directory read again, out
+    /// of order, is not counted again, as [`verify`] counts none of them.
+    once: bool,
 }
 
 impl<'a> Hashing<'a> {
@@ -302,6 +306,15 @@ impl<'a> Hashing<'a> {
             pos: 0,
             hashed: 0,
             sha256: Sha256::new(),
+            once: false,
+        })
+    }
+
+    /// As [`Hashing::new`], counting each byte of the file once, as it is hashed, however often it is read.
+    pub(crate) fn once(file: &'a File, tally: &'a Tally) -> io::Result<Self> {
+        Ok(Hashing {
+            once: true,
+            ..Hashing::new(file, tally)?
         })
     }
 
@@ -318,11 +331,17 @@ impl<'a> Hashing<'a> {
 impl Read for Hashing<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let mut file = self.file;
-        let n = self.tally.read_from(&mut file, buf)?;
+        let n = match self.once {
+            true => file.read(buf)?,
+            false => self.tally.read_from(&mut file, buf)?,
+        };
         let end = self.pos + n as u64;
         if self.pos <= self.hashed && end > self.hashed {
-            self.sha256
-                .update(&buf[(self.hashed - self.pos) as usize..n]);
+            let new = &buf[(self.hashed - self.pos) as usize..n];
+            self.sha256.update(new);
+            if self.once {
+                self.tally.read(new.len())?;
+            }
             self.hashed = end;
         }
         self.pos = end;
@@ -567,7 +586,122 @@ pub fn verify(file: &File, roms: &[ExpectedRom], tally: &Tally) -> Result<(), St
     let payload = Cell::new(false);
     let mut file = Switched::new(BufReader::new(file), tally, &payload);
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-    let members = torrentzip::validate(&mut file).map_err(|e| e.to_string())?;
+    holds_exactly(&mut file, roms)?;
+    let mut archive = archive(opened, || Ok(file))?;
+    for rom in roms {
+        let mut member = archive
+            .by_name(&rom.name)
+            .map_err(|e| format!("{}: {e}", rom.name))?;
+        payload.set(true);
+        let sums = hash_as(rom, &mut member).map_err(|e| format!("{}: {e}", rom.name));
+        payload.set(false);
+        member_matches(rom, sums)?;
+    }
+    Ok(())
+}
+
+/// As [`verify`], and the SHA-256 and size of `file` whole, hashed in the same pass: so that a file written as a ZIP
+/// is verified and stamped by one read. Its members are read in the order they lie in it, and each byte of it is
+/// counted to `tally` once, as it is hashed; the headers and directory read again around them are not counted again.
+pub fn verify_stamped(
+    file: &File,
+    roms: &[ExpectedRom],
+    tally: &Tally,
+) -> Result<(String, u64), String> {
+    let mut reader = BufReader::new(Hashing::once(file, tally).map_err(|e| e.to_string())?);
+    holds_exactly(&mut reader, roms)?;
+    let mut archive = archive(file, || Ok(reader))?;
+    let mut order = roms
+        .iter()
+        .map(|rom| {
+            archive
+                .index_for_name(&rom.name)
+                .map(|index| (index, rom))
+                .ok_or_else(|| format!("{}: no such member", rom.name))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    order.sort_by_key(|(index, _)| *index);
+    for (k, (index, rom)) in order.into_iter().enumerate() {
+        if k > 0 {
+            between_members(file);
+        }
+        let mut member = archive
+            .by_index(index)
+            .map_err(|e| format!("{}: {e}", rom.name))?;
+        member_matches(
+            rom,
+            hash_as(rom, &mut member).map_err(|e| format!("{}: {e}", rom.name)),
+        )?;
+    }
+    archive
+        .into_inner()
+        .into_inner()
+        .finish()
+        .map_err(|e| e.to_string())
+}
+
+/// What a test runs between two members of a ZIP verified and stamped in one read.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub type MembersHook = Box<dyn FnMut(&File)>;
+
+#[cfg(feature = "test-seams")]
+thread_local! {
+    static BETWEEN_MEMBERS: std::cell::RefCell<Option<MembersHook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `hook` on this thread, or, with `None`, nothing, each time [`verify_stamped`] has checked a member of a ZIP
+/// and is about to read the next, passing it the ZIP. Only with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn hook_between_members(hook: Option<MembersHook>) {
+    BETWEEN_MEMBERS.with(|h| *h.borrow_mut() = hook);
+}
+
+/// Runs the hook a test set between two members of `file`, if any.
+#[inline]
+fn between_members(file: &File) {
+    #[cfg(feature = "test-seams")]
+    BETWEEN_MEMBERS.with(|h| {
+        if let Some(hook) = h.borrow_mut().as_mut() {
+            hook(file);
+        }
+    });
+    #[cfg(not(feature = "test-seams"))]
+    let _ = file;
+}
+
+/// As [`verify_loose_stamped`] when `loose`, `file` then holding the one ROM of `roms`, and as [`verify_stamped`]
+/// otherwise: a file written, as either, verified and stamped by one read, while it holds still across that read. Its
+/// stamp, its identity, size, modification time and change time, is taken through its descriptor before the read and
+/// again after it, and must not have changed: a write to a part already checked, before the rest is read, changes its
+/// change time, and the file is then refused, not stamped with a hash of bytes it no longer holds.
+pub fn verify_as_stamped(
+    file: &File,
+    roms: &[ExpectedRom],
+    loose: bool,
+    tally: &Tally,
+) -> Result<(String, u64), String> {
+    let stamp = || {
+        file.metadata()
+            .map_err(|e| e.to_string())
+            .and_then(|m| FileStamp::from_metadata(&m).ok_or_else(|| "it has no stamp".into()))
+    };
+    let before = stamp()?;
+    let stamped = match (loose, roms) {
+        (false, _) => verify_stamped(file, roms, tally),
+        (true, [rom]) => verify_loose_stamped(file, rom, tally),
+        (true, _) => Err("a loose file holds one ROM".into()),
+    }?;
+    if stamp()? != before {
+        return Err("it changed while it was read".into());
+    }
+    Ok(stamped)
+}
+
+/// Checks that `file`, read from where it is, is valid TorrentZip whose members are exactly `roms`, under their names.
+fn holds_exactly(file: &mut (impl Read + Seek), roms: &[ExpectedRom]) -> Result<(), String> {
+    let members = torrentzip::validate(file).map_err(|e| e.to_string())?;
     let mut names: Vec<&str> = members.iter().map(|m| m.name.as_str()).collect();
     let mut wanted: Vec<&str> = roms.iter().map(|r| r.name.as_str()).collect();
     names.sort_unstable();
@@ -579,21 +713,16 @@ pub fn verify(file: &File, roms: &[ExpectedRom], tally: &Tally) -> Result<(), St
             wanted.join(", ")
         ));
     }
-    let mut archive = archive(opened, || Ok(file))?;
-    for rom in roms {
-        let mut member = archive
-            .by_name(&rom.name)
-            .map_err(|e| format!("{}: {e}", rom.name))?;
-        payload.set(true);
-        let sums = hash_as(rom, &mut member).map_err(|e| format!("{}: {e}", rom.name));
-        payload.set(false);
-        let sums = sums?;
-        if !matches(&sums, rom) {
-            return Err(format!(
-                "{}: its payload does not hash to the DAT's",
-                rom.name
-            ));
-        }
+    Ok(())
+}
+
+/// Checks that `sums`, a member's payload hashed as `rom` is, are `rom`'s.
+fn member_matches(rom: &ExpectedRom, sums: Result<Checksums, String>) -> Result<(), String> {
+    if !matches(&sums?, rom) {
+        return Err(format!(
+            "{}: its payload does not hash to the DAT's",
+            rom.name
+        ));
     }
     Ok(())
 }
@@ -1501,6 +1630,77 @@ mod tests {
         (0..64u32 << 10)
             .map(|i| b"abcdefgh"[((i.wrapping_mul(2_654_435_761) >> 29) % 8) as usize])
             .collect()
+    }
+
+    #[test]
+    fn a_torrentzip_is_verified_and_stamped_whole_reading_each_byte_once() {
+        let (track, cue) = (compressible(), b"FILE track".to_vec());
+        let zip = torrentzip_at(&[("Quest (USA).bin", &track), ("Quest (USA).cue", &cue)], 9);
+        let bytes = bytes_of(&zip);
+        // Listed otherwise than the ZIP stores them: each member is still read in the order it lies in the file.
+        let roms = [
+            expected("Quest (USA).cue", &cue),
+            expected("Quest (USA).bin", &track),
+        ];
+        let meter = crate::meter::Meter::default();
+        let job = meter.start(
+            1,
+            crate::Workers {
+                readers: 1,
+                hashers: 1,
+            },
+        );
+        let library = job.tally(Some("library"));
+
+        let stamped = verify_stamped(&zip, &roms, &library);
+
+        assert_eq!(
+            stamped,
+            Ok((crate::hex(&Sha256::digest(&bytes)), bytes.len() as u64))
+        );
+        assert_eq!(
+            (meter.root("library").read, meter.root("library").files_read),
+            (bytes.len() as u64, 1),
+            "every byte counted once: the headers and directory read again to check them are not counted again"
+        );
+
+        let wrong = [expected("Quest (USA).cue", b"FILE other"), roms[1].clone()];
+        assert!(verify_stamped(&zip, &wrong, &library).is_err());
+        let fewer = [roms[1].clone()];
+        assert!(verify_stamped(&zip, &fewer, &library).is_err());
+    }
+
+    #[test]
+    fn a_cancelled_job_stops_verifying_a_zip_under_a_read_cap_at_its_first_read() {
+        let track: Vec<u8> = (0..1u32 << 20)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        let zip = torrentzip_at(&[("Quest (USA).bin", &track)], 9);
+        let len = bytes_of(&zip).len() as u64;
+        let (meter, caps) = crate::meter::tests::capped(Some(1 << 40), None);
+        let job = meter.start(
+            1,
+            crate::Workers {
+                readers: 1,
+                hashers: 1,
+            },
+        );
+        let library = job.tally(Some("library"));
+        let _interruptible = crate::meter::Interruptible::new();
+        meter.cancel(1);
+
+        let stamped = verify_stamped(&zip, &[expected("Quest (USA).bin", &track)], &library);
+
+        assert_eq!(stamped, Err("you cancelled the job".into()));
+        let read = meter.root("library").read;
+        assert!(
+            read < len / 4,
+            "it stops at its first read, not after {read} of {len} bytes"
+        );
+        assert!(
+            caps.read.untouched(),
+            "nothing more is reserved once cancelled"
+        );
     }
 
     #[test]

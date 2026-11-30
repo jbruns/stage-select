@@ -26,12 +26,12 @@ use stage_select_api::build::{
     STAGING,
 };
 use stage_select_engine::Progress;
-use stage_select_engine::build::{Probe, holds_as, repack_from, verify};
+use stage_select_engine::build::{Probe, holds_as, repack_from, verify_stamped};
 use stage_select_engine::meter::Tally;
 
 use super::{
     Publishing, adopted_parent, cited_by, clear_staging, is_file, record_adopted_parent,
-    record_applied, record_temp, remove_staged, set_item, sha256_of, staged_temp,
+    record_applied, record_temp, remove_staged, set_item, staged_temp,
 };
 use crate::checks::Seen;
 use crate::folder_dir::{FolderDir, Identity, file_stat};
@@ -700,16 +700,12 @@ impl Run<'_> {
                     return Err("it is not the file the plan was made with".to_owned());
                 }
                 read = Some(sha256);
-                verify(&file, &r.roms, &self.to)
-            })
-            .and_then(|()| {
                 file.set_modified(self.built_at)
                     .and_then(|()| file.sync_all())
                     .map_err(|e| format!("{}: {e}", staged_path.display()))
             })
-            .and_then(|()| {
-                sha256_of(&file, &self.to).map_err(|e| format!("{}: {e}", staged_path.display()))
-            })
+            // Checked against its ROMs and hashed for its stamp in one read.
+            .and_then(|()| verify_stamped(&file, &r.roms, &self.to))
             .and_then(|written| match rustix::fs::fstat(&source) {
                 Ok(st) if same(&st) => Ok((written, Seen::of(&st) == before)),
                 _ => Err("it changed while it was read".to_owned()),

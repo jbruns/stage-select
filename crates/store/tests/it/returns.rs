@@ -114,6 +114,35 @@ fn a_deselected_placed_game_is_converted_back_to_torrentzip_verified_and_returne
 }
 
 #[test]
+fn a_torrentzip_written_home_is_read_once_to_check_and_stamp_it() {
+    let env = Env::new();
+    let bytes = place_pong(&env, StorageFormat::Loose);
+    let selection = env.select(&["Combat (USA)"]);
+    let plan = env.plan(&env.folder, selection);
+    assert_eq!(returned(&plan, "Pong (USA)").how, ReturnHow::Convert);
+    let hashed = stage_select_store::payload_read();
+    let staged = std::sync::Arc::new(std::sync::Mutex::new(None::<u64>));
+    let at = staged.clone();
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |fault| {
+            if matches!(fault, Fault::ReturnStaged(_)) {
+                *at.lock().unwrap() = Some(stage_select_store::payload_read() - hashed);
+            }
+        })));
+
+    let job = env.build(&plan);
+
+    env.store.hook_faults(None);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    home(&env, "Pong (USA).zip", &bytes);
+    // Until it is staged, the placed file is read twice: whole, to record it before anything is written, and as the
+    // TorrentZip is written from it. The TorrentZip is read once, checked against the DAT and hashed for its stamp
+    // in the same pass.
+    let pong = b"pong".len() as u64;
+    assert_eq!(*staged.lock().unwrap(), Some(2 * pong + bytes.len() as u64));
+}
+
+#[test]
 fn a_deselected_placed_game_on_one_filesystem_is_renamed_home_with_its_evidence() {
     let env = Env::new();
     let bytes = place_pong(&env, StorageFormat::TorrentZip);
@@ -1163,6 +1192,49 @@ fn a_rename_home_rolled_back_by_its_last_check_leaves_the_release_to_return_next
     // The folder that was replaced goes, and the source set's folder is the one there now.
     std::fs::remove_dir_all(format!("{}.moved", env.set().display())).unwrap();
     pitfall_returns_next(&env, &bytes, "checked");
+}
+
+#[test]
+fn each_file_a_rolled_back_rename_home_puts_back_is_read_once_to_record_it() {
+    let env = Env::with(&two_discs());
+    let (plan, bytes) = renaming_pitfall(&env);
+    // The source set's folder replaced as the last file is renamed, so that the last check puts every file back.
+    let set = env.set();
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    let meddle = std::sync::Mutex::new(Some(move || replace_with_marked_copy(&set, &set)));
+    let from = std::sync::Arc::new(std::sync::Mutex::new(None::<u64>));
+    let first = from.clone();
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |fault| match fault {
+            Fault::ReturnMoved(_)
+                if seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 =>
+            {
+                if let Some(meddle) = meddle.lock().unwrap().take() {
+                    meddle();
+                }
+            }
+            Fault::ReturnPutBack(_) => {
+                first
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(stage_select_store::payload_read);
+            }
+            _ => {}
+        })));
+
+    let job = env.build(&plan);
+
+    env.store.hook_faults(None);
+    let read = stage_select_store::payload_read() - from.lock().unwrap().expect("put back");
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    // Each file put back is read once, checked against the DAT and hashed for its record in the same pass.
+    let placed: u64 = DISCS
+        .iter()
+        .map(|zip| std::fs::metadata(env.library().join(zip)).unwrap().len())
+        .sum();
+    assert_eq!(read, placed);
+    std::fs::remove_dir_all(format!("{}.moved", env.set().display())).unwrap();
+    pitfall_returns_next(&env, &bytes, "read once");
 }
 
 #[test]

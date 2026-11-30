@@ -425,10 +425,11 @@ impl Sinks {
     }
 
     /// Reserves `n` bytes that have already moved through `bucket`, and waits for their turn, as [`Sinks::pay`] does;
-    /// under [`Interruptible`] once the Job is cancelled, they are not reserved.
+    /// under [`Interruptible`] once the Job is cancelled, they are not reserved, and the I/O after them is stopped:
+    /// [`Cancelled`], as for bytes paid for before they move.
     #[cold]
-    fn pay_after(&self, bucket: &Bucket, n: u64) {
-        let _ = self.pay(bucket, n);
+    fn pay_after(&self, bucket: &Bucket, n: u64) -> io::Result<()> {
+        self.pay(bucket, n).map(drop)
     }
 
     /// Moves at most a piece of `want` bytes going `way` through `bucket` by `io`, paid for before it moves. What
@@ -565,28 +566,31 @@ pub fn is_cancelled(e: &io::Error) -> bool {
 
 impl Tally {
     /// Counts `n` payload bytes read, once the Root's read cap, if any, lets them through. A read that can be paid for
-    /// before it moves goes through [`Tally::read_from`] instead.
+    /// before it moves goes through [`Tally::read_from`] instead. Under [`Interruptible`], once the Job is cancelled,
+    /// a capped read fails with [`Cancelled`], uncounted, so that the reader stops there.
     #[inline]
-    pub fn read(&self, n: usize) {
+    pub fn read(&self, n: usize) -> io::Result<()> {
         seen_read(n as u64);
         if let Some(sinks) = &self.0 {
             if let Some(bucket) = sinks.capped(Way::Read) {
-                sinks.pay_after(bucket, n as u64);
+                sinks.pay_after(bucket, n as u64)?;
             }
             count(&sinks.flow, |s| Slot::add(&s.read, n as u64));
         }
+        Ok(())
     }
 
-    /// Counts `n` bytes written, once the Root's write cap, if any, lets them through. A write that can be paid for
-    /// before it moves goes through [`Tally::write_to`] instead.
+    /// Counts `n` bytes written, once the Root's write cap, if any, lets them through, as [`Tally::read`] counts. A
+    /// write that can be paid for before it moves goes through [`Tally::write_to`] instead.
     #[inline]
-    pub fn wrote(&self, n: usize) {
+    pub fn wrote(&self, n: usize) -> io::Result<()> {
         if let Some(sinks) = &self.0 {
             if let Some(bucket) = sinks.capped(Way::Write) {
-                sinks.pay_after(bucket, n as u64);
+                sinks.pay_after(bucket, n as u64)?;
             }
             count(&sinks.flow, |s| Slot::add(&s.written, n as u64));
         }
+        Ok(())
     }
 
     /// Reads from `inner` into `buf`, counting the payload bytes read. Under the Root's read cap, it reads at most a
@@ -1377,8 +1381,9 @@ fn copy_seen_with(
             capped,
         })
     };
-    // Counts the `n` bytes a chunk `paid` for moved, settling the difference.
-    let moved = |paid: Paid, n: u64| {
+    // Counts the `n` bytes a chunk `paid` for moved, settling the difference: under [`Interruptible`], a cancel stops
+    // the copy at bytes it paid for only once they moved, as before they move.
+    let moved = |paid: Paid, n: u64| -> io::Result<()> {
         if n < paid.n {
             let back = paid.n - n;
             for ((tally, way), receipt) in [(src, Way::Read), (dst, Way::Write)]
@@ -1399,12 +1404,13 @@ fn copy_seen_with(
                 .zip(paid.capped)
             {
                 if let (true, Some(b), Some(sinks)) = (capped, tally.bucket(way), &tally.0) {
-                    sinks.pay_after(b, n - paid.n);
+                    sinks.pay_after(b, n - paid.n)?;
                 }
             }
         }
         src.counted(Way::Read, n);
         dst.counted(Way::Write, n);
+        Ok(())
     };
     // A chunk paid for that the kernel refused, carried into the first chunk of the fallback rather than paid twice.
     let mut carried = loop {
@@ -1416,11 +1422,11 @@ fn copy_seen_with(
             // did, rather than an empty file: the copy below tells them apart. Later, nothing is the end.
             InKernel::Copied(0) if copied == 0 => break Some((ask, paid)),
             InKernel::Copied(0) => {
-                moved(paid, 0);
+                moved(paid, 0)?;
                 return Ok((copied, seen.is_some() && !unseen));
             }
             InKernel::Copied(n) => {
-                moved(paid, n as u64);
+                moved(paid, n as u64)?;
                 copied += n as u64;
                 unseen = true;
             }
@@ -1450,7 +1456,7 @@ fn copy_seen_with(
             )?,
             None => io::copy(&mut reader.take(ask as u64), &mut writer)?,
         };
-        moved(paid, n);
+        moved(paid, n)?;
         if n == 0 {
             return Ok((copied, seen.is_some() && !unseen));
         }
@@ -1495,7 +1501,7 @@ fn copy_range(_: &File, _: &File, _: usize) -> io::Result<InKernel> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn workers() -> Workers {
@@ -1510,10 +1516,10 @@ mod tests {
         let meter = Meter::default();
         let one = meter.start(1, workers());
         let two = meter.start(2, workers());
-        one.tally(Some("roms")).read(100);
-        one.tally(Some("library")).wrote(40);
-        two.tally(Some("roms")).read(7);
-        two.tally(None).wrote(3);
+        one.tally(Some("roms")).read(100).unwrap();
+        one.tally(Some("library")).wrote(40).unwrap();
+        two.tally(Some("roms")).read(7).unwrap();
+        two.tally(None).wrote(3).unwrap();
         one.tally(Some("roms")).file_read();
 
         assert_eq!(
@@ -1545,7 +1551,7 @@ mod tests {
     #[test]
     fn a_detached_tally_counts_nothing() {
         let meter = Meter::default();
-        Tally::default().read(10);
+        Tally::default().read(10).unwrap();
         assert_eq!(meter.total(), Counted::default());
     }
 
@@ -1597,8 +1603,8 @@ mod tests {
             for _ in 0..8 {
                 s.spawn(|| {
                     for _ in 0..1000 {
-                        roms.read(3);
-                        library.wrote(2);
+                        roms.read(3).unwrap();
+                        library.wrote(2).unwrap();
                     }
                     roms.file_read();
                 });
@@ -1977,7 +1983,8 @@ mod tests {
         }
     }
 
-    fn capped(read: Option<u64>, write: Option<u64>) -> (Meter, Arc<Caps>) {
+    /// A meter whose every Root shares one pair of byte-rate caps, `read` and `write`, and those caps.
+    pub(crate) fn capped(read: Option<u64>, write: Option<u64>) -> (Meter, Arc<Caps>) {
         let caps = Arc::new(Caps::default());
         caps.set(read, write);
         let meter = Meter::default();
@@ -2008,8 +2015,8 @@ mod tests {
         let (meter, caps) = capped(None, None);
         let tally = meter.start(1, workers()).tally(Some("roms"));
         for _ in 0..10_000 {
-            tally.read(1 << 20);
-            tally.wrote(1 << 20);
+            tally.read(1 << 20).unwrap();
+            tally.wrote(1 << 20).unwrap();
         }
         let asked = chunks_asked(&meter, 100_003, COPY_CHUNK);
         assert_eq!(
@@ -2064,7 +2071,7 @@ mod tests {
             .spawn(move || {
                 let asked = chunks_asked(&meter2, len, COPY_CHUNK);
                 // Another 10 MiB fits what is left of the burst.
-                meter2.job(1).tally(Some("roms")).read(9 << 20);
+                meter2.job(1).tally(Some("roms")).read(9 << 20).unwrap();
                 asked
             })
             .join()
@@ -2426,8 +2433,8 @@ mod tests {
         let tally = meter.start(1, workers()).tally(Some("roms"));
         within(move || {
             let _writer = NoReaderWaits::new();
-            tally.read(100 << 20);
-            tally.wrote(100 << 20);
+            tally.read(100 << 20).unwrap();
+            tally.wrote(100 << 20).unwrap();
         });
         assert!(!caps.read.untouched() && !caps.write.untouched());
         assert_eq!((caps.read.waited(), caps.write.waited()), (0, 0));
@@ -2440,8 +2447,8 @@ mod tests {
         let tally = job.tally(Some("roms"));
         tally.read_outside(100 << 20);
         tally.wrote_outside(100 << 20);
-        job.tally(Some("roms")).uncapped().read(100 << 20);
-        job.tally(None).read(100 << 20);
+        job.tally(Some("roms")).uncapped().read(100 << 20).unwrap();
+        job.tally(None).read(100 << 20).unwrap();
         assert!(caps.read.untouched() && caps.write.untouched());
         assert_eq!(meter.root("roms").read, 200 << 20);
     }

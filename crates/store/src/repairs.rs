@@ -29,8 +29,8 @@ use stage_select_api::repair::{
 use stage_select_api::storage::{StorageScope, placed_path, release_of, split_placed};
 use stage_select_api::{AuditEvidence, Job, JobKind, JobState, OpenRepair, Workers};
 use stage_select_engine::build::{
-    FromSource, copy_members, repack_sources, verify, verify_loose, verify_loose_stamped,
-    write_loose, write_loose_members,
+    FromSource, copy_members, repack_sources, verify, verify_as_stamped, verify_loose,
+    verify_loose_stamped, write_loose, write_loose_members,
 };
 use stage_select_engine::dat::Dat;
 use stage_select_engine::meter::{Interruptible, Tally};
@@ -487,18 +487,15 @@ fn checks_as(
     }
 }
 
-/// As [`checks_as`], and, `loose`, the SHA-256 of `file` whole, hashed in the same pass that checks it: so that a file
-/// written loose is checked and stamped by one read. None for a ZIP, whose check reads only its members.
+/// As [`checks_as`], and the SHA-256 of `file` whole, hashed in the same pass that checks it: so that a file written is
+/// checked and stamped by one read.
 fn checks_stamped(
     file: &File,
     roms: &[ExpectedRom],
     loose: bool,
     tally: &Tally,
-) -> std::result::Result<Option<String>, String> {
-    match (loose, roms) {
-        (true, [rom]) => verify_loose_stamped(file, rom, tally).map(|(sha, _)| Some(sha)),
-        _ => checks_as(file, roms, loose, tally).map(|()| None),
-    }
+) -> std::result::Result<String, String> {
+    verify_as_stamped(file, roms, loose, tally).map(|(sha, _)| sha)
 }
 
 /// Why Rename source `from`, which is `name` in `dir`, can't be renamed: it is not the file the plan saw (`in_place`
@@ -3020,7 +3017,7 @@ impl Store {
         let interruptible = droppable.then(Interruptible::new);
         let mut opened: Vec<File> = Vec::new();
         // The staged file as it was once written, before it was checked and stamped, and the SHA-256 the check hashed
-        // it to, if it is loose.
+        // it to.
         let mut written_as: Option<Seen> = None;
         let mut checked: Option<String> = None;
         let written = (|| -> std::result::Result<Written, String> {
@@ -3091,8 +3088,10 @@ impl Store {
                 &rustix::fs::fstat(&file).map_err(|e| e.to_string())?,
             ));
             let expected: Vec<_> = roms.iter().map(|r| r.rom.clone()).collect();
-            checked = checks_stamped(&file, &expected, loose, &r.to)
-                .map_err(|why| format!("the new {target} did not check: {why}"))?;
+            checked = Some(
+                checks_stamped(&file, &expected, loose, &r.to)
+                    .map_err(|why| format!("the new {target} did not check: {why}"))?,
+            );
             for ((path, seen), source) in sources.iter().zip(&opened) {
                 let st = rustix::fs::fstat(source).map_err(|e| e.to_string())?;
                 if Seen::of(&st) != seen_of(seen) {
