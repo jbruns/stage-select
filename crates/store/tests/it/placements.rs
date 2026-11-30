@@ -838,6 +838,86 @@ fn a_repair_renames_a_placed_game_where_it_is_placed() {
     );
 }
 
+/// Pong, placed under a name that isn't its own, and Combat once placed under Pong's name, its file since gone:
+/// the Repair that renames Pong into place.
+fn pong_renamed_onto_combats_vanished_placement() -> (Env, RepairPlan) {
+    let env = Env::new();
+    write_torrentzip(
+        &env.library().join("pong.zip"),
+        &[("Pong (USA).a26", b"pong")],
+    );
+    env.store
+        .record_placement(SET, "Pong (USA)", env.folder.id, &["pong.zip"])
+        .unwrap();
+    write_torrentzip(
+        &env.library().join("Pong (USA).zip"),
+        &[("Combat (USA).a26", b"combat")],
+    );
+    env.store
+        .record_placement(SET, "Combat (USA)", env.folder.id, &["Pong (USA).zip"])
+        .unwrap();
+    std::fs::remove_file(env.library().join("Pong (USA).zip")).unwrap();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+    let to = placed_path(env.folder.id, "Pong (USA).zip");
+    assert!(
+        plan.content
+            .steps
+            .iter()
+            .any(|s| matches!(&s.step, RepairStep::Rename { to: t, .. } if *t == to)),
+        "{:#?}",
+        plan.content.steps
+    );
+    (env, plan)
+}
+
+/// Pong renamed into place and placed there, Combat's vanished file no longer placed, and nothing left to repair.
+fn assert_pong_placed_alone(env: &Env) {
+    assert!(env.library().join("Pong (USA).zip").is_file());
+    assert!(!env.library().join("pong.zip").exists());
+    let placed: Vec<(String, String)> = env
+        .store
+        .placed_files(SET)
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.game, p.path))
+        .collect();
+    assert_eq!(
+        placed,
+        [("Pong (USA)".to_owned(), "Pong (USA).zip".to_owned())],
+        "combat's vanished file is no longer placed, and pong's follows its rename"
+    );
+}
+
+#[test]
+fn a_repair_renames_a_placed_game_onto_a_name_another_placed_games_vanished_file_still_records() {
+    let (env, plan) = pong_renamed_onto_combats_vanished_placement();
+
+    env.repair(&plan);
+
+    assert_pong_placed_alone(&env);
+}
+
+#[test]
+fn a_repair_stopped_after_renaming_onto_a_vanished_placement_finishes_when_recovered() {
+    let (env, plan) = pong_renamed_onto_combats_vanished_placement();
+    repair_stopped(&env, &plan, |fault| {
+        if matches!(fault, Fault::RepairMoved(_)) {
+            panic!("stopped just after the rename");
+        }
+    });
+
+    let (_, ended) = restart(&env);
+
+    assert!(
+        ended.iter().all(|j| j.state == JobState::Succeeded),
+        "{ended:?}"
+    );
+    let done = env.store.repair_plan(plan.id).unwrap();
+    assert!(done.finished_at.is_some(), "{done:#?}");
+    assert_pong_placed_alone(&env);
+}
+
 #[test]
 fn a_repair_sets_a_placed_file_aside_into_the_source_sets_kept_files() {
     let env = Env::new();
@@ -1462,6 +1542,28 @@ fn an_audit_never_follows_its_library_folder_itself_replaced_by_a_symbolic_link(
             report.entries
         );
         assert_ne!(Env::statuses(&report)["Pong (USA)"], GameStatus::Complete);
+    }
+}
+
+#[test]
+fn an_audit_is_refused_while_the_library_folder_holding_its_placed_games_is_gone() {
+    let env = Env::new();
+    env.place("Pong (USA)", &[("Pong (USA).a26", b"pong")]);
+    env.audit(AuditEvidence::Full);
+    // As an unmounted share would leave it: the folder gone, its Root still there.
+    std::fs::remove_dir_all(env.library()).unwrap();
+
+    for evidence in [AuditEvidence::Incremental, AuditEvidence::Full] {
+        let refused = env.store.audit_source_set(SET, None, evidence).map(|_| ());
+        let Err(Error::Refused(why)) = refused else {
+            panic!("not refused: {refused:?}");
+        };
+        assert!(
+            why.starts_with(
+                "library folder atari in root play holds placed games of this source set and can't be read: "
+            ),
+            "{why}"
+        );
     }
 }
 
@@ -3039,4 +3141,183 @@ fn a_plan_that_drops_a_placed_game_whose_only_copy_is_gone_says_so_and_keeps_its
         placed(&env),
         [("Pong (USA).zip".to_owned(), "Pong (USA)".to_owned())]
     );
+}
+
+/// The size of `game`'s file in the folder.
+fn size_of(env: &Env, game: &str) -> u64 {
+    std::fs::metadata(env.library().join(format!("{game}.zip")))
+        .unwrap()
+        .len()
+}
+
+#[test]
+fn deleting_the_folder_or_games_removed_to_delete_reads_each_file_once() {
+    for deletes_folder in [false, true] {
+        let env = Env::new();
+        env.build_games(&["Pong (USA)", "Combat (USA)", "Yars (USA)"]);
+        let read_once = if deletes_folder {
+            // Combat is kept by a later build: its kept file, already set aside, is deleted with nothing read.
+            let once = size_of(&env, "Pong (USA)") + size_of(&env, "Yars (USA)");
+            env.build_games(&["Pong (USA)", "Yars (USA)"]);
+            once
+        } else {
+            size_of(&env, "Pong (USA)") + size_of(&env, "Combat (USA)")
+        };
+        env.store.meter_outside_jobs(Some(-405));
+        let hashed = stage_select_store::payload_read();
+        let plan = if deletes_folder {
+            env.store.plan_folder_deletion(env.folder.id).unwrap()
+        } else {
+            env.remove(&["Pong (USA)", "Combat (USA)"], RemoveAction::Delete)
+        };
+        assert!(
+            plan.content
+                .removals
+                .iter()
+                .all(|r| r.keep.is_some() && r.reason.ends_with(", then deleted")),
+            "{deletes_folder}: {:#?}",
+            plan.content.removals
+        );
+        let job = env
+            .store
+            .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+            .unwrap();
+        assert_eq!(env.store.claim_job().unwrap().unwrap().id, job.id);
+        let ended = env.store.run_build_job(job.id, None).unwrap();
+        assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+
+        assert!(env.store.kept_files(env.folder.id).unwrap().is_empty());
+        assert_eq!(!env.library().exists(), deletes_folder);
+        let build = env.store.meter().so_far(job.id).unwrap().counted;
+        assert_eq!(build.read, read_once, "{deletes_folder}: {build:?}");
+        let outside = env.store.meter().so_far(-405).unwrap().counted;
+        assert_eq!(outside.read, 0, "{deletes_folder}: {outside:?}");
+        assert_eq!(
+            stage_select_store::payload_read() - hashed,
+            read_once,
+            "{deletes_folder}: bytes hashed to plan, set aside and delete"
+        );
+    }
+}
+
+/// Changes the change time of the kept file of `game` in the folder at `library`, and nothing else of it.
+fn touch_kept(library: &std::path::Path, game: &str) {
+    let retained = library.join(stage_select_api::build::RETENTION);
+    let path = std::fs::read_dir(&retained)
+        .unwrap()
+        .map(|g| g.unwrap().path())
+        .filter(|g| {
+            g.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .parse::<u64>()
+                .is_ok()
+        })
+        .flat_map(|g| std::fs::read_dir(g).unwrap().map(|f| f.unwrap().path()))
+        .find(|f| f.file_name().unwrap().to_str().unwrap().starts_with(game))
+        .unwrap();
+    let mode = std::fs::metadata(&path).unwrap().permissions();
+    let mut other = mode.clone();
+    other.set_readonly(!mode.readonly());
+    std::fs::set_permissions(&path, other).unwrap();
+    std::fs::set_permissions(&path, mode).unwrap();
+}
+
+/// Hooks `env`'s store to run `then` at `fault`, once.
+fn at_fault(env: &Env, fault: Fault, then: impl Fn() + Send + Sync + 'static) {
+    let once = std::sync::Once::new();
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |at: Fault| {
+            if at == fault {
+                once.call_once(&then);
+            }
+        })));
+}
+
+#[test]
+fn a_file_set_aside_to_delete_that_changed_since_it_was_set_aside_stays_kept() {
+    let env = Env::new();
+    env.build_games(&["Pong (USA)", "Combat (USA)"]);
+    let plan = env.remove(&["Pong (USA)", "Combat (USA)"], RemoveAction::Delete);
+    let library = env.library();
+    at_fault(&env, Fault::RemovedKept, move || {
+        touch_kept(&library, "Pong (USA)")
+    });
+    env.run_plan(&plan);
+    env.store.hook_faults(None);
+
+    let kept = env.store.kept_files(env.folder.id).unwrap();
+    let names: Vec<&str> = kept.iter().map(|k| k.name.as_str()).collect();
+    assert_eq!(names, ["Pong (USA).zip"], "only what changed stays kept");
+}
+
+#[test]
+fn deleting_the_folder_leaves_kept_a_file_that_changed_since_it_was_reviewed_or_set_aside() {
+    let env = Env::new();
+    env.build_games(&["Pong (USA)", "Combat (USA)", "Yars (USA)"]);
+    // Combat and Yars are kept files you review with the plan.
+    env.build_games(&["Pong (USA)"]);
+    let plan = env.store.plan_folder_deletion(env.folder.id).unwrap();
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    let library = env.library();
+    // Once the build has set Pong aside, and checked that the kept files are as you reviewed them.
+    at_fault(&env, Fault::FolderDeleting, move || {
+        touch_kept(&library, "Combat (USA)");
+        touch_kept(&library, "Pong (USA)");
+    });
+    assert_eq!(env.store.claim_job().unwrap().unwrap().id, job.id);
+    let ended = env.store.run_build_job(job.id, None).unwrap();
+    env.store.hook_faults(None);
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+
+    let kept = env.store.kept_files(env.folder.id).unwrap();
+    let mut names: Vec<&str> = kept.iter().map(|k| k.name.as_str()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["Combat (USA).zip", "Pong (USA).zip"],
+        "Yars, unchanged since you reviewed it, is deleted"
+    );
+    assert!(
+        env.library().exists(),
+        "the folder stays while it keeps files"
+    );
+}
+
+#[test]
+fn a_later_plan_sets_aside_a_game_removed_to_delete_and_says_it_only_keeps_it() {
+    let env = Env::new();
+    let selection = env.build_games(&["Pong (USA)", "Combat (USA)"]);
+    // Removed to delete, but its build never ran: the file is still in the folder.
+    let removal = env.remove(&["Pong (USA)"], RemoveAction::Delete);
+    let job = env
+        .store
+        .approve_plan(removal.id, &removal.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.cancel_job(job.id).unwrap();
+    if !env.store.job(job.id).unwrap().state.is_final() {
+        assert_eq!(env.store.claim_job().unwrap().unwrap().id, job.id);
+        let ended = env.store.run_build_job(job.id, None).unwrap();
+        assert_ne!(ended.state, JobState::Succeeded, "{ended:?}");
+    }
+    assert!(env.library().join("Pong (USA).zip").is_file());
+
+    let plan = env.store.plan_build(env.folder.id, selection).unwrap();
+
+    let pong = plan
+        .content
+        .removals
+        .iter()
+        .find(|r| r.target == "Pong (USA).zip")
+        .unwrap();
+    assert!(pong.keep.is_some(), "{pong:?}");
+    assert!(!pong.reason.contains("deleted"), "{pong:?}");
+    env.run_plan(&plan);
+    let kept = env.store.kept_files(env.folder.id).unwrap();
+    assert_eq!(kept.len(), 1, "set aside, not deleted: {kept:?}");
+    assert_eq!(kept[0].name, "Pong (USA).zip");
 }

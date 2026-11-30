@@ -121,6 +121,11 @@ impl LibraryFolder {
             // A first Build that failed or was interrupted wrote some files: the folder is Incomplete, not never
             // built.
             built: self.build.is_some() || self.unfinished.is_some(),
+            // Whenever it was checked: nothing has read the folder since.
+            folder_problem: self
+                .check
+                .as_ref()
+                .is_some_and(|c| c.folder_problem.is_some()),
         }
     }
 
@@ -136,6 +141,8 @@ impl LibraryFolder {
 pub enum LibraryFolderStatus {
     /// A Build or check is queued or running for it.
     Running,
+    /// Its latest check found its folder can't be used: a part of its path below its Root is a symlink.
+    FolderUnusable,
     /// A Build plan waits on approval.
     PlanOpen,
     /// Its latest check, made since its current Build, found its files differ from that Build.
@@ -160,14 +167,19 @@ pub struct LibraryFolderFacts {
     pub incomplete: bool,
     pub stale: bool,
     pub built: bool,
+    /// Its latest check found its folder can't be used: a part of its path is a symlink.
+    pub folder_problem: bool,
 }
 
 impl LibraryFolderFacts {
-    /// The status of highest precedence that applies. Drift, Incomplete and Stale apply only to a folder built.
+    /// The status of highest precedence that applies. Drift, Incomplete and Stale apply only to a folder built;
+    /// Folder unusable applies built or not.
     pub fn status(self) -> LibraryFolderStatus {
         use LibraryFolderStatus as S;
         if self.running {
             S::Running
+        } else if self.folder_problem {
+            S::FolderUnusable
         } else if self.plan_open {
             S::PlanOpen
         } else if !self.built {
@@ -1601,6 +1613,10 @@ pub struct CheckSummary {
     /// skipped when it is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker: Option<String>,
+    /// Why the folder can't be used: a part of its path below its Root is a symlink, which nothing opens through.
+    /// Absent when it can. The rest of the check is skipped when it can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_problem: Option<String>,
     pub unchanged: u64,
     pub refreshed: u64,
     pub repacked: u64,

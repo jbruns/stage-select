@@ -90,8 +90,8 @@ impl Counts {
                             Compared::Changed
                         }
                         (None, Some(Some(_))) => Compared::Same,
-                        // A file the audit stamped that can no longer be reached: a dangling symlink, or one that
-                        // now leaves the root.
+                        // A file the audit stamped that can no longer be reached, such as one now a symlink,
+                        // which no walk follows.
                         (Some(_), None) => Compared::Changed,
                         // Unreadable to the audit too, or a platform with no stamps.
                         (None, None) | (_, Some(None)) => Compared::Same,

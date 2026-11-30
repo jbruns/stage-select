@@ -54,7 +54,8 @@ pub struct Options<'a> {
     /// The DAT Revision's original filename, as the report names it.
     pub file: String,
     /// A canonical path every file and directory must resolve inside. One that resolves outside is an Unreadable
-    /// Entry and is not read, and the file read is the one its resolved path names.
+    /// Entry and is not read, and the file read is the one its resolved path names. No symlink below the Source
+    /// Set's folder is followed either way.
     pub confine: Option<&'a Path>,
     /// At least one of each: `readers` threads read files, and `hashers` threads checksum their payloads.
     pub workers: Workers,
@@ -319,13 +320,14 @@ struct Walked {
     files: Vec<ToRead>,
     /// Each folder walked, the Source Set's own first: its path relative to the Source Set, and where it is.
     folders: Vec<(String, std::path::PathBuf)>,
-    /// The paths, relative to the Source Set, of the files and folders reached through a symbolic link: the link
-    /// itself, or anything in a folder that is one.
-    linked: HashSet<String>,
 }
 
+/// Why an Audit reads nothing of a symlink below a Source Set's folder.
+const A_SYMLINK: &str = "a symlink, which an audit never follows";
+
 /// Walks the Source Set at `root` as an Audit does, passing over Stage Select's own entries and confined as
-/// `confine` says. Stops, returning none, once `keep_going` says no.
+/// `confine` says. A symlink below `root`, to a file or a folder, is an Unreadable Entry and is never followed; `root`
+/// itself is. Stops, returning none, once `keep_going` says no.
 fn walk(
     root: &Path,
     confine: Option<&Path>,
@@ -340,10 +342,8 @@ fn walk(
     let mut items = Vec::new();
     let mut files: Vec<ToRead> = Vec::new();
     let mut folders = Vec::new();
-    let mut linked = HashSet::new();
-    let mut linked_folders: Vec<String> = Vec::new();
     let mut walk = walkdir::WalkDir::new(root)
-        .follow_links(true)
+        .follow_links(false)
         .sort_by_file_name()
         .into_iter();
     while let Some(item) = walk.next() {
@@ -366,6 +366,13 @@ fn walk(
             if item.file_type().is_dir() {
                 walk.skip_current_dir();
             }
+            continue;
+        }
+        if item.depth() > 0 && item.path_is_symlink() {
+            items.push(Item::Unreadable {
+                rel: rel(item.path()),
+                reason: A_SYMLINK.to_owned(),
+            });
             continue;
         }
         let mut path = item.path().to_path_buf();
@@ -392,20 +399,8 @@ fn walk(
                 continue;
             }
         }
-        let at = rel(item.path());
-        if item.path_is_symlink()
-            || linked_folders.iter().any(|f| {
-                at.strip_prefix(f.as_str())
-                    .is_some_and(|r| r.starts_with('/'))
-            })
-        {
-            if item.file_type().is_dir() {
-                linked_folders.push(at.clone());
-            }
-            linked.insert(at.clone());
-        }
         if item.file_type().is_dir() {
-            folders.push((at, path));
+            folders.push((rel(item.path()), path));
             continue;
         }
         if !item.file_type().is_file() {
@@ -431,7 +426,6 @@ fn walk(
         items,
         files,
         folders,
-        linked,
     }))
 }
 
@@ -495,7 +489,6 @@ fn walk_placed(placed: &Placed) -> (Walked, Vec<Option<FileStamp>>) {
             items,
             files,
             folders: Vec::new(),
-            linked: HashSet::new(),
         },
         stamps,
     )
@@ -584,7 +577,6 @@ pub fn stat_walk(
         items,
         files,
         folders,
-        linked,
     }) = walk(root, confine, keep_going)?
     else {
         return Ok(None);
@@ -595,10 +587,8 @@ pub fn stat_walk(
         if !keep_going() {
             return Ok(None);
         }
-        // What is reached through a symlink is the link's target's, not the Source Set's own, so it has none.
-        let perm = (!linked.contains(&rel))
-            .then(|| std::fs::metadata(&path).ok())
-            .flatten()
+        let perm = std::fs::metadata(&path)
+            .ok()
             .and_then(|m| Perm::from_metadata(&m));
         found.push(StatEntry::Folder { rel, perm });
     }
@@ -612,10 +602,7 @@ pub fn stat_walk(
                 let file = files.next().expect("one file per item");
                 let meta = std::fs::metadata(&file.path).ok();
                 StatEntry::File {
-                    perm: meta
-                        .as_ref()
-                        .filter(|_| !linked.contains(&rel))
-                        .and_then(Perm::from_metadata),
+                    perm: meta.as_ref().and_then(Perm::from_metadata),
                     stamp: meta.as_ref().and_then(FileStamp::from_metadata),
                     rel,
                 }

@@ -1320,13 +1320,12 @@ impl Store {
                     });
                 }
                 let (release, support) = match provider {
+                    // A fetch checks for a release only for a Following system it knows: with none, it never does.
                     FetchProvider::Mame => (
-                        Some(artifact_status(
-                            c,
-                            provider,
-                            "mame",
-                            FetchArtifact::Release,
-                        )?),
+                        out.iter()
+                            .any(|s| s.system.is_some())
+                            .then(|| artifact_status(c, provider, "mame", FetchArtifact::Release))
+                            .transpose()?,
                         support_status(c)?,
                     ),
                     FetchProvider::Redump => (None, None),

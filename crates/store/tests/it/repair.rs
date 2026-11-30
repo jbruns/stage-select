@@ -3492,6 +3492,110 @@ fn a_game_with_more_than_one_rom_is_never_stored_loose() {
 }
 
 #[test]
+fn a_misnamed_loose_file_is_renamed_into_place_with_nothing_written_or_kept() {
+    let env = Env::new();
+    set_source_policy(&env, StorageFormat::Loose, false);
+    env.put("Pong (Europe).a26", b"pong");
+    env.audit(AuditEvidence::Full);
+
+    let plan = env.plan();
+    let pong = item(&plan, "game:Pong (USA)");
+    assert_eq!(pong.kind, RepairKind::Rename, "{pong:?}");
+    assert_eq!(pong.summary, "rename Pong (Europe).a26 to Pong (USA).a26");
+    let steps: Vec<&RepairStep> = plan
+        .content
+        .steps
+        .iter()
+        .filter(|s| s.item == "game:Pong (USA)")
+        .map(|s| &s.step)
+        .collect();
+    assert!(
+        matches!(steps.as_slice(), [RepairStep::Rename { from, to, loose: true, .. }]
+            if from == "Pong (Europe).a26" && to == "Pong (USA).a26"),
+        "{steps:#?}"
+    );
+    let sets = env.store.meter().root("sets");
+    let done = env.approve(&plan);
+
+    // Nothing is written: the Game is renamed, its payload read once, to check it is still the ROM.
+    let sets = env.store.meter().root("sets") - sets;
+    assert_eq!((sets.written, sets.files_written), (0, 0), "{sets:?}");
+    assert_eq!(sets.read, b"pong".len() as u64, "{sets:?}");
+    assert_eq!(env.listing(), [".stage-select/marker", "Pong (USA).a26"]);
+    assert_eq!(
+        std::fs::read(env.set().join("Pong (USA).a26")).unwrap(),
+        b"pong"
+    );
+    assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
+    env.run_queued_audit(&done);
+    assert_eq!(status_of(&env, "Pong (USA)"), GameStatus::Complete);
+}
+
+#[test]
+fn a_misnamed_loose_file_changed_while_its_rename_is_queued_leaves_the_file_at_its_name_in_place() {
+    // Before the keep of the file at the name starts, and when a stop left it moving with that file still there.
+    for stopped in [false, true] {
+        let env = Env::new();
+        set_source_policy(&env, StorageFormat::Loose, false);
+        env.put("Pong (Europe).a26", b"pong");
+        env.put("Pong (USA).a26", b"not pong");
+        env.audit(AuditEvidence::Full);
+        let plan = env.plan();
+        let keep = plan.content.steps.iter().position(
+            |s| matches!(&s.step, RepairStep::Keep { path, .. } if path == "Pong (USA).a26"),
+        );
+        assert!(
+            keep.is_some()
+                && plan
+                    .content
+                    .steps
+                    .iter()
+                    .any(|s| matches!(&s.step, RepairStep::Rename { from, to, .. }
+                    if from == "Pong (Europe).a26" && to == "Pong (USA).a26")),
+            "{:#?}",
+            plan.content.steps
+        );
+        let approved = env
+            .store
+            .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+            .unwrap();
+        if stopped {
+            let db =
+                rusqlite::Connection::open(env.store.dir().join("stage-select.sqlite")).unwrap();
+            db.execute(
+                "UPDATE repair_steps SET state = 'moving' WHERE plan_id = ?1 AND seq = ?2",
+                rusqlite::params![plan.id, keep.unwrap() as i64],
+            )
+            .unwrap();
+        }
+
+        // While the repair is queued, the file to be renamed changes.
+        env.put("Pong (Europe).a26", b"pong, changed");
+        env.run_repair_job(&approved);
+
+        assert_eq!(
+            std::fs::read(env.set().join("Pong (USA).a26")).unwrap(),
+            b"not pong",
+            "stopped: {stopped}: the file at the name is never set aside for a rename that cannot happen"
+        );
+        assert_eq!(
+            std::fs::read(env.set().join("Pong (Europe).a26")).unwrap(),
+            b"pong, changed"
+        );
+        assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
+        let done = env.store.repair_plan(plan.id).unwrap();
+        assert!(
+            done.outcomes.iter().any(|o| !o.done
+                && o.detail.iter().any(|d| d.contains(
+                    "Pong (Europe).a26 changed since the plan was made; it was left as it is"
+                ))),
+            "{:#?}",
+            done.outcomes
+        );
+    }
+}
+
+#[test]
 fn a_systems_own_format_beats_the_default() {
     let env = Env::new();
     let mut policy = env.store.storage_policy().unwrap();
@@ -4165,6 +4269,87 @@ fn a_disc_systems_loose_tracks_are_moved_into_loose_folders_by_default() {
             .iter()
             .any(|i| i.key == "game:Quest (USA)"),
         "a loose folder as the DAT names it is left as it is"
+    );
+}
+
+#[test]
+fn a_loose_folder_whose_files_are_misnamed_is_renamed_file_by_file() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    let misnamed = |name: &str| name.replace("Quest (USA)", "Quest (Europe)");
+    for r in &quest {
+        env.put(&format!("Quest (USA)/{}", misnamed(r.name)), &r.payload);
+    }
+    env.audit(AuditEvidence::Full);
+
+    let plan = env.plan();
+    let item = item(&plan, "game:Quest (USA)");
+    assert_eq!(item.kind, RepairKind::Rename, "{item:?}");
+    assert_eq!(
+        item.summary,
+        "move Quest (USA)/Quest (Europe) (Track 1).bin, Quest (USA)/Quest (Europe) (Track 2).bin, \
+         Quest (USA)/Quest (Europe) (Track 3).bin, Quest (USA)/Quest (Europe).cue into Quest (USA)/"
+    );
+    let steps: Vec<&RepairStep> = plan
+        .content
+        .steps
+        .iter()
+        .filter(|s| s.item == "game:Quest (USA)")
+        .map(|s| &s.step)
+        .collect();
+    assert_eq!(steps.len(), quest.len(), "{steps:#?}");
+    for r in &quest {
+        let (from, to) = (
+            format!("Quest (USA)/{}", misnamed(r.name)),
+            format!("Quest (USA)/{}", r.name),
+        );
+        assert!(
+            steps.iter().any(
+                |s| matches!(s, RepairStep::Rename { from: f, to: t, loose: true, .. }
+                if *f == from && *t == to)
+            ),
+            "{from}: {steps:#?}"
+        );
+    }
+    let sets = env.store.meter().root("sets");
+    let done = env.approve(&plan);
+
+    // Nothing is written: each file is renamed, its payload read once, to check it is still its ROM.
+    let sets = env.store.meter().root("sets") - sets;
+    assert_eq!((sets.written, sets.files_written), (0, 0), "{sets:?}");
+    let payloads: usize = quest.iter().map(|r| r.payload.len()).sum();
+    assert_eq!(sets.read, payloads as u64, "{sets:?}");
+    let mut wanted = vec![".stage-select/marker".to_string()];
+    wanted.extend(quest.iter().map(|r| format!("Quest (USA)/{}", r.name)));
+    wanted.sort();
+    assert_eq!(env.listing(), wanted);
+    assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
+    env.run_queued_audit(&done);
+    assert_eq!(status_of(&env, "Quest (USA)"), GameStatus::Complete);
+}
+
+#[test]
+fn a_loose_folders_rename_names_only_the_files_it_moves() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    // The tracks are misnamed; the cue sheet is already under its own name.
+    for r in &quest {
+        let name = match r.name.ends_with(".cue") {
+            true => r.name.to_owned(),
+            false => r.name.replace("Quest (USA)", "Quest (Europe)"),
+        };
+        env.put(&format!("Quest (USA)/{name}"), &r.payload);
+    }
+    env.audit(AuditEvidence::Full);
+
+    let plan = env.plan();
+
+    let item = item(&plan, "game:Quest (USA)");
+    assert_eq!(item.kind, RepairKind::Rename, "{item:?}");
+    assert_eq!(
+        item.summary,
+        "move Quest (USA)/Quest (Europe) (Track 1).bin, Quest (USA)/Quest (Europe) (Track 2).bin, \
+         Quest (USA)/Quest (Europe) (Track 3).bin into Quest (USA)/"
     );
 }
 
@@ -5991,7 +6176,7 @@ fn a_source_set_folder_is_created_only_where_stage_select_may_change_it_inside_i
         );
     }
     let why = refusal("out/Delta", Some(true));
-    assert!(why.contains("resolves outside root ro"), "{why}");
+    assert!(why.contains("out in root ro is a symlink"), "{why}");
     let why = refusal("Gamma/Delta", Some(true));
     assert!(why.contains("source sets never nest"), "{why}");
     let why = refusal("file/Delta", Some(true));

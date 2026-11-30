@@ -346,17 +346,82 @@ fn mismatched_entry_evidence_is_only_the_size_and_crc32_lookup() {
 
 #[cfg(unix)]
 #[test]
-fn symlinked_files_are_audited_and_an_unreadable_directory_is_unreadable_without_stopping_the_audit()
- {
-    use std::os::unix::fs::PermissionsExt;
+fn a_symlinked_file_or_folder_is_unreadable_naming_the_symlink_and_counts_toward_no_game() {
     let f = Fixture::new();
-    let dat = f.dat(&[("Pong (USA)", vec![rom("Pong (USA).a26", b"pong")])]);
+    let dat = f.dat(&[
+        ("Pong (USA)", vec![rom("Pong (USA).a26", b"pong")]),
+        ("Tetris (USA)", vec![rom("Tetris (USA).a26", b"tetris")]),
+        ("Combat (USA)", vec![rom("Combat (USA).a26", b"combat")]),
+    ]);
+    // A file linked from outside the Source Set, a folder linked from inside it, and one linked from outside it.
     write_file(&f.dat_dir.path().join("elsewhere.a26"), b"pong");
     std::os::unix::fs::symlink(
         f.dat_dir.path().join("elsewhere.a26"),
         f.set_path("Pong (USA).a26"),
     )
     .unwrap();
+    write_file(&f.set_path("real/Tetris (USA).a26"), b"tetris");
+    std::os::unix::fs::symlink(f.set_path("real"), f.set_path("alias")).unwrap();
+    write_file(
+        &f.dat_dir.path().join("outside/Combat (USA).a26"),
+        b"combat",
+    );
+    std::os::unix::fs::symlink(f.dat_dir.path().join("outside"), f.set_path("away")).unwrap();
+
+    for confine in [None, Some(f.set.path().canonicalize().unwrap())] {
+        let options = stage_select_engine::Options {
+            file: "test.dat".into(),
+            confine: confine.as_deref(),
+            workers: stage_select_engine::ONE_WORKER_EACH,
+            pools: None,
+            progress: None,
+            evidence: stage_select_engine::AuditEvidence::Full,
+            reads: None,
+            tally: Default::default(),
+            placed: &[],
+            disks: None,
+        };
+        let report = stage_select_engine::audit_with(&dat, f.set.path(), &options).unwrap();
+
+        for link in ["Pong (USA).a26", "alias", "away"] {
+            let entry = report.entries.iter().find(|e| e.path == link).unwrap();
+            assert_eq!(entry.finding, Finding::Unreadable, "{link}");
+            assert_eq!(
+                entry.reason.as_deref(),
+                Some("a symlink, which an audit never follows"),
+                "{link}"
+            );
+        }
+        assert!(
+            !report
+                .entries
+                .iter()
+                .any(|e| e.path.starts_with("alias/") || e.path.starts_with("away/")),
+            "{:?}",
+            report.entries
+        );
+        assert_eq!(status_of(&report, "Pong (USA)"), GameStatus::Missing);
+        assert_eq!(status_of(&report, "Combat (USA)"), GameStatus::Missing);
+        // Tetris is complete from its real folder, never from the link to it.
+        assert_eq!(status_of(&report, "Tetris (USA)"), GameStatus::Complete);
+        assert_eq!(
+            report
+                .entries
+                .iter()
+                .filter(|e| e.finding == Finding::Matched)
+                .count(),
+            1
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_directory_is_unreadable_without_stopping_the_audit() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    let dat = f.dat(&[("Pong (USA)", vec![rom("Pong (USA).a26", b"pong")])]);
+    write_file(&f.set_path("Pong (USA).a26"), b"pong");
     write_file(&f.set_path("locked/Homebrew.a26"), b"homebrew");
     std::fs::set_permissions(f.set_path("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
 
