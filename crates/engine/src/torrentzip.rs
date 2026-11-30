@@ -233,22 +233,7 @@ impl<W: Write + Seek> Writer<W> {
     /// Deflates `size` bytes read from `payload` as the member `name`. Members must be added in [`compare_names`]
     /// order, and `size` must be the payload's exact size: it decides the member's header before it is read.
     pub fn add(&mut self, name: &str, size: u64, payload: &mut dyn Read) -> Result<(), Error> {
-        if let Some(why) = unsafe_name(name) {
-            return Err(invalid(format!("{name:?}: {why}")));
-        }
-        let (stored, utf8) = encode_name(name);
-        if stored.is_empty() || stored.len() > u16::MAX as usize {
-            return Err(invalid(format!(
-                "{name:?}: a member name is 1 to 65535 bytes"
-            )));
-        }
-        if let Some((last, _)) = self.members.last()
-            && compare_stored(last, &stored) != Ordering::Less
-        {
-            return Err(invalid(format!(
-                "{name}: members are added once each, in TorrentZip order"
-            )));
-        }
+        let (stored, utf8) = self.next_name(name)?;
         let limits = self.limits;
         let offset = self.out.stream_position()? - self.start;
         let zip64 = size >= limits.wide;
@@ -293,6 +278,101 @@ impl<W: Write + Seek> Writer<W> {
             &stored, flags, crc, size, compressed, offset, zip64, limits,
         ))?;
         self.out.seek(SeekFrom::Start(end))?;
+        self.push(stored, name, size, crc, compressed, offset, utf8);
+        Ok(())
+    }
+
+    /// Adds `member` of the TorrentZip `source`, as [`central`] lists it, as the member `name`, its deflated data
+    /// copied unchanged: TorrentZip's deflate stream depends on the payload alone, so only its headers change. The
+    /// member's local header is read and checked as [`validate`] checks it; its data is neither inflated nor checked
+    /// against its CRC-32, which whoever reads the archive next checks. Members must be added in [`compare_names`]
+    /// order.
+    pub fn copy(
+        &mut self,
+        name: &str,
+        source: &mut (impl Read + Seek),
+        member: &Member,
+    ) -> Result<(), Error> {
+        let (stored, utf8) = self.next_name(name)?;
+        let limits = self.limits;
+        let Member {
+            size,
+            crc,
+            compressed,
+            ..
+        } = *member;
+        let (theirs, their_utf8) = encode_name(&member.name);
+        let their_flags = FLAG_MAX_COMPRESSION | if their_utf8 { FLAG_UTF8 } else { 0 };
+        let want = local_header(
+            &theirs,
+            their_flags,
+            crc,
+            size,
+            compressed,
+            member.offset,
+            size >= limits.wide,
+            limits,
+        );
+        source.seek(SeekFrom::Start(member.offset))?;
+        let mut got = vec![0; want.len()];
+        source
+            .read_exact(&mut got)
+            .map_err(|_| invalid(format!("{}: the archive is cut short", member.name)))?;
+        if got != want {
+            return Err(invalid(format!(
+                "{}: its local header differs from TorrentZip's for its central directory entry",
+                member.name
+            )));
+        }
+        let offset = self.out.stream_position()? - self.start;
+        let zip64 = size >= limits.wide;
+        let flags = FLAG_MAX_COMPRESSION | if utf8 { FLAG_UTF8 } else { 0 };
+        self.out.write_all(&local_header(
+            &stored, flags, crc, size, compressed, offset, zip64, limits,
+        ))?;
+        let copied = io::copy(&mut source.take(compressed), &mut self.out)?;
+        if copied != compressed {
+            return Err(invalid(format!(
+                "{}: the archive is cut short",
+                member.name
+            )));
+        }
+        self.push(stored, name, size, crc, compressed, offset, utf8);
+        Ok(())
+    }
+
+    /// The stored form of `name`, the next member's, once it is a name TorrentZip can hold that comes after the last.
+    fn next_name(&self, name: &str) -> Result<(Vec<u8>, bool), Error> {
+        if let Some(why) = unsafe_name(name) {
+            return Err(invalid(format!("{name:?}: {why}")));
+        }
+        let (stored, utf8) = encode_name(name);
+        if stored.is_empty() || stored.len() > u16::MAX as usize {
+            return Err(invalid(format!(
+                "{name:?}: a member name is 1 to 65535 bytes"
+            )));
+        }
+        if let Some((last, _)) = self.members.last()
+            && compare_stored(last, &stored) != Ordering::Less
+        {
+            return Err(invalid(format!(
+                "{name}: members are added once each, in TorrentZip order"
+            )));
+        }
+        Ok((stored, utf8))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push(
+        &mut self,
+        stored: Vec<u8>,
+        name: &str,
+        size: u64,
+        crc: u32,
+        compressed: u64,
+        offset: u64,
+        utf8: bool,
+    ) {
         self.members.push((
             stored,
             Member {
@@ -304,7 +384,6 @@ impl<W: Write + Seek> Writer<W> {
                 utf8,
             },
         ));
-        Ok(())
     }
 
     /// Writes the central directory and its end records, and returns the output.

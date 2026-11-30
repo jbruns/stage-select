@@ -29,7 +29,8 @@ use stage_select_api::repair::{
 use stage_select_api::storage::{StorageScope, placed_path, release_of, split_placed};
 use stage_select_api::{AuditEvidence, Job, JobKind, JobState, OpenRepair, Workers};
 use stage_select_engine::build::{
-    FromSource, repack_sources, verify, verify_loose, write_loose, write_loose_members,
+    FromSource, copy_members, repack_sources, verify, verify_loose, write_loose,
+    write_loose_members,
 };
 use stage_select_engine::dat::Dat;
 use stage_select_engine::meter::{Interruptible, Tally};
@@ -2549,7 +2550,7 @@ impl Store {
                         publish,
                         also,
                         ..
-                    } if *keep == step.seq && step.state == "pending" => {
+                    } if *keep == step.seq && *publish < step.seq && step.state == "pending" => {
                         Some((*build, *publish, also))
                     }
                     _ => None,
@@ -2727,9 +2728,23 @@ impl Store {
                 .enumerate()
                 .map(|(i, file)| (file, if i < in_set { tallies[i] } else { &store }))
                 .collect();
-            let read = match loose {
-                true => write_loose(&file, &from, &refs, &r.to)?,
-                false => repack_sources(&file, &from, &refs, &r.to)?,
+            // Every ROM a member of one ZIP of the Source Set: copied, not deflated again, when that ZIP is TorrentZip.
+            let members: Option<Vec<(&ExpectedRom, &str)>> =
+                (!loose && in_set == 1 && packs.is_empty())
+                    .then(|| {
+                        roms.iter()
+                            .map(|rom| Some((&rom.rom, rom.member.as_deref()?)))
+                            .collect()
+                    })
+                    .flatten();
+            let copied = match &members {
+                Some(members) => copy_members(&file, members, &opened[0], tallies[0], &r.to)?,
+                None => None,
+            };
+            let read = match (copied, loose) {
+                (Some(read), _) => vec![read],
+                (None, true) => write_loose(&file, &from, &refs, &r.to)?,
+                (None, false) => repack_sources(&file, &from, &refs, &r.to)?,
             };
             let expected: Vec<_> = roms.iter().map(|r| r.rom.clone()).collect();
             checks_as(&file, &expected, loose, &r.to)

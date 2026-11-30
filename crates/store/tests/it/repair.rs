@@ -3491,6 +3491,200 @@ fn a_game_with_more_than_one_rom_is_never_stored_loose() {
     assert!(is_torrentzip(&env.set().join("Adventure (USA).zip")));
 }
 
+/// Each member of the TorrentZip at `path`, by name, with its deflated data as stored.
+fn deflated_members(path: &Path) -> Vec<(String, Vec<u8>)> {
+    let bytes = std::fs::read(path).unwrap();
+    let members =
+        stage_select_engine::torrentzip::validate(&mut std::io::Cursor::new(&bytes)).unwrap();
+    members
+        .iter()
+        .map(|m| {
+            let at = m.offset as usize
+                + 30
+                + stage_select_engine::torrentzip::encode_name(&m.name)
+                    .0
+                    .len();
+            (
+                m.name.clone(),
+                bytes[at..at + m.compressed as usize].to_vec(),
+            )
+        })
+        .collect()
+}
+
+/// Adventure's ROMs in `Adventure (USA).zip` under Europe's names, deflated at zlib's level 1, so that a member
+/// deflated again would differ from one copied.
+fn adventure_with_misnamed_members(env: &Env) -> PathBuf {
+    let zip = env.set().join("Adventure (USA).zip");
+    write_torrentzip_deflated_at(
+        &zip,
+        &[
+            ("Adventure (Europe).a26", b"adventure"),
+            ("Adventure (Europe).txt", b"manual"),
+        ],
+        1,
+    );
+    zip
+}
+
+#[test]
+fn a_torrentzip_whose_members_are_misnamed_is_rewritten_by_copying_their_deflated_data() {
+    let env = Env::new();
+    let zip = adventure_with_misnamed_members(&env);
+    let before = deflated_members(&zip);
+    let original = std::fs::metadata(&zip).unwrap().len();
+    env.audit(AuditEvidence::Full);
+
+    let plan = env.plan();
+    let adventure = item(&plan, "game:Adventure (USA)");
+    assert_eq!(adventure.kind, RepairKind::Rename, "{adventure:?}");
+    assert_eq!(
+        adventure.summary,
+        "rename the members of Adventure (USA).zip to the names the DAT gives"
+    );
+    let sets = env.store.meter().root("sets");
+    let done = env.approve(&plan);
+
+    let after = deflated_members(&zip);
+    assert_eq!(
+        after
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["Adventure (USA).a26", "Adventure (USA).txt"]
+    );
+    // Each member's deflated data is copied as it was: nothing is deflated again.
+    assert_eq!(
+        after.iter().map(|(_, data)| data).collect::<Vec<_>>(),
+        before.iter().map(|(_, data)| data).collect::<Vec<_>>()
+    );
+    assert!(is_torrentzip(&zip));
+    // The original is read once, with its directory again; the new file's payloads are read once, inflated to verify
+    // them, and the new file once more, as it is, to stamp it.
+    let sets = env.store.meter().root("sets") - sets;
+    let stored: u64 = after.iter().map(|(_, data)| data.len() as u64).sum();
+    let new = std::fs::metadata(&zip).unwrap().len();
+    let directory: u64 = before.iter().map(|(name, _)| 46 + name.len() as u64).sum();
+    assert_eq!(
+        sets.read,
+        original + directory + 44 + 22 + stored + new,
+        "{sets:?}"
+    );
+    // With Delete Originals After Conversion off, the original is kept.
+    let kept = env.store.source_kept_files("Alpha").unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    env.run_queued_audit(&done);
+    assert_eq!(status_of(&env, "Adventure (USA)"), GameStatus::Complete);
+}
+
+#[test]
+fn with_delete_originals_on_a_torrentzip_whose_members_were_renamed_has_its_original_deleted() {
+    let env = Env::new();
+    set_source_policy(&env, StorageFormat::TorrentZip, true);
+    let zip = adventure_with_misnamed_members(&env);
+    env.audit(AuditEvidence::Full);
+
+    let plan = env.plan();
+    assert!(
+        plan.content.steps.iter().any(
+            |s| matches!(&s.step, RepairStep::Delete { path, .. } if path == "Adventure (USA).zip")
+        ),
+        "{:#?}",
+        plan.content.steps
+    );
+    let done = env.approve(&plan);
+
+    assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
+    assert_eq!(
+        env.listing(),
+        [".stage-select/marker", "Adventure (USA).zip"]
+    );
+    assert!(is_torrentzip(&zip));
+    let outcome = done
+        .outcomes
+        .iter()
+        .find(|o| o.item == "game:Adventure (USA)")
+        .unwrap();
+    assert!(
+        outcome
+            .detail
+            .iter()
+            .any(|d| d
+                .contains("Adventure (USA).zip was deleted once its converted file was verified")),
+        "{outcome:?}"
+    );
+    env.run_queued_audit(&done);
+    assert_eq!(status_of(&env, "Adventure (USA)"), GameStatus::Complete);
+}
+
+#[test]
+fn a_misnamed_torrentzip_with_misnamed_members_is_renamed_and_its_original_deleted_once_verified() {
+    let env = Env::new();
+    set_source_policy(&env, StorageFormat::TorrentZip, true);
+    write_torrentzip(
+        &env.set().join("Pong (Europe).zip"),
+        &[("Pong (Europe).a26", b"pong")],
+    );
+    env.audit(AuditEvidence::Full);
+
+    let plan = env.plan();
+    let pong = item(&plan, "game:Pong (USA)");
+    assert_eq!(pong.kind, RepairKind::Rename, "{pong:?}");
+    assert_eq!(
+        pong.summary,
+        "rename Pong (Europe).zip to Pong (USA).zip, and its members to the names the DAT gives"
+    );
+    let done = env.approve(&plan);
+
+    assert_eq!(env.listing(), [".stage-select/marker", "Pong (USA).zip"]);
+    assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
+    let outcome = done
+        .outcomes
+        .iter()
+        .find(|o| o.item == "game:Pong (USA)")
+        .unwrap();
+    assert!(
+        outcome.detail.iter().any(|d| d.contains("was deleted")),
+        "{outcome:?}"
+    );
+    env.run_queued_audit(&done);
+    assert_eq!(status_of(&env, "Pong (USA)"), GameStatus::Complete);
+}
+
+#[test]
+fn a_torrentzip_renamed_member_by_member_whose_new_file_breaks_keeps_its_original() {
+    let env = Env::new();
+    set_source_policy(&env, StorageFormat::TorrentZip, true);
+    let zip = adventure_with_misnamed_members(&env);
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan();
+    let publish = step_seq(&plan, |s| matches!(s, RepairStep::Publish { .. }));
+    let set = env.set();
+    env.store.hook_faults(Some(std::sync::Arc::new(move |at| {
+        if at == Fault::RepairStepDone(publish) {
+            // The new file is damaged once it is in place, before the original is deleted.
+            let path = set.join("Adventure (USA).zip");
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes[30 + "Adventure (USA).a26".len()] ^= 0xFF;
+            std::fs::write(&path, bytes).unwrap();
+        }
+    })));
+    let approved = env
+        .store
+        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.run_repair_job(&approved);
+    env.store.hook_faults(None);
+
+    let kept = env.store.source_kept_files("Alpha").unwrap();
+    assert_eq!(
+        kept.len(),
+        1,
+        "the original stays in the kept files: {kept:?}"
+    );
+    assert!(zip.exists());
+}
+
 #[test]
 fn a_misnamed_loose_file_is_renamed_into_place_with_nothing_written_or_kept() {
     let env = Env::new();
