@@ -1214,6 +1214,14 @@ impl Store {
                 }
             };
         }
+        // The stamp a deletion trusts it by, its ctime once the rename set it, read through the descriptor held since
+        // the one read of it straight after that rename: a write any later shows as a ctime other than this one.
+        let kept_ctime = held.and_then(|held| match rustix::fs::fstat(held) {
+            Ok(st) if Identity::of(&st) == id && file_stat(&st) == k.keep.file => {
+                Some(ctime_ns(&st))
+            }
+            _ => None,
+        });
         self.fault_point(Fault::KeptUnsynced(k.seq));
         retention
             .generation
@@ -1250,12 +1258,6 @@ impl Store {
             })?;
             return Err(Error::Refused(error));
         }
-        let kept_ctime = held.and_then(|held| match rustix::fs::fstat(held) {
-            Ok(st) if Identity::of(&st) == id && file_stat(&st) == k.keep.file => {
-                Some(ctime_ns(&st))
-            }
-            _ => None,
-        });
         self.write(|tx| {
             settle_kept(tx, row)?;
             tx.execute(

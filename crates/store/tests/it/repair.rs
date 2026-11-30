@@ -3692,6 +3692,113 @@ fn with_delete_originals_on_an_original_is_deleted_once_its_converted_file_verif
 }
 
 #[test]
+fn with_delete_originals_on_a_zip_converted_loose_reads_its_new_file_once() {
+    let env = Env::new();
+    set_source_policy(&env, StorageFormat::TorrentZip, true);
+    env.put("Pong (USA).a26", b"pong");
+    env.audit(AuditEvidence::Full);
+    let zipped = env.approve(&env.plan());
+    env.run_queued_audit(&zipped);
+    set_source_policy(&env, StorageFormat::Loose, true);
+    let plan = env.plan();
+    let extracted = extraction_read(&env, &plan, "Pong (USA).zip");
+    let sets = env.store.meter().root("sets");
+    let hashed = stage_select_store::payload_read();
+    let done = env.approve(&plan);
+
+    // Each read of the Repair Job is counted to the source set's root. The ZIP is read as once extracting from it
+    // reads it, as the loose file is written. The loose file is read once, verified and stamped in one pass, then
+    // proven by the descriptor that staged it, held through its publish.
+    let sets = env.store.meter().root("sets") - sets;
+    assert_eq!(sets.read, extracted + b"pong".len() as u64);
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        0,
+        "bytes hashed through any meter, or none, past the one pass that verifies and stamps"
+    );
+    assert_eq!(env.listing(), [".stage-select/marker", "Pong (USA).a26"]);
+    let pong = item_outcome(&done, "game:Pong (USA)");
+    assert!(
+        pong.detail.iter().any(|d| d.contains("was deleted")),
+        "{pong:?}"
+    );
+}
+
+#[test]
+fn a_zip_extracted_to_a_loose_folder_reads_each_track_once() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest);
+    env.audit(AuditEvidence::Full);
+    set_disc_policy(&env, StorageFormat::TorrentZip, true);
+    let zipped = env.approve(&env.plan());
+    env.run_queued_audit(&zipped);
+    set_disc_policy(&env, StorageFormat::LooseFolder, true);
+    let plan = env.plan();
+    let extracted = extraction_read(&env, &plan, "Quest (USA).zip");
+    let sets = env.store.meter().root("sets");
+    let hashed = stage_select_store::payload_read();
+    let done = env.approve(&plan);
+
+    // The ZIP is read as once extracting every track from it reads it. Each track is read once, verified and stamped
+    // in one pass, then proven by the descriptor that staged it, held through its publish.
+    let sets = env.store.meter().root("sets") - sets;
+    let tracks: u64 = quest.iter().map(|r| r.payload.len() as u64).sum();
+    assert_eq!(sets.read, extracted + tracks);
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        0,
+        "bytes hashed through any meter, or none, past the one pass that verifies and stamps"
+    );
+    let outcome = item_outcome(&done, "game:Quest (USA)");
+    assert!(
+        outcome.detail.iter().any(|d| d.contains("was deleted")),
+        "{outcome:?}"
+    );
+}
+
+/// The bytes of `zip` in the source set read to extract, in one pass, every ROM `plan`'s Build steps write loose
+/// from it, into files outside any root.
+fn extraction_read(env: &Env, plan: &RepairPlan, zip: &str) -> u64 {
+    let roms: Vec<_> = plan
+        .content
+        .steps
+        .iter()
+        .filter_map(|s| match &s.step {
+            RepairStep::Build { roms, .. } => Some(roms.iter()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|r| r.from == zip)
+        .map(|r| (r.rom.clone(), r.member.clone().unwrap()))
+        .collect();
+    let out = tempfile::tempdir().unwrap();
+    let dests: Vec<std::fs::File> = (0..roms.len())
+        .map(|i| std::fs::File::create_new(out.path().join(i.to_string())).unwrap())
+        .collect();
+    let job = env.store.meter().job(-436);
+    stage_select_engine::build::write_loose_members(
+        &dests.iter().collect::<Vec<_>>(),
+        &roms
+            .iter()
+            .map(|(r, m)| (r, m.as_str()))
+            .collect::<Vec<_>>(),
+        &std::fs::File::open(env.set().join(zip)).unwrap(),
+        &job.tally(Some("probe")),
+        &Default::default(),
+    )
+    .unwrap();
+    env.store.meter().end(-436).unwrap().counted.read
+}
+
+fn item_outcome<'a>(
+    plan: &'a RepairPlan,
+    item: &str,
+) -> &'a stage_select_api::repair::RepairOutcome {
+    plan.outcomes.iter().find(|o| o.item == item).unwrap()
+}
+
+#[test]
 fn an_original_written_to_while_its_conversion_holds_it_is_never_deleted() {
     // Written to, its bytes and stamps put back, at each point between the Repair's one read of it and its unlink:
     // once its converted file is staged, before the rename that keeps it aside; before the rename into `.deleting`;
@@ -5035,8 +5142,8 @@ fn a_cue_packs_bytes_are_counted_for_the_job_alone_and_the_written_sheets_for_th
     let sets = env.store.meter().root("sets") - sets;
     let total = env.store.meter().total() - total;
     assert_eq!((sets.written, sets.files_written), (cue, 1));
-    // The sheet written is read back twice from the source set's root: once to check it, once to stamp it.
-    assert_eq!((sets.read, sets.files_read), (2 * cue, 0));
+    // The sheet written is read back once from the source set's root, checked and stamped in one pass.
+    assert_eq!((sets.read, sets.files_read), (cue, 1));
     // The pack, in the store, is read for the Job alone: from the start again after each seek, so at least whole.
     let store = total - sets;
     assert_eq!(store.files_read, 1);

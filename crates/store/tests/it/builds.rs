@@ -6725,8 +6725,9 @@ fn rewrite_same_bytes(path: &Path) {
 #[test]
 fn an_original_written_to_while_its_conversion_holds_it_is_kept_never_deleted() {
     // Written to, its bytes and stamps put back, at each point between the conversion's one read of it and its
-    // unlink: before the rename that keeps it aside, before the rename into `.deleting`, and before the unlink.
-    for at in ["keep", "delete move", "unlink"] {
+    // unlink: before the rename that keeps it aside; once kept aside, before and after the folders holding it are
+    // synced; before the rename into `.deleting`; and before the unlink.
+    for at in ["keep", "kept unsynced", "kept", "delete move", "unlink"] {
         let env = Env::new();
         let (folder, id) = built_as_zips(&env);
         let dir = env.play().join("atari2600");
@@ -6739,6 +6740,12 @@ fn an_original_written_to_while_its_conversion_holds_it_is_kept_never_deleted() 
         let job = build_hooked(&env, &plan, move |fault| {
             let path = match (at, fault) {
                 ("keep", Fault::BeforeKeep(_)) => folder_dir.join("Pong (USA).zip"),
+                ("kept unsynced", Fault::KeptUnsynced(_)) | ("kept", Fault::AfterKeep(_)) => {
+                    folder_dir
+                        .join(RETAINED)
+                        .join("2")
+                        .join("Pong (USA).zip.kept")
+                }
                 ("delete move", Fault::BeforeDeleteMove(_)) => folder_dir
                     .join(RETAINED)
                     .join("2")

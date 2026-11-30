@@ -29,7 +29,8 @@ use stage_select_api::repair::{
 use stage_select_api::storage::{StorageScope, placed_path, release_of, split_placed};
 use stage_select_api::{AuditEvidence, Job, JobKind, JobState, OpenRepair, Workers};
 use stage_select_engine::build::{
-    FromSource, repack_sources, verify, verify_loose, write_loose, write_loose_members,
+    FromSource, repack_sources, verify, verify_loose, verify_loose_stamped, write_loose,
+    write_loose_members,
 };
 use stage_select_engine::dat::Dat;
 use stage_select_engine::meter::{Interruptible, Tally};
@@ -463,6 +464,20 @@ fn checks_as(
         (false, _) => verify(file, roms, tally),
         (true, [rom]) => verify_loose(file, rom, tally),
         (true, _) => Err("a loose file is one ROM".into()),
+    }
+}
+
+/// As [`checks_as`], and, `loose`, the SHA-256 of `file` whole, hashed in the same pass that checks it: so that a file
+/// written loose is checked and stamped by one read. None for a ZIP, whose check reads only its members.
+fn checks_stamped(
+    file: &File,
+    roms: &[ExpectedRom],
+    loose: bool,
+    tally: &Tally,
+) -> std::result::Result<Option<String>, String> {
+    match (loose, roms) {
+        (true, [rom]) => verify_loose_stamped(file, rom, tally).map(|(sha, _)| Some(sha)),
+        _ => checks_as(file, roms, loose, tally).map(|()| None),
     }
 }
 
@@ -2745,7 +2760,7 @@ impl Store {
                     {
                         dir.sync_holding(staged_name).map_err(io_err)?;
                         // Its source was not read now, so no hash of it is trusted, and a conversion keeps it.
-                        return self.build_staged(step, (&file, &r.to), None, None);
+                        return self.build_staged(step, (&file, &r.to), None, (None, None));
                     }
                     drop(file);
                     if let Err(why) = self.discard_staged(r, step, staged_name, id)? {
@@ -2795,8 +2810,10 @@ impl Store {
         type Written = (Option<String>, Option<String>);
         let interruptible = droppable.then(Interruptible::new);
         let mut opened: Vec<File> = Vec::new();
-        // The staged file as it was once written, before it was checked and stamped.
+        // The staged file as it was once written, before it was checked and stamped, and the SHA-256 the check hashed
+        // it to, if it is loose.
         let mut written_as: Option<Seen> = None;
+        let mut checked: Option<String> = None;
         let written = (|| -> std::result::Result<Written, String> {
             let mut index: HashMap<&str, usize> = HashMap::new();
             for (path, seen) in sources {
@@ -2851,7 +2868,7 @@ impl Store {
                 &rustix::fs::fstat(&file).map_err(|e| e.to_string())?,
             ));
             let expected: Vec<_> = roms.iter().map(|r| r.rom.clone()).collect();
-            checks_as(&file, &expected, loose, &r.to)
+            checked = checks_stamped(&file, &expected, loose, &r.to)
                 .map_err(|why| format!("the new {target} did not check: {why}"))?;
             for ((path, seen), source) in sources.iter().zip(&opened) {
                 let st = rustix::fs::fstat(source).map_err(|e| e.to_string())?;
@@ -2885,7 +2902,7 @@ impl Store {
         let (source_sha, reads) = match written {
             Ok(read) => read,
             Err(why) => {
-                self.stamp_staged(step, (&file, &r.to))?;
+                self.stamp_staged(step, (&file, &r.to), None)?;
                 // The step stays unfinished until what it staged is deleted, so nothing is left behind untracked.
                 if let Err(left) = self.discard_staged(r, step, &staged_name, id)? {
                     return Ok(Err(format!("{why}; {left}")));
@@ -2897,7 +2914,8 @@ impl Store {
             }
         };
         dir.sync_holding(&staged_name).map_err(io_err)?;
-        let built = self.build_staged(step, (&file, &r.to), source_sha, reads.clone())?;
+        let proof = checked.zip(written_as.as_ref());
+        let built = self.build_staged(step, (&file, &r.to), proof, (source_sha, reads.clone()))?;
         if built.is_ok() {
             // What it read, and what it wrote, are held for the Delete steps that dispose of a Conversion's
             // originals: each is then read only this once.
@@ -3022,9 +3040,10 @@ impl Store {
             staged.push((one, staged_name, file, id));
         }
         let interruptible = droppable.then(Interruptible::new);
-        // The ZIP read, held, and each staged file as it was once written, before it was checked and stamped.
+        // The ZIP read, held, and each staged file as it was once written, before it was checked and stamped, with the
+        // SHA-256 its check hashed it to.
         let mut held: Option<File> = None;
-        let mut written_as: Vec<Seen> = Vec::new();
+        let mut written_as: Vec<(Seen, String)> = Vec::new();
         let written = match failed {
             Some(why) => Err(why),
             None => (|| -> std::result::Result<(String, u64), String> {
@@ -3043,9 +3062,9 @@ impl Store {
                 let read = write_loose_members(&dests, &roms, &source, r.tally(path), &r.to)?;
                 for (one, _, file, _) in &staged {
                     let st = rustix::fs::fstat(file).map_err(|e| e.to_string())?;
-                    written_as.push(Seen::of(&st));
-                    verify_loose(file, &one.rom, &r.to)
+                    let (sha, _) = verify_loose_stamped(file, &one.rom, &r.to)
                         .map_err(|why| format!("the new {} did not check: {why}", one.target))?;
+                    written_as.push((Seen::of(&st), sha));
                 }
                 let st = rustix::fs::fstat(&source).map_err(|e| e.to_string())?;
                 if Seen::of(&st) != seen_of(seen) {
@@ -3072,16 +3091,16 @@ impl Store {
                 for (_, staged_name, _, _) in &staged {
                     dir.sync_holding(staged_name).map_err(io_err)?;
                 }
-                for (one, _, file, _) in &staged {
-                    if let Err(why) =
-                        self.build_staged(&one.step, (file, &r.to), single.clone(), reads.clone())?
-                    {
+                for ((one, _, file, _), (before, sha)) in staged.iter().zip(&written_as) {
+                    let proof = Some((sha.clone(), before));
+                    let read = (single.clone(), reads.clone());
+                    if let Err(why) = self.build_staged(&one.step, (file, &r.to), proof, read)? {
                         return Ok(Err(why));
                     }
                 }
                 // The ZIP read once, and each file written from it, are held for the Delete step that disposes of
                 // it: each is then read only this once.
-                for ((one, _, file, _), before) in staged.iter().zip(&written_as) {
+                for ((one, _, file, _), (before, _)) in staged.iter().zip(&written_as) {
                     if let (Some(source), Some(_)) = (&held, &single) {
                         r.hold_original(one.step.seq, path, source, seen_of(seen));
                     }
@@ -3091,7 +3110,7 @@ impl Store {
             }
             Err(why) => {
                 for (one, staged_name, file, id) in &staged {
-                    self.stamp_staged(&one.step, (file, &r.to))?;
+                    self.stamp_staged(&one.step, (file, &r.to), None)?;
                     // The step stays unfinished until what it staged is deleted, so nothing is left behind untracked.
                     if let Err(left) = self.discard_staged(r, &one.step, staged_name, *id)? {
                         return Ok(Err(format!("{why}; {left}")));
@@ -3109,16 +3128,16 @@ impl Store {
     }
 
     /// Records a Build step done, with the stamp of what it staged read through `file`, the descriptor that wrote or
-    /// checked it, and what it read its sources as, recorded only with the step done so a stop before then leaves no
-    /// read of them trusted.
+    /// checked it, or taken from `proof`, and what it read its sources as, recorded only with the step done so a stop
+    /// before then leaves no read of them trusted.
     fn build_staged(
         &self,
         step: &StepRow,
         file: (&File, &Tally),
-        source_sha: Option<String>,
-        reads: Option<String>,
+        proof: Option<(String, &Seen)>,
+        (source_sha, reads): (Option<String>, Option<String>),
     ) -> Ran {
-        let sha = self.stamp_staged(step, file)?;
+        let sha = self.stamp_staged(step, file, proof)?;
         self.write(|tx| {
             tx.execute(
                 "UPDATE repair_steps SET state = 'done', sha256 = ?2, finished_at = ?3, source_sha256 = ?4,
@@ -3133,9 +3152,20 @@ impl Store {
 
     /// Records the size, modification time and SHA-256 of the file a step staged, read through `file`, a descriptor
     /// held since it was written or checked, its bytes counted to `tally`. Returns the SHA-256.
-    fn stamp_staged(&self, step: &StepRow, (file, tally): (&File, &Tally)) -> Result<String> {
+    ///
+    /// `proof` is the SHA-256 the check of it hashed it to and the stamp it had, ctime included, before that check:
+    /// while `file` still has that stamp nothing has written to it since, and that SHA-256 is taken unread.
+    fn stamp_staged(
+        &self,
+        step: &StepRow,
+        (file, tally): (&File, &Tally),
+        proof: Option<(String, &Seen)>,
+    ) -> Result<String> {
         let st = rustix::fs::fstat(file).map_err(|e| io_err(e.into()))?;
-        let (sha, _) = sha256_of(file, tally).map_err(io_err)?;
+        let sha = match proof {
+            Some((sha, before)) if Seen::of(&st) == *before => sha,
+            _ => sha256_of(file, tally).map_err(io_err)?.0,
+        };
         let stat = file_stat(&st);
         self.write(|tx| {
             tx.execute(
