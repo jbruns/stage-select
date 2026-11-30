@@ -3329,3 +3329,23 @@ fn a_later_plan_sets_aside_a_game_removed_to_delete_and_says_it_only_keeps_it() 
     assert_eq!(kept.len(), 1, "set aside, not deleted: {kept:?}");
     assert_eq!(kept[0].name, "Pong (USA).zip");
 }
+
+#[test]
+fn a_repair_copying_a_placed_file_aside_across_filesystems_reads_it_once_and_its_copy_once() {
+    let env = Env::new();
+    env.store.copy_across_filesystems(true);
+    env.place("Combat (USA)", &[("junk.bin", b"junk")]);
+    let size = std::fs::metadata(env.library().join("Combat (USA).zip"))
+        .unwrap()
+        .len();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+
+    let hashed = stage_select_store::payload_read();
+    env.repair(&plan);
+
+    assert!(!env.library().join("Combat (USA).zip").exists());
+    assert_eq!(env.store.source_kept_files(SET).unwrap().len(), 1);
+    // Read once as it is copied, and its copy read back once: nothing read again to delete it.
+    assert_eq!(stage_select_store::payload_read() - hashed, 2 * size);
+}

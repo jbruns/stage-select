@@ -1181,6 +1181,45 @@ pub fn copy_chunked(from: &File, src: &Tally, to: &File, dst: &Tally) -> io::Res
     copy_with((from, src), (to, dst), COPY_CHUNK, &mut copy_range)
 }
 
+/// As [`copy_chunked`], handing `seen` each byte that passes through this process, in order. Returns the bytes copied,
+/// and whether `seen` saw every one of them: none was copied in the kernel, by `copy_file_range`, so that what `seen`
+/// hashed is the whole of what was copied. Where it wasn't, only reading the copy back tells what it holds.
+pub fn copy_chunked_seen(
+    from: &File,
+    src: &Tally,
+    to: &File,
+    dst: &Tally,
+    seen: &mut dyn FnMut(&[u8]),
+) -> io::Result<(u64, bool)> {
+    copy_seen_with(
+        (from, src),
+        (to, dst),
+        COPY_CHUNK,
+        &mut copy_range,
+        Some(seen),
+    )
+}
+
+/// One `copy_file_range` of up to the bytes given, from and to each file's offset.
+type Kernel<'a> = dyn FnMut(&File, &File, usize) -> io::Result<InKernel> + 'a;
+
+/// What is handed each byte a copy passes through this process.
+type Watch<'a> = dyn FnMut(&[u8]) + 'a;
+
+/// A reader that hands `seen` each byte it reads. Not a [`File`], so that [`io::copy`] copies it through a buffer.
+struct Watched<'a, R> {
+    inner: R,
+    seen: &'a mut Watch<'a>,
+}
+
+impl<R: Read> Read for Watched<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        (self.seen)(&buf[..n]);
+        Ok(n)
+    }
+}
+
 /// What one `copy_file_range` did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InKernel {
@@ -1201,11 +1240,26 @@ pub(crate) enum InKernel {
 /// for, into the fallback's first chunk. Under [`Interruptible`], a cancel stops the copy with [`Cancelled`] before
 /// its next chunk. Uncapped, every chunk is `chunk` bytes, and nothing is charged.
 pub(crate) fn copy_with(
+    from: (&File, &Tally),
+    to: (&File, &Tally),
+    chunk: usize,
+    kernel: &mut Kernel,
+) -> io::Result<u64> {
+    Ok(copy_seen_with(from, to, chunk, kernel, None)?.0)
+}
+
+/// [`copy_with`], handing `seen`, when given, each byte that passes through this process: the fallback then copies
+/// through a buffer rather than [`io::copy`]'s own kernel copies. Returns the bytes copied, and whether `seen` saw
+/// every one.
+fn copy_seen_with(
     (from, src): (&File, &Tally),
     (to, dst): (&File, &Tally),
     chunk: usize,
-    kernel: &mut dyn FnMut(&File, &File, usize) -> io::Result<InKernel>,
-) -> io::Result<u64> {
+    kernel: &mut Kernel,
+    mut seen: Option<&mut Watch>,
+) -> io::Result<(u64, bool)> {
+    // Whether any byte was copied in the kernel, past `seen`.
+    let mut unseen = false;
     // Only the source's: a copy reads one Root, and a thread holds one reader permit at most.
     let _reading = src.reader();
     let mut copied = 0u64;
@@ -1307,11 +1361,12 @@ pub(crate) fn copy_with(
             InKernel::Copied(0) if copied == 0 => break Some((ask, paid)),
             InKernel::Copied(0) => {
                 moved(paid, 0);
-                return Ok(copied);
+                return Ok((copied, seen.is_some() && !unseen));
             }
             InKernel::Copied(n) => {
                 moved(paid, n as u64);
                 copied += n as u64;
+                unseen = true;
             }
             InKernel::Refused => break Some((ask, paid)),
         }
@@ -1329,10 +1384,19 @@ pub(crate) fn copy_with(
         };
         let reader = from;
         let mut writer = to;
-        let n = io::copy(&mut reader.take(ask as u64), &mut writer)?;
+        let n = match seen.as_deref_mut() {
+            Some(seen) => io::copy(
+                &mut Watched {
+                    inner: reader.take(ask as u64),
+                    seen,
+                },
+                &mut writer,
+            )?,
+            None => io::copy(&mut reader.take(ask as u64), &mut writer)?,
+        };
         moved(paid, n);
         if n == 0 {
-            return Ok(copied);
+            return Ok((copied, seen.is_some() && !unseen));
         }
         copied += n;
     }
@@ -1567,6 +1631,46 @@ mod tests {
     fn a_chunked_copy_is_byte_identical_and_counts_each_chunk_read_and_written() {
         let calls = copy_test(100_003, |_, f, t, c| in_kernel(f, t, c));
         assert_eq!(calls, 100_003 / 4096 + 2, "a chunk at a time, then the end");
+    }
+
+    /// Copies `len` bytes with `kernel`, handing what passes through the process to `seen`: returns what it saw, and
+    /// whether it saw every byte.
+    fn seen_copy(
+        len: u32,
+        mut kernel: impl FnMut(&File, &File, usize) -> io::Result<InKernel>,
+    ) -> (Vec<u8>, Vec<u8>, bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let (bytes, from, to) = files(dir.path(), len);
+        let mut saw = Vec::new();
+        let (copied, all) = copy_seen_with(
+            (&from, &Tally::default()),
+            (&to, &Tally::default()),
+            4096,
+            &mut kernel,
+            Some(&mut |b: &[u8]| saw.extend_from_slice(b)),
+        )
+        .unwrap();
+        assert_eq!(copied, bytes.len() as u64);
+        assert_eq!(std::fs::read(dir.path().join("dst")).unwrap(), bytes);
+        (bytes, saw, all)
+    }
+
+    #[test]
+    fn a_copy_through_the_process_shows_every_byte_and_one_in_the_kernel_says_it_didnt() {
+        let (bytes, saw, all) = seen_copy(100_003, |_, _, _| Ok(InKernel::Refused));
+        assert!(all);
+        assert_eq!(saw, bytes);
+
+        let mut calls = 0;
+        let (_, saw, all) = seen_copy(100_003, |f, t, c| {
+            calls += 1;
+            match calls {
+                1 => in_kernel(f, t, c),
+                _ => Ok(InKernel::Refused),
+            }
+        });
+        assert!(!all, "a chunk copied in the kernel passed no hash");
+        assert_eq!(saw.len(), 100_003 - 4096);
     }
 
     #[test]

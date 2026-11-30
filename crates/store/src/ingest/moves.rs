@@ -6,13 +6,15 @@
 //!
 //! - Proven on one mount, it is one rename that never replaces anything, made only while the entry is still the file
 //!   planned: the same identity, size, modification and change times, and no other links. What was moved is then
-//!   read back; anything other than the file planned is put back, or kept aside when its name was taken meanwhile.
-//! - Otherwise it is copied to a staged name recorded first, the copy is read back and its hash checked, and the copy
-//!   is renamed into place without replacing anything. The original is deleted only when the published copy reads as
-//!   exactly the ROM the move names: a file that already matches a ROM exactly is complete, so a write to it after
-//!   the last check could only spoil it, never add something wanted. It is then moved into the folder's private
-//!   `.deleting` area, read back there, and deleted only when it is still exactly what was copied. Every other
-//!   original is kept aside in the folder's kept files, and the move says so.
+//!   proven the file planned by the descriptor held across the rename, standing on the plan's read, or else read back;
+//!   anything other than the file planned is put back, or kept aside when its name was taken meanwhile.
+//! - Otherwise it is copied to a staged name recorded first, hashed as it passes through, the copy is read back once
+//!   and its hash checked, and the copy is renamed into place without replacing anything. The original is deleted
+//!   only when the published copy reads as exactly the ROM the move names: a file that already matches a ROM exactly
+//!   is complete, so a write to it after the last check could only spoil it, never add something wanted. It is then
+//!   moved into the folder's private `.deleting` area and deleted only when it is still exactly what was copied:
+//!   proven by the descriptor the copy read it through, held since (ADR 0024), or, after a stop, read back there.
+//!   Every other original is kept aside in the folder's kept files, and the move says so.
 //! - Into the folder's own kept files it is always a rename: kept files are never copied.
 //! - A Game's ROMs, from a ZIP or a loose file, are repacked as TorrentZip, read and hashed in one pass, and the repack
 //!   checked. The original is deleted, as a copy's is, only when it is a loose file whose repack holds exactly the one
@@ -24,13 +26,14 @@ use std::io::{self, ErrorKind, Seek, SeekFrom};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use rustix::fs::FileType;
+use sha2::{Digest, Sha256};
 use stage_select_api::build::{ExpectedRom, FileStat, Marker, STATE};
 use stage_select_api::ingest::IngestMarker;
 use stage_select_api::lifecycle::RegistrationKind;
 use stage_select_engine::build::{
     FromSource, repack_sources, sole_payload, verify, verify_loose, write_loose, write_loose_member,
 };
-use stage_select_engine::meter::{self, Tally, copy_chunked};
+use stage_select_engine::meter::{self, Tally, copy_chunked_seen};
 use stage_select_engine::payload::{Checksums, Hasher};
 use stage_select_engine::sevenz;
 
@@ -142,6 +145,22 @@ struct LastCheck<'a> {
     check: &'a dyn Fn() -> Result<std::result::Result<(), String>>,
     discard: &'a dyn Fn() -> Result<()>,
 }
+
+/// What a copy made in this change holds of its original and of itself, so that neither is read again while they hold
+/// still (ADR 0024). A stop loses it, and recovery reads both again.
+struct Fresh {
+    /// The original, held open through the descriptor it was copied from: it held still as the plan saw it across the
+    /// copy.
+    source: std::fs::File,
+    /// Every checksum of the copy, read back once, when its original may be deleted.
+    sums: Option<Checksums>,
+    /// The published copy's stat through the descriptor that wrote it and read it back, just after the rename that
+    /// published it, when it held still from that read until the rename.
+    read_back: Option<rustix::fs::Stat>,
+}
+
+/// Ends a move failed for the reason given, removing its staged file.
+type Failed<'a> = dyn Fn(String) -> Result<std::result::Result<String, String>> + 'a;
 
 fn force_copy() -> bool {
     #[cfg(test)]
@@ -422,6 +441,48 @@ fn read_back(
         file: file_stat(&after),
         sha256,
     })
+}
+
+/// What a rename moved to `name` in `dir` is, told by `pin`, the descriptor held across the rename on the file the plan
+/// read as `sha256` and saw as `seen`, which it still was just before the rename (ADR 0024): the file planned, as it now
+/// is, while `name` is that file and the descriptor shows it with the plan's size and modification time and no other
+/// link. `None` when it can't tell, and reading it back must.
+fn pinned_back(
+    (dir, name): (&FolderDir, &str),
+    pin: &std::fs::File,
+    seen: &Seen,
+    sha256: &str,
+) -> io::Result<Option<Moving>> {
+    let now = rustix::fs::fstat(pin)?;
+    let at = dir.stat(name)?;
+    let moved = at.is_some_and(|at| {
+        FolderDir::kind(&at) == FileType::RegularFile && Identity::of(&at) == seen.identity
+    });
+    Ok((moved
+        && Identity::of(&now) == seen.identity
+        && file_stat(&now) == seen.file
+        && now.st_nlink == 1)
+        .then(|| Moving::Planned {
+            file: file_stat(&now),
+            sha256: sha256.to_owned(),
+        }))
+}
+
+/// What is in `slot` of `deleting`, the original Stage Select has just set aside there, told by `held`, the descriptor
+/// its copy read it through and held since: the file the plan saw as `seen`, still reading as `copied`, while `slot`
+/// is that file and the descriptor shows it with the plan's size and modification time, no other link, and `ctime`, the
+/// change time read through it just after the rename. `None` when it can't tell, and reading it again must.
+fn proven_aside(
+    (deleting, slot): (&FolderDir, &str),
+    held: &std::fs::File,
+    seen: &Seen,
+    (copied, ctime): (&str, i128),
+) -> io::Result<Option<Moving>> {
+    let now = rustix::fs::fstat(held)?;
+    Ok((ctime_ns(&now) == ctime)
+        .then(|| pinned_back((deleting, slot), held, seen, copied))
+        .transpose()?
+        .flatten())
 }
 
 fn io(e: io::Error) -> Error {
@@ -873,6 +934,7 @@ impl Store {
             return self.restore(m, src, dest);
         }
         let mut _pin = None;
+        let mut steady = false;
         match dest.stat(dest_name).map_err(io)? {
             None => {
                 if !is_seen(src, &m.name, &m.seen).map_err(io)? {
@@ -887,6 +949,12 @@ impl Store {
                 self.set_state(m.id, "moving")?;
                 self.fault_point(Fault::IngestRenaming);
                 _pin = src.pin(&m.name, m.seen.identity);
+                // Still exactly the file the plan read, just before the rename: the descriptor held across it then
+                // stands in for reading it back.
+                steady = _pin.as_ref().is_some_and(|pin| {
+                    rustix::fs::fstat(pin)
+                        .is_ok_and(|st| st.st_nlink == 1 && Seen::of(&st) == m.seen)
+                });
                 match src.rename_new(&m.name, dest, dest_name) {
                     Ok(()) => {}
                     Err(e)
@@ -945,7 +1013,19 @@ impl Store {
         }
         dest.sync().map_err(io)?;
         src.sync().map_err(io)?;
-        match read_back((dest, to), dest_name, &m.seen, m.sha256.as_deref(), None).map_err(io)? {
+        let pinned = match (&_pin, &m.sha256) {
+            (Some(pin), Some(sha256)) if steady => {
+                pinned_back((dest, dest_name), pin, &m.seen, sha256).map_err(io)?
+            }
+            _ => None,
+        };
+        let moving = match pinned {
+            Some(moving) => moving,
+            None => {
+                read_back((dest, to), dest_name, &m.seen, m.sha256.as_deref(), None).map_err(io)?
+            }
+        };
+        match moving {
             // Moved only while the folder it is in is still the one at the destination's path: otherwise put back.
             Moving::Planned { .. } if let Err(why) = in_place()? => {
                 self.write(|tx| {
@@ -1214,8 +1294,9 @@ impl Store {
     ) -> Outcome {
         let dest_name = m.dest_name().to_owned();
         let mut dest_sha256 = m.dest_sha256.clone();
+        let mut fresh = None;
         if matches!(m.state.as_str(), "pending" | "moving" | "staging") {
-            match self.stage_and_publish(m, (src, from), (dest, to), &dest_name)? {
+            match self.stage_and_publish(m, (src, from), (dest, to), &dest_name, &mut fresh)? {
                 Ok(sha) => dest_sha256 = Some(sha),
                 Err(why) => return Ok(Err(why)),
             }
@@ -1268,10 +1349,14 @@ impl Store {
             _ if preserving || !stamped => false,
             (Some((staged, _)), Some(rom)) => {
                 let file = dest.open_file(&dest_name).map_err(io)?;
-                if !still(
-                    &rustix::fs::fstat(&file).map_err(|e| io(e.into()))?,
-                    *staged,
-                ) {
+                let st = rustix::fs::fstat(&file).map_err(|e| io(e.into()))?;
+                // Read back in this change, and unchanged since: its checksums then are its checksums now.
+                let read = fresh.as_ref().and_then(|f| {
+                    f.read_back
+                        .filter(|back| Seen::of(back) == Seen::of(&st))
+                        .and(f.sums.as_ref())
+                });
+                if !still(&st, *staged) {
                     if resumed {
                         false
                     } else {
@@ -1279,6 +1364,8 @@ impl Store {
                     }
                 } else if m.kind == "repack" {
                     exactly_repacked(m, rom, (&file, to))
+                } else if let Some(sums) = read {
+                    exactly(rom, sums)
                 } else {
                     exactly(rom, &checksums_of(&file, to).map_err(io)?)
                 }
@@ -1292,11 +1379,13 @@ impl Store {
             _ => None,
         };
         let copy_sha = published_sha.clone();
+        // Read back in this change: not read again while it still has the stat it was read back with.
+        let read_back = fresh.as_ref().and_then(|f| f.read_back);
         let check = || -> Result<std::result::Result<(), String>> {
             let (Some(held), Some(sha)) = (&held, &copy_sha) else {
                 return Ok(Err("its published copy could not be held".into()));
             };
-            if let Err(why) = held.still(dest, &dest_name, sha, to)? {
+            if let Err(why) = held.still_since(dest, &dest_name, sha, to, read_back.as_ref())? {
                 return Ok(Err(why));
             }
             in_place()
@@ -1304,7 +1393,9 @@ impl Store {
         // What undoes the copy once its original is put back: only while it is still exactly the copy published.
         let discard = || -> Result<()> {
             if let (Some(held), Some(sha)) = (&held, &copy_sha)
-                && held.still(dest, &dest_name, sha, to)?.is_ok()
+                && held
+                    .still_since(dest, &dest_name, sha, to, read_back.as_ref())?
+                    .is_ok()
             {
                 dest.unlink(&dest_name).map_err(io)?;
                 dest.sync().map_err(io)?;
@@ -1322,15 +1413,21 @@ impl Store {
         };
         let disposed = match (m.state.as_str(), delete, original_sha) {
             ("keeping", ..) => self
-                .delete_original(m, (src, from), None, None)?
+                .delete_original(m, (src, from), None, None, None)?
                 .map(|note| (None, note)),
             ("retaining", ..) => self.keep_original(m, src)?,
             (_, true, Some(original_sha)) => self
-                .delete_original(m, (src, from), Some(&original_sha), Some(&last))?
+                .delete_original(
+                    m,
+                    (src, from),
+                    Some(&original_sha),
+                    Some(&last),
+                    fresh.as_ref().map(|f| &f.source),
+                )?
                 .map(|note| (None, note)),
             // Already set aside to delete: kept from there instead.
             _ if resumed && !is_seen(src, &m.name, &m.seen).map_err(io)? => self
-                .delete_original(m, (src, from), None, None)?
+                .delete_original(m, (src, from), None, None, None)?
                 .map(|note| (None, note)),
             _ => self.keep_original(m, src)?,
         };
@@ -1348,13 +1445,15 @@ impl Store {
 
     /// Writes the copy or repack of `m` under a staged name recorded first, checks it, and renames it to `dest_name`
     /// without replacing anything. Resumes from a staged file or a publish a stop interrupted. Returns the SHA-256
-    /// of what was published. ROMs read from a 7z are decoded again, within the store's bounds.
+    /// of what was published. ROMs read from a 7z are decoded again, within the store's bounds. A plain copy made now
+    /// sets `fresh` to what it holds of its original and of itself.
     fn stage_and_publish(
         &self,
         m: &MoveRow,
         (src, from): (&FolderDir, &Tally),
         (dest, to): (&FolderDir, &Tally),
         dest_name: &str,
+        fresh: &mut Option<Fresh>,
     ) -> Result<std::result::Result<String, String>> {
         if let Some(staged) = m.staged {
             // Renamed into place before a stop: published as the copy written only while it still matches the
@@ -1540,7 +1639,13 @@ impl Store {
             }
             (None, _) => {
                 self.fault_point(Fault::IngestReadWhole);
-                copy_hashing(&source, from, &file, to).map_err(|e| e.to_string())
+                return self.copy_and_publish(
+                    m,
+                    (src, &source, from),
+                    (dest, &file, to),
+                    (&staged_name, dest_name),
+                    (&fail, fresh),
+                );
             }
         };
         let source_sha = match written {
@@ -1558,8 +1663,8 @@ impl Store {
                 m.name
             ));
         }
-        let sha = match check_written(m, &file, &source_sha, to) {
-            Ok(sha) => sha,
+        let sha = match check_written(m, &file, Some(&source_sha), to) {
+            Ok((sha, _)) => sha,
             Err(why) => return fail(why),
         };
         if !is_seen(src, &m.name, &m.seen).map_err(io)? {
@@ -1570,6 +1675,64 @@ impl Store {
         }
         self.fault_point(Fault::IngestStaged);
         self.publish(m, &file, dest, &staged_name, dest_name, sha)
+    }
+
+    /// Copies the original `source` of `m` into the staged file `file`, reading each once: `source` as it is copied,
+    /// `file` read back, both while they hold still. Then publishes it as [`Store::publish`] does. Returns the SHA-256
+    /// of what was published, and sets `fresh` to what it holds of both for the rest of this change. `fail` removes the
+    /// staged file and ends the move failed.
+    fn copy_and_publish(
+        &self,
+        m: &MoveRow,
+        (src, source, from): (&FolderDir, &std::fs::File, &Tally),
+        (dest, file, to): (&FolderDir, &std::fs::File, &Tally),
+        (staged_name, dest_name): (&str, &str),
+        (fail, fresh): (&Failed, &mut Option<Fresh>),
+    ) -> Result<std::result::Result<String, String>> {
+        let copied = match copy_hashing(source, from, file, to) {
+            Ok(copied) => copied,
+            Err(e) => return fail(format!("{e}; {} was left as it is", m.name)),
+        };
+        let before = rustix::fs::fstat(file).map_err(|e| io(e.into()))?;
+        let (sha, sums) = match check_written(m, file, copied.as_deref(), to) {
+            Ok(checked) => checked,
+            Err(why) => return fail(why),
+        };
+        let back = rustix::fs::fstat(file).map_err(|e| io(e.into()))?;
+        // Copied in the kernel, the original reads as its copy read back.
+        let source_sha = copied.unwrap_or_else(|| sha.clone());
+        if m.sha256
+            .as_deref()
+            .is_some_and(|planned| !planned.eq_ignore_ascii_case(&source_sha))
+        {
+            return fail(format!(
+                "{} no longer hashes as it did when the plan was made; it was left as it is",
+                m.name
+            ));
+        }
+        let held = rustix::fs::fstat(source).map_err(|e| io(e.into()))?;
+        if !is_seen(src, &m.name, &m.seen).map_err(io)?
+            || Seen::of(&held) != m.seen
+            || held.st_nlink != 1
+        {
+            return fail(format!(
+                "{} changed while it was copied; it was left as it is",
+                m.name
+            ));
+        }
+        self.fault_point(Fault::IngestStaged);
+        let steady = (Seen::of(&before) == Seen::of(&back)).then_some(back);
+        let (sha, read_back) =
+            match self.publish_read(m, file, dest, (staged_name, dest_name), sha, steady)? {
+                Ok(published) => published,
+                Err(why) => return Ok(Err(why)),
+            };
+        *fresh = Some(Fresh {
+            source: source.try_clone().map_err(io)?,
+            sums,
+            read_back,
+        });
+        Ok(Ok(sha))
     }
 
     /// Checks a staged file a stop left, reading the source again. Returns it, opened, with its SHA-256.
@@ -1595,7 +1758,7 @@ impl Store {
             )));
         }
         let file = dest.open_file(staged_name).map_err(io)?;
-        Ok(check_written(m, &file, &source_sha, to).map(|sha| (file, sha)))
+        Ok(check_written(m, &file, Some(&source_sha), to).map(|(sha, _)| (file, sha)))
     }
 
     /// Renames the staged file `file`, written or checked through that descriptor, held throughout, to `dest_name`
@@ -1612,8 +1775,26 @@ impl Store {
         dest_name: &str,
         sha: String,
     ) -> Result<std::result::Result<String, String>> {
+        Ok(self
+            .publish_read(m, file, dest, (staged_name, dest_name), sha, None)?
+            .map(|(sha, _)| sha))
+    }
+
+    /// As [`Store::publish`], for a file read back as `sha` with the stat `back`, held still across that read. Returns
+    /// too its stat through `file` just after the rename, when it still had `back` just before it: while the published
+    /// copy still has that stat, it reads as `sha` (ADR 0024).
+    fn publish_read(
+        &self,
+        m: &MoveRow,
+        file: &std::fs::File,
+        dest: &FolderDir,
+        (staged_name, dest_name): (&str, &str),
+        sha: String,
+        back: Option<rustix::fs::Stat>,
+    ) -> Result<std::result::Result<(String, Option<rustix::fs::Stat>), String>> {
         let held = |file: &std::fs::File| rustix::fs::fstat(file).map_err(|e| io(e.into()));
         let st = held(file)?;
+        let steady = back.is_some_and(|back| Seen::of(&back) == Seen::of(&st));
         let staged = Identity::of(&st);
         let stamp = file_stat(&st);
         self.write(|tx| {
@@ -1628,7 +1809,9 @@ impl Store {
                 "{e}; the copy was left at {staged_name} and {} as it is",
                 m.name
             );
-            return self.fail_move(m.id, why).map(|r| r.map(|_| String::new()));
+            return self
+                .fail_move(m.id, why)
+                .map(|r| r.map(|_| (String::new(), None)));
         }
         dest.sync_holding(staged_name)
             .and_then(|()| dest.sync_holding(dest_name))
@@ -1638,7 +1821,7 @@ impl Store {
             let st = held(file)?;
             if file_stat(&st) == stamp {
                 self.published(m.id, &sha, Some(ctime_ns(&st)))?;
-                return Ok(Ok(sha));
+                return Ok(Ok((sha, steady.then_some(st))));
             }
         }
         let why = format!(
@@ -1646,7 +1829,8 @@ impl Store {
             dest.path().display(),
             m.name
         );
-        self.fail_move(m.id, why).map(|r| r.map(|_| String::new()))
+        self.fail_move(m.id, why)
+            .map(|r| r.map(|_| (String::new(), None)))
     }
 
     /// Records move `id` published, with its copy's change time when it was read through the descriptor held across
@@ -1744,6 +1928,7 @@ impl Store {
         (src, from): (&FolderDir, &Tally),
         copied: Option<&str>,
         last: Option<&LastCheck>,
+        source: Option<&std::fs::File>,
     ) -> Result<std::result::Result<Option<String>, String>> {
         let deleting = match open_area_deleting(self, Scope::Ingest(m.folder), src, true)? {
             Ok(Some(deleting)) => deleting,
@@ -1752,6 +1937,7 @@ impl Store {
         };
         let slot = format!("move-{}", m.id);
         let mut _pin = None;
+        let mut trusted: Option<&std::fs::File> = None;
         if m.state != "keeping" {
             if is_seen(src, &m.name, &m.seen).map_err(io)? {
                 if copied.is_none() {
@@ -1768,6 +1954,12 @@ impl Store {
                 }
                 self.set_state(m.id, "disposing")?;
                 _pin = src.pin(&m.name, m.seen.identity);
+                // The descriptor the copy read it through, while it still shows it as the plan saw it, just before the
+                // rename: nothing is then read again to delete it.
+                trusted = source.filter(|file| {
+                    rustix::fs::fstat(file)
+                        .is_ok_and(|st| st.st_nlink == 1 && Seen::of(&st) == m.seen)
+                });
                 if let Err(e) = src.rename_new(&m.name, &deleting, &slot) {
                     return Ok(Ok(Some(format!(
                         "{} could not be set aside to delete ({e}), so it was left in the folder",
@@ -1801,9 +1993,21 @@ impl Store {
             let isolated = self.read(|c| move_by_id(c, m.id))?.isolated_ctime;
             let found = match copied {
                 Some(copied) => {
-                    match read_back((&deleting, from), &slot, &m.seen, Some(copied), isolated)
-                        .map_err(io)?
-                    {
+                    let held = match (trusted, isolated) {
+                        (Some(file), Some(ctime)) => {
+                            proven_aside((&deleting, &slot), file, &m.seen, (copied, ctime))
+                                .map_err(io)?
+                        }
+                        _ => None,
+                    };
+                    let moving = match held {
+                        Some(moving) => moving,
+                        None => {
+                            read_back((&deleting, from), &slot, &m.seen, Some(copied), isolated)
+                                .map_err(io)?
+                        }
+                    };
+                    match moving {
                         Moving::Planned { .. } if isolated.is_none() => (
                             m.seen.identity,
                             "it could not be confirmed unchanged once it was set aside to delete"
@@ -2239,16 +2443,23 @@ fn checksums_of(mut file: &std::fs::File, tally: &Tally) -> io::Result<Checksums
     Ok(hasher.finish())
 }
 
-/// Checks the staged file `file` of `m`: a copy reads back as `source_sha`; a repack is valid TorrentZip of its ROMs.
-/// Returns its SHA-256.
+/// Checks the staged file `file` of `m`: a copy reads back as `source_sha`, when that is known; a repack is valid
+/// TorrentZip of its ROMs. Returns its SHA-256, and a copy's every checksum, read in the same pass.
 fn check_written(
     m: &MoveRow,
     file: &std::fs::File,
-    source_sha: &str,
+    source_sha: Option<&str>,
     to: &Tally,
-) -> std::result::Result<String, String> {
+) -> std::result::Result<(String, Option<Checksums>), String> {
     file.sync_all().map_err(|e| e.to_string())?;
-    let (sha, _) = sha256_of(file, to).map_err(|e| e.to_string())?;
+    // Every checksum only of a copy whose original may be deleted, once it is exactly its ROM.
+    let (sha, sums) = match m.roms.is_none() && m.exact.is_some() {
+        true => {
+            let sums = checksums_of(file, to).map_err(|e| e.to_string())?;
+            (sums.sha256.clone(), Some(sums))
+        }
+        false => (sha256_of(file, to).map_err(|e| e.to_string())?.0, None),
+    };
     match &m.roms {
         Some(roms) => {
             let roms: Vec<ExpectedRom> = roms.iter().map(|(rom, _)| rom.clone()).collect();
@@ -2264,7 +2475,7 @@ fn check_written(
                 )
             })?;
         }
-        None if sha != source_sha => {
+        None if source_sha.is_some_and(|source| !source.eq_ignore_ascii_case(&sha)) => {
             return Err(format!(
                 "the copy of {} did not read back the same; it was left as it is",
                 m.name
@@ -2272,7 +2483,7 @@ fn check_written(
         }
         None => {}
     }
-    Ok(sha)
+    Ok((sha, sums))
 }
 
 /// Opens the original of `m` without following a symlink, only while it is the file planned.
@@ -2288,20 +2499,21 @@ fn open_source(src: &FolderDir, m: &MoveRow) -> std::result::Result<std::fs::Fil
     Ok(file)
 }
 
-/// Copies `source`, from its start, into `dest` with `io::copy`, which on Linux uses `copy_file_range` so that the
-/// filesystem may share or offload the copy. Returns the SHA-256 of `source`, read separately.
+/// Copies `source`, from its start, into `dest`, on Linux by `copy_file_range` so that the filesystem may share or
+/// offload the copy. Returns the SHA-256 of `source` as it passed through this process, when all of it did; `None`
+/// when the kernel copied some, and only the copy read back tells what it holds.
 fn copy_hashing(
     mut source: &std::fs::File,
     from: &Tally,
     dest: &std::fs::File,
     to: &Tally,
-) -> io::Result<String> {
+) -> io::Result<Option<String>> {
     source.seek(SeekFrom::Start(0))?;
-    copy_chunked(source, from, dest, to)?;
+    let mut hasher = Sha256::new();
+    let (_, all) = copy_chunked_seen(source, from, dest, to, &mut |b| hasher.update(b))?;
     from.file_read();
     to.file_written();
-    // Read again to hash it: the copy may never have passed through this process.
-    Ok(sha256_of(source, from)?.0)
+    Ok(all.then(|| stage_select_engine::hex(&hasher.finalize())))
 }
 
 /// Records move `mv`, of kind `kind`, as pending, in `tx`. Returns its id.
@@ -2579,6 +2791,47 @@ mod tests {
             assert_eq!(env.unfinished(), 0);
         }
         FORCE_COPY.with(|f| f.set(false));
+    }
+
+    #[test]
+    fn a_copy_across_mounts_reads_its_original_once_and_its_copy_once() {
+        FORCE_COPY.with(|f| f.set(true));
+        // Exactly a ROM, its original deleted; or not, its original kept aside.
+        for exact in [true, false] {
+            let env = env();
+            env.put("pong.a26", b"pong");
+            let mut mv = env.mv("pong.a26", atari("Pong (USA).a26"), None);
+            mv.exact = exact.then(|| rom_of("Pong (USA).a26", b"pong"));
+
+            let hashed = crate::payload_read();
+            let moved = env.store.move_out(mv).unwrap().unwrap();
+            let read = crate::payload_read() - hashed;
+
+            assert_eq!(moved.note.is_none(), exact, "{exact}");
+            assert_eq!(moved.kept.is_some(), !exact, "{exact}");
+            assert!(
+                env.listing()
+                    .contains(&"lib/Atari/Pong (USA).a26".to_owned())
+            );
+            // The original read as it is copied, the copy read back: nothing read again to dispose of the original.
+            assert_eq!(read, 2 * 4, "{exact}");
+        }
+        FORCE_COPY.with(|f| f.set(false));
+    }
+
+    #[test]
+    fn a_rename_on_one_mount_reads_nothing_the_plan_read_already() {
+        let env = env();
+        env.put("pong.a26", b"pong");
+        let mv = env.mv("pong.a26", atari("Pong (USA).a26"), None);
+
+        let hashed = crate::payload_read();
+        let moved = env.store.move_out(mv).unwrap().unwrap();
+
+        assert_eq!(moved.kind, "rename");
+        assert_eq!(moved.dest_sha256, Some(sha256_hex(b"pong")));
+        assert_eq!(env.listing(), ["lib/Atari/Pong (USA).a26"]);
+        assert_eq!(crate::payload_read() - hashed, 0);
     }
 
     #[test]

@@ -3,20 +3,27 @@
 //! holding its Game. Builds that place Games carry them the same way, and delete the Source Set's files a Game was
 //! converted from, or that a file built from them stands in for, as [`dispose_as`].
 //!
-//! The copy is made under a staged name recorded first, read back and checked against the SHA-256 the original was
-//! read as while it held still, and published by a rename that never replaces anything. Only then is the original
-//! deleted, under the trusted-stamp rule (ADR 0010): moved into its folder's private `.deleting` area under a slot
-//! recorded first, and deleted there only while it still has the change time read through the descriptor held across
-//! that rename, and that SHA-256, and while the published copy, held open throughout, is still the copy at its name
-//! and still reads as that SHA-256. Otherwise it is put back where it was and left. Each step is recorded through
-//! [`Intents`] before it is taken, so a stop resumes from where it was.
+//! The copy is made under a staged name recorded first, hashing the original as it passes through, while it holds
+//! still; read back, and checked against that SHA-256, or, where the kernel copied it, taken as the original's; and
+//! published by a rename that never replaces anything. Only then is the original deleted, under the trusted-stamp rule
+//! (ADR 0010): moved into its folder's private `.deleting` area under a slot recorded first, and deleted there only
+//! while it still has the change time read through the descriptor held across that rename, and that SHA-256, and while
+//! the published copy, held open throughout, is still the copy at its name and still reads as that SHA-256. Otherwise
+//! it is put back where it was and left. Each step is recorded through [`Intents`] before it is taken, so a stop
+//! resumes from where it was.
+//!
+//! Each side is read once (ADR 0024): the descriptors the copy read the original and its copy through, held to the
+//! end ([`Carried`]), stand in for reading either again while they hold still. A stop loses them, and recovery hashes
+//! both again.
 
 use std::fs::File;
 use std::io;
 
 use rustix::fs::{FileType, Stat};
+use sha2::{Digest, Sha256};
 use stage_select_api::build::FileStat;
-use stage_select_engine::meter::{Tally, copy_chunked};
+use stage_select_engine::hex;
+use stage_select_engine::meter::{Tally, copy_chunked_seen};
 
 use crate::builds::{sha256_of, still_sha256};
 use crate::folder_dir::{
@@ -115,13 +122,47 @@ fn is_file(st: &Stat, id: Identity) -> bool {
     FolderDir::kind(st) == FileType::RegularFile && Identity::of(st) == id
 }
 
-/// Copies `o` to `d` and publishes the copy, leaving `o` where it is. Returns the published copy, as it is; or why
-/// nothing was published, with nothing of the copy left behind.
+/// Whether `a` and `b` are the same file with the same stamps: identity, size, modification time and change time.
+fn same_stamp(a: &Stat, b: &Stat) -> bool {
+    Identity::of(a) == Identity::of(b) && file_stat(a) == file_stat(b) && ctime_ns(a) == ctime_ns(b)
+}
+
+/// A copy [`copy`] published, and what this change holds of it and of its original, so that neither is read again
+/// while they hold still (ADR 0024).
+pub(crate) struct Carried {
+    /// The published copy, as statted at its name.
+    pub st: Stat,
+    /// The original, held open through the descriptor it was copied from, with its stat, which held still across the
+    /// copy: while that descriptor still shows it, it is the file the copy was made of. `None` once a stop came between.
+    original: Option<(File, Stat)>,
+    /// The copy's stat through the descriptor that wrote it and read it back, read straight after the rename that
+    /// published it: while the published copy still has it, it reads as the copy read back. `None` once a stop came
+    /// between, or when it changed between that read and the rename.
+    pub read_back: Option<Stat>,
+}
+
+impl Carried {
+    /// A copy published before a stop, held of nothing.
+    fn found(st: Stat) -> Carried {
+        Carried {
+            st,
+            original: None,
+            read_back: None,
+        }
+    }
+}
+
+/// Copies `o` to `d` and publishes the copy, leaving `o` where it is. Returns the published copy, as it is, with what
+/// this change holds of it and of `o`; or why nothing was published, with nothing of the copy left behind.
+///
+/// `o` is read once, as it is copied, and the copy once, read back: where every byte passed through this process, what
+/// was read of `o` must hash as what the copy read back; where the kernel copied some, `copy_file_range`, the copy
+/// read back stands for `o` too, which held still across the copy.
 pub(crate) fn copy(
     o: &Original,
     d: &Dest,
     intents: &dyn Intents,
-) -> Result<std::result::Result<Stat, String>> {
+) -> Result<std::result::Result<Carried, String>> {
     let mut intent = intents.load()?;
     // Published before a stop: the copy recorded, checked, is at its name.
     if let (Some(id), Some(_)) = (intent.staged_id, &intent.sha256)
@@ -132,7 +173,7 @@ pub(crate) fn copy(
         if let Some(staged) = &intent.staged {
             remove_stage(d.root, staged);
         }
-        return Ok(Ok(st));
+        return Ok(Ok(Carried::found(st)));
     }
     // A copy a stop left unpublished is removed, only while it is the file recorded, and made again.
     if let Some(staged) = &intent.staged {
@@ -173,7 +214,10 @@ pub(crate) fn copy(
     let id = Identity::of_fd(&out).map_err(io_err)?;
     intent.staged_id = Some(id);
     intents.save(&intent)?;
-    let checked = (|| -> Result<std::result::Result<String, String>> {
+    // What was read of the original and of the copy: the SHA-256 they read as, the original held open with its stat
+    // across the copy, and the copy's stat across its read back.
+    type Checked = (String, File, Stat, Stat);
+    let checked = (|| -> Result<std::result::Result<Checked, String>> {
         let src = match o.dir.open_file(o.name) {
             Ok(src) => src,
             Err(e) => return Ok(Err(format!("{} could not be read: {e}", o.label))),
@@ -183,12 +227,27 @@ pub(crate) fn copy(
         if Identity::of(&st) != o.id || file_stat(&st) != o.file || ctime_ns(&st) != ctime {
             return Ok(Err(format!("{} changed since the plan was made", o.label)));
         }
-        if let Err(e) = copy_chunked(&src, o.tally, &out, d.tally) {
-            return Ok(Err(format!("{} could not be copied: {e}", o.label)));
-        }
+        let mut hasher = Sha256::new();
+        let all = match copy_chunked_seen(&src, o.tally, &out, d.tally, &mut |b| hasher.update(b)) {
+            Ok((_, all)) => all,
+            Err(e) => return Ok(Err(format!("{} could not be copied: {e}", o.label))),
+        };
         out.sync_all().map_err(io_err)?;
-        let Some(sha) = still_sha256(&src, ctime, o.tally).map_err(io_err)? else {
+        if !same_stamp(&rustix::fs::fstat(&src).map_err(|e| io_err(e.into()))?, &st) {
             return Ok(Err(format!("{} changed while it was copied", o.label)));
+        }
+        let before = rustix::fs::fstat(&out).map_err(|e| io_err(e.into()))?;
+        let (copied, _) = sha256_of(&out, d.tally).map_err(io_err)?;
+        let back = rustix::fs::fstat(&out).map_err(|e| io_err(e.into()))?;
+        if !same_stamp(&before, &back) {
+            return Ok(Err(format!(
+                "the copy of {} changed while it was read back",
+                o.label
+            )));
+        }
+        let sha = match all {
+            true => hex(&hasher.finalize()),
+            false => copied.clone(),
         };
         if o.sha256.is_some_and(|want| want != sha) {
             return Ok(Err(format!(
@@ -196,16 +255,15 @@ pub(crate) fn copy(
                 o.label
             )));
         }
-        let (copied, _) = sha256_of(&out, d.tally).map_err(io_err)?;
         if copied != sha {
             return Ok(Err(format!(
                 "the copy of {} didn't read back as it",
                 o.label
             )));
         }
-        Ok(Ok(sha))
+        Ok(Ok((sha, src, st, back)))
     })()?;
-    let discard = |why: String| -> Result<std::result::Result<Stat, String>> {
+    let discard = |why: String| -> Result<std::result::Result<Carried, String>> {
         if let Some(st) = d.root.stat(&staged).map_err(io_err)?
             && is_file(&st, id)
         {
@@ -216,25 +274,39 @@ pub(crate) fn copy(
         intents.save(&Intent::default())?;
         Ok(Err(why))
     };
-    let sha = match checked {
-        Ok(sha) => sha,
+    let (sha, src, src_st, back) = match checked {
+        Ok(checked) => checked,
         Err(why) => return discard(why),
     };
     intent.sha256 = Some(sha);
     intents.save(&intent)?;
     d.root.sync_holding(&staged).map_err(io_err)?;
     let _pin = d.root.pin(&staged, id);
+    // Unchanged since it was read back, just before the rename: its change time just after it is then the stamp it
+    // reads as recorded by, through the descriptor held across it.
+    let steady = same_stamp(
+        &rustix::fs::fstat(&out).map_err(|e| io_err(e.into()))?,
+        &back,
+    );
     if let Err(e) = d.root.rename_new(&staged, d.dir, d.name) {
         return discard(format!(
             "the copy of {} could not be put in place: {e}",
             o.label
         ));
     }
+    let published = rustix::fs::fstat(&out).map_err(|e| io_err(e.into()))?;
+    let read_back =
+        (steady && Identity::of(&published) == id && file_stat(&published) == file_stat(&back))
+            .then_some(published);
     d.dir.sync().map_err(io_err)?;
     d.root.sync_holding(&staged).map_err(io_err)?;
     remove_stage(d.root, &staged);
     match d.dir.stat(d.name).map_err(io_err)? {
-        Some(st) if is_file(&st, id) => Ok(Ok(st)),
+        Some(st) if is_file(&st, id) => Ok(Ok(Carried {
+            st,
+            original: Some((src, src_st)),
+            read_back,
+        })),
         _ => Ok(Err(format!(
             "what is in place of the copy of {} is not the copy Stage Select made",
             o.label
@@ -339,23 +411,36 @@ fn open_published(d: &Dest, intent: &Intent) -> Result<std::result::Result<Held,
 }
 
 /// Whether `held` is still the copy at `d`'s name, as [`Held::still_since`], reading as `sha`: read again only when
-/// `intents` has not read it back already as it still is. Returns the stat it is proven with.
+/// `intents` has not read it back already as it still is, nor has `carried`, the copy this change made, reading as
+/// `sha`. Returns the stat it is proven with.
 fn still_holds(
     d: &Dest,
     intents: &dyn Intents,
     held: &Held,
     sha: &str,
+    carried: Option<&Stat>,
 ) -> Result<std::result::Result<Stat, String>> {
-    held.still_since(d.dir, d.name, sha, d.tally, intents.read_back().as_ref())
+    let read = intents.read_back().or(carried.copied());
+    held.still_since(d.dir, d.name, sha, d.tally, read.as_ref())
+}
+
+/// The stat the copy this change made, `carried`, was read back with, while it reads as `sha`, the file it must read
+/// as now: the SHA-256 it was copied as, `copied`.
+fn read_back_as<'a>(carried: Option<&'a Carried>, sha: &str, copied: &str) -> Option<&'a Stat> {
+    carried
+        .and_then(|c| c.read_back.as_ref())
+        .filter(|_| sha == copied)
 }
 
 /// Whether the copy [`copy`] published as `d` is still the copy it made, reading as the SHA-256 recorded: so that a
 /// copy changed since it was published, before a stop or after, never stands in for the original. Returns why not.
+/// `carried`, the copy this change made, is not read again while it holds still.
 pub(crate) fn published_holds(
     d: &Dest,
     intents: &dyn Intents,
+    carried: Option<&Carried>,
 ) -> Result<std::result::Result<(), String>> {
-    published_holds_as(d, intents, None)
+    published_holds_as(d, intents, None, carried)
 }
 
 /// As [`published_holds`], for a published file that reads as `published`, when it is not a copy of the original
@@ -364,15 +449,19 @@ fn published_holds_as(
     d: &Dest,
     intents: &dyn Intents,
     published: Option<&str>,
+    carried: Option<&Carried>,
 ) -> Result<std::result::Result<(), String>> {
     let intent = intents.load()?;
     let Some(sha) = &intent.sha256 else {
         return Ok(Err("no copy of it is recorded".into()));
     };
+    let want = published.unwrap_or(sha);
     Ok(match open_published(d, &intent)? {
-        Ok(held) => still_holds(d, intents, &held, published.unwrap_or(sha))?.map(|proven| {
-            intents.verified(&proven);
-        }),
+        Ok(held) => {
+            still_holds(d, intents, &held, want, read_back_as(carried, want, sha))?.map(|proven| {
+                intents.verified(&proven);
+            })
+        }
         Err(why) => Err(why),
     })
 }
@@ -380,12 +469,18 @@ fn published_holds_as(
 /// Deletes `o` once [`copy`] published its copy as `d`: only while `o` is still exactly what was copied, read through
 /// the descriptor held as it is moved to be deleted, and then, last, that copy, held open from before `o` is moved,
 /// still holds ([`still_holds`]). Otherwise it is put back, and the reason it was left is returned.
+///
+/// `carried`, what [`copy`] held of `o` and its copy in this change, proves both by their stamps with nothing read
+/// again, while they hold still (ADR 0024): `o` by the descriptor it was copied through, its change time just before
+/// the rename into `.deleting` the one it held across the copy, and just before its deletion the one read through that
+/// descriptor after the rename. Without it, as after a stop, both are hashed again.
 pub(crate) fn dispose(
     o: &Original,
     d: &Dest,
     intents: &dyn Intents,
+    carried: Option<&Carried>,
 ) -> Result<std::result::Result<(), String>> {
-    dispose_as(o, d, intents, None)
+    dispose_as(o, d, intents, None, carried)
 }
 
 /// As [`dispose`], for an original that `d`, published as the file [`Intent::staged_id`] names, stands in for though it
@@ -396,6 +491,7 @@ pub(crate) fn dispose_as(
     d: &Dest,
     intents: &dyn Intents,
     published: Option<&str>,
+    carried: Option<&Carried>,
 ) -> Result<std::result::Result<(), String>> {
     let mut intent = intents.load()?;
     let Some(sha) = intent.sha256.clone() else {
@@ -406,6 +502,8 @@ pub(crate) fn dispose_as(
     };
     // Held from before the original is touched until it is deleted, so that the copy checked last is the one held.
     let held = open_published(d, &intent)?;
+    // The original, held since it was copied, unchanged until just before this call moved it to be deleted.
+    let mut trusted: Option<&File> = None;
     let unslot = |intent: &mut Intent| -> Result<()> {
         intent.slot = None;
         intent.moved_ctime = None;
@@ -417,7 +515,7 @@ pub(crate) fn dispose_as(
             match o.dir.stat(o.name).map_err(io_err)? {
                 // Gone already, by another hand: nothing is left to delete, while its copy holds.
                 None => {
-                    return Ok(published_holds_as(d, intents, published)?
+                    return Ok(published_holds_as(d, intents, published, carried)?
                         .map_err(|why| format!("{} is gone, and {why}", o.label)));
                 }
                 Some(_) if let Err(why) = &held => {
@@ -434,6 +532,15 @@ pub(crate) fn dispose_as(
                     )));
                 }
             }
+            // The descriptor the copy read it through, while it still shows it as it held across the copy.
+            trusted = carried
+                .and_then(|c| c.original.as_ref())
+                .filter(|(file, st)| {
+                    Identity::of(st) == o.id
+                        && file_stat(st) == o.file
+                        && rustix::fs::fstat(file).is_ok_and(|now| same_stamp(&now, st))
+                })
+                .map(|(file, _)| file);
             let slot = format!("carried-{}", unique());
             intent.slot = Some(slot.clone());
             intent.moved_ctime = None;
@@ -477,11 +584,24 @@ pub(crate) fn dispose_as(
             .is_some_and(|st| is_file(&st, o.id));
         unslot(&mut intent)?;
         return match still {
-            true => dispose_as(o, d, intents, published),
+            true => dispose_as(o, d, intents, published, carried),
             false => Ok(Ok(())),
         };
     };
     let unchanged = match intent.moved_ctime {
+        // Proven by the descriptor held since the copy: still the file in the slot, with the change time the rename
+        // gave it, nothing is read again.
+        Some(ctime)
+            if is_file(&st, o.id)
+                && let Some(file) = trusted
+                && rustix::fs::fstat(file).is_ok_and(|now| {
+                    Identity::of(&now) == o.id
+                        && file_stat(&now) == o.file
+                        && ctime_ns(&now) == ctime
+                }) =>
+        {
+            true
+        }
         Some(ctime) if is_file(&st, o.id) => {
             let file = o.deleting.open_file(&slot).map_err(io_err)?;
             let held = rustix::fs::fstat(&file).map_err(|e| io_err(e.into()))?;
@@ -499,7 +619,8 @@ pub(crate) fn dispose_as(
     let holds = match (&held, unchanged) {
         (Ok(held), true) => {
             intents.verifying();
-            match still_holds(d, intents, held, published.unwrap_or(&sha))? {
+            let want = published.unwrap_or(&sha);
+            match still_holds(d, intents, held, want, read_back_as(carried, want, &sha))? {
                 Ok(proven) => {
                     intents.verified(&proven);
                     intents.in_place()?
