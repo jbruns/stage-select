@@ -3494,9 +3494,7 @@ impl Store {
             found.push((item, st));
         }
         self.write(|tx| {
-            if let Err(why) = converted_entries(tx, (set, folder), (original, &game), &found)? {
-                return Ok(Err(why));
-            }
+            name_converted_in_latest_audit(tx, (set, folder), (original, &game), of_game)?;
             for (item, st) in &found {
                 let sha256: Option<String> = tx
                     .query_row(
@@ -3515,8 +3513,9 @@ impl Store {
                     sha256.as_deref(),
                 )?;
             }
-            Ok(Ok(()))
-        })
+            Ok(())
+        })?;
+        Ok(Ok(()))
     }
 
     /// Whether the file a conversion wrote for `item`, in Library Folder `folder`, verifies, as
@@ -4157,30 +4156,27 @@ impl Store {
     }
 }
 
-/// Makes Source Set `set`'s latest Audit name the files `found` of its Game `game`, converted where it is placed in
+/// Makes Source Set `set`'s latest Audit name the files `of_game` of its Game `game`, converted where it is placed in
 /// Library Folder `folder`, in place of its placed files there they were written from
-/// ([`crate::placements::converted_entries`]); once for the Game, while the Audit still names its placed file
-/// `original`. A file of the Game already placed keeps its Entries. Returns why a ROM's Entry can't be carried over,
-/// changing nothing.
-fn converted_entries(
+/// ([`crate::placements::converted_entries`]): once for the Game, while the Audit still names its placed file
+/// `original`. A file of the Game already placed keeps its Entries.
+fn name_converted_in_latest_audit(
     tx: &rusqlite::Transaction,
     (set, folder): (i64, i64),
     (original, game): (&str, &str),
-    found: &[(&&PlanItem, Stat)],
-) -> Result<std::result::Result<(), String>> {
+    of_game: &[&PlanItem],
+) -> Result<()> {
+    use stage_select_api::storage::placed_path;
     let Some(audit) = returns::latest_audit(tx, set)? else {
-        return Ok(Ok(()));
+        return Ok(());
     };
     let named: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM audit_entries WHERE audit_id = ?1 AND path = ?2)",
-        params![
-            audit,
-            stage_select_api::storage::placed_path(folder, original)
-        ],
+        params![audit, placed_path(folder, original)],
         |r| r.get(0),
     )?;
     if !named {
-        return Ok(Ok(()));
+        return Ok(());
     }
     let mut stmt = tx.prepare(
         "SELECT path FROM placed_files WHERE folder_id = ?1 AND source_set_id = ?2 AND game = ?3 ORDER BY path",
@@ -4189,34 +4185,24 @@ fn converted_entries(
         .query_map(params![folder, set, game], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let from: Vec<String> = (placed.iter())
-        .filter(|p| !found.iter().any(|(i, _)| i.target == **p))
-        .map(|p| stage_select_api::storage::placed_path(folder, p))
+        .filter(|p| !of_game.iter().any(|i| i.target == **p))
+        .map(|p| placed_path(folder, p))
         .collect();
-    let new: Vec<(&PlanItem, String)> = (found.iter())
-        .filter(|(i, _)| !placed.contains(&i.target))
-        .map(|(i, _)| {
-            (
-                **i,
-                stage_select_api::storage::placed_path(folder, &i.target),
-            )
-        })
+    let new: Vec<(&PlanItem, String)> = (of_game.iter())
+        .filter(|i| !placed.contains(&i.target))
+        .map(|i| (*i, placed_path(folder, &i.target)))
         .collect();
     let to: Vec<crate::placements::Rewritten> = (new.iter())
         .map(|(i, path)| crate::placements::Rewritten {
             path,
             game: &i.game,
             roms: &i.roms,
-            sources: &[],
+            sources: &i.sources,
             loose: i.loose,
         })
         .collect();
     let from: Vec<&str> = from.iter().map(String::as_str).collect();
-    let carried = match crate::placements::converted(tx, audit, &from, &to)? {
-        Ok(carried) => carried,
-        Err(why) => return Ok(Err(why)),
-    };
-    crate::placements::converted_entries(tx, (set, audit), &from, &to, &carried)?;
-    Ok(Ok(()))
+    crate::placements::converted_entries(tx, (set, audit), &from, &to)
 }
 
 #[cfg(test)]

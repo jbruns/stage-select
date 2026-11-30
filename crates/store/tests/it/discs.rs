@@ -1808,19 +1808,7 @@ fn a_disc_converted_where_it_is_placed_is_named_by_its_new_files_in_the_latest_a
     env.built(&folder, selection);
 
     // Not audited since: the latest audit names each Game's new placed files, not its ZIP.
-    let latest = &env.store.history(SET).unwrap()[0];
-    let report = env.store.report(latest.id).unwrap();
-    let mut named: Vec<String> = report
-        .entries
-        .iter()
-        .map(|e| {
-            stage_select_api::storage::split_placed(&e.path)
-                .map_or_else(|| e.path.clone(), |(_, rel)| rel.to_owned())
-        })
-        .collect();
-    named.sort();
-    named.dedup();
-    assert_eq!(named, placed_loose(), "{:#?}", report.entries);
+    latest_audit_names_placed_loose(&env);
 
     // So a plan that has to write each Game again finds its source where it is placed.
     env.set(SystemStorage {
@@ -1838,6 +1826,32 @@ fn a_disc_converted_where_it_is_placed_is_named_by_its_new_files_in_the_latest_a
         "{:#?}",
         plan.content.items
     );
+}
+
+/// The source set's latest audit names each Placed Game's loose files, and no ZIP, one matched Entry for each ROM
+/// with the evidence it was written from.
+fn latest_audit_names_placed_loose(env: &Env) {
+    let latest = &env.store.history(SET).unwrap()[0];
+    let report = env.store.report(latest.id).unwrap();
+    let mut named: Vec<String> = report
+        .entries
+        .iter()
+        .map(|e| {
+            stage_select_api::storage::split_placed(&e.path)
+                .map_or_else(|| e.path.clone(), |(_, rel)| rel.to_owned())
+        })
+        .collect();
+    named.sort();
+    named.dedup();
+    assert_eq!(named, placed_loose(), "{:#?}", report.entries);
+    for e in &report.entries {
+        assert!(
+            e.finding == stage_select_api::report::Finding::Matched
+                && e.evidence.is_some()
+                && e.roms.len() == 1,
+            "each ROM matched, with the evidence it was written from: {e:?}"
+        );
+    }
 }
 
 /// The next plan of `folder` keeps every file as it is, and removes nothing.
@@ -2025,6 +2039,7 @@ fn a_placed_zip_left_by_a_conversion_the_service_stopped_once_its_loose_files_we
     assert_eq!(env.files(), ES_DE_LOOSE);
     assert_eq!(placed(&env), placed_loose());
     assert_eq!(env.kept(&folder), ZIPS);
+    latest_audit_names_placed_loose(&env);
     audits_complete(&env);
 }
 
