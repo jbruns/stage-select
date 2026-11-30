@@ -1802,6 +1802,44 @@ fn a_disc_placed_as_torrentzip_is_converted_where_it_is_placed_once_the_policy_s
     all_unchanged(&env, &folder, selection);
 }
 
+#[test]
+fn a_disc_converted_where_it_is_placed_is_named_by_its_new_files_in_the_latest_audit() {
+    let (env, folder, selection) = placed_as_torrentzip_then_loose(false);
+    env.built(&folder, selection);
+
+    // Not audited since: the latest audit names each Game's new placed files, not its ZIP.
+    let latest = &env.store.history(SET).unwrap()[0];
+    let report = env.store.report(latest.id).unwrap();
+    let mut named: Vec<String> = report
+        .entries
+        .iter()
+        .map(|e| {
+            stage_select_api::storage::split_placed(&e.path)
+                .map_or_else(|| e.path.clone(), |(_, rel)| rel.to_owned())
+        })
+        .collect();
+    named.sort();
+    named.dedup();
+    assert_eq!(named, placed_loose(), "{:#?}", report.entries);
+
+    // So a plan that has to write each Game again finds its source where it is placed.
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        layout: Some(DiscLayout::Flat),
+        ..Default::default()
+    });
+    let plan = env.plan(&folder, selection);
+    assert!(
+        !plan
+            .content
+            .items
+            .iter()
+            .any(|i| i.kind == ItemKind::NoSource),
+        "{:#?}",
+        plan.content.items
+    );
+}
+
 /// The next plan of `folder` keeps every file as it is, and removes nothing.
 fn all_unchanged(env: &Env, folder: &LibraryFolder, selection: i64) {
     let next = env.plan(folder, selection);

@@ -1629,8 +1629,9 @@ fn move_back_from(
     move_back(dir, pl, deleting, slot)
 }
 
-/// The Source Set's latest finished Audit, which a return makes name the files it put home.
-fn latest_audit(c: &rusqlite::Connection, set: i64) -> Result<Option<i64>> {
+/// The Source Set's latest finished Audit, which a return makes name the files it put home, and a Conversion where a
+/// Game is placed the files it converts it into.
+pub(super) fn latest_audit(c: &rusqlite::Connection, set: i64) -> Result<Option<i64>> {
     Ok(c
         .query_row(
             "SELECT id FROM audits WHERE source_set_id = ?1 AND status = 'finished' AND pruned_at IS NULL
