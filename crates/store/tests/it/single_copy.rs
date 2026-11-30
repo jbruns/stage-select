@@ -763,9 +763,22 @@ fn a_torrentzip_stored_loose_is_converted_on_the_way_and_its_original_deleted() 
     let place = item(&plan, "Pong (USA)").place.clone().unwrap();
     assert_eq!(place.how, PlaceHow::Convert);
     assert_eq!(place.written, 4);
+    let zip = std::fs::metadata(env.set().join("Pong (USA).zip"))
+        .unwrap()
+        .len();
+    std::fs::copy(
+        env.set().join("Pong (USA).zip"),
+        env.tmp.path().join("pong.zip"),
+    )
+    .unwrap();
+    let sets = env.store.meter().root("sets");
 
     let job = env.build(&plan);
     assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    let sets = env.store.meter().root("sets") - sets;
+    // The ZIP is read once to be converted, which records what it read of it: then once more, by the disposal that
+    // proves it unchanged before it is deleted (ADR 0010).
+    assert_eq!(sets.read, converting_reads(&env) + zip, "{sets:?}");
     assert_eq!(
         env.files(),
         (Vec::<String>::new(), vec!["Pong (USA).a26".into()])
@@ -788,6 +801,62 @@ fn a_torrentzip_stored_loose_is_converted_on_the_way_and_its_original_deleted() 
         .find(|e| e.path == placed_path(env.folder.id, "Pong (USA).a26"))
         .unwrap_or_else(|| panic!("{:?}", next.entries));
     assert_eq!(entry.finding, Finding::Matched);
+}
+
+#[test]
+fn a_loose_file_stored_as_torrentzip_is_repacked_on_the_way_and_read_once_before_its_disposal() {
+    let env = Env::new();
+    loose_pong(&env);
+    env.audit(AuditEvidence::Full);
+    env.single_copy(StorageFormat::TorrentZip);
+    let selection = env.select(&["Pong (USA)"]);
+
+    let plan = env.plan(&env.folder, selection);
+    assert_eq!(
+        item(&plan, "Pong (USA)").place.as_ref().unwrap().how,
+        PlaceHow::Convert
+    );
+    let sets = env.store.meter().root("sets");
+
+    let job = env.build(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    let sets = env.store.meter().root("sets") - sets;
+    // The loose file is read once to be repacked, which records what it read of it: then once more, by the disposal
+    // that proves it unchanged before it is deleted (ADR 0010).
+    assert_eq!(sets.read, 2 * 4, "{sets:?}");
+    assert_eq!(
+        env.files(),
+        (Vec::<String>::new(), vec!["Pong (USA).zip".into()])
+    );
+    let placed = env.store.placed_files(SET).unwrap();
+    assert_eq!(placed[0].path, "Pong (USA).zip");
+}
+
+/// What converting Pong's ZIP in the Source Set to its loose file reads of it, from first byte to last: the reads of
+/// its directory and its member included, the same file read once.
+fn converting_reads(env: &Env) -> u64 {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = std::fs::File::open(env.tmp.path().join("pong.zip")).unwrap();
+    let dest = std::fs::File::create_new(scratch.path().join("Pong (USA).a26")).unwrap();
+    let rom = stage_select_api::build::ExpectedRom {
+        name: "Pong (USA).a26".into(),
+        size: 4,
+        crc: None,
+        md5: None,
+        sha1: None,
+        sha256: None,
+        header: None,
+    };
+    let detached = stage_select_engine::meter::Tally::default();
+    let before = stage_select_store::payload_read();
+    stage_select_engine::build::write_loose(
+        &dest,
+        &[(&rom, 0, Some("Pong (USA).a26"))],
+        &[(&source, &detached)],
+        &detached,
+    )
+    .unwrap();
+    stage_select_store::payload_read() - before
 }
 
 /// Places Pong, written in the Source Set by `write`, in a folder storing each game as `format`, after an Audit with

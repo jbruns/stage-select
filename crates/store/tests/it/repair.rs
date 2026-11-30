@@ -3171,6 +3171,39 @@ fn a_file_moved_in_place_of_one_being_renamed_is_put_back_under_its_old_name() {
 }
 
 #[test]
+fn a_misnamed_zip_whose_local_header_is_not_torrentzips_is_not_renamed_into_place() {
+    let env = Env::new();
+    let wrong = env.set().join("Wrong.zip");
+    write_torrentzip(&wrong, &[("Pong (USA).a26", b"pong")]);
+    // The central directory still reads as TorrentZip, but the member's local header time is not TorrentZip's.
+    let mut bytes = std::fs::read(&wrong).unwrap();
+    bytes[10] ^= 0xff;
+    std::fs::write(&wrong, &bytes).unwrap();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan();
+    assert_eq!(item(&plan, "game:Pong (USA)").kind, RepairKind::Rename);
+
+    let approved = env
+        .store
+        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.run_repair_job(&approved);
+    let ended = env.store.repair_plan(plan.id).unwrap();
+
+    let pong = ended.outcomes.iter().find(|o| o.item == "game:Pong (USA)");
+    assert!(
+        pong.is_some_and(|o| !o.done
+            && o.error
+                .as_deref()
+                .is_some_and(|e| e.contains("is not valid TorrentZip"))),
+        "{:#?}",
+        ended.outcomes
+    );
+    assert_eq!(env.listing(), [".stage-select/marker", "Wrong.zip"]);
+    assert_eq!(std::fs::read(&wrong).unwrap(), bytes);
+}
+
+#[test]
 fn a_file_published_in_place_of_the_first_marker_is_moved_back_and_never_left_as_the_marker() {
     let env = Env::new();
     env.put("readme.txt", b"hello");
@@ -3882,12 +3915,14 @@ fn a_misnamed_loose_file_is_renamed_into_place_with_nothing_written_or_kept() {
         "{steps:#?}"
     );
     let sets = env.store.meter().root("sets");
+    let hashed = stage_select_store::payload_read();
     let done = env.approve(&plan);
 
-    // Nothing is written: the Game is renamed, its payload read once, to check it is still the ROM.
+    // Nothing is written, nor read again: the Game is renamed as the Audit read it.
     let sets = env.store.meter().root("sets") - sets;
     assert_eq!((sets.written, sets.files_written), (0, 0), "{sets:?}");
-    assert_eq!(sets.read, b"pong".len() as u64, "{sets:?}");
+    assert_eq!((sets.read, sets.files_read), (0, 0), "{sets:?}");
+    assert_eq!(stage_select_store::payload_read() - hashed, 0);
     assert_eq!(env.listing(), [".stage-select/marker", "Pong (USA).a26"]);
     assert_eq!(
         std::fs::read(env.set().join("Pong (USA).a26")).unwrap(),
@@ -4679,13 +4714,14 @@ fn a_loose_folder_whose_files_are_misnamed_is_renamed_file_by_file() {
         );
     }
     let sets = env.store.meter().root("sets");
+    let hashed = stage_select_store::payload_read();
     let done = env.approve(&plan);
 
-    // Nothing is written: each file is renamed, its payload read once, to check it is still its ROM.
+    // Nothing is written, nor read again: each file is renamed as the Audit read it.
     let sets = env.store.meter().root("sets") - sets;
     assert_eq!((sets.written, sets.files_written), (0, 0), "{sets:?}");
-    let payloads: usize = quest.iter().map(|r| r.payload.len()).sum();
-    assert_eq!(sets.read, payloads as u64, "{sets:?}");
+    assert_eq!((sets.read, sets.files_read), (0, 0), "{sets:?}");
+    assert_eq!(stage_select_store::payload_read() - hashed, 0);
     let mut wanted = vec![".stage-select/marker".to_string()];
     wanted.extend(quest.iter().map(|r| format!("Quest (USA)/{}", r.name)));
     wanted.sort();

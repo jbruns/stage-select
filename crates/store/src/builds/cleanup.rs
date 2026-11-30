@@ -40,7 +40,7 @@ use crate::folders::{
     write_marker,
 };
 use crate::jobs::finish_running;
-use crate::kept::{Keep, Retention, create_dir, drop_citations, open_retention};
+use crate::kept::{Keep, Retention, checked, create_dir, drop_citations, open_retention};
 use crate::plans::Planned;
 use crate::{Error, Fault, Result, Store, now};
 
@@ -275,8 +275,14 @@ impl Run<'_> {
             .write(|tx| set_item(tx, self.build, seq, state, error))
     }
 
-    /// Keeps aside entry `e`, a file or a folder, as a kept file.
-    fn keep(&mut self, seq: i64, e: &CleanupEntry) -> Result<Outcome> {
+    /// Keeps aside entry `e`, a file or a folder, as a kept file: a file the plan's check read, as `probes` holds it,
+    /// is not read again while it is still as read.
+    fn keep(
+        &mut self,
+        seq: i64,
+        e: &CleanupEntry,
+        probes: Option<&HashMap<String, (Seen, Probe)>>,
+    ) -> Result<Outcome> {
         let keep = KeepAside {
             reason: KeepReason::Drift,
             name: e.name.clone(),
@@ -294,7 +300,7 @@ impl Run<'_> {
             seq,
             generation,
             keep: &keep,
-            hashed: None,
+            hashed: checked(probes, &keep),
             original: None,
         };
         let area = self.retention.as_ref().expect("opened above");
@@ -1011,7 +1017,7 @@ impl Store {
             let seq = seq as i64;
             check_marker(&run.dir, &expected).map_err(Error::Refused)?;
             let outcome = match *step {
-                Step::Keep(e) => run.keep(seq, e)?,
+                Step::Keep(e) => run.keep(seq, e, probes)?,
                 Step::Adopt(e) => run.adopt(seq, e, probes.and_then(|p| p.get(&e.name)))?,
                 Step::Restore(r) => run.restore(seq, r)?,
                 Step::Repack(r) => run.repack(seq, r)?,

@@ -1147,6 +1147,74 @@ impl Store {
         Ok(Ok(()))
     }
 
+    /// Holds each Source Set file `w` is converted from, while it is as the plan found it, and records it before
+    /// anything is written for it, unread: what writing the converted file reads of it is its one read
+    /// ([`Store::record_read`]). Returns the files held, in order, or why not.
+    fn hold_originals(
+        &self,
+        p: &Placing,
+        set: &SetDirs,
+        w: &Work,
+    ) -> Result<std::result::Result<Vec<File>, String>> {
+        let place = placement(w)?;
+        let mut held = Vec::new();
+        for o in &place.originals {
+            match hold(&set.dir, o)? {
+                Ok(file) => held.push(file),
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+        self.write(|tx| {
+            for (n, o) in place.originals.iter().enumerate() {
+                insert_original(tx, (p.build, w.seq, n as i64), o, None)?;
+            }
+            set_place_state(tx, p.build, w.seq, Some("converting"))
+        })?;
+        Ok(Ok(held))
+    }
+
+    /// Records what each of `w`'s originals, `held` since [`Store::hold_originals`], was read as: the SHA-256 writing
+    /// its converted file read it whole as, `staged.read`, while it is the same file and its stamps are still the
+    /// plan's, change time included; otherwise it is read here, through `held`, while it holds still as the plan
+    /// found it. Returns why not.
+    fn record_read(
+        &self,
+        p: &Placing,
+        w: &Work,
+        held: &[File],
+        staged: &Staged,
+    ) -> Result<std::result::Result<(), String>> {
+        let place = placement(w)?;
+        let mut read = Vec::new();
+        for (o, held) in place.originals.iter().zip(held) {
+            let st = rustix::fs::fstat(held).map_err(io_err)?;
+            let as_planned = file_stat(&st) == o.file && ctime_ns(&st) == o.ctime_ns;
+            let written = staged
+                .read
+                .iter()
+                .find(|(path, id, _)| *path == o.path && *id == Identity::from(o.identity))
+                .map(|(_, _, sha)| sha.clone())
+                .filter(|_| as_planned);
+            match written {
+                Some(sha) => read.push(sha),
+                None => match still_sha256(held, o.ctime_ns, p.from).map_err(io_err)? {
+                    Some(sha) => read.push(sha),
+                    None => return Ok(Err(format!("{} changed while it was read", o.path))),
+                },
+            }
+        }
+        self.write(|tx| {
+            for (n, sha) in read.iter().enumerate() {
+                tx.execute(
+                    "UPDATE placement_originals SET sha256 = ?4 WHERE build_id = ?1 AND seq = ?2 AND n = ?3",
+                    params![p.build, w.seq, n as i64, sha],
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(Ok(()))
+    }
+
     /// Keeps the cue sheet of `w`, a CD built in the folder as CHD already, in the store, and records it on the item:
     /// read from its source in the Source Set, the file the plan found there, and checked against the DAT. Returns why
     /// not. A DVD has none.
@@ -1217,9 +1285,11 @@ impl Store {
         if let Err(why) = self.carries(p, unit)? {
             return self.fail_unit(p, unit, &why);
         }
+        let mut held = Vec::new();
         for w in unit {
-            if let Err(why) = self.record_originals(p, set, w)? {
-                return self.fail_unit(p, unit, &why);
+            match self.hold_originals(p, set, w)? {
+                Ok(files) => held.push(files),
+                Err(why) => return self.fail_unit(p, unit, &why),
             }
         }
         // Every file of the release written and verified before any is put in place: a CHD made by chdman, and
@@ -1245,6 +1315,13 @@ impl Store {
                     stage_chd(w.item, w.seq, &mut file, &at, &set_fd, chd, built_at)
                 }
                 false => stage_placed(w.item, &mut file, &set.dir, (p.from, p.to), built_at),
+            };
+            let staged = match staged {
+                Ok(staged) => match self.record_read(p, w, &held[ready.len()], &staged)? {
+                    Ok(()) => Ok(staged),
+                    Err(why) => Err(Failure::Item(why)),
+                },
+                Err(failure) => Err(failure),
             };
             let why = match staged {
                 Ok(staged) => {
