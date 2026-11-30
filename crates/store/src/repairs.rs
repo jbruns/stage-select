@@ -529,7 +529,7 @@ fn undeleted(dir: &FolderDir, staged_name: &str) -> String {
 }
 
 /// How a Root with `free` bytes free falls short of `needs`, if it does, or why its free space can't be read.
-fn short_of(free: Result<u64>, needs: u64) -> Option<String> {
+pub(crate) fn short_of(free: Result<u64>, needs: u64) -> Option<String> {
     match free {
         Ok(free) if free >= needs => None,
         Ok(free) => Some(format!("it has {} free", bytes(free))),
@@ -1387,14 +1387,9 @@ impl Store {
         generation: u64,
     ) -> Result<Option<u64>> {
         let roots = &*self.roots();
-        // Where the kept files go, or the nearest folder of the way there that is there now.
-        let mut kept = dir.try_clone().map_err(io_err)?;
-        for part in crate::kept::generation_dir(generation).split('/') {
-            match kept.sub(part) {
-                Ok(sub) => kept = sub,
-                Err(_) => break,
-            }
-        }
+        // Where the kept files go, or the nearest folder of the way there that is there now; none proves a rename
+        // where a folder of the way there can't be opened.
+        let kept = dir.nearest(&crate::kept::generation_dir(generation)).ok();
         // Whether a rename is proven to take `path` there: only when the folder holding it is on the same mount.
         let renamed = |path: &str| -> Result<bool> {
             let Some((id, rel)) = split_placed(path) else {
@@ -1407,8 +1402,10 @@ impl Store {
             let Ok(lib) = open_folder(roots, &row.root, &row.path) else {
                 return Ok(false);
             };
-            Ok(parent_of(&lib, rel).is_ok_and(|(parent, _)| {
-                crate::folder_dir::one_mount(parent.as_ref().unwrap_or(&lib), &kept)
+            Ok(kept.as_ref().is_some_and(|kept| {
+                parent_of(&lib, rel).is_ok_and(|(parent, _)| {
+                    crate::folder_dir::one_mount(parent.as_ref().unwrap_or(&lib), kept)
+                })
             }))
         };
         let mut needs = 0;
@@ -3659,6 +3656,7 @@ impl Store {
             root: &r.dir,
             dir: &generation,
             name: kept,
+            rel: None,
             tally: &r.to,
         };
         let st = match crate::carry::copy(&original, &dest, &intents)? {
@@ -4195,6 +4193,7 @@ impl Store {
             root: base,
             dir: parent.as_ref().unwrap_or(base),
             name,
+            rel: None,
             tally: r.tally(target),
         };
         let intents = StepCarry {

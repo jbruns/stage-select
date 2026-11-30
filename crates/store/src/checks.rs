@@ -258,6 +258,7 @@ pub(super) fn deepen(dir: &FolderDir, names: Vec<String>, disks: &HashSet<String
             .flatten()
             .filter(|st| FolderDir::kind(st) == FileType::Directory)
             .and_then(|_| dir.sub(&name).and_then(|sub| sub.entries()).ok())
+            .map(not_own)
             .filter(|entries| !entries.is_empty());
         match inner {
             Some(entries) => out.extend(
@@ -269,6 +270,15 @@ pub(super) fn deepen(dir: &FolderDir, names: Vec<String>, disks: &HashSet<String
         }
     }
     out
+}
+
+/// `entries`, a folder's below the top, but for Stage Select's own: the private folder a copy staged on the mount it
+/// is put in place on is made in, which a stop can leave behind.
+fn not_own(entries: Vec<(String, FileType)>) -> Vec<(String, FileType)> {
+    entries
+        .into_iter()
+        .filter(|(name, _)| !is_own(name))
+        .collect()
 }
 
 /// `entries`, with each folder holding a Placed Game's file, a loose Game's, replaced by its entries, as
@@ -289,6 +299,7 @@ fn with_placed_folders(dir: &FolderDir, entries: &[String], placed: &[PlacedFile
             .flatten()
             .filter(|st| FolderDir::kind(st) == FileType::Directory)
             .and_then(|_| dir.sub(&name).and_then(|sub| sub.entries()).ok())
+            .map(not_own)
             .filter(|entries| !entries.is_empty());
         match inner {
             Some(inner) => {
