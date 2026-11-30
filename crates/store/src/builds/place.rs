@@ -370,18 +370,30 @@ struct Output {
 
 impl Output {
     /// Whether it is still in place, as it was placed: the file held, reading as recorded, below the folders recorded
-    /// walked again from the Library Folder's registered path. Returns why not.
-    fn holds(&self, p: &Placing) -> Result<std::result::Result<(), String>> {
+    /// walked again from the Library Folder's registered path. It is read again only when `verified` has no read of
+    /// it by this disposal with the stat it still has. Returns why not.
+    fn holds(&self, p: &Placing, verified: &Verified) -> Result<std::result::Result<(), String>> {
         let (s, held) = match &self.found {
             Ok(found) => found,
             Err(why) => return Ok(Err(why.clone())),
         };
-        if let Some(sha) = &self.sha
-            && let Err(why) = held.still(&s.dir, &s.leaf, sha, p.to)?
-        {
-            return Ok(Err(format!("{}: {why}", self.target)));
+        let proven = match &self.sha {
+            Some(sha) => {
+                let read = verified.borrow().get(&self.seq).copied();
+                match held.still_since(&s.dir, &s.leaf, sha, p.to, read.as_ref())? {
+                    Ok(proven) => Some(proven),
+                    Err(why) => return Ok(Err(format!("{}: {why}", self.target))),
+                }
+            }
+            None => None,
+        };
+        if let Err(why) = in_place(p, &s.chain, &self.target) {
+            return Ok(Err(why));
         }
-        Ok(in_place(p, &s.chain, &self.target))
+        if let Some(proven) = proven {
+            verified.borrow_mut().insert(self.seq, proven);
+        }
+        Ok(Ok(()))
     }
 }
 
@@ -454,6 +466,10 @@ impl Intents for DisposeIntents<'_> {
         self.verified.borrow_mut().insert(self.seq, *now);
     }
 
+    fn read_back(&self) -> Option<Stat> {
+        self.verified.borrow().get(&self.seq).copied()
+    }
+
     fn in_place(&self) -> Result<std::result::Result<(), String>> {
         if let Err(why) = in_place(self.p, self.chain, self.target) {
             return Ok(Err(why));
@@ -461,11 +477,8 @@ impl Intents for DisposeIntents<'_> {
         // Then every other file of the release, each checked last as this one is: a Source Set file is consumed only
         // once every file that may stand in for it is in place.
         for output in self.outputs.iter().filter(|o| o.seq != self.seq) {
-            if let Err(why) = output.holds(self.p)? {
+            if let Err(why) = output.holds(self.p, self.verified)? {
                 return Ok(Err(why));
-            }
-            if let (Some(_), Ok((_, held))) = (&output.sha, &output.found) {
-                self.verified.borrow_mut().insert(output.seq, *held.stat());
             }
         }
         Ok(Ok(()))
@@ -1147,6 +1160,74 @@ impl Store {
         Ok(Ok(()))
     }
 
+    /// Holds each Source Set file `w` is converted from, while it is as the plan found it, and records it before
+    /// anything is written for it, unread: what writing the converted file reads of it is its one read
+    /// ([`Store::record_read`]). Returns the files held, in order, or why not.
+    fn hold_originals(
+        &self,
+        p: &Placing,
+        set: &SetDirs,
+        w: &Work,
+    ) -> Result<std::result::Result<Vec<File>, String>> {
+        let place = placement(w)?;
+        let mut held = Vec::new();
+        for o in &place.originals {
+            match hold(&set.dir, o)? {
+                Ok(file) => held.push(file),
+                Err(why) => return Ok(Err(why)),
+            }
+        }
+        self.write(|tx| {
+            for (n, o) in place.originals.iter().enumerate() {
+                insert_original(tx, (p.build, w.seq, n as i64), o, None)?;
+            }
+            set_place_state(tx, p.build, w.seq, Some("converting"))
+        })?;
+        Ok(Ok(held))
+    }
+
+    /// Records what each of `w`'s originals, `held` since [`Store::hold_originals`], was read as: the SHA-256 writing
+    /// its converted file read it whole as, `staged.read`, while it is the same file and its stamps are still the
+    /// plan's, change time included; otherwise it is read here, through `held`, while it holds still as the plan
+    /// found it. Returns why not.
+    fn record_read(
+        &self,
+        p: &Placing,
+        w: &Work,
+        held: &[File],
+        staged: &Staged,
+    ) -> Result<std::result::Result<(), String>> {
+        let place = placement(w)?;
+        let mut read = Vec::new();
+        for (o, held) in place.originals.iter().zip(held) {
+            let st = rustix::fs::fstat(held).map_err(io_err)?;
+            let as_planned = file_stat(&st) == o.file && ctime_ns(&st) == o.ctime_ns;
+            let written = staged
+                .read
+                .iter()
+                .find(|(path, id, _)| *path == o.path && *id == Identity::from(o.identity))
+                .map(|(_, _, sha)| sha.clone())
+                .filter(|_| as_planned);
+            match written {
+                Some(sha) => read.push(sha),
+                None => match still_sha256(held, o.ctime_ns, p.from).map_err(io_err)? {
+                    Some(sha) => read.push(sha),
+                    None => return Ok(Err(format!("{} changed while it was read", o.path))),
+                },
+            }
+        }
+        self.write(|tx| {
+            for (n, sha) in read.iter().enumerate() {
+                tx.execute(
+                    "UPDATE placement_originals SET sha256 = ?4 WHERE build_id = ?1 AND seq = ?2 AND n = ?3",
+                    params![p.build, w.seq, n as i64, sha],
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(Ok(()))
+    }
+
     /// Keeps the cue sheet of `w`, a CD built in the folder as CHD already, in the store, and records it on the item:
     /// read from its source in the Source Set, the file the plan found there, and checked against the DAT. Returns why
     /// not. A DVD has none.
@@ -1217,9 +1298,11 @@ impl Store {
         if let Err(why) = self.carries(p, unit)? {
             return self.fail_unit(p, unit, &why);
         }
+        let mut held = Vec::new();
         for w in unit {
-            if let Err(why) = self.record_originals(p, set, w)? {
-                return self.fail_unit(p, unit, &why);
+            match self.hold_originals(p, set, w)? {
+                Ok(files) => held.push(files),
+                Err(why) => return self.fail_unit(p, unit, &why),
             }
         }
         // Every file of the release written and verified before any is put in place: a CHD made by chdman, and
@@ -1245,6 +1328,13 @@ impl Store {
                     stage_chd(w.item, w.seq, &mut file, &at, &set_fd, chd, built_at)
                 }
                 false => stage_placed(w.item, &mut file, &set.dir, (p.from, p.to), built_at),
+            };
+            let staged = match staged {
+                Ok(staged) => match self.record_read(p, w, &held[ready.len()], &staged)? {
+                    Ok(()) => Ok(staged),
+                    Err(why) => Err(Failure::Item(why)),
+                },
+                Err(failure) => Err(failure),
             };
             let why = match staged {
                 Ok(staged) => {

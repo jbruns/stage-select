@@ -849,6 +849,86 @@ fn a_deselected_group_is_removed_by_keeping_its_file_aside() {
     assert!(again.content.removals.is_empty());
 }
 
+/// Sets the modification time of `path` an hour back, leaving its bytes as they are.
+fn touch_back(path: &Path) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(3600))
+        .unwrap();
+}
+
+#[test]
+fn a_build_sets_aside_a_file_its_plans_check_read_without_reading_it_again() {
+    let env = Env::new();
+    env.audit();
+    let folder = env.folder("atari2600");
+    let all = env.record(&everything(&env.sha256));
+    assert_eq!(
+        env.build(&env.plan(&folder, all)).state,
+        JobState::Succeeded
+    );
+    let dir = env.play().join("atari2600");
+    let removed: Vec<String> = env
+        .store
+        .built_files(folder.id)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.target)
+        .filter(|t| t != "Pong (USA).zip")
+        .collect();
+    assert!(removed.len() >= 3, "{removed:?}");
+    let size = |t: &str| std::fs::metadata(dir.join(t)).unwrap().len();
+    // The first is touched, so the plan's check reads it; the check trusts the rest unread.
+    let touched = &removed[0];
+    touch_back(&dir.join(touched));
+    let fewer = env.record(&selection(&env.sha256, vec![group("Pong (USA)")]));
+    let plan = env.plan(&folder, fewer);
+    let check = env.store.latest_check(folder.id).unwrap().unwrap();
+    let read: Vec<&str> = check
+        .files
+        .iter()
+        .filter(|f| f.hashed)
+        .map(|f| f.target.as_str())
+        .collect();
+    assert_eq!(read, [touched.as_str()], "{:#?}", check.files);
+    assert!(
+        plan.content
+            .removals
+            .iter()
+            .all(|r| r.kind == RemovalKind::Keep),
+        "{:#?}",
+        plan.content.removals
+    );
+    let unread: u64 = removed
+        .iter()
+        .filter(|t| *t != touched)
+        .map(|t| size(t))
+        .sum();
+    let hashed = stage_select_store::payload_read();
+    let job = env.build(&plan);
+
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    let kept = env.store.kept_files(folder.id).unwrap();
+    assert_eq!(kept.len(), removed.len(), "{kept:#?}");
+    // The Build reads only the files the check did not, once each, to set them aside.
+    let build = env.store.meter().so_far(job.id).unwrap().counted;
+    assert_eq!(build.read, unread, "{build:?}");
+    assert_eq!(stage_select_store::payload_read() - hashed, unread);
+    // The file the check read is held across the rename that keeps it, as one the Build read is: a deletion its plan
+    // approves can trust its stamp.
+    let db = rusqlite::Connection::open(env.store.dir().join("stage-select.sqlite")).unwrap();
+    let unstamped: Vec<String> = db
+        .prepare("SELECT name FROM kept_files WHERE kept_ctime_ns IS NULL")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(unstamped.is_empty(), "{unstamped:?}");
+}
+
 #[test]
 fn a_kept_file_is_deleted_only_once_you_approve_its_deletion() {
     let env = Env::new();
@@ -4581,9 +4661,15 @@ fn a_conflict_is_adopted_only_when_its_roms_match_the_dat_and_nothing_is_written
     assert_eq!(kinds(&adopt)["Pong (USA)"], ItemKind::Adopt);
     assert_eq!(kinds(&adopt)["Combat (USA)"], ItemKind::Conflict);
     assert_eq!(adopt.summary.adopt, 1);
+    let hashed = stage_select_store::payload_read();
 
-    assert_eq!(env.build(&adopt).state, JobState::Succeeded);
+    let job = env.build(&adopt);
 
+    assert_eq!(job.state, JobState::Succeeded);
+    // Adopted as the plan's check read it: not read again.
+    let read = env.store.meter().so_far(job.id).unwrap().counted;
+    assert_eq!((read.read, read.files_read), (0, 0), "{read:?}");
+    assert_eq!(stage_select_store::payload_read() - hashed, 0);
     let after = snapshot(&dir);
     assert_eq!(after.len(), before.len());
     for (name, entry) in &before {
@@ -4603,6 +4689,46 @@ fn a_conflict_is_adopted_only_when_its_roms_match_the_dat_and_nothing_is_written
     assert_eq!(
         kinds(&env.plan(&folder, id))["Pong (USA)"],
         ItemKind::Unchanged
+    );
+}
+
+#[test]
+fn a_file_to_adopt_whose_permissions_changed_since_the_plan_is_read_again_and_adopted() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    env.audit();
+    let id = titles(&env, &["Pong (USA)"]);
+    let folder = env.folder("atari2600");
+    let dir = env.play().join("atari2600");
+    write_stored_zip(&dir.join("Pong (USA).zip"), &[("Pong (USA).a26", b"pong")]);
+    let choices = PlanChoices {
+        resolved_only: false,
+        adopt: vec!["Pong (USA).zip".into()],
+        keep_aside: vec![],
+        remove_all: false,
+        remove: vec![],
+        delete_folder: false,
+    };
+    let adopt = plan_with(&env, &folder, id, choices);
+    assert_eq!(kinds(&adopt)["Pong (USA)"], ItemKind::Adopt);
+    // Its change time moves, and nothing else of it: what the plan's check read no longer stands for it.
+    let path = dir.join("Pong (USA).zip");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let size = std::fs::metadata(&path).unwrap().len();
+
+    let job = env.build(&adopt);
+
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", job.error);
+    let read = env.store.meter().so_far(job.id).unwrap().counted;
+    assert_eq!(read.files_read, 1, "{read:?}");
+    assert!(read.read >= size, "{read:?}");
+    let built = env.store.built_files(folder.id).unwrap();
+    assert_eq!(
+        built
+            .iter()
+            .map(|b| (b.target.as_str(), b.kind))
+            .collect::<Vec<_>>(),
+        [("Pong (USA).zip", ItemKind::Adopt)]
     );
 }
 
@@ -5115,7 +5241,13 @@ fn drift_is_kept_aside_whole_or_acknowledged_until_it_changes() {
             .action,
         None
     );
-    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    let hashed = stage_select_store::payload_read();
+    let job = env.build(&plan);
+    assert_eq!(job.state, JobState::Succeeded);
+    // The plan's check read the file it keeps aside: it is held across the rename that keeps it, not read again.
+    let read = env.store.meter().so_far(job.id).unwrap().counted;
+    assert_eq!((read.read, read.files_read), (0, 0), "{read:?}");
+    assert_eq!(stage_select_store::payload_read() - hashed, 0);
 
     assert_eq!(
         names(&dir),
@@ -5137,6 +5269,15 @@ fn drift_is_kept_aside_whole_or_acknowledged_until_it_changes() {
     );
     assert!(notes.sha256.is_some());
     assert_eq!(std::fs::read(kept_path(&dir, &notes)).unwrap(), b"mine");
+    let db = rusqlite::Connection::open(env.store.dir().join("stage-select.sqlite")).unwrap();
+    let stamped: bool = db
+        .query_row(
+            "SELECT kept_ctime_ns IS NOT NULL FROM kept_files WHERE id = ?1",
+            [notes.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(stamped, "kept by the stamp held across its rename");
     let disc = kept_named(&env, &folder, "Disc Game");
     assert_eq!((disc.reason, disc.directory), (KeepReason::Drift, true));
     assert_eq!(disc.sha256, None);

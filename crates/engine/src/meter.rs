@@ -49,6 +49,28 @@ pub trait RootLimits: Send + Sync + std::fmt::Debug {
     }
 }
 
+#[cfg(feature = "test-seams")]
+thread_local! {
+    static READ: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many bytes of files this thread has read through any [`Tally`], a detached one included, or counted as read
+/// by another process: every payload read, whatever meter, if any, counts it. Only with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn read_on_this_thread() -> u64 {
+    READ.with(Cell::get)
+}
+
+/// Counts `n` bytes read on this thread to [`read_on_this_thread`].
+#[inline]
+fn seen_read(n: u64) {
+    #[cfg(feature = "test-seams")]
+    READ.with(|read| read.set(read.get() + n));
+    #[cfg(not(feature = "test-seams"))]
+    let _ = n;
+}
+
 thread_local! {
     /// The reader permit this thread holds, if any, and how many [`ReaderPermit`]s share it.
     static HELD: RefCell<Option<Held>> = const { RefCell::new(None) };
@@ -500,6 +522,7 @@ impl Tally {
     /// before it moves goes through [`Tally::read_from`] instead.
     #[inline]
     pub fn read(&self, n: usize) {
+        seen_read(n as u64);
         if let Some(sinks) = &self.0 {
             if let Some(bucket) = sinks.capped(Way::Read) {
                 sinks.pay_after(bucket, n as u64);
@@ -526,7 +549,9 @@ impl Tally {
     #[inline]
     pub fn read_from<R: Read + ?Sized>(&self, inner: &mut R, buf: &mut [u8]) -> io::Result<usize> {
         let Some(sinks) = &self.0 else {
-            return inner.read(buf);
+            let n = inner.read(buf)?;
+            seen_read(n as u64);
+            return Ok(n);
         };
         let n = match sinks.capped(Way::Read) {
             None => inner.read(buf)?,
@@ -534,6 +559,7 @@ impl Tally {
                 inner.read(&mut buf[..len])
             })?,
         };
+        seen_read(n as u64);
         count(&sinks.flow, |s| Slot::add(&s.read, n as u64));
         Ok(n)
     }
@@ -566,6 +592,9 @@ impl Tally {
 
     /// Counts `n` bytes going `way`, without charging them.
     fn counted(&self, way: Way, n: u64) {
+        if let Way::Read = way {
+            seen_read(n);
+        }
         if let Some(sinks) = &self.0 {
             count(&sinks.flow, |s| match way {
                 Way::Read => Slot::add(&s.read, n),

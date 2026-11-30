@@ -28,20 +28,22 @@ use stage_select_api::lifecycle::RegistrationKind;
 use stage_select_api::storage::{ChdKind, chd_of};
 use stage_select_api::{Job, JobKind, JobState};
 use stage_select_engine::build::{
-    self, Source, copy, repack, repack_sources, verify, verify_loose, write_loose,
+    self, Probe, Source, copy, repack, repack_sources, verify, verify_loose, write_loose,
 };
 use stage_select_engine::chd::{self, Chdman};
 use stage_select_engine::meter::{Interruptible, JobMeter, Meter, Metered, Tally, copy_chunked};
 use stage_select_engine::{Progress, hex};
 
-use super::checks::Seen;
+use super::checks::{Seen, read_probes};
 use super::folder_dir::{FolderDir, Identity, file_stat, parent_of};
 use super::folders::{
     MARKER_NEW, MarkerState, build_by_id, builds_where, check_marker, folder_by_id,
     open_writable_folder, read_marker, store_id, write_marker,
 };
 use super::jobs::finish_running;
-use super::kept::{Keep, Original, Retention, create_dir, open_retention, settle_dir_temps};
+use super::kept::{
+    Keep, Original, Retention, checked, create_dir, open_retention, settle_dir_temps,
+};
 use super::plans::{digest, json, to_json};
 use super::{Error, Fault, Result, Store, now};
 use rustix::fs::Stat;
@@ -82,6 +84,9 @@ struct Staged {
     chd_raw_sha1: Option<String>,
     /// For a CD made a CHD, its DAT-exact cue sheet, which the CHD doesn't hold.
     cue: Option<Vec<u8>>,
+    /// Each source it was written from that was read whole as it was written: its path, its identity, and its
+    /// SHA-256 as read. The source held still across the read, as its descriptor's stamps show.
+    read: Vec<(String, Identity, String)>,
 }
 
 /// What a Build needs to make a CHD: chdman, or why it can't be run, the store's scratch directory, and whether you
@@ -313,6 +318,7 @@ fn stage_chd(
         }
     }
     let mut written: Vec<(&ExpectedRom, File)> = Vec::with_capacity(item.roms.len());
+    let mut read = Vec::new();
     for (source, roms) in &by_source {
         if cancelled() {
             return Err(Failure::Cancelled);
@@ -337,11 +343,10 @@ fn stage_chd(
                     .map(|m| (*rom, m))
             })
             .collect();
-        match (members, roms.as_slice(), dests.as_slice()) {
+        let hashed = match (members, roms.as_slice(), dests.as_slice()) {
             (Some(members), ..) => {
                 let refs: Vec<&File> = dests.iter().collect();
                 build::write_loose_members(&refs, &members, &opened, &work.from, &work.scratch)
-                    .map(|_| ())
             }
             (None, [rom], [dest]) => write_loose(
                 dest,
@@ -349,10 +354,19 @@ fn stage_chd(
                 &[(&opened, &work.from)],
                 &work.scratch,
             )
-            .map(|_| ()),
+            .and_then(|read| {
+                read.into_iter()
+                    .next()
+                    .ok_or_else(|| format!("{}: it was not read whole", source.path))
+            }),
             (None, ..) => Err(format!("{}: a loose file holds one ROM", source.path)),
         }
         .map_err(Failure::Item)?;
+        if let Ok(st) = rustix::fs::fstat(&opened)
+            && hashed.1 == st.st_size as u64
+        {
+            read.push((source.path.clone(), Identity::of(&st), hashed.0));
+        }
         written.extend(roms.iter().copied().zip(dests));
     }
     let mut cue = None;
@@ -393,7 +407,7 @@ fn stage_chd(
         File::open(&out).map_err(|e| Failure::Item(format!("{}: {e}", out.display())))?;
     let seen = |file: &File| {
         rustix::fs::fstat(file)
-            .map(|st| crate::checks::Seen::of(&st))
+            .map(|st| Seen::of(&st))
             .map_err(|e| Failure::Item(format!("{}: {e}", out.display())))
     };
     let before = seen(&built)?;
@@ -408,6 +422,7 @@ fn stage_chd(
     let _ = std::fs::remove_dir_all(dir.join("x"));
     let mut hasher = Sha256::new();
     let mut buf = vec![0; 1 << 16];
+    let mut written = 0u64;
     let _reading = work.scratch.reader();
     loop {
         let n = work
@@ -417,6 +432,7 @@ fn stage_chd(
         if n == 0 {
             break;
         }
+        written += n as u64;
         hasher.update(&buf[..n]);
         io::Write::write_all(&mut Metered::new(&mut *file, &work.to), &buf[..n])
             .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
@@ -434,10 +450,12 @@ fn stage_chd(
     file.set_modified(built_at)
         .and_then(|()| file.sync_all())
         .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
+    // The copy is read back and hashed: a copy that came out other than the CHD checked, as across a network mount, is
+    // never published.
     let (sha256, size) = sha256_of(file, &work.to)
         .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
     let again = chd::header(file).map_err(Failure::Item)?;
-    if sha256 != copied || again != header {
+    if sha256 != copied || size != written || again != header {
         return Err(Failure::Item(format!(
             "{} is not the CHD that was checked",
             staged.display()
@@ -450,6 +468,7 @@ fn stage_chd(
         chd_sha1: Some(header.sha1),
         chd_raw_sha1: Some(header.raw_sha1),
         cue,
+        read,
     })
 }
 
@@ -476,7 +495,7 @@ fn verify_found_chd(
     let kind = chd_of(game, &sized).map_err(|why| Failure::Item(why.into()))?;
     let seen = |file: &File| {
         rustix::fs::fstat(file)
-            .map(|st| crate::checks::Seen::of(&st))
+            .map(|st| Seen::of(&st))
             .map_err(|e| Failure::Item(e.to_string()))
     };
     let before = seen(found)?;
@@ -610,8 +629,6 @@ pub(super) fn sha256_of(mut file: &File, tally: &Tally) -> io::Result<(String, u
         if n == 0 {
             break;
         }
-        #[cfg(feature = "test-seams")]
-        crate::count_payload_read(n);
         hasher.update(&buf[..n]);
         size += n as u64;
     }
@@ -836,6 +853,7 @@ fn stage_by_fd(
         opened.push((held, st));
     }
     let item_err = |e: io::Error| Failure::Item(format!("{}: {e}", item.target));
+    let mut read = Vec::new();
     match (item.kind, opened.as_slice()) {
         (ItemKind::Copy, [(held, _)]) => {
             copy_chunked(held, from, file, to).map_err(item_err)?;
@@ -861,11 +879,17 @@ fn stage_by_fd(
                 })
                 .collect::<std::result::Result<_, Failure>>()?;
             let reading: Vec<(&File, &Tally)> = opened.iter().map(|(f, _)| (f, from)).collect();
-            match item.loose {
+            let hashed = match item.loose {
                 true => write_loose(file, &roms, &reading, to),
                 false => repack_sources(file, &roms, &reading, to),
             }
             .map_err(Failure::Item)?;
+            read = (paths.iter().zip(&opened).zip(hashed))
+                .filter(|((_, (_, st)), (_, size))| *size == st.st_size as u64)
+                .map(|((path, (_, st)), (sha256, _))| {
+                    ((*path).to_owned(), Identity::of(st), sha256)
+                })
+                .collect();
         }
     }
     let staged =
@@ -896,6 +920,7 @@ fn stage_by_fd(
         chd_sha1: None,
         chd_raw_sha1: None,
         cue: None,
+        read,
     })
 }
 
@@ -993,6 +1018,7 @@ fn stage(
             chd_sha1: None,
             chd_raw_sha1: None,
             cue: None,
+            read: Vec::new(),
         });
     }
     // A Placed Game is read from the Library Folder holding it, by descriptor.
@@ -1081,6 +1107,7 @@ fn stage(
         chd_sha1: None,
         chd_raw_sha1: None,
         cue: None,
+        read: Vec::new(),
     })
 }
 
@@ -1103,10 +1130,9 @@ fn stage_disk(
     };
     let at = |e: io::Error| Failure::Folder(format!("{}: {e}", staged.display()));
     let from = open_either(set, &chd.placed, source).map_err(Failure::Item)?;
-    copy_chunked(&from, &chd.from, file, &chd.to)
+    // Hashed as it is copied: chdman's verify is then the one read of the copy.
+    let (sha256, size) = build::copy_hashed(&from, &chd.from, file, &chd.to)
         .map_err(|e| Failure::Item(format!("{}: {e}", source.path)))?;
-    chd.from.file_read();
-    chd.to.file_written();
     file.set_modified(built_at)
         .and_then(|()| file.sync_all())
         .map_err(at)?;
@@ -1138,7 +1164,13 @@ fn stage_disk(
             )));
         }
     }
-    let (sha256, size) = sha256_of(file, &chd.to).map_err(at)?;
+    // Held since it was written, it holds what was copied while it is still that size.
+    if file.metadata().map_err(at)?.len() != size {
+        return Err(Failure::Item(format!(
+            "{} changed after it was copied",
+            item.target
+        )));
+    }
     Ok(Staged {
         sha256,
         size,
@@ -1146,6 +1178,7 @@ fn stage_disk(
         chd_sha1: Some(header.sha1),
         chd_raw_sha1: Some(header.raw_sha1),
         cue: None,
+        read: Vec::new(),
     })
 }
 
@@ -1220,6 +1253,7 @@ fn stage_from_placed_chd(
             chd_sha1: Some(header.sha1),
             chd_raw_sha1: Some(header.raw_sha1),
             cue: None,
+            read: Vec::new(),
         });
     }
     let dir = chd_dir(&work.tmp, work.build, seq);
@@ -1325,6 +1359,7 @@ fn stage_generated(
         chd_sha1: None,
         chd_raw_sha1: None,
         cue: None,
+        read: Vec::new(),
     })
 }
 
@@ -1511,7 +1546,7 @@ fn converted_verified(
         (false, false, _) => verify(&file, &item.roms, tally),
     };
     let after = rustix::fs::fstat(&file).map_err(|e| io(e.into()))?;
-    if crate::checks::Seen::of(&before) != crate::checks::Seen::of(&after) {
+    if Seen::of(&before) != Seen::of(&after) {
         return Ok(Err(format!("{target} changed while it was verified")));
     }
     Ok(verified.map_err(|why| format!("{target} does not verify: {why}")))
@@ -1883,11 +1918,14 @@ fn end_failed(tx: &Transaction, meter: &Meter, job: i64, error: &str) -> Result<
 }
 
 /// Checks, through `dir`, that the file at `item`'s target holds exactly the ROMs the DAT expects there, and is the
-/// same file, unchanged, from before it is read until after. Nothing is written. Returns its SHA-256, its `lstat`,
-/// and whether it is TorrentZip; or why it cannot be adopted, leaving it as it is.
+/// same file, unchanged, from before it is read until after. What the plan's check read of it, `checked`, stands for
+/// that read while the file is still exactly as read, change time included; otherwise it is read again. Nothing is
+/// written. Returns its SHA-256, its `lstat`, and whether it is TorrentZip; or why it cannot be adopted, leaving it as
+/// it is.
 fn adopt(
     (dir, library): (&FolderDir, &Tally),
     item: &PlanItem,
+    checked: Option<&(Seen, Probe)>,
 ) -> std::result::Result<(String, Stat, bool), String> {
     let left = |why: &str| {
         format!(
@@ -1919,8 +1957,14 @@ fn adopt(
         Some(_) => None,
         None => item.roms.iter().find_map(|rom| rom.header),
     };
-    let probe = stage_select_engine::build::probe_under(&file, rule, library)
-        .map_err(|e| left(&e.to_string()))?;
+    let as_checked = checked
+        .filter(|(seen, probe)| *seen == Seen::of(&before) && probe.header_rule == rule)
+        .map(|(_, probe)| probe.clone());
+    let probe = match as_checked {
+        Some(probe) => probe,
+        None => stage_select_engine::build::probe_under(&file, rule, library)
+            .map_err(|e| left(&e.to_string()))?,
+    };
     match &item.generated {
         Some(generated) if probe.sha256 != generated.sha256 => {
             return Err(left("it is not exactly the file a build writes there"));
@@ -2438,6 +2482,12 @@ impl Store {
             .map_err(Error::Refused)?;
         // What verifying a conversion's file reads back from the Library Folder's Root.
         let library = self.meter.job(job).tally(Some(&folder_row.root));
+        // What the plan's check read of each file, as it stored it, and what checking again read since: a file the
+        // Build keeps aside is trusted as read while it is still as read. Checking again reads no file the plan's check
+        // restamped, so its own probes alone would leave out what the plan's check read.
+        let mut probes = self.read(|c| read_probes(c, content.folder))?;
+        probes.extend(again.scan.iter().flat_map(|s| s.probes.clone()));
+        let probes = Some(&probes);
         let expected = Marker {
             store,
             folder: content.folder,
@@ -2729,7 +2779,7 @@ impl Store {
                         seq,
                         generation,
                         keep,
-                        hashed: None,
+                        hashed: checked(probes, keep),
                         original: None,
                     };
                     let area = retention.as_ref().expect("opened above");
@@ -3289,7 +3339,7 @@ impl Store {
                                 seq: r.w.seq,
                                 generation,
                                 keep,
-                                hashed: None,
+                                hashed: checked(probes, keep),
                                 original: None,
                             };
                             let area = retention.as_ref().expect("opened above");
@@ -3374,7 +3424,7 @@ impl Store {
                             seq: r.w.seq,
                             generation,
                             keep,
-                            hashed: None,
+                            hashed: checked(probes, keep),
                             original: None,
                         };
                         let area = retention.as_ref().expect("opened above");
@@ -3421,6 +3471,7 @@ impl Store {
                             (folder, id, generation),
                             &content.removals,
                             target,
+                            probes,
                         )? {
                             Ok(seqs) => cleared.extend(seqs),
                             Err(error) if shared.is_some() => return Err(stuck(target, &error)),
@@ -3611,7 +3662,8 @@ impl Store {
                 break;
             }
             check_marker(&dir, &expected).map_err(Error::Refused)?;
-            match adopt((&dir, &library), w.item) {
+            let checked = probes.and_then(|p| p.get(&w.item.target));
+            match adopt((&dir, &library), w.item, checked) {
                 Ok((sha256, st, torrentzip)) => {
                     let (dev, ino) = Identity::of(&st).to_sql();
                     let parent = adopted_parent(&dir, &w.item.target).map_err(folder_io)?;
@@ -3973,6 +4025,7 @@ impl Store {
         (folder, build, generation): (i64, i64, u64),
         removals: &[PlanRemoval],
         target: &str,
+        probes: Option<&HashMap<String, (Seen, Probe)>>,
     ) -> Result<std::result::Result<Vec<i64>, String>> {
         let mut cleared = Vec::new();
         for r in removals.iter().filter(|r| {
@@ -3995,13 +4048,14 @@ impl Store {
                 remove_layout_dir(self, dir, folder, &r.target)?;
                 continue;
             }
+            let keep = r.keep.as_ref().expect("filtered");
             let k = Keep {
                 folder,
                 build,
                 seq,
                 generation,
-                keep: r.keep.as_ref().expect("filtered"),
-                hashed: None,
+                keep,
+                hashed: checked(probes, keep),
                 original: None,
             };
             if let Err(why) = self.keep_aside((dir, library), retention, &k)? {
@@ -4044,6 +4098,8 @@ impl Store {
                 (folder, build, generation),
                 removals,
                 &p.target,
+                // Finished after a stop: every file it keeps aside is read again.
+                None,
             )?;
             if let Err(why) = cleared {
                 return Ok(Err(why));

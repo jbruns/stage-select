@@ -223,7 +223,6 @@ pub fn pretend_mount(path: &Path, on: bool) {
 #[cfg(feature = "test-seams")]
 thread_local! {
     static STATEMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    static PAYLOAD_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// How many SQL statements every store in the process has started on this thread: each store runs its statements on
@@ -234,19 +233,13 @@ pub fn statements_run() -> u64 {
     STATEMENTS.with(std::cell::Cell::get)
 }
 
-/// How many bytes of files every store in the process has hashed on this thread through `builds::sha256_of`, the hash
-/// every read of a kept file goes through, whatever meter, if any, counts them: so that a read counted to no meter
-/// still shows. Only with the `test-seams` feature.
+/// How many bytes of files this thread has read: every byte any store read on it, through whatever meter, if any,
+/// counted it, and every byte chdman read for it. So that a read counted to no meter still shows. Only with the
+/// `test-seams` feature.
 #[cfg(feature = "test-seams")]
 #[doc(hidden)]
 pub fn payload_read() -> u64 {
-    PAYLOAD_READ.with(std::cell::Cell::get)
-}
-
-/// Counts `n` bytes of a file hashed on this thread to [`payload_read`].
-#[cfg(feature = "test-seams")]
-pub(crate) fn count_payload_read(n: usize) {
-    PAYLOAD_READ.with(|read| read.set(read.get() + n as u64));
+    stage_select_engine::meter::read_on_this_thread()
 }
 
 /// What a test runs at each [`Fault`] point.
@@ -481,6 +474,12 @@ pub enum Fault {
     /// After both folders are synced when a stopped publish step with this sequence number, whose file was to be
     /// kept aside, finds it in neither place, before anything found there is recorded or the step ends.
     RepairFoundSynced(u32),
+    /// After a repair's publish step with this sequence number fails to put its new file in place, before the file
+    /// kept aside to clear that place is put back.
+    RepairPublishFailed(u32),
+    /// After the file a repair's publish step with this sequence number cleared its place of is renamed back, before
+    /// either folder is synced or anything is recorded.
+    RepairPutBack(u32),
     /// After recovery syncs both folders a stopped deletion of the kept file with this id touches, before it is
     /// checked, deleted or recorded.
     KeptDeletionSynced(i64),
