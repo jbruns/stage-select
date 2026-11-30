@@ -3659,17 +3659,24 @@ fn with_delete_originals_on_an_original_is_deleted_once_its_converted_file_verif
         plan.content.steps
     );
     let sets = env.store.meter().root("sets");
+    let hashed = stage_select_store::payload_read();
     let done = env.approve(&plan);
 
-    // The new ZIP is hashed whole twice from the source set's root: stamped once staged, and verified before its
-    // original is deleted. The game's four bytes are read six times more, from the original and from the new member:
-    // each read of the Repair Job is counted to the root. It is verified once more before its original is set aside,
-    // reading the ZIP whole again and its member's 6 deflated bytes.
+    // Each read of the Repair Job is counted to the source set's root. The original's four bytes are read once, as
+    // the new ZIP is written from them: the descriptor that read them, held through the rename that keeps the
+    // original aside, the rename into `.deleting` and the unlink, stands in for any later read. The new ZIP is
+    // checked once, reading its member's 6 deflated bytes, and hashed whole once, to stamp it; then the descriptor
+    // that wrote it, held through its publish, proves it before the original is set aside and before it is deleted.
     let sets = env.store.meter().root("sets") - sets;
     let zip = std::fs::metadata(env.set().join("Pong (USA).zip"))
         .unwrap()
         .len();
-    assert_eq!(sets.read, 2 * zip + 6 * b"pong".len() as u64 + (zip + 6));
+    assert_eq!(sets.read, zip + b"pong".len() as u64 + 6);
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        zip,
+        "bytes hashed through any meter, or none: the stamp of the new ZIP"
+    );
 
     assert_eq!(env.listing(), [".stage-select/marker", "Pong (USA).zip"]);
     assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
@@ -3682,6 +3689,80 @@ fn with_delete_originals_on_an_original_is_deleted_once_its_converted_file_verif
         pong.detail.iter().any(|d| d.contains("was deleted")),
         "{pong:?}"
     );
+}
+
+#[test]
+fn an_original_written_to_while_its_conversion_holds_it_is_never_deleted() {
+    // Written to, its bytes and stamps put back, at each point between the Repair's one read of it and its unlink:
+    // once its converted file is staged, before the rename that keeps it aside; before the rename into `.deleting`;
+    // and before the unlink.
+    for at in ["keep", "delete move", "unlink"] {
+        let env = Env::new();
+        set_source_policy(&env, StorageFormat::TorrentZip, true);
+        env.put("Pong (USA).a26", b"pong");
+        env.audit(AuditEvidence::Full);
+        let plan = env.plan();
+        let build = step_seq(&plan, |s| matches!(s, RepairStep::Build { .. }));
+        let set = env.set();
+        let written = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let once = written.clone();
+        env.store
+            .hook_faults(Some(std::sync::Arc::new(move |fault| {
+                let retained = set.join(".stage-select/retained");
+                let path = match (at, fault) {
+                    ("keep", Fault::RepairStaged(seq)) if seq == build => {
+                        set.join("Pong (USA).a26")
+                    }
+                    ("delete move", Fault::SourceKeptSynced(_)) => {
+                        retained.join("1/Pong (USA).a26.kept")
+                    }
+                    ("unlink", Fault::SourceKeptMoved(_)) => {
+                        match std::fs::read_dir(retained.join(".deleting"))
+                            .unwrap()
+                            .next()
+                        {
+                            Some(slot) => slot.unwrap().path(),
+                            None => return,
+                        }
+                    }
+                    _ => return,
+                };
+                if path.is_file() && !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    rewrite_unnoticed(&path, &std::fs::read(&path).unwrap());
+                }
+            })));
+
+        let approved = env
+            .store
+            .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+            .unwrap();
+        env.run_repair_job(&approved);
+        let done = env.store.repair_plan(plan.id).unwrap();
+
+        assert!(written.load(std::sync::atomic::Ordering::SeqCst), "{at}");
+        let pong = done
+            .outcomes
+            .iter()
+            .find(|o| o.item == "game:Pong (USA)")
+            .unwrap();
+        assert!(
+            !pong.detail.iter().any(|d| d.contains("was deleted")),
+            "{at}: {pong:?}"
+        );
+        let listing = env.listing();
+        let kept = listing
+            .iter()
+            .any(|p| p == ".stage-select/retained/1/Pong (USA).a26.kept");
+        let in_place = listing.iter().any(|p| p == "Pong (USA).a26");
+        assert!(kept || in_place, "{at}: {listing:?}");
+        let original = match kept {
+            true => env
+                .set()
+                .join(".stage-select/retained/1/Pong (USA).a26.kept"),
+            false => env.set().join("Pong (USA).a26"),
+        };
+        assert_eq!(std::fs::read(original).unwrap(), b"pong", "{at}");
+    }
 }
 
 #[test]

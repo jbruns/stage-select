@@ -5,10 +5,12 @@ use std::fs::File;
 use std::io::Read;
 use std::sync::Mutex;
 
+use sha2::Digest;
+
 use stage_select_api::build::ExpectedRom;
 use stage_select_engine::build::{
     Source, holds_as, probe, probe_under, repack, repack_from, repack_sources, verify,
-    verify_loose, write_loose, write_loose_member, write_loose_members,
+    verify_loose, verify_loose_stamped, write_loose, write_loose_member, write_loose_members,
 };
 
 use stage_select_engine::payload::Hasher;
@@ -557,6 +559,16 @@ fn every_way_a_build_writes_a_headered_payload_keeps_the_header_and_verifies() {
             .unwrap();
             verify_loose(&file, &rom, &Default::default()).unwrap();
             assert_eq!(std::fs::read(out(name)).unwrap(), dump, "{rule:?} {name}");
+            // Verified and stamped in one pass, the stamp is of the whole file, its Header included.
+            let whole = sha2::Sha256::digest(&dump)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            assert_eq!(
+                verify_loose_stamped(&file, &rom, &Default::default()),
+                Ok((whole, dump.len() as u64)),
+                "{rule:?} {name}"
+            );
         }
 
         let file = created(&out("member.bin"));

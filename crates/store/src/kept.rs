@@ -899,6 +899,10 @@ pub(super) struct Keep<'a> {
     /// For a conversion's original, what the conversion read of it before it put the converted file in place: the
     /// file is then held as a stamp a deletion may trust only while it still reads exactly as that.
     pub original: Option<Original>,
+    /// The descriptor that conversion read the original through, held since (ADR 0024): while it still shows the
+    /// original as read, change time included, it stands in for reading it again, through the rename that keeps it
+    /// and those that delete it.
+    pub held: Option<&'a std::fs::File>,
 }
 
 /// An original as its conversion read it, through one descriptor while it held still, before the converted file was
@@ -1025,16 +1029,38 @@ impl Store {
             Ok(Some(st)) => Some(Seen::of(&st)),
             _ => None,
         };
+        // The original as its conversion read it, through the descriptor held since: nothing is read again while
+        // that descriptor still shows it as read, change time included, and it is still the file at its name.
+        let proven = match (k.held, &k.original) {
+            (Some(file), Some(o)) if !directory => match rustix::fs::fstat(file) {
+                Ok(st)
+                    if Seen::of(&st) == o.seen
+                        && Identity::of(&st) == id
+                        && file_stat(&st) == k.keep.file
+                        && is_kept_file(dir, name, id, Some(&k.keep.file)) =>
+                {
+                    Some((file, o))
+                }
+                _ => None,
+            },
+            _ => None,
+        };
         let trusted = k
             .hashed
             .as_ref()
-            .filter(|(was, _)| !directory && seen(dir).as_ref() == Some(was));
-        // The file this step read, held open across the rename that keeps it, when it held still while it was read:
-        // its ctime just after that rename is then a stamp a conversion may delete it by.
-        let mut held: Option<std::fs::File> = None;
+            .filter(|(was, _)| proven.is_none() && !directory && seen(dir).as_ref() == Some(was));
+        // The file this step read, or its conversion did, held open across the rename that keeps it, when it held
+        // still while it was read, with its ctime then: its ctime just after that rename is then a stamp a conversion
+        // may delete it by, while it had that ctime just before the rename.
+        let mut read_now: Option<(std::fs::File, i128)> = None;
         // A directory is moved whole, by identity, and never read.
         let sha256 = if directory {
             None
+        } else if let Some((_, o)) = proven {
+            if k.keep.sha256.as_ref().is_some_and(|s| *s != o.sha256) {
+                return left("it is not the file the plan was made with");
+            }
+            Some(o.sha256.clone())
         } else if let Some((_, sha256)) = trusted {
             if k.keep.sha256.as_ref().is_some_and(|s| s != sha256) {
                 return left("it is not the file the plan was made with");
@@ -1069,7 +1095,7 @@ impl Store {
                         .as_ref()
                         .is_none_or(|o| o.seen == before && o.sha256 == sha256);
                     if Seen::of(&st) == before && as_read {
-                        held = Some(file);
+                        read_now = Some((file, before.ctime_ns));
                     }
                 }
                 _ => return left("it changed while it was read"),
@@ -1166,6 +1192,17 @@ impl Store {
                 ));
             }
         }
+        let held: Option<(&std::fs::File, i128)> = match proven {
+            Some((file, o)) => Some((file, o.seen.ctime_ns)),
+            None => read_now.as_ref().map(|(file, ctime)| (file, *ctime)),
+        };
+        // Written to since it was read, even with the same bytes and stamps put back, it is still kept aside, but
+        // never with a stamp a deletion trusts: its ctime just before the rename must be the one it was read at.
+        let held = held
+            .filter(|(file, ctime)| {
+                matches!(rustix::fs::fstat(file), Ok(st) if Identity::of(&st) == id && ctime_ns(&st) == *ctime)
+            })
+            .map(|(file, _)| file);
         if let Err(e) = dir.rename_new(name, &retention.generation, &kept) {
             return match e.kind() {
                 io::ErrorKind::AlreadyExists => forget(format!(
@@ -1213,14 +1250,12 @@ impl Store {
             })?;
             return Err(Error::Refused(error));
         }
-        let kept_ctime = held
-            .as_ref()
-            .and_then(|held| match rustix::fs::fstat(held) {
-                Ok(st) if Identity::of(&st) == id && file_stat(&st) == k.keep.file => {
-                    Some(ctime_ns(&st))
-                }
-                _ => None,
-            });
+        let kept_ctime = held.and_then(|held| match rustix::fs::fstat(held) {
+            Ok(st) if Identity::of(&st) == id && file_stat(&st) == k.keep.file => {
+                Some(ctime_ns(&st))
+            }
+            _ => None,
+        });
         self.write(|tx| {
             settle_kept(tx, row)?;
             tx.execute(
@@ -1235,12 +1270,15 @@ impl Store {
     /// Deletes kept file `kept`, the original a Play Library conversion kept aside once its converted file was
     /// verified, as a deletion `actor` approved with the plan: only while it still reads as the conversion read it,
     /// with the SHA-256 it was kept with and the ctime read through the descriptor held across the rename that kept
-    /// it. Anything else, or a file kept without that stamp, stays kept. Returns what the deletion did. What it reads is
-    /// counted to `tally`, of the Build's Job.
+    /// it. Anything else, or a file kept without that stamp, stays kept. `held`, the descriptor the conversion read it
+    /// through and held since, proves it by that ctime alone, with nothing read again (ADR 0024); without it, it is
+    /// hashed again through a fresh descriptor. Returns what the deletion did. What it reads is counted to `tally`, of
+    /// the Build's Job.
     pub(super) fn delete_converted_kept(
         &self,
         (dir, tally): (&FolderDir, &Tally),
         kept: i64,
+        held: Option<&std::fs::File>,
         actor: &str,
     ) -> Result<KeptDeletionOutcome> {
         let (file, stamp) = self.read(|c| {
@@ -1297,7 +1335,7 @@ impl Store {
             Ok(Some(retention)) => self.delete_one(
                 (dir, tally),
                 (&retention.area, &retention.generation),
-                &file,
+                (&file, held),
                 deletion,
                 (Proof::Hash, Some(&reviewed), CONVERTED_CHANGED),
             ),
@@ -1739,7 +1777,7 @@ impl Store {
                 Ok(Some(retention)) => self.delete_one(
                     (&dir, &tally),
                     retention,
-                    file,
+                    (file, None),
                     deletion,
                     (Proof::Stamps, reviewed.get(&file.id).copied(), CHANGED),
                 )?,
@@ -1755,18 +1793,25 @@ impl Store {
     /// through a descriptor before the rename into `.deleting` and held across it; the intent is committed first,
     /// and the ctime read through that descriptor just after the rename is recorded before anything else. It is
     /// deleted only when it still reads, by that ctime, as `reviewed`. Anything else moved is recorded where it is,
-    /// then put back; a file that changed stays kept, and its outcome says `changed`.
+    /// then put back; a file that changed stays kept, and its outcome says `changed`. `held`, a descriptor on the file
+    /// held since a read that recorded its ctime in `reviewed`, is the one used, and proves it by [`Proof::Stamps`]
+    /// whatever `proof` says: nothing is read again while it is held (ADR 0024).
     fn delete_one(
         &self,
         (dir, tally): (&FolderDir, &Tally),
         (area, gen_dir): (&FolderDir, &FolderDir),
-        file: &KeptFile,
+        (file, held): (&KeptFile, Option<&std::fs::File>),
         deletion: i64,
         (proof, reviewed, changed): (Proof, Option<&KeptFileReviewed>, &str),
     ) -> Result<KeptDeletionOutcome> {
         let io = |e: io::Error| Error::Io(e.to_string());
         let id = Identity::from(file.identity);
         let kept = file.kept_name.as_str();
+        let held_since_read = held.is_some();
+        let proof = match held {
+            Some(_) => Proof::Stamps,
+            None => proof,
+        };
         let reads_as = |held: &std::fs::File, ctime: Option<i128>| {
             reads_as_reviewed((held, tally), id, &file.file, (proof, reviewed), ctime)
         };
@@ -1794,11 +1839,18 @@ impl Store {
             Ok(left(file, why))
         };
         // Read as you reviewed it before the rename, which moves its ctime, and held through it.
-        let held = match gen_dir.open_file(kept) {
-            Ok(held) => held,
-            Err(e) => return Ok(left(file, e.to_string())),
+        let opened;
+        let held = match held {
+            Some(held) => held,
+            None => {
+                opened = match gen_dir.open_file(kept) {
+                    Ok(opened) => opened,
+                    Err(e) => return Ok(left(file, e.to_string())),
+                };
+                &opened
+            }
         };
-        if !reads_as(&held, reviewed.map(|r| r.ctime_ns))? {
+        if !reads_as(held, reviewed.map(|r| r.ctime_ns))? {
             return Ok(left(file, changed.into()));
         }
         self.write(|tx| {
@@ -1813,6 +1865,19 @@ impl Store {
             return keep("it changed while it was deleted, so it is never deleted".into());
         }
         self.fault_point(Fault::BeforeDeleteMove(file.id));
+        // Held since the read that recorded its ctime, nothing reads it again: that ctime must still be its ctime
+        // just before the rename, or the rename's own change would hide a write since.
+        if held_since_read
+            && !reads_as_reviewed(
+                (held, tally),
+                id,
+                &file.file,
+                (Proof::Stamps, reviewed),
+                reviewed.map(|r| r.ctime_ns),
+            )?
+        {
+            return keep(changed.into());
+        }
         if let Err(e) = gen_dir.rename_new(kept, &deleting, &slot) {
             return keep(format!(
                 "it could not be moved to be deleted ({e}), so it is never deleted"
@@ -1820,7 +1885,7 @@ impl Store {
         }
         self.fault_point(Fault::DeleteMoveUnrecorded(file.id));
         // Trusted only while the descriptor held across the rename is on the file now in the slot.
-        let moved = rustix::fs::fstat(&held).map_err(|e| io(e.into()))?;
+        let moved = rustix::fs::fstat(held).map_err(|e| io(e.into()))?;
         let in_slot = matches!(deleting.stat(&slot), Ok(Some(st)) if Identity::of(&st) == id);
         let slot_ctime = (Identity::of(&moved) == id && in_slot).then(|| ctime_ns(&moved));
         self.write(|tx| {
@@ -1835,7 +1900,7 @@ impl Store {
         let why = match unlink_verified(
             &deleting,
             &slot,
-            (&held, tally),
+            (held, tally),
             id,
             &file.file,
             (proof, reviewed),

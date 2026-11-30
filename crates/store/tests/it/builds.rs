@@ -6647,14 +6647,21 @@ fn with_delete_originals_on_a_converted_original_is_deleted_once_its_new_file_ve
         .map(|n| std::fs::metadata(dir.join(n)).unwrap().len())
         .sum();
     let play = env.store.meter().root("play");
+    let hashed = stage_select_store::payload_read();
     assert_eq!(env.build(&plan).state, JobState::Succeeded);
 
-    // Every read of the play library is counted to its root: each original is hashed whole when its conversion
-    // records it, when it is kept aside, and twice more as it is deleted; each converted file is read three times
-    // to verify it.
+    // Every read of the play library is counted to its root. Each original is hashed whole once, when its
+    // conversion records it: the descriptor that read it, held through the rename that keeps it, the rename into
+    // `.deleting` and the unlink, stands in for any later read. Each converted file is read once, verified and
+    // stamped in one pass, then proven by the descriptor that staged it, held through its publish.
     let play = env.store.meter().root("play") - play;
     let converted = (b"pong".len() + b"combat".len()) as u64;
-    assert_eq!(play.read, 4 * originals + 3 * converted);
+    assert_eq!(play.read, originals + converted);
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        originals,
+        "bytes hashed through any meter, or none"
+    );
     assert_eq!((play.written, play.files_written), (converted, 2));
 
     assert!(env.store.kept_files(folder.id).unwrap().is_empty());
@@ -6701,6 +6708,67 @@ fn an_original_that_changed_once_it_was_kept_is_never_deleted() {
         kept.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
         ["Pong (USA).zip"]
     );
+}
+
+/// Writes the file at `path` again in place, through a descriptor, with the bytes it holds, and puts its mtime back:
+/// its identity, size, mtime and content are as they were, and only its ctime shows it was written to.
+fn rewrite_same_bytes(path: &Path) {
+    use std::io::Write;
+    let mtime = std::fs::metadata(path).unwrap().modified().unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    let mut file = std::fs::File::options().write(true).open(path).unwrap();
+    file.write_all(&bytes).unwrap();
+    file.set_modified(mtime).unwrap();
+    file.sync_all().unwrap();
+}
+
+#[test]
+fn an_original_written_to_while_its_conversion_holds_it_is_kept_never_deleted() {
+    // Written to, its bytes and stamps put back, at each point between the conversion's one read of it and its
+    // unlink: before the rename that keeps it aside, before the rename into `.deleting`, and before the unlink.
+    for at in ["keep", "delete move", "unlink"] {
+        let env = Env::new();
+        let (folder, id) = built_as_zips(&env);
+        let dir = env.play().join("atari2600");
+        set_play_policy(&env, StorageFormat::Loose, None, true);
+        let plan = env.plan(&folder, id);
+        let original = std::fs::read(dir.join("Pong (USA).zip")).unwrap();
+        let written = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let once = written.clone();
+        let (folder_dir, pong) = (dir.clone(), original.clone());
+        let job = build_hooked(&env, &plan, move |fault| {
+            let path = match (at, fault) {
+                ("keep", Fault::BeforeKeep(_)) => folder_dir.join("Pong (USA).zip"),
+                ("delete move", Fault::BeforeDeleteMove(_)) => folder_dir
+                    .join(RETAINED)
+                    .join("2")
+                    .join("Pong (USA).zip.kept"),
+                ("unlink", Fault::AfterDeleteMove(id)) => folder_dir
+                    .join(RETAINED)
+                    .join(".deleting")
+                    .join(id.to_string()),
+                _ => return,
+            };
+            let is_pong = std::fs::read(&path).is_ok_and(|bytes| bytes == pong);
+            if is_pong && !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                rewrite_same_bytes(&path);
+            }
+        });
+        assert_eq!(job.state, JobState::Succeeded, "{at}");
+        assert!(written.load(std::sync::atomic::Ordering::SeqCst), "{at}");
+        let kept = env.store.kept_files(folder.id).unwrap();
+        assert_eq!(
+            kept.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+            ["Pong (USA).zip"],
+            "{at}: only the original that was not written to is deleted"
+        );
+        let kept_at = dir.join(RETAINED).join("2").join("Pong (USA).zip.kept");
+        assert_eq!(std::fs::read(&kept_at).unwrap(), original, "{at}");
+        assert!(
+            names(&dir.join(RETAINED).join(".deleting")).is_empty(),
+            "{at}"
+        );
+    }
 }
 
 #[test]
