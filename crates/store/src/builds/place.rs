@@ -370,18 +370,30 @@ struct Output {
 
 impl Output {
     /// Whether it is still in place, as it was placed: the file held, reading as recorded, below the folders recorded
-    /// walked again from the Library Folder's registered path. Returns why not.
-    fn holds(&self, p: &Placing) -> Result<std::result::Result<(), String>> {
+    /// walked again from the Library Folder's registered path. It is read again only when `verified` has no read of
+    /// it by this disposal with the stat it still has. Returns why not.
+    fn holds(&self, p: &Placing, verified: &Verified) -> Result<std::result::Result<(), String>> {
         let (s, held) = match &self.found {
             Ok(found) => found,
             Err(why) => return Ok(Err(why.clone())),
         };
-        if let Some(sha) = &self.sha
-            && let Err(why) = held.still(&s.dir, &s.leaf, sha, p.to)?
-        {
-            return Ok(Err(format!("{}: {why}", self.target)));
+        let proven = match &self.sha {
+            Some(sha) => {
+                let read = verified.borrow().get(&self.seq).copied();
+                match held.still_since(&s.dir, &s.leaf, sha, p.to, read.as_ref())? {
+                    Ok(proven) => Some(proven),
+                    Err(why) => return Ok(Err(format!("{}: {why}", self.target))),
+                }
+            }
+            None => None,
+        };
+        if let Err(why) = in_place(p, &s.chain, &self.target) {
+            return Ok(Err(why));
         }
-        Ok(in_place(p, &s.chain, &self.target))
+        if let Some(proven) = proven {
+            verified.borrow_mut().insert(self.seq, proven);
+        }
+        Ok(Ok(()))
     }
 }
 
@@ -454,6 +466,10 @@ impl Intents for DisposeIntents<'_> {
         self.verified.borrow_mut().insert(self.seq, *now);
     }
 
+    fn read_back(&self) -> Option<Stat> {
+        self.verified.borrow().get(&self.seq).copied()
+    }
+
     fn in_place(&self) -> Result<std::result::Result<(), String>> {
         if let Err(why) = in_place(self.p, self.chain, self.target) {
             return Ok(Err(why));
@@ -461,11 +477,8 @@ impl Intents for DisposeIntents<'_> {
         // Then every other file of the release, each checked last as this one is: a Source Set file is consumed only
         // once every file that may stand in for it is in place.
         for output in self.outputs.iter().filter(|o| o.seq != self.seq) {
-            if let Err(why) = output.holds(self.p)? {
+            if let Err(why) = output.holds(self.p, self.verified)? {
                 return Ok(Err(why));
-            }
-            if let (Some(_), Ok((_, held))) = (&output.sha, &output.found) {
-                self.verified.borrow_mut().insert(output.seq, *held.stat());
             }
         }
         Ok(Ok(()))
