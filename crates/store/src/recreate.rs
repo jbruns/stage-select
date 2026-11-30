@@ -19,7 +19,9 @@ use stage_select_api::lifecycle::{
 };
 
 use crate::folder_dir::{FolderDir, Identity};
-use crate::folders::{MarkerState, folder_by_id, read_marker, store_id, write_marker};
+use crate::folders::{
+    MARKER_LIMIT, MARKER_NEW, MarkerState, folder_by_id, read_marker, store_id, write_marker,
+};
 use crate::kept::generation_dir;
 use crate::{Error, Result, Store, now};
 
@@ -38,6 +40,10 @@ struct Content {
     kept_files: Vec<i64>,
     builds: Vec<i64>,
     abandons: Vec<AbandonedGame>,
+    /// The identity of a marker temp file left in the folder that is removed before anything else changes: one a
+    /// Build of this store wrote, or one that holds no marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clears: Option<(i64, i64)>,
 }
 
 impl Content {
@@ -57,6 +63,8 @@ struct Recorded {
     builds: Vec<i64>,
     /// Every device the store recorded a file of the folder on.
     devices: BTreeSet<u64>,
+    /// What Builds and their recovery created in the folder, by name.
+    temps: std::collections::HashMap<String, Identity>,
 }
 
 fn recorded(c: &Connection, folder: i64) -> Result<Recorded> {
@@ -125,6 +133,7 @@ fn recorded(c: &Connection, folder: i64) -> Result<Recorded> {
         placed,
         builds,
         devices,
+        temps: crate::builds::temps(c, folder)?,
     })
 }
 
@@ -162,6 +171,39 @@ pub(crate) fn lost_note(lost: u64) -> Option<String> {
             "{n} placed games lost their only copy here. Add them to an ingest folder and plan a repair, or recreate \
              the folder to give them up."
         )),
+    }
+}
+
+/// The identity of the marker temp file left in `dir`, a folder with no marker, if there is one Recreate may remove:
+/// one a Build or its recovery created, by the identities in `temps`, or a file that holds no marker. Refused when
+/// what is there is a marker Stage Select didn't leave, or not a file.
+fn leftover_marker(
+    dir: &FolderDir,
+    temps: &std::collections::HashMap<String, Identity>,
+) -> Result<Option<Identity>> {
+    let refused = |what: &str| {
+        Error::Refused(format!(
+            "{}: {MARKER_NEW} is {what}, which no build of this store left there; move it out of the folder, then \
+             plan again. Nothing was changed",
+            dir.path().display()
+        ))
+    };
+    let st = match dir.stat(MARKER_NEW) {
+        Ok(None) => return Ok(None),
+        Ok(Some(st)) => st,
+        Err(e) => return Err(refused(&format!("there but can't be read ({e})"))),
+    };
+    let id = Identity::of(&st);
+    if FolderDir::kind(&st) != rustix::fs::FileType::RegularFile {
+        return Err(refused("not a file"));
+    }
+    if temps.get(MARKER_NEW) == Some(&id) {
+        return Ok(Some(id));
+    }
+    match dir.read(MARKER_NEW, MARKER_LIMIT) {
+        Ok(bytes) if serde_json::from_slice::<Marker>(&bytes).is_err() => Ok(Some(id)),
+        Ok(_) => Err(refused("a marker")),
+        Err(e) => Err(refused(&format!("there but can't be read ({e})"))),
     }
 }
 
@@ -378,6 +420,10 @@ impl Store {
         }
         // What is still there, as it was recorded, is kept; only a folder that is there is looked in.
         let folder_dir = creates.is_empty().then_some(&dir);
+        let clears = match folder_dir {
+            Some(dir) => leftover_marker(dir, &recorded.temps)?.map(Identity::to_sql),
+            None => None,
+        };
         let built_files = recorded
             .built
             .iter()
@@ -421,6 +467,7 @@ impl Store {
             kept_files,
             builds: recorded.builds,
             abandons,
+            clears,
         })
     }
 
@@ -555,6 +602,24 @@ impl Store {
             }
             Err(e) => return self.recreation_failed(id, e.to_string()),
         };
+        // A marker temp file left there would stop the marker being written: it goes before anything is forgotten.
+        if let Some((dev, ino)) = content.clears {
+            let own = Identity::from_sql(dev, ino);
+            let removed = match dir.stat(MARKER_NEW) {
+                Ok(Some(st)) if Identity::of(&st) == own => {
+                    dir.unlink(MARKER_NEW).map_err(|e| e.to_string())
+                }
+                Ok(None) => Ok(()),
+                Ok(Some(_)) => Err(format!(
+                    "{}: {MARKER_NEW} was replaced since the plan was made; the folder was left as it is",
+                    dir.path().display()
+                )),
+                Err(e) => Err(e.to_string()),
+            };
+            if let Err(reason) = removed {
+                return self.recreation_failed(id, reason);
+            }
+        }
         // The store forgets first: should the marker then not be written, the folder is planned to be recreated
         // again, with nothing left to forget.
         self.write(|tx| {
@@ -568,6 +633,12 @@ impl Store {
                 tx.execute(
                     "UPDATE kept_files SET state = 'lost', error = ?2 WHERE id = ?1",
                     params![kept, "it was gone when its folder was recreated"],
+                )?;
+            }
+            if content.clears.is_some() {
+                tx.execute(
+                    "DELETE FROM folder_temps WHERE folder_id = ?1 AND name = ?2",
+                    params![content.folder, MARKER_NEW],
                 )?;
             }
             for game in &content.abandons {
@@ -597,7 +668,9 @@ impl Store {
             folder: content.folder,
             generation: content.generation,
         };
-        if let Err(e) = write_marker(&dir, &marker, &mut |_| Ok(())) {
+        // Its temp file is recorded as it is made, so that one a stop leaves is the store's to remove.
+        let record = &mut |tmp| crate::builds::record_temp(self, content.folder, MARKER_NEW, tmp);
+        if let Err(e) = write_marker(&dir, &marker, record) {
             return self.recreation_failed(id, e.to_string());
         }
         let _ = dir.sync();

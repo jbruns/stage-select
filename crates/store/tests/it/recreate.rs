@@ -691,3 +691,48 @@ fn recreate_refuses_a_folder_that_is_a_bare_mount_point_on_another_device() {
     let refused = refused.unwrap_err();
     assert!(refused.to_string().contains("another device"), "{refused}");
 }
+
+#[test]
+fn a_leftover_marker_new_that_is_no_marker_is_removed_and_the_folder_recreated() {
+    let env = Env::with(&games());
+    built_as_copies(&env);
+    std::fs::remove_file(env.library().join(format!("{PONG}.zip"))).unwrap();
+    std::fs::remove_file(env.library().join(".stage-select/marker")).unwrap();
+    std::fs::write(env.library().join(".stage-select/marker.new"), b"{\"half\":").unwrap();
+
+    let recreation = plan_recreation(&env);
+    assert_eq!(recreation.built_files, [format!("{PONG}.zip")]);
+    let done = approve(&env, &recreation, &[]);
+    let built: Vec<String> = env
+        .store
+        .built_files(env.folder.id)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.target)
+        .collect();
+    match done {
+        Ok(done) => {
+            assert_eq!(done.outcome.as_deref(), Some("recreated"));
+            assert_eq!(built, [format!("{COMBAT}.zip")]);
+            assert!(env.library().join(".stage-select/marker").is_file());
+        }
+        Err(e) => assert!(built.contains(&format!("{PONG}.zip")), "{e}: {built:?}"),
+    }
+}
+
+#[test]
+fn a_leftover_marker_new_that_is_a_marker_stage_select_didnt_write_is_refused_before_anything_changes() {
+    let env = Env::with(&games());
+    built_as_copies(&env);
+    std::fs::remove_file(env.library().join(format!("{PONG}.zip"))).unwrap();
+    let marker = env.library().join(".stage-select/marker");
+    std::fs::rename(&marker, env.library().join(".stage-select/marker.new")).unwrap();
+
+    let refused = env
+        .store
+        .plan_library_folder_recreation(env.folder.id)
+        .unwrap_err();
+    assert!(refused.to_string().contains("marker.new"), "{refused}");
+    assert!(!marker.exists());
+    assert_eq!(env.store.built_files(env.folder.id).unwrap().len(), 2);
+}
