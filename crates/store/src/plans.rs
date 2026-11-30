@@ -796,10 +796,14 @@ fn removals(
             converts_to: None,
             addition_id: built.addition,
         };
-        // A placed game you removed to delete is kept aside, then deleted, as any other built file.
+        // A placed game you removed to delete is kept aside, then deleted, as any other built file; one converted
+        // where it is placed is disposed of as any other original of a Conversion.
         if let Some(placed) = inputs.placed.iter().find(|p| p.path == *target)
             && !targets.contains(target.as_str())
             && removed_as(inputs, &placed.game) != Some(RemoveAction::Delete)
+            && !converted.contains(target.as_str())
+            && !intact(folder, scan, target)
+                .is_some_and(|found| left_by_conversion(inputs, items, target, built, found))
         {
             let missing = scan
                 .files
@@ -870,44 +874,14 @@ fn removals(
                 converts_to: None,
                 addition_id: built.addition,
             };
-            let intact = folder.files.get(&name_key(target)).filter(|f| {
-                f.regular
-                    && f.name == *target
-                    && matches!(
-                        outcome,
-                        Some(
-                            FileOutcome::Unchanged | FileOutcome::Refreshed | FileOutcome::Repacked
-                        )
-                    )
-            });
-            // A Conversion put the Game's files in place, then stopped before it disposed of the original: only the
-            // Game's own ROMs, every file of the Game in place, and only the very file the Conversion recorded, for
-            // each of them, before it wrote any. A stop between two of a Game's originals leaves the rest holding
-            // only part of its ROMs, so each is held to the Game's ROMs alone, as the Conversion compared them all.
+            let found_intact = intact(folder, scan, target);
+            let recorded = |found: &Found| left_by_conversion(inputs, items, target, built, found);
             let of_game = files_of_game(items, GameId::of_built(built));
-            let converted = of_game.iter().all(|i| i.kind == ItemKind::Unchanged)
-                && of_game.first().is_some_and(|first| !built.stored_as(first))
-                && !built.disk
-                && !built.roms.is_empty()
-                && built
-                    .roms
-                    .iter()
-                    .all(|rom| of_game.iter().any(|i| i.roms.contains(rom)));
-            let recorded = |found: &Found| {
-                converted
-                    && of_game.iter().all(|i| {
-                        inputs.originals.contains(&(
-                            target.clone(),
-                            i.target.clone(),
-                            found.identity,
-                        ))
-                    })
-            };
             let (names, verb) = named_files(&of_game, ("is", "are"));
             if outcome == Some(FileOutcome::Missing) {
                 removal.kind = RemovalKind::Forget;
                 removal.reason = format!("{target} is gone already; its record is dropped");
-            } else if let Some(found) = intact.filter(|f| recorded(f)) {
+            } else if let Some(found) = found_intact.filter(|f| recorded(f)) {
                 removal.kind = RemovalKind::Keep;
                 removal.reason = format!(
                     "{target} was converted to {names}, in place already; it is set aside{}",
@@ -923,7 +897,7 @@ fn removals(
                     built.sha256.as_ref(),
                 ));
                 removal.converts_to = Some(item.target.clone());
-            } else if let Some(found) = intact.filter(|_| {
+            } else if let Some(found) = found_intact.filter(|_| {
                 moved(built, target, item)
                     && (item.kind == ItemKind::Unchanged || item.kind.writes())
             }) {
@@ -1036,6 +1010,51 @@ fn removals(
         out.push(removal);
     }
     out
+}
+
+/// The regular file at `target` in the folder, when the check found it as built or holding the same ROMs.
+fn intact<'a>(folder: &'a Folder, scan: &Scan, target: &str) -> Option<&'a Found> {
+    let outcome = scan
+        .files
+        .iter()
+        .find(|f| f.target == target)
+        .map(|c| c.outcome);
+    folder.files.get(&name_key(target)).filter(|f| {
+        f.regular
+            && f.name == target
+            && matches!(
+                outcome,
+                Some(FileOutcome::Unchanged | FileOutcome::Refreshed | FileOutcome::Repacked)
+            )
+    })
+}
+
+/// Whether `built`, the file at `target` found as `found`, is the original of a Conversion that put every file of its
+/// Game in place, then stopped before it disposed of it: only the Game's own ROMs, every file of the Game in place,
+/// and only the very file the Conversion recorded, for each of them, before it wrote any. A stop between two of a
+/// Game's originals leaves the rest holding only part of its ROMs, so each is held to the Game's ROMs alone, as the
+/// Conversion compared them all.
+fn left_by_conversion(
+    inputs: &Inputs,
+    items: &[PlanItem],
+    target: &str,
+    built: &Built,
+    found: &Found,
+) -> bool {
+    let of_game = files_of_game(items, GameId::of_built(built));
+    of_game.iter().all(|i| i.kind == ItemKind::Unchanged)
+        && of_game.first().is_some_and(|first| !built.stored_as(first))
+        && !built.disk
+        && !built.roms.is_empty()
+        && built
+            .roms
+            .iter()
+            .all(|rom| of_game.iter().any(|i| i.roms.contains(rom)))
+        && of_game.iter().all(|i| {
+            inputs
+                .originals
+                .contains(&(target.to_owned(), i.target.clone(), found.identity))
+        })
 }
 
 /// Whether the Build of this plan deletes the files of `game` once it sets them aside: when the plan deletes the
@@ -2299,6 +2318,9 @@ fn plan_items(
     }
     whole_releases(&mut items, &nothing.held);
     conversions(inputs, files, scan, &mut items);
+    if placed_conversions(inputs, &mut items, notes) {
+        whole_releases(&mut items, &nothing.held);
+    }
     conversions(inputs, files, scan, &mut additions);
     place::place(
         roots,
@@ -2353,14 +2375,13 @@ fn placed_here(
     }
     let replacing =
         built.is_some_and(|b| b.game != item.game || b.roms != item.roms || !b.stored_as(item));
-    if !of_game.contains(&target) || replacing {
-        return Some(Err((
-            ItemKind::Blocked,
-            format!(
-                "{game} is placed in this folder as {}, its source set's only copy, so it stays as it is placed",
-                of_game.join(" and ")
-            ),
-        )));
+    // A file of it in another format or layout than it is placed in: the plan writes it from its placed files, so that
+    // the Game converts where it is placed, or blocks it once it knows the Game can't ([`placed_conversions`]).
+    if !of_game.contains(&target) && !replacing {
+        return None;
+    }
+    if replacing {
+        return Some(Err((ItemKind::Blocked, stays_placed(game, &of_game))));
     }
     let found = scan.and_then(|s| s.files.iter().find(|f| f.target == target));
     Some(match found.map(|f| (f.outcome, f.detail.as_deref())) {
@@ -2387,6 +2408,110 @@ fn placed_here(
         )),
         _ => Ok(()),
     })
+}
+
+/// Why `game`, placed in this folder as `of_game`, stays as it is placed.
+fn stays_placed(game: &str, of_game: &[&str]) -> String {
+    format!(
+        "{game} is placed in this folder as {}, its source set's only copy, so it stays as it is placed",
+        of_game.join(" and ")
+    )
+}
+
+/// Each Game placed in this folder in another format or layout than the plan lays it out in converts where it is
+/// placed (ADR 0032), its Placement following its new files: every one of its placed files the plan doesn't keep as
+/// it is is the original of a Conversion of it. A Game whose files can't all be written so, or whose ROMs differ from
+/// its placed files', stays as it is placed, and each file the plan would write for it says why. Returns whether any
+/// did. `notes` says how many convert.
+fn placed_conversions(inputs: &Inputs, items: &mut [PlanItem], notes: &mut Vec<String>) -> bool {
+    let mut games: Vec<&str> = Vec::new();
+    for p in &inputs.placed {
+        if !games.contains(&p.game.as_str()) {
+            games.push(&p.game);
+        }
+    }
+    // A Game the plan returns to its Source Set's folder, as Single Copy is off or another folder holds its Games,
+    // goes home from its placed files, and the files the plan writes here are copies of it, converting nothing.
+    if !inputs.storage.single_copy || inputs.holding != Some(inputs.folder.id) {
+        for item in items
+            .iter_mut()
+            .filter(|i| i.addition_of().is_none() && games.contains(&i.game.as_str()))
+        {
+            item.converts.clear();
+        }
+        return false;
+    }
+    let mut stayed = false;
+    let mut converting = 0;
+    for game in games {
+        let of_game: Vec<&str> = inputs
+            .placed
+            .iter()
+            .filter(|p| p.game == game)
+            .map(|p| p.path.as_str())
+            .collect();
+        let id = GameId {
+            name: game,
+            addition: None,
+        };
+        let files = files_of_game(items, id);
+        let converted: HashSet<&str> = files
+            .iter()
+            .flat_map(|i| i.converts.iter().map(|k| k.name.as_str()))
+            .collect();
+        // A CHD is placed only as a Build places a Game from its Source Set, which records what its header held as it
+        // was checked: one written where the Game is placed isn't.
+        let chd = files.iter().any(|i| i.chd && i.kind.writes());
+        let converts = !converted.is_empty()
+            && !chd
+            && of_game.iter().all(|p| {
+                converted.contains(p)
+                    || files
+                        .iter()
+                        .any(|i| i.target == *p && i.kind == ItemKind::Unchanged)
+            });
+        if converts {
+            converting += usize::from(files.iter().any(|i| i.kind.writes()));
+            continue;
+        }
+        for item in items.iter_mut().filter(|i| {
+            GameId::of(i) == id
+                && i.generated.is_none()
+                && !i.disk
+                && i.kind != ItemKind::Unchanged
+                && builds(i.kind)
+        }) {
+            item.kind = ItemKind::Blocked;
+            item.reason = Some(match chd {
+                true => format!(
+                    "{}; a placed game isn't converted to CHD where it is placed",
+                    stays_placed(game, &of_game)
+                ),
+                false => stays_placed(game, &of_game),
+            });
+            item.keep = None;
+            item.converts.clear();
+            stayed = true;
+        }
+    }
+    if converting > 0 {
+        let (verb, pronoun) = match converting {
+            1 => ("is", "it is"),
+            _ => ("are", "they are"),
+        };
+        notes.push(format!(
+            "{} placed here from source set {} {verb} converted where {pronoun} placed, into the format the storage \
+             policy now gives this folder. Your source set keeps each one here, in its new files, and its old files \
+             are set aside{} once all its new files are verified",
+            crate::placements::games(converting as i64),
+            inputs.folder.source_set,
+            match inputs.storage.delete_originals {
+                true => ", then deleted,",
+                false => "",
+            },
+        ));
+    }
+    stayed
 }
 
 /// Whether an item of `kind` is in place once its unit commits.
