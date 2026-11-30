@@ -59,7 +59,7 @@ Nine screens aren't a route alone. library-remove checks two of play/atari-2600-
 the drawer that removes their games, with Delete chosen. library-delete opens play/atari-2600-old's lifecycle fold
 and asks to delete the folder. root-register and source-set-register open the Register drawer of Roots and of
 Source sets, the latter with "Only some regions" chosen, and capture the drawer whole; root-edit opens the root
-sets' Edit drawer, and source-set-about opens the "About it" fold of a source set's overview. Three are captured at 1440px
+sets' row and its Edit drawer, and source-set-about opens the "About it" fold of a source set's overview. Three are captured at 1440px
 only. row-states checks the DATs list's fourth row, then
 opens, checks, puts the keyboard cursor on and hovers its second row, and captures the list and its detail. It fails
 the run if its cursor row's brackets (their computed background-image) are missing while the grid has keyboard
@@ -146,9 +146,10 @@ SCREENS = {
     "about": "/settings/about",
     "row-states": "/dats",
     "dats-cue-packs": "/dats?tab=cue-packs",
+    "dats-fetching": "/dats?tab=fetching",
     "messages": "/source-sets/{findings_set}?tab=repair",
     "root-register": "/settings/roots",
-    "root-edit": "/settings/roots",
+    "root-edit": "/settings/roots?row=sets",
     "source-set-register": "/source-sets",
     "folder-picker": "/source-sets",
     "source-set-about": "/source-sets/{findings_set}",
@@ -226,15 +227,14 @@ class Drawer:
 
 def root_register(page):
     """The Roots screen's "Register a root" drawer: its Kind choices, each with its note."""
-    page.get_by_role("button", name="Register a root…").click()
+    page.get_by_role("button", name="Register a root").click()
     page.locator(".drawer").wait_for()
     return Drawer(page)
 
 
 def root_edit(page):
     """The Roots screen's "Edit the root sets" drawer: what it says of the source sets in it Stage Select may change."""
-    row = page.locator("tbody tr").filter(has=page.get_by_role("cell", name="sets", exact=True))
-    row.get_by_role("button", name="Edit…").click()
+    page.locator(".detail-actions").get_by_role("button", name="Edit the root sets").click()
     page.locator(".drawer").wait_for()
     page.wait_for_timeout(300)
     return Drawer(page)

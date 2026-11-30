@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use stage_select_api::fetch::{
-    FetchArtifact, FetchArtifactStatus, FetchOutcome, FetchProviderStatus, FetchStatus,
-    FetchSupport, FetchSystem,
+    FetchArtifact, FetchArtifactStatus, FetchOutcome, FetchProvider, FetchProviderStatus,
+    FetchStatus, FetchSupport, FetchSystem,
 };
 
 use crate::parts::status::{FetchState, highest};
@@ -130,6 +130,189 @@ pub fn failures(artifacts: &[FetchArtifactStatus]) -> Vec<(FetchArtifact, String
         .collect()
 }
 
+/// A provider as each of its rows needs it: which it is, and whether it is on and fetching now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Provider {
+    pub provider: FetchProvider,
+    pub enabled: bool,
+    pub running: bool,
+}
+
+impl Provider {
+    fn of(p: &FetchProviderStatus) -> Provider {
+        Provider {
+            provider: p.provider,
+            enabled: p.enabled,
+            running: p.running,
+        }
+    }
+
+    /// Its name, as the DATs it publishes give it ("Redump", "MAME").
+    pub fn name(self) -> &'static str {
+        self.provider.dat_provider()
+    }
+}
+
+/// What one row of the Fetching tab fetches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fetched {
+    /// MAME's check for its latest release.
+    Release(Box<FetchArtifactStatus>),
+    /// A system's DAT, and its cue and SBI packs, for the Source Sets that follow its DAT.
+    System(FetchSystem),
+    /// MAME's support files from progetto-SNAPS.
+    Support(FetchSupport),
+    /// Nothing: no Source Set follows one of the provider's DATs.
+    Nothing,
+}
+
+/// A row of the Fetching tab: one thing a provider fetches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchRow {
+    pub provider: Provider,
+    pub fetched: Fetched,
+}
+
+impl FetchRow {
+    /// Stable and unique: the provider's key, then the system's DAT, or what else the row fetches.
+    pub fn key(&self) -> String {
+        let p = self.provider.provider.as_str();
+        match &self.fetched {
+            Fetched::Release(_) => format!("{p}:release"),
+            Fetched::System(system) => format!("{p}:{}", system.dat),
+            Fetched::Support(_) => format!("{p}:support"),
+            Fetched::Nothing => p.to_string(),
+        }
+    }
+
+    /// What the row is, as its DAT cell says it: the system's DAT, or what else it fetches.
+    pub fn what(&self) -> &str {
+        match &self.fetched {
+            Fetched::Release(_) => "Release check",
+            Fetched::System(system) => &system.dat,
+            Fetched::Support(_) => "Support files",
+            Fetched::Nothing => "Nothing to fetch",
+        }
+    }
+
+    /// Its requests and their latest attempts.
+    pub fn artifacts(&self) -> &[FetchArtifactStatus] {
+        match &self.fetched {
+            Fetched::Release(release) => std::slice::from_ref(release),
+            Fetched::System(system) => &system.artifacts,
+            Fetched::Support(support) => &support.artifacts,
+            Fetched::Nothing => &[],
+        }
+    }
+
+    /// Where it stands: its worst request, or off when its provider is.
+    pub fn state(&self) -> FetchState {
+        let p = self.provider;
+        let states = self
+            .artifacts()
+            .iter()
+            .map(|a| artifact_state(a, p.enabled, p.running));
+        match highest(states) {
+            Some(state) => state,
+            None if !p.enabled => FetchState::Off,
+            None if p.running => FetchState::Running,
+            None => FetchState::NotFetched,
+        }
+    }
+
+    /// What it fetches, as its cell says it.
+    pub fn fetches(&self) -> String {
+        match &self.fetched {
+            Fetched::System(system) if system.system.is_none() => "Can't fetch".into(),
+            Fetched::Nothing => String::new(),
+            _ => self
+                .artifacts()
+                .iter()
+                .map(|a| artifact_name(a.artifact))
+                .collect::<Vec<_>>()
+                .join(", "),
+        }
+    }
+
+    /// The Source Sets it is fetched for.
+    pub fn source_sets(&self) -> &[String] {
+        match &self.fetched {
+            Fetched::System(system) => &system.source_sets,
+            Fetched::Support(support) => &support.source_sets,
+            Fetched::Release(_) | Fetched::Nothing => &[],
+        }
+    }
+
+    /// When it is next fetched: none while its provider is off, or when nothing is owed or it can't be fetched.
+    pub fn next(&self) -> Option<NextFetch> {
+        if !self.provider.enabled {
+            return None;
+        }
+        match &self.fetched {
+            Fetched::Support(support) => {
+                if support.fetched_for_listxml {
+                    None
+                } else {
+                    Some(
+                        support
+                            .next_at
+                            .clone()
+                            .map_or(NextFetch::Now, NextFetch::At),
+                    )
+                }
+            }
+            Fetched::System(system) if system.system.is_none() => None,
+            Fetched::Nothing => None,
+            _ => Some(next_fetch(self.artifacts()).map_or(NextFetch::Now, NextFetch::At)),
+        }
+    }
+
+    /// The latest time it was fetched, if it was.
+    pub fn last_fetched(&self) -> Option<String> {
+        last_fetched(self.artifacts())
+    }
+
+    /// Each failed request's latest error.
+    pub fn failures(&self) -> Vec<(FetchArtifact, String)> {
+        failures(self.artifacts())
+    }
+
+    /// The provider's key, to fetch from it now; or why you can't.
+    pub fn fetch_now(&self) -> Result<&'static str, String> {
+        let p = self.provider;
+        if !p.enabled {
+            Err(format!("Fetching from {} is off", p.name()))
+        } else if p.running {
+            Err(format!("{} is fetching now", p.name()))
+        } else {
+            Ok(p.provider.as_str())
+        }
+    }
+}
+
+/// The Fetching tab's rows, provider by provider: its release check, each system it fetches for the Source Sets that
+/// follow its DAT, then its support files. A provider with none of them has one row saying it fetches nothing.
+pub fn fetch_rows(status: &FetchStatus) -> Vec<FetchRow> {
+    let mut rows = Vec::new();
+    for p in &status.providers {
+        let provider = Provider::of(p);
+        let before = rows.len();
+        let row = |fetched| FetchRow { provider, fetched };
+        rows.extend(
+            p.release
+                .clone()
+                .map(|r| Fetched::Release(Box::new(r)))
+                .map(row),
+        );
+        rows.extend(p.systems.iter().cloned().map(Fetched::System).map(row));
+        rows.extend(p.support.clone().map(Fetched::Support).map(row));
+        if rows.len() == before {
+            rows.push(row(Fetched::Nothing));
+        }
+    }
+    rows
+}
+
 /// How soon the panel refreshes while a provider is fetching, so it shows each request as it finishes.
 pub const RUNNING_REFRESH: Duration = Duration::from_secs(3);
 /// How soon the panel refreshes while a provider may fetch on its schedule.
@@ -149,7 +332,7 @@ pub fn refresh_after(status: &FetchStatus) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use stage_select_api::fetch::{FetchAttempt, FetchProvider, FetchTrigger};
+    use stage_select_api::fetch::{FetchAttempt, FetchTrigger};
 
     use super::*;
 
@@ -340,6 +523,118 @@ mod tests {
         assert_eq!(
             system_state(&stopped, &stopped.systems[0]),
             FetchState::NotFetched
+        );
+    }
+
+    fn mame(enabled: bool, running: bool) -> FetchProviderStatus {
+        FetchProviderStatus {
+            provider: FetchProvider::Mame,
+            enabled,
+            running,
+            release: None,
+            support: None,
+            systems: vec![],
+        }
+    }
+
+    #[test]
+    fn each_provider_lists_its_release_check_then_its_systems_then_its_support_files() {
+        let ok = attempt(
+            FetchArtifact::Release,
+            Some(FetchOutcome::Unchanged),
+            "2026-01-01T00:00:00Z",
+        );
+        let mut mame = mame(true, false);
+        mame.release = Some(status(FetchArtifact::Release, Some(ok.clone()), Some(ok)));
+        mame.systems = vec![FetchSystem {
+            system: Some("mame".into()),
+            dat: "MAME/MAME".into(),
+            source_sets: vec!["Arcade".into()],
+            artifacts: vec![status(FetchArtifact::Dat, None, None)],
+        }];
+        mame.support = Some(FetchSupport {
+            source_sets: vec!["Arcade".into()],
+            listxml: "ab".into(),
+            fetched_for_listxml: true,
+            artifacts: vec![],
+            next_at: None,
+        });
+        let redump = provider(true, false, vec![status(FetchArtifact::Dat, None, None)]);
+
+        let rows = fetch_rows(&FetchStatus {
+            providers: vec![redump, mame],
+        });
+
+        let keys: Vec<String> = rows.iter().map(FetchRow::key).collect();
+        assert_eq!(
+            keys,
+            [
+                "redump:Redump/Sony - PlayStation",
+                "mame:release",
+                "mame:MAME/MAME",
+                "mame:support",
+            ]
+        );
+        assert_eq!(rows[1].state(), FetchState::Fetched);
+        assert_eq!(rows[2].state(), FetchState::NotFetched);
+        assert_eq!(rows[2].source_sets(), ["Arcade"]);
+        assert_eq!(rows[3].next(), None, "nothing is owed");
+        assert_eq!(rows[0].next(), Some(NextFetch::Now));
+    }
+
+    #[test]
+    fn a_provider_with_nothing_to_fetch_still_has_a_row_saying_so() {
+        let rows = fetch_rows(&FetchStatus {
+            providers: vec![mame(false, false), mame(true, false)],
+        });
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].state(), FetchState::Off);
+        assert_eq!(rows[1].state(), FetchState::NotFetched);
+        assert_eq!(rows[0].what(), "Nothing to fetch");
+        assert_eq!(rows[0].next(), None, "nothing is sent while it's off");
+    }
+
+    #[test]
+    fn a_row_says_what_it_fetches_and_why_its_last_fetch_failed() {
+        let failed = attempt(
+            FetchArtifact::Cues,
+            Some(FetchOutcome::Failed),
+            "2026-01-02T00:00:00Z",
+        );
+        let p = provider(
+            true,
+            false,
+            vec![
+                status(FetchArtifact::Dat, None, None),
+                status(FetchArtifact::Cues, Some(failed), None),
+            ],
+        );
+        let mut cannot = p.clone();
+        cannot.systems[0].system = None;
+        let row = &fetch_rows(&FetchStatus { providers: vec![p] })[0];
+        assert_eq!(row.state(), FetchState::Failed);
+        assert_eq!(row.fetches(), "DAT, cue pack");
+        assert_eq!(
+            row.failures(),
+            [(FetchArtifact::Cues, "HTTP 503".to_string())]
+        );
+        let row = &fetch_rows(&FetchStatus {
+            providers: vec![cannot],
+        })[0];
+        assert_eq!(row.fetches(), "Can't fetch");
+        assert_eq!(row.next(), None, "a system it can't fetch is never fetched");
+    }
+
+    #[test]
+    fn fetching_now_is_offered_only_while_its_provider_is_on_and_idle() {
+        let rows = fetch_rows(&FetchStatus {
+            providers: vec![mame(true, false), mame(true, true), mame(false, false)],
+        });
+        assert_eq!(rows[0].fetch_now(), Ok("mame"));
+        assert_eq!(rows[1].fetch_now(), Err("MAME is fetching now".to_string()));
+        assert_eq!(
+            rows[2].fetch_now(),
+            Err("Fetching from MAME is off".to_string())
         );
     }
 

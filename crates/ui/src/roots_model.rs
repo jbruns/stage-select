@@ -4,6 +4,8 @@
 use stage_select_api::roots::{RootKind, RootSpec, VoidedPlan, VoidedPlanKind};
 use stage_select_api::{Root, SourceSetRecord};
 
+use crate::parts::status::Status;
+
 /// A Root's form as typed. Its kind alone says whether it is writable, and each Source Set switches its own writable
 /// path.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -62,12 +64,21 @@ impl RootDraft {
 
 /// A kind as its column and its choice say it.
 pub fn kind_label(kind: RootKind) -> &'static str {
-    match kind {
-        RootKind::Sources => "Source sets",
-        RootKind::Library => "Play library",
-        RootKind::Ingest => "Ingest folder",
-        RootKind::Additions => "Additions sets",
-    }
+    kind.look().label
+}
+
+/// A Root's ceilings, as its detail says them: how many payload readers it allows, and how fast it reads and writes.
+pub fn ceilings_line(root: &Root) -> String {
+    let rate =
+        |r: Option<u64>| r.map_or_else(|| "no ceiling".to_string(), |r| format!("{r} MiB/s"));
+    let readers = root
+        .readers
+        .map_or_else(|| "no ceiling".to_string(), |n| n.to_string());
+    format!(
+        "Payload readers: {readers}. Reading: {}. Writing: {}.",
+        rate(root.read_mib_per_s),
+        rate(root.write_mib_per_s)
+    )
 }
 
 /// What a kind is for, under its choice.
@@ -101,6 +112,32 @@ pub fn changeable_sets(root: &str, sets: &[SourceSetRecord]) -> Vec<String> {
     sets.iter()
         .filter(|s| s.root == root && s.repairs_may_change)
         .map(|s| s.name.clone())
+        .collect()
+}
+
+/// A row of the Roots list: a Root, and the Source Sets in it that Stage Select may change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RootRow {
+    pub root: Root,
+    pub changeable: Vec<String>,
+}
+
+impl RootRow {
+    /// The text the list's filter matches: its name, path, kind and access.
+    pub fn search(&self) -> String {
+        let r = &self.root;
+        format!("{} {} {} {}", r.name, r.path, kind_label(r.kind), access(r))
+    }
+}
+
+/// The Roots list's rows, in `roots`' order, each with the Source Sets of `sets` in it that Stage Select may change.
+pub fn root_rows(roots: &[Root], sets: &[SourceSetRecord]) -> Vec<RootRow> {
+    roots
+        .iter()
+        .map(|root| RootRow {
+            root: root.clone(),
+            changeable: changeable_sets(&root.name, sets),
+        })
         .collect()
 }
 
@@ -269,5 +306,29 @@ mod tests {
             changeable_line(3),
             "Stage Select may change 3 source sets in this root:"
         );
+    }
+
+    #[test]
+    fn a_roots_ceilings_say_none_where_it_has_none() {
+        assert_eq!(
+            ceilings_line(&root()),
+            "Payload readers: 4. Reading: no ceiling. Writing: 90 MiB/s."
+        );
+    }
+
+    #[test]
+    fn each_root_row_carries_the_source_sets_in_it_stage_select_may_change() {
+        let mut library = root();
+        library.name = "library".into();
+        library.kind = RootKind::Library;
+        let sets = [set("GBA", "sets", true), set("Saturn", "sets", false)];
+
+        let rows = root_rows(&[root(), library], &sets);
+
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].changeable, ["GBA"]);
+        assert!(rows[1].changeable.is_empty());
+        assert_eq!(rows[1].root.kind, RootKind::Library);
+        assert_eq!(rows[0].search(), "sets /srv/sets Source sets Read-only");
     }
 }

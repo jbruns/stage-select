@@ -12,6 +12,7 @@ use stage_select_api::{Job, Root};
 use crate::api;
 use crate::app::Loading;
 use crate::calibration_model;
+use crate::dats_model::fetching_href;
 use crate::events::use_live;
 use crate::parts::help::Help;
 use crate::parts::legend::{Legend, present};
@@ -20,7 +21,7 @@ use crate::parts::overlay::Tooltip;
 use crate::parts::pending::{ActionPending, Pending};
 use crate::parts::status::{StatusBadge, StatusIcon};
 use crate::parts::tabs::{Tab, Tabs, use_tab};
-use crate::screens::fetching::{FETCHING_STATUS, FOLLOWING, scroll_when_named};
+use crate::screens::fetching::{FOLLOWING, scroll_when_named};
 use crate::settings_model::{
     CadenceDraft, CeilingField, CeilingKey, Draft, Refreshed, archive_memory, at_pace, ceiling,
     ceiling_curve, ceiling_keys, pace_label, refreshed, romm_check_lines, romm_platform_label,
@@ -326,7 +327,7 @@ fn Editor(saved: SettingsView) -> impl IntoView {
                     "With fetching from a provider on, the service fetches newer DAT revisions for the DATs your source sets follow, at most once a day each. Turning one on takes effect within the hour."
                 </p>
                 <p class="note small">
-                    <A href=FETCHING_STATUS>"Where fetching stands, and fetch now, on the DATs screen"</A>
+                    <A href=fetching_href()>"Where fetching stands, and fetch now, on the DATs screen"</A>
                     " · "
                     <A href=FOLLOWING>"Choose what is fetched: follow a source set's DAT on its page"</A>
                 </p>

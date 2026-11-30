@@ -1,7 +1,11 @@
 //! The Roots: the folders the Service works in. You register, edit and unregister them here; each change applies at
 //! once, without a restart.
 
+use std::cmp::Ordering;
+use std::sync::Arc;
+
 use leptos::prelude::*;
+use leptos::tachys::view::any_view::AnyView;
 use leptos_router::components::A;
 use stage_select_api::permissions::PermissionSettings;
 use stage_select_api::roots::{FolderSuggestions, RootEdited, RootKind, RootSpec};
@@ -10,16 +14,26 @@ use stage_select_api::{Root, SourceSetRecord};
 use std::collections::BTreeMap;
 
 use crate::api;
+use crate::app::Loading;
 use crate::model::when;
 use crate::parts::choice::Choice;
 use crate::parts::folder_picker::{Create, FolderPicker};
 use crate::parts::help::Help;
+use crate::parts::icon::Glyph;
+use crate::parts::legend::{Legend, present};
+use crate::parts::list::{
+    Clip, Column, Keep, List, ListRow, RowAction, ToolAction, Width, last_good_rows,
+};
 use crate::parts::message::{Message, MessageKind, Problem, Said};
 use crate::parts::overlay::Drawer;
-use crate::parts::pending::{ActionPending, Pending};
+use crate::parts::pending::ActionPending;
+use crate::parts::plan::{KindCounts, use_status_filter};
+use crate::parts::plan_model::kind_counts;
+use crate::parts::status::{Status, StatusBadge, StatusIcon};
 use crate::permissions_model::{PolicyDraft, PolicyField};
 use crate::roots_model::{
-    RootDraft, access, changeable_line, changeable_sets, kind_label, kind_note, voided_lines,
+    RootDraft, RootRow, access, ceilings_line, changeable_line, changeable_sets, kind_label,
+    kind_note, root_rows, voided_lines,
 };
 use crate::screens::source_sets::set_href;
 
@@ -44,6 +58,150 @@ impl Open {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootCol {
+    Kind,
+    Name,
+    Path,
+    Access,
+    Changeable,
+    Changed,
+}
+
+impl ListRow for RootRow {
+    type Col = RootCol;
+    const COLUMNS: &'static [RootCol] = &[
+        RootCol::Kind,
+        RootCol::Name,
+        RootCol::Path,
+        RootCol::Access,
+        RootCol::Changeable,
+        RootCol::Changed,
+    ];
+
+    fn column(col: RootCol) -> Column {
+        match col {
+            RootCol::Kind => Column::new("kind", "Kind", Width::Fixed(3.5))
+                .sortable()
+                .hint("What the root holds"),
+            RootCol::Name => {
+                Column::new("name", "Name", Width::Flex { min: 7.0, share: 1 }).sortable()
+            }
+            RootCol::Path => Column::new(
+                "path",
+                "Path",
+                Width::Flex {
+                    min: 12.0,
+                    share: 3,
+                },
+            )
+            .sortable()
+            .hint("Its folder on the service's host"),
+            RootCol::Access => Column::new("access", "Access", Width::Fixed(6.5))
+                .sortable()
+                .hint("Whether Stage Select may write to it"),
+            RootCol::Changeable => Column::new("may-change", "May change", Width::Fixed(6.5))
+                .sortable()
+                .numeric()
+                .hint("How many source sets in it Stage Select may change"),
+            RootCol::Changed => {
+                Column::new("changed", "Changed", Width::Flex { min: 7.0, share: 1 }).sortable()
+            }
+        }
+    }
+
+    fn key(&self) -> String {
+        self.root.name.clone()
+    }
+
+    fn title(&self) -> String {
+        self.root.name.clone()
+    }
+
+    fn search(&self) -> String {
+        RootRow::search(self)
+    }
+
+    fn cell(&self, col: RootCol) -> AnyView {
+        let r = &self.root;
+        match col {
+            RootCol::Kind => view! { <StatusIcon status=r.kind tab_stop=false /> }.into_any(),
+            RootCol::Name => view! { <Clip text=r.name.clone() /> }.into_any(),
+            RootCol::Path => view! { <Clip text=r.path.clone() /> }.into_any(),
+            RootCol::Access => access(r).into_any(),
+            RootCol::Changeable => match r.kind {
+                RootKind::Sources => self.changeable.len().to_string().into_any(),
+                _ => ().into_any(),
+            },
+            RootCol::Changed => view! { <Clip text=when(&r.updated_at) /> }.into_any(),
+        }
+    }
+
+    fn compare(&self, other: &Self, col: RootCol) -> Ordering {
+        let (a, b) = (&self.root, &other.root);
+        match col {
+            RootCol::Kind => a.kind.rank().cmp(&b.kind.rank()),
+            RootCol::Name => a.name.cmp(&b.name),
+            RootCol::Path => a.path.cmp(&b.path),
+            RootCol::Access => a.writable.cmp(&b.writable),
+            RootCol::Changeable => self.changeable.len().cmp(&other.changeable.len()),
+            RootCol::Changed => a.updated_at.cmp(&b.updated_at),
+        }
+    }
+}
+
+/// A row's actions: editing the root, and unregistering it once you confirm.
+fn root_actions(row: &RootRow, show: Callback<Open>) -> Vec<RowAction> {
+    let (edit, unregister) = (row.root.clone(), row.root.clone());
+    vec![
+        RowAction::run(
+            Glyph::Pencil,
+            format!("Edit the root {}", row.root.name),
+            move || show.run(Open::Edit(edit.clone())),
+        ),
+        RowAction::destructive(Glyph::Trash2, "Unregister root", move || {
+            show.run(Open::Unregister(unregister.clone()))
+        }),
+    ]
+}
+
+/// The open row: the root's path, kind, access, the source sets in it Stage Select may change, its ceilings and who
+/// changed it last.
+fn root_detail(row: RootRow) -> AnyView {
+    let r = row.root;
+    let changeable = (r.kind == RootKind::Sources).then(|| {
+        let names = row.changeable;
+        view! {
+            <dt>"Source sets it may change"</dt>
+            <dd>
+                {if names.is_empty() {
+                    "None".into_any()
+                } else {
+                    view! { {set_links(&names)} }.into_any()
+                }}
+            </dd>
+        }
+    });
+    view! {
+        <dl class="facts">
+            <dt>"Path"</dt>
+            <dd><code class="path">{r.path.clone()}</code></dd>
+            <dt>"Kind"</dt>
+            <dd><StatusBadge status=r.kind /> " " {kind_note(r.kind)}</dd>
+            <dt>"Access"</dt>
+            <dd>{access(&r)}</dd>
+            {changeable}
+            <dt>"Ceilings"</dt>
+            <dd>{ceilings_line(&r)} " " <A href=CEILINGS>"Set them under Operations"</A></dd>
+            <dt>"Changed"</dt>
+            <dd>{format!("{}, by {}", when(&r.updated_at), r.updated_by)}</dd>
+        </dl>
+    }
+    .into_any()
+}
+
+/// The Roots: a list of every root with a strip of counts by kind that filters it, registering, editing and
+/// unregistering each in a drawer, and the permission policy below.
 #[component]
 pub fn Roots() -> impl IntoView {
     let refresh = RwSignal::new(0u64);
@@ -56,7 +214,21 @@ pub fn Roots() -> impl IntoView {
         api::get::<Vec<SourceSetRecord>>("/source-sets")
     });
     let sets = Signal::derive(move || sets.get().and_then(Result::ok).unwrap_or_default());
-    let problem = Signal::derive(move || roots.get().and_then(Result::err));
+    let rows = last_good_rows(move || {
+        roots
+            .get()
+            .map(|r| r.map(|roots| sets.with(|sets| root_rows(&roots, sets))))
+    });
+    let (only, show_only) = use_status_filter::<RootKind>("kind");
+    let counts = Signal::derive(move || rows.with(|r| kind_counts(r.iter().map(|r| r.root.kind))));
+    let statuses = Signal::derive(move || present(rows.get().iter().map(|r| r.root.kind)));
+    let keep = Signal::derive(move || -> Keep<RootRow> {
+        only.get().map(|kind| {
+            let keep: Arc<dyn Fn(&RootRow) -> bool + Send + Sync> =
+                Arc::new(move |r: &RootRow| r.root.kind == kind);
+            keep
+        })
+    });
     let open = RwSignal::new(None::<Open>);
     let drawer = RwSignal::new(false);
     Effect::new(move || {
@@ -64,10 +236,15 @@ pub fn Roots() -> impl IntoView {
             open.set(None);
         }
     });
-    let show = move |what: Open| {
+    let show = Callback::new(move |what: Open| {
         open.set(Some(what));
         drawer.set(true);
-    };
+    });
+    let actions = vec![ToolAction::page(
+        Glyph::Plus,
+        "Register a root",
+        move || show.run(Open::Register),
+    )];
     // What the last change did, and the approved plans it voided.
     let said = RwSignal::new(None::<(String, Vec<String>)>);
     let done = Callback::new(move |outcome: (String, Vec<String>)| {
@@ -77,13 +254,7 @@ pub fn Roots() -> impl IntoView {
     });
     view! {
         <h1>"Roots"</h1>
-        <p class="lede">
-            "The folders the service works in. You set each root's ceilings under "
-            <A href=CEILINGS>"Operations"</A> "."
-        </p>
-        <div class="actions">
-            <button type="button" on:click=move |_| show(Open::Register)>"Register a root…"</button>
-        </div>
+        <KindCounts counts active=only on_filter=show_only label="Roots by kind" />
         {move || {
             said.get()
                 .map(|(message, voided)| {
@@ -106,46 +277,23 @@ pub fn Roots() -> impl IntoView {
                     }
                 })
         }}
-        <Pending pending=Signal::derive(move || roots.get().is_none()) status="Loading roots…" problem>
-            {move || {
-                roots
-                    .get()
-                    .and_then(Result::ok)
-                    .map(|roots| {
-                        if roots.is_empty() {
-                            return view! {
-                                <p>"You have no roots yet. Register one to start."</p>
-                            }
-                                .into_any();
-                        }
-                        view! {
-                            <div class="table-scroll">
-                                <table aria-label="Roots">
-                                    <thead>
-                                        <tr>
-                                            <th scope="col"><span class="label">"Name"</span></th>
-                                            <th scope="col"><span class="label">"Path"</span></th>
-                                            <th scope="col"><span class="label">"Kind"</span></th>
-                                            <th scope="col"><span class="label">"Access"</span></th>
-                                            <th scope="col"><span class="label">"Source sets it may change"</span></th>
-                                            <th scope="col"><span class="label">"Changed"</span></th>
-                                            <th scope="col"><span class="label">"Actions"</span></th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {roots
-                                            .into_iter()
-                                            .map(|root| view! { <RootRow root sets show /> })
-                                            .collect_view()}
-                                    </tbody>
-                                </table>
-                            </div>
-                        }
-                            .into_any()
-                    })
-            }}
-        </Pending>
-        <PolicyForm roots=Signal::derive(move || roots.get().and_then(Result::ok).unwrap_or_default()) />
+        {move || match roots.get() {
+            None => view! { <Loading what="roots" /> }.into_any(),
+            Some(Err(message)) => view! { <Problem message /> }.into_any(),
+            Some(Ok(_)) => ().into_any(),
+        }}
+        <List
+            id="roots"
+            label="Roots"
+            rows
+            empty="You have no roots yet. Choose Register a root to start."
+            placeholder="Filter by name, path, kind or access"
+            actions
+            row_actions=Callback::new(move |row: RootRow| root_actions(&row, show))
+            detail=Callback::new(root_detail)
+            keep
+            legend=move || view! { <Legend statuses list="roots" /> }
+        />
         <Help summary="What a root is">
             <p>
                 "A root is a folder the service may work in. Register a root before you register anything in it. Its \
@@ -154,7 +302,9 @@ pub fn Roots() -> impl IntoView {
                  play library root for the library folders it builds, writable. A change applies at once, without a \
                  restart."
             </p>
+            <p>"You set each root's ceilings under " <A href=CEILINGS>"Operations"</A> "."</p>
         </Help>
+        <PolicyForm roots=Signal::derive(move || roots.get().and_then(Result::ok).unwrap_or_default()) />
         <Drawer open=drawer title=Signal::derive(move || open.with(|o| o.as_ref().map(Open::title).unwrap_or_default()))>
             {move || match open.get() {
                 Some(Open::Register) => view! { <RootForm was=None done /> }.into_any(),
@@ -165,46 +315,6 @@ pub fn Roots() -> impl IntoView {
                 None => ().into_any(),
             }}
         </Drawer>
-    }
-}
-
-#[component]
-fn RootRow(
-    root: Root,
-    sets: Signal<Vec<SourceSetRecord>>,
-    show: impl Fn(Open) + Copy + Send + Sync + 'static,
-) -> impl IntoView {
-    let name = root.name.clone();
-    let path = root.path.clone();
-    let changed = format!("{}, by {}", when(&root.updated_at), root.updated_by);
-    let edit = root.clone();
-    let unregister = root.clone();
-    view! {
-        <tr>
-            <td>{root.name.clone()}</td>
-            <td>
-                <code title=path>{root.path.clone()}</code>
-            </td>
-            <td>{kind_label(root.kind)}</td>
-            <td>{access(&root)}</td>
-            <td>
-                {move || sets.with(|sets| set_links(&changeable_sets(&name, sets)))}
-            </td>
-            <td>{changed}</td>
-            <td>
-                <button type="button" class="small" on:click=move |_| show(Open::Edit(edit.clone()))>
-                    "Edit…"
-                </button>
-                " "
-                <button
-                    type="button"
-                    class="small"
-                    on:click=move |_| show(Open::Unregister(unregister.clone()))
-                >
-                    "Unregister…"
-                </button>
-            </td>
-        </tr>
     }
 }
 
@@ -630,6 +740,16 @@ fn PolicyForm(roots: Signal<Vec<Root>>) -> impl IntoView {
 mod tests {
     use super::*;
     use stage_select_api::permissions::{Mode, PermissionPolicy};
+
+    #[test]
+    fn the_columns_fit_the_list_budget() {
+        let widths: Vec<crate::parts::list::Width> = RootRow::COLUMNS
+            .iter()
+            .map(|&c| RootRow::column(c).width)
+            .collect();
+        let (_, min) = crate::parts::list_model::template(2.5, &widths, 2.25);
+        assert!(min <= 50.0, "{min}rem");
+    }
 
     #[test]
     fn the_policy_form_saves_a_policy_only_for_a_root_it_shows() {

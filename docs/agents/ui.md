@@ -151,7 +151,8 @@ nothing is fetched at runtime. The licence ships at `/licences/lucide.txt` and i
 is told apart by colour alone. Vocabularies: `FindingStatus`, `GameStatus`, `SourceSetStatus`, `LibraryStatus`,
 `PlanKind` (repair plans, `From<RepairKind>`), `BuildKind` (build plans, builds and cleanups, `From<ItemKind>`),
 `IngestStatus`, `KeptDeletionKind` (a kept file in a deletion plan), `JobState`, `DatFileStatus`, `CuePackStatus` (a
-row of the DATs screen's Cue packs tab), `SupportFileStatus` (an arcade selection's support files), `StepStatus`
+row of the DATs screen's Cue packs tab), `FetchState` (a row of its Fetching tab), `RootKind` (a row of Settings ›
+Roots, by kind), `SupportFileStatus` (an arcade selection's support files), `StepStatus`
 (a first-run step), `Outcome` (a game's selection outcome), `AvailabilityStatus` (what you have of a game, on claims or
 verified, `of(status, claimed)`), `ChoiceStatus`, `SelectionFlag` (a group's flags), `Derived` (an audit entry),
 `AdditionState`, `CheckFlag` (a folder check older than the build), `FileOutcome` (a folder check's file), build

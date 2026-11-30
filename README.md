@@ -2707,7 +2707,7 @@ Its screens:
   its DAT's additions set. **History** is one timeline of its audits, repairs, ingests into it, builds from it and
   what made it stale (checks that found changes and newer revisions of the DAT it follows), newest first; **Change DAT…**, under its more actions menu, binds it to another DAT of the same DAT format, showing what that changes first; a past audit opens read-only. **Permissions** lists what its latest check for changes found differs from your permission policy, as a library folder's does; **Kept files** lists what its repairs set aside, where you pick some
   and approve deleting them. **Repair** shows while a repair is under way, or when a link names a plan.
-- **DATs** (`/dats`) has two tabs. **Revisions** lists every DAT revision, newest first within each DAT, with its name, provider ("Unknown" when
+- **DATs** (`/dats`) has three tabs. **Revisions** lists every DAT revision, newest first within each DAT, with its name, provider ("Unknown" when
   its header doesn't show one), version, date, whether its file is kept and how many source sets use its DAT. Its
   detail adds what the header says (description, author, homepage, URL, format), where the file came from (file,
   source URL, import time), the source sets and audits that use it, and how many cue packs its DAT has, linking to
@@ -2718,10 +2718,7 @@ Its screens:
   deleted, the action is disabled and says so, and importing the same file again restores it. It uploads a DAT
   file as a new DAT revision, saying the name, provider and version it read from the DAT.
   **Delete revision**, in a revision's ⋯ menu and its detail, deletes a DAT revision nothing depends on after you
-  confirm; while something does, its detail says what, linking the source sets that use its DAT. **Fetching** shows, for each provider, whether it is on, its latest release, and each
-  system you follow: when its DAT and packs were last fetched, when they may be fetched next, and why a fetch failed.
-  Under MAME, **Support files** shows the same for the MAME support files, and whether they have been fetched for your
-  newest ListXML DAT revision. **Fetch from Redump now** and **Fetch from MAME now** fetch what is due.
+  confirm; while something does, its detail says what, linking the source sets that use its DAT.
   **Cue packs** (`/dats?tab=cue-packs`, and `&dat=<provider>/<name>` for one DAT's) lists every cue pack with its DAT,
   file, cue sheets, origin (imported or fetched) and import time, and whether its file is kept, and, first, each DAT
   whose newest revision lists cue sheets that no kept cue pack holds, matched by the DAT's checksums, with the source
@@ -2730,6 +2727,13 @@ Its screens:
   pack** imports one for the DAT you choose; a DAT that needs one offers it already chosen. **Remove cue pack**, in a
   pack's ⋯ menu, removes it after you confirm, saying what a repair then uses; it's refused, naming the plan, while a
   repair plan refers to it.
+  **Fetching** (`/dats?tab=fetching`) lists a row for each thing a provider fetches: MAME's release check, each
+  system you follow, and MAME's support files, or one row saying a provider fetches nothing. Each row shows where its
+  last fetch stands, when it was last fetched and when it may be fetched next; a strip of counts by state filters the
+  list. Its detail says why a fetch failed, whether its provider is off and where to turn it on, the latest release
+  found, the source sets it is fetched for, and, for the support files, whether they have been fetched for your newest
+  ListXML DAT revision. **Fetch from Redump now** and **Fetch from MAME now**, in the toolbar and among each row's
+  actions, fetch what is due.
 - **Audit** shows the audit's source set, DAT revision, times and evidence, the DAT's header rule and how many games
   may not play without their header, exports its JSON report and re-audits. Its summary
   counts each finding and game status, and two derived states: an entry is verified when it is matched with payload
@@ -2798,13 +2802,14 @@ Its screens:
   libraries keep each game once under single copy and place games stored as CHD too, each with a note on what it trades, with a global settings tab and a tab per
   system, as the selection profile editor has. Saving changes no file; each folder's next plan proposes its
   conversions, and a build or repair plan says which format it follows and which games stay TorrentZip, and why.
-  **Roots** lists your roots: each one's path, kind, whether it's writable, which follows from its kind, the source sets
-  in a source sets root that Stage Select may change, each linking to its page, and who changed it last; editing a
-  source sets root lists them too.
+  **Roots** lists your roots, with a strip of counts by kind that filters the list: each one's kind, name, path, whether
+  it's writable, which follows from its kind, how many source sets in a source sets root Stage Select may change, and
+  when it last changed. Its detail adds those source sets, each linking to its page, its ceilings, and who changed it
+  last; editing a source sets root lists them too.
   You switch each on its source set: the **Stage Select may change this source set** choice when you register it, on
-  by default, and in its overview's **About it**, where turning it off lists the approved plans it voided. You register a root there, with **Browse…** beside its path to
+  by default, and in its overview's **About it**, where turning it off lists the approved plans it voided. You register a root there with **Register a root**, with **Browse…** beside its path to
   browse from `/` and **Create this folder** for a folder that doesn't exist yet, edit one, its name aside, or
-  unregister one after you confirm; a refusal says why, and an edit that voids approved plans lists them. Under them, **Permission policy** sets the file mode, folder mode and group for every root, and any root's own;
+  unregister one, under its ⋯ menu, after you confirm; a refusal says why, and an edit that voids approved plans lists them. Under them, **Permission policy** sets the file mode, folder mode and group for every root, and any root's own;
   see "Permission policy". **About**, also linked
   from every screen's footer, says where selection comes from, explains the default orders, and shows the licence
   texts of Stage Select, the selection engine and its clone lists and metadata, and the Lucide icons, served from
