@@ -9,7 +9,8 @@ use crate::sevenz_fixtures;
 use stage_select_api::build::PlanKeptDeletion;
 use stage_select_api::ingest::Need;
 use stage_select_api::repair::{
-    Fill, LackedRom, LeftIncomplete, PlanRepair, RepairChoice, RepairKind, RepairOutcome, RepairPlan, RepairStep,
+    Fill, LackedRom, LeftIncomplete, PlanRepair, RepairChoice, RepairKind, RepairOutcome,
+    RepairPlan, RepairStep,
 };
 use stage_select_api::storage::{StorageFormat, SystemStorage};
 use stage_select_api::{AuditEvidence, Finding, GameStatus, ImportOutcome, JobKind, JobState};
