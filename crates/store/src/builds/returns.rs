@@ -1137,6 +1137,17 @@ impl Store {
                 }
             }
             for pl in &r.placed {
+                // Kept here, it keeps the stamp its placement last recorded, by which a check trusts it unread.
+                if pl.keeps {
+                    tx.execute(
+                        "UPDATE built_files SET (size, mtime_ns, dev, ino, ctime_ns, sha256) =
+                             (SELECT p.size, p.mtime_ns, p.dev, p.ino, p.ctime_ns, coalesce(p.sha256, built_files.sha256)
+                              FROM placed_files p WHERE p.folder_id = ?1 AND p.path = ?2)
+                         WHERE folder_id = ?1 AND target = ?2 AND kind = 'place'
+                           AND EXISTS (SELECT 1 FROM placed_files p WHERE p.folder_id = ?1 AND p.path = ?2)",
+                        params![p.folder, pl.path],
+                    )?;
+                }
                 crate::placements::forget_placed(tx, p.folder, &pl.path)?;
                 if !pl.keeps {
                     tx.execute(
