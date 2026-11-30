@@ -41,6 +41,16 @@ pub fn game_counts(games: &BTreeMap<GameStatus, usize>) -> Vec<(GameStatus, usiz
         .collect()
 }
 
+/// Whether a source set whose latest audit is `audit` may have games no repair can fill, worth asking for: only a game
+/// the audit found incomplete can be one, and a pruned audit keeps no games to tell them by.
+pub fn may_be_unfillable(audit: &AuditSummary) -> bool {
+    !audit.pruned
+        && audit
+            .games
+            .get(&GameStatus::Incomplete)
+            .is_some_and(|n| *n > 0)
+}
+
 /// The audit's entries by finding, leaving out the findings it has none of.
 pub fn finding_counts(findings: &BTreeMap<Finding, usize>) -> Vec<(FindingStatus, usize)> {
     let mut counts: Vec<(FindingStatus, usize)> = findings
@@ -274,6 +284,31 @@ mod tests {
             folder_problem: None,
             library_folders: Vec::new(),
         }
+    }
+
+    #[test]
+    fn only_an_audit_that_found_a_game_incomplete_and_kept_its_games_is_asked_which_no_repair_can_fill()
+     {
+        let latest = |games: &[(GameStatus, usize)], pruned: bool| AuditSummary {
+            pruned,
+            ..found(&[], games).latest.unwrap()
+        };
+        assert!(may_be_unfillable(&latest(
+            &[(GameStatus::Incomplete, 1)],
+            false
+        )));
+        assert!(!may_be_unfillable(&latest(
+            &[(GameStatus::Incomplete, 1)],
+            true
+        )));
+        assert!(!may_be_unfillable(&latest(
+            &[(GameStatus::Complete, 3), (GameStatus::Missing, 2)],
+            false
+        )));
+        assert!(!may_be_unfillable(&latest(
+            &[(GameStatus::Incomplete, 0)],
+            false
+        )));
     }
 
     fn stale(mut summary: SourceSetSummary) -> SourceSetSummary {

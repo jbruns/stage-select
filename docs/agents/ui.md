@@ -46,6 +46,8 @@ the shape; a departure not named here is a defect.
   Kept files and each folder's Kept files tab) and Additions (`/additions` and Source Set › Additions).
 - **A table inside a page**: Source Set › Overview's "By region" stays a plain table of counts by region, not rows
   with a detail.
+- **A count that doesn't filter**: Source Set › Overview's "Repairs" strip has one count, of the games no repair can
+  fill, and the list it counts follows it whole, so the count has nothing to narrow.
 
 ## Plan shape
 

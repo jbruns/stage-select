@@ -23,8 +23,8 @@ use stage_select_api::ingest::FolderEntry;
 use stage_select_api::lifecycle::RegistrationKind;
 use stage_select_api::planning::PlanStep;
 use stage_select_api::repair::{
-    KeptFileReviewed, PlanRepair, PlannedStep, RepairChoice, RepairKind, RepairOutcome, RepairPlan,
-    RepairPlanContent, RepairRom, RepairStep, SeenFile, SourceSetMarker,
+    KeptFileReviewed, LeftIncomplete, PlanRepair, PlannedStep, RepairChoice, RepairKind,
+    RepairOutcome, RepairPlan, RepairPlanContent, RepairRom, RepairStep, SeenFile, SourceSetMarker,
 };
 use stage_select_api::storage::{StorageScope, placed_path, release_of, split_placed};
 use stage_select_api::{AuditEvidence, Job, JobKind, JobState, OpenRepair, Workers};
@@ -1103,12 +1103,143 @@ impl Repairing<'_> {
     }
 }
 
+/// Where a Source Set's Placed Games are ([`Store::placed_as_reported`]).
+#[derive(Default)]
+struct PlacedGames {
+    /// Each Placed Game the Audit found a file of where it is placed, by its name: its Library Folder and folder there.
+    games: HashMap<String, planning::Located>,
+    /// The Game each placed file is of, by its path in the Audit.
+    files: HashMap<String, String>,
+    /// The placed files that are CHDs, by their paths in the Audit.
+    chds: HashSet<String>,
+}
+
 impl Store {
     /// Proposes a repair of Source Set `name` from its latest Audit and the assessed items of Ingest Folders, with
     /// the choices `request` makes in place of the defaults. Refused unless the Source Set's Root lets a repair write
     /// to it. Changes nothing in the Source Set.
     pub fn plan_repair(&self, name: &str, request: &PlanRepair) -> Result<RepairPlan> {
         self.plan_repair_metered(name, request, &PlanMeter::default())
+    }
+
+    /// The Games of Source Set `name` that a repair planned now would leave Incomplete, because nothing it reads holds
+    /// a ROM each lacks, with each one's reason, as [`RepairPlan`]'s `left_incomplete` gives them (#389). Worked out
+    /// as it is asked for, from the latest Audit as it was stored, the cue packs and the assessed Ingest Folder items:
+    /// no file of the Source Set is read or walked. None before its first Audit, while its latest Audit is pruned or
+    /// was against another DAT than the one it is bound to, or while that Audit found no Game Incomplete.
+    pub fn unfillable_games(&self, name: &str) -> Result<Vec<LeftIncomplete>> {
+        let set = self.read(|c| set_by_name(c, name))?;
+        let record = &set.record;
+        let Some(audit) = self.history(name)?.into_iter().next() else {
+            return Ok(Vec::new());
+        };
+        let incomplete = audit.games.get(&stage_select_api::GameStatus::Incomplete);
+        if audit.pruned || incomplete.is_none_or(|n| *n == 0) {
+            return Ok(Vec::new());
+        }
+        let bound: bool = self.read(|c| {
+            Ok(c.query_row(
+                "SELECT r.dat_id = ?2 FROM audits a JOIN dat_revisions r ON r.id = a.dat_revision_id
+                 WHERE a.id = ?1",
+                params![audit.id, set.dat_id],
+                |r| r.get(0),
+            )?)
+        })?;
+        if !bound {
+            return Ok(Vec::new());
+        }
+        let report = self.report(audit.id)?;
+        let dat = Dat::read(&self.blob_path(&report.dat_revision.sha256))
+            .map_err(|e| Error::Io(e.to_string()))?;
+        let reported: HashSet<&str> = report.entries.iter().map(|e| e.path.as_str()).collect();
+        let placed = self.placed_as_reported(set.id, &reported)?;
+        let storage =
+            self.read(|c| crate::storage::policy(c, StorageScope::SourceSets, &record.dat))?;
+        let cues = self.cue_sheets(&record.dat)?;
+        let (ingest_folders, cue_packs) = self.looked_in(&record.dat)?;
+        let candidates =
+            self.read(|c| fill_candidates(c, &record.name, &report.dat_revision.sha256))?;
+        let covering = self.covering(record)?;
+        // Whether a release every CHD of which is gone is released turns on whether what is beside them is there.
+        let beside: HashSet<String> = (self.laid_beside_now(&self.roots(), set.id)?)
+            .into_keys()
+            .collect();
+        Ok(planning::unfillable(&planning::Stored {
+            report: &report,
+            looked: planning::Looked::new(
+                &report,
+                &dat,
+                &record.dat,
+                &cue_packs,
+                &ingest_folders,
+                &placed.games,
+            ),
+            storage,
+            cues: &cues,
+            candidates: &candidates,
+            covers: &|game| covering.covers(game),
+            placed_files: &placed.files,
+            placed_chds: &placed.chds,
+            beside: &beside,
+        }))
+    }
+
+    /// The files a build laid out beside each of Source Set `set`'s placed releases' CHDs, such as its `.m3u`, by
+    /// release: each that is there now, by its path in an Audit, as seen now.
+    fn laid_beside_now(
+        &self,
+        roots: &crate::roots::Roots,
+        set: i64,
+    ) -> Result<BTreeMap<String, Vec<(String, Seen)>>> {
+        let mut beside: BTreeMap<String, Vec<(String, Seen)>> = BTreeMap::new();
+        for (folder, path, release) in self.read(|c| crate::placements::laid_beside(c, set))? {
+            let row = self.read(|c| folder_by_id(c, folder))?;
+            let Ok(opened) = open_folder(roots, &row.root, &row.path) else {
+                continue;
+            };
+            if let Some(st) = opened.stat(&path).map_err(io_err)?
+                && FolderDir::kind(&st) == FileType::RegularFile
+            {
+                beside
+                    .entry(release)
+                    .or_default()
+                    .push((placed_path(folder, &path), Seen::of(&st)));
+            }
+        }
+        Ok(beside)
+    }
+
+    /// Where Source Set `set`'s Placed Games are, as a plan reads them: each one's Library Folder and folder there,
+    /// while the Audit, which reported the paths `reported`, found a file of it there; one whose every file is gone is
+    /// filled, or written, in the Source Set's folder, as any missing Game is. With the Game each placed file is of, by
+    /// its path in the Audit, and which of them are CHDs.
+    fn placed_as_reported(&self, set: i64, reported: &HashSet<&str>) -> Result<PlacedGames> {
+        let mut placed = PlacedGames::default();
+        for file in self.read(|c| crate::placements::placed_files_of(c, set))? {
+            let at = placed_path(file.library_folder, &file.path);
+            if file.chd {
+                placed.chds.insert(at.clone());
+            }
+            if reported.contains(at.as_str()) {
+                placed.games.entry(file.game.clone()).or_insert_with(|| {
+                    let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+                    Some((file.library_folder, dir.to_owned()))
+                });
+            }
+            placed.files.insert(at, file.game);
+        }
+        Ok(placed)
+    }
+
+    /// Where a ROM no file of a Source Set of DAT `dat` holds is looked for: every Ingest Folder, by its Root's name,
+    /// and every cue pack of the DAT whose file is kept, by its file name.
+    fn looked_in(&self, dat: &str) -> Result<(Vec<String>, Vec<String>)> {
+        let ingest_folders: Vec<String> = self.roots().ingest().map(|r| r.name.clone()).collect();
+        let cue_packs: Vec<String> = (self.cue_packs()?.into_iter())
+            .filter(|p| p.dat == dat && p.blob_present)
+            .map(|p| p.file)
+            .collect();
+        Ok((ingest_folders, cue_packs))
     }
 
     /// [`Store::plan_repair`], counting in `meter` how far it has got: the files walked, then the DAT's Games
@@ -1226,51 +1357,28 @@ impl Store {
         })?;
         let candidates =
             self.read(|c| fill_candidates(c, &record.name, &report.dat_revision.sha256))?;
-        // Where each Placed Game is, while the Audit found a file of it there: one whose every file is gone is
-        // filled, or written, in the Source Set's folder, as any missing Game is. Each placed file is a source for
-        // its own Game only.
-        let mut placed = HashMap::new();
-        let mut placed_files = HashMap::new();
-        let mut placed_chds = HashSet::new();
+        // Where each Placed Game is ([`Store::placed_as_reported`]). Each placed file is a source for its own Game
+        // only.
+        let PlacedGames {
+            games: placed,
+            files: placed_files,
+            chds: placed_chds,
+        } = self.placed_as_reported(set.id, &reported)?;
+        // Each Library Folder holding a placed file the Audit found, opened to read it.
         let mut placed_dirs = BTreeMap::new();
-        for file in self.read(|c| crate::placements::placed_files_of(c, set.id))? {
-            let at = placed_path(file.library_folder, &file.path);
-            placed_files.insert(at.clone(), file.game.clone());
-            if file.chd {
-                placed_chds.insert(at.clone());
-            }
-            if !reported.contains(at.as_str()) {
-                continue;
-            }
-            placed.entry(file.game.clone()).or_insert_with(|| {
-                let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
-                Some((file.library_folder, dir.to_owned()))
-            });
-            if let std::collections::btree_map::Entry::Vacant(at) =
-                placed_dirs.entry(file.library_folder)
-            {
-                let row = self.read(|c| folder_by_id(c, file.library_folder))?;
+        let folders = (placed_files.keys())
+            .filter(|at| reported.contains(at.as_str()))
+            .filter_map(|at| split_placed(at).map(|(folder, _)| folder));
+        for folder in folders {
+            if let std::collections::btree_map::Entry::Vacant(at) = placed_dirs.entry(folder) {
+                let row = self.read(|c| folder_by_id(c, folder))?;
                 if let Ok(opened) = open_folder(roots, &row.root, &row.path) {
                     at.insert(opened);
                 }
             }
         }
         // The files laid out beside each placed release's CHDs, as seen now, which go with it when it is released.
-        let mut beside: BTreeMap<String, Vec<(String, Seen)>> = BTreeMap::new();
-        for (folder, path, release) in self.read(|c| crate::placements::laid_beside(c, set.id))? {
-            let row = self.read(|c| folder_by_id(c, folder))?;
-            let Ok(opened) = open_folder(roots, &row.root, &row.path) else {
-                continue;
-            };
-            if let Some(st) = opened.stat(&path).map_err(io_err)?
-                && FolderDir::kind(&st) == FileType::RegularFile
-            {
-                beside
-                    .entry(release)
-                    .or_default()
-                    .push((placed_path(folder, &path), Seen::of(&st)));
-            }
-        }
+        let beside = self.laid_beside_now(roots, set.id)?;
         let torrentzip = |path: &str| -> bool {
             let (dir, path) = match split_placed(path) {
                 None => (&dir, path),
@@ -1293,13 +1401,7 @@ impl Store {
         let storage =
             self.read(|c| crate::storage::policy(c, StorageScope::SourceSets, &record.dat))?;
         let cues = self.cue_sheets(&record.dat)?;
-        // Where a ROM no source holds was looked for: every Ingest Folder, and every cue pack of the DAT whose file
-        // is kept.
-        let ingest_folders: Vec<String> = self.roots().ingest().map(|r| r.name.clone()).collect();
-        let cue_packs: Vec<String> = (self.cue_packs()?.into_iter())
-            .filter(|p| p.dat == record.dat && p.blob_present)
-            .map(|p| p.file)
-            .collect();
+        let (ingest_folders, cue_packs) = self.looked_in(&record.dat)?;
         let covering = self.covering(record)?;
         let planned = planning::plan(&planning::Inputs {
             report: &report,
