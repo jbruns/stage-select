@@ -336,6 +336,68 @@ fn a_repair_writes_a_headered_dump_with_its_header_and_its_audit_matches_it() {
     }
 }
 
+#[test]
+fn a_misnamed_loose_dump_with_a_header_is_written_again_and_the_plan_says_why() {
+    let env = Env::new();
+    let zelda = noise(1, 64);
+    env.add(
+        "No-Intro_NES.xml",
+        &[("Zelda (USA)", vec![rom("Zelda (USA).nes", &zelda)])],
+    );
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.source_sets.format = StorageFormat::Loose;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    let headered = [ines(), zelda].concat();
+    write_file(&env.set_dir().join("Zelda (Anthology).nes"), &headered);
+    env.audit(AuditEvidence::Full);
+
+    let plan = env
+        .store
+        .plan_repair("Test - System", &PlanRepair::default())
+        .unwrap();
+    let item = plan
+        .content
+        .items
+        .iter()
+        .find(|i| i.key == "game:Zelda (USA)")
+        .unwrap();
+    assert_eq!(item.kind, RepairKind::Rename, "{item:?}");
+    assert_eq!(
+        item.summary,
+        "write Zelda (USA).nes, under the names the DAT gives, from Zelda (Anthology).nes, rather than renaming \
+         it: it starts with a 16-byte header the DAT leaves out, which the new file keeps"
+    );
+    assert!(
+        !plan
+            .content
+            .steps
+            .iter()
+            .any(|s| matches!(s.step, stage_select_api::repair::RepairStep::Rename { .. })),
+        "{:#?}",
+        plan.content.steps
+    );
+    let approved = env
+        .store
+        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    let ended = env
+        .store
+        .run_repair_job(approved.job.unwrap(), None)
+        .unwrap();
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+
+    assert_eq!(
+        std::fs::read(env.set_dir().join("Zelda (USA).nes")).unwrap(),
+        headered
+    );
+    let kept = env.store.source_kept_files("Test - System").unwrap();
+    assert!(
+        kept.iter().any(|k| k.name == "Zelda (Anthology).nes"),
+        "{kept:?}"
+    );
+}
+
 /// A Selection of the DAT Revision `sha256` with each of `titles` the winner of its group.
 fn selection(sha256: &str, titles: &[&str]) -> Selection {
     Selection {
