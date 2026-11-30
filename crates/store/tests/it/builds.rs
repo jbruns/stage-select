@@ -811,6 +811,17 @@ fn a_deselected_group_is_removed_by_keeping_its_file_aside() {
         names(&dir),
         BTreeSet::from([".stage-select".to_string(), "Pong (USA).zip".to_string()])
     );
+    // Each removal item says what it did, so that a forgotten record is never counted as a file removed.
+    let done: BTreeMap<String, Option<RemovalKind>> = items(&env, &folder)
+        .into_iter()
+        .filter(|i| i.kind == ItemKind::Remove)
+        .map(|i| (i.target, i.removal))
+        .collect();
+    let recorded: BTreeMap<String, Option<RemovalKind>> = expected
+        .iter()
+        .map(|(t, k)| (t.to_string(), Some(*k)))
+        .collect();
+    assert_eq!(done, recorded);
     let kept = env.store.kept_files(folder.id).unwrap();
     assert_eq!(kept.len(), built.len() - 1);
     let generation = dir.join(RETAINED).join("2");
@@ -8077,7 +8088,7 @@ fn a_built_file_whose_permissions_changed_is_read_once_and_then_trusted_unread()
     assert!(check(&env, &folder).drift.is_empty());
 }
 
-/// A store whose built files were recorded before their device, inode and change time were (schema 12) is migrated
+/// A store whose built files were recorded before their device, inode and change time were (schema 13) is migrated
 /// with them unknown: each is read once by its next check, which records them, and then trusted unread.
 #[test]
 fn a_built_file_recorded_before_its_identity_was_is_read_once_and_then_trusted_unread() {
@@ -8086,13 +8097,13 @@ fn a_built_file_recorded_before_its_identity_was_is_read_once_and_then_trusted_u
     let Env { tmp, store, sha256 } = env;
     let path = store.dir().to_path_buf();
     drop(store);
-    // The store as schema 12 left it: built files with no device, inode or change time.
+    // The store as schema 13 left it: built files with no device, inode or change time.
     let db = rusqlite::Connection::open(path.join(stage_select_store::DATABASE)).unwrap();
     db.execute_batch(
         "ALTER TABLE built_files DROP COLUMN dev;
          ALTER TABLE built_files DROP COLUMN ino;
          ALTER TABLE built_files DROP COLUMN ctime_ns;
-         PRAGMA user_version = 12;",
+         PRAGMA user_version = 13;",
     )
     .unwrap();
     drop(db);
