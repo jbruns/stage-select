@@ -5,7 +5,7 @@
 use leptos::prelude::*;
 use stage_select_api::JobState;
 use stage_select_api::additions::AdditionState;
-use stage_select_api::build::{FileOutcome, ItemKind, ItemState};
+use stage_select_api::build::{FileOutcome, ItemKind, ItemState, LibraryFolderStatus};
 use stage_select_api::ingest::IngestAction;
 use stage_select_api::permissions::PermissionCause;
 use stage_select_api::repair::RepairKind;
@@ -498,32 +498,26 @@ pub enum LibraryStatus {
     NeverBuilt,
 }
 
-/// What is true of a Library Folder, from which its row status follows.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LibraryFacts {
-    /// A Job is queued or running for it.
-    pub running: bool,
-    /// A Build plan is proposed and not yet approved, or approved and not yet finished.
-    pub plan_open: bool,
-    pub drift: bool,
-    pub incomplete: bool,
-    pub stale: bool,
-    pub built: bool,
-}
+/// What is true of a Library Folder, from which its row status follows: the Service's own rule.
+pub use stage_select_api::build::LibraryFolderFacts as LibraryFacts;
 
 impl LibraryStatus {
     pub fn of(facts: LibraryFacts) -> Self {
-        let applying = [
-            (facts.running, LibraryStatus::Running),
-            (facts.plan_open, LibraryStatus::PlanOpen),
-            (facts.built && facts.drift, LibraryStatus::Drift),
-            (facts.built && facts.incomplete, LibraryStatus::Incomplete),
-            (facts.built && facts.stale, LibraryStatus::Stale),
-            (facts.built, LibraryStatus::Current),
-            (true, LibraryStatus::NeverBuilt),
-        ];
-        highest(applying.into_iter().filter(|(a, _)| *a).map(|(_, s)| s))
-            .unwrap_or(LibraryStatus::NeverBuilt)
+        facts.status().into()
+    }
+}
+
+impl From<LibraryFolderStatus> for LibraryStatus {
+    fn from(status: LibraryFolderStatus) -> Self {
+        match status {
+            LibraryFolderStatus::Running => LibraryStatus::Running,
+            LibraryFolderStatus::PlanOpen => LibraryStatus::PlanOpen,
+            LibraryFolderStatus::Drift => LibraryStatus::Drift,
+            LibraryFolderStatus::Incomplete => LibraryStatus::Incomplete,
+            LibraryFolderStatus::Stale => LibraryStatus::Stale,
+            LibraryFolderStatus::Current => LibraryStatus::Current,
+            LibraryFolderStatus::NeverBuilt => LibraryStatus::NeverBuilt,
+        }
     }
 }
 

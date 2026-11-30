@@ -4142,6 +4142,148 @@ mod selections {
             None
         );
     }
+
+    /// A source set's summary lists the registered library folders bound to it, each with the status the library
+    /// folders list gives it and, for one holding its placed games, how many.
+    #[test]
+    fn a_source_sets_summary_lists_its_library_folders_and_the_games_placed_in_each() {
+        use stage_select_api::build::{LibraryFolder, LibraryFolderStatus as Status, Plan};
+        use stage_select_api::storage::StoragePolicy;
+        use stage_select_api::{BoundFolder, SourceSetSummary};
+        let env = Env::new();
+        let play = env.tmp.path().join("roots/play");
+        std::fs::create_dir_all(&play).unwrap();
+        env.register(&[RootSpec::new("play", &play).library()]);
+        let service = stage_select_server::spawn(env.settings()).unwrap();
+        let client = Client::new(&service);
+        client.upload("Test - System (20260101).dat", &dat(&env, "20260101", true));
+        client.add_set();
+        let job: Job = client.start_audit().body_mut().read_json().unwrap();
+        assert_eq!(client.follow(job.id).1.state, JobState::Succeeded);
+        // The folders bound, each checked against the status its own record in `GET /libraries` gives it.
+        let bound = || -> Vec<BoundFolder> {
+            let mut all: Vec<SourceSetSummary> = client.json("/source-set-summaries");
+            assert_eq!(all.len(), 1);
+            let bound = all.remove(0).library_folders;
+            let libraries: Vec<LibraryFolder> = client.json("/libraries");
+            for folder in &bound {
+                let record = libraries.iter().find(|l| l.id == folder.id).unwrap();
+                assert_eq!(folder.status, record.status(), "{record:?}");
+            }
+            bound
+        };
+        let statuses = || -> Vec<Status> { bound().iter().map(|f| f.status).collect() };
+
+        assert_eq!(bound(), [], "none bound yet");
+        let raw: Vec<Value> = client.json("/source-set-summaries");
+        assert_eq!(raw[0]["library_folders"], json!([]), "{raw:?}");
+
+        let (_, selection) = save(&client, json!({"region_order": ["USA", "Europe"]}));
+        let folder = |path: &str| -> LibraryFolder {
+            let (status, folder) = send(
+                client.post("/libraries"),
+                json!({"root": "play", "path": path, "source_set": SET, "profile": "Everyday"}),
+            );
+            assert_eq!(status, 201, "{folder}");
+            serde_json::from_value(folder).unwrap()
+        };
+        let (b, a, gone) = (folder("b"), folder("a"), folder("gone"));
+        let (status, body) = send(
+            client.post(&format!("/libraries/{}/unregistration", gone.id)),
+            json!(null),
+        );
+        assert_eq!(status, 200, "{body}");
+
+        assert_eq!(
+            bound(),
+            [
+                BoundFolder {
+                    id: a.id,
+                    root: "play".into(),
+                    path: "a".into(),
+                    profile: "Everyday".into(),
+                    status: Status::NeverBuilt,
+                    placed: None,
+                },
+                BoundFolder {
+                    id: b.id,
+                    root: "play".into(),
+                    path: "b".into(),
+                    profile: "Everyday".into(),
+                    status: Status::NeverBuilt,
+                    placed: None,
+                },
+            ],
+            "the registered folders, by root and path; the unregistered one is left out"
+        );
+        let raw: Vec<Value> = client.json("/source-set-summaries");
+        assert_eq!(
+            raw[0]["library_folders"][0],
+            json!({"id": a.id, "root": "play", "path": "a", "profile": "Everyday", "status": "never_built"}),
+            "placed is absent when it holds none"
+        );
+
+        let mut policy: StoragePolicy = client.json("/storage-policy");
+        policy.play_libraries.single_copy = true;
+        let (name, value) = client.auth.clone().unwrap();
+        let response = agent()
+            .put(format!("{}/storage-policy", client.base))
+            .header(name.clone(), value.clone())
+            .send_json(serde_json::to_value(&policy).unwrap())
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let response = agent()
+            .put(format!(
+                "{}/source-sets/Test%20-%20System/holding-folder",
+                client.base
+            ))
+            .header(name, value)
+            .send_json(json!({"folder": b.id}))
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let (status, plan) = send(
+            client.post(&format!("/libraries/{}/plans", b.id)),
+            json!({"selection": selection.id}),
+        );
+        assert_eq!(status, 201, "{plan}");
+        let plan: Plan = serde_json::from_value(plan).unwrap();
+        assert!(plan.summary.place > 0, "{:?}", plan.content.notes);
+        assert_eq!(statuses(), [Status::NeverBuilt, Status::PlanOpen]);
+        let (status, job) = send(
+            client.post(&format!("/plans/{}/approval", plan.id)),
+            json!({"digest": plan.digest}),
+        );
+        assert_eq!(status, 202, "{job}");
+        let job: Job = serde_json::from_value(job).unwrap();
+        assert_eq!(client.follow(job.id).1.state, JobState::Succeeded);
+
+        let built = bound();
+        assert_eq!(
+            built.iter().map(|f| (f.id, f.status)).collect::<Vec<_>>(),
+            [(a.id, Status::NeverBuilt), (b.id, Status::Current)]
+        );
+        assert_eq!(built[0].placed, None);
+        assert_eq!(
+            built[1].placed,
+            Some(plan.summary.place),
+            "the holding folder counts its placed games"
+        );
+
+        // Saving the profile so that it selects otherwise leaves the built folder stale.
+        save(&client, json!({"region_order": ["Europe", "USA"]}));
+        assert_eq!(statuses(), [Status::NeverBuilt, Status::Stale]);
+
+        // A file it didn't build, found by a check, is drift, which outranks stale.
+        std::fs::write(play.join("b/notes.txt"), b"mine").unwrap();
+        let (status, job) = send(
+            client.post(&format!("/libraries/{}/checks", b.id)),
+            json!(null),
+        );
+        assert_eq!(status, 202, "{job}");
+        let job: Job = serde_json::from_value(job).unwrap();
+        assert_eq!(client.follow(job.id).1.state, JobState::Succeeded);
+        assert_eq!(statuses(), [Status::NeverBuilt, Status::Drift]);
+    }
 }
 
 #[test]

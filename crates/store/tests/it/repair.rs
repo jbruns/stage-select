@@ -3559,12 +3559,13 @@ fn with_delete_originals_on_an_original_is_deleted_once_its_converted_file_verif
 
     // The new ZIP is hashed whole twice from the source set's root: stamped once staged, and verified before its
     // original is deleted. The game's four bytes are read six times more, from the original and from the new member:
-    // each read of the Repair Job is counted to the root.
+    // each read of the Repair Job is counted to the root. It is verified once more before its original is set aside,
+    // reading the ZIP whole again and its member's 6 deflated bytes.
     let sets = env.store.meter().root("sets") - sets;
     let zip = std::fs::metadata(env.set().join("Pong (USA).zip"))
         .unwrap()
         .len();
-    assert_eq!(sets.read, 2 * zip + 6 * b"pong".len() as u64);
+    assert_eq!(sets.read, 2 * zip + 6 * b"pong".len() as u64 + (zip + 6));
 
     assert_eq!(env.listing(), [".stage-select/marker", "Pong (USA).zip"]);
     assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
@@ -3646,6 +3647,51 @@ fn an_original_whose_converted_file_does_not_verify_is_kept() {
         .unwrap();
     assert!(
         pong.detail.iter().any(|d| d.contains("did not verify")),
+        "{pong:?}"
+    );
+}
+
+#[test]
+fn an_original_whose_converted_file_does_not_verify_before_it_is_set_aside_stays_in_place() {
+    let env = Env::new();
+    set_source_policy(&env, StorageFormat::TorrentZip, true);
+    env.put("Pong (USA).a26", b"pong");
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan();
+    let publish = step_seq(&plan, |s| matches!(s, RepairStep::Publish { .. }));
+    let target = env.set().join("Pong (USA).zip");
+    env.store.hook_faults(Some(std::sync::Arc::new(move |at| {
+        if at == Fault::RepairStepDone(publish) {
+            write_file(&target, b"not a zip");
+        }
+    })));
+
+    let approved = env
+        .store
+        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.run_repair_job(&approved);
+
+    // Every converted file is verified before the original is set aside, so the original stays where it is.
+    assert_eq!(
+        std::fs::read(env.set().join("Pong (USA).a26")).ok(),
+        Some(b"pong".to_vec()),
+        "{:?}",
+        env.listing()
+    );
+    assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
+    let done = env.store.repair_plan(plan.id).unwrap();
+    let pong = done
+        .outcomes
+        .iter()
+        .find(|o| o.item == "game:Pong (USA)")
+        .unwrap();
+    assert_eq!(
+        pong.error.as_deref(),
+        Some(
+            "Pong (USA).a26 was left as it is, since its converted file did not verify: Pong (USA).zip is no \
+             longer the file written"
+        ),
         "{pong:?}"
     );
 }

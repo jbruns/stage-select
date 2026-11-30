@@ -62,6 +62,8 @@ pub(super) struct Built {
     pub chd_raw_sha1: Option<String>,
     /// Whether it is a Disk of an Arcade DAT's Game, `<game>/<disk>.chd`, copied from its Source Set.
     pub disk: bool,
+    /// The Addition it was built from, when it was.
+    pub addition: Option<i64>,
 }
 
 impl Built {
@@ -99,7 +101,7 @@ fn same_roms(a: &[ExpectedRom], b: &[ExpectedRom]) -> bool {
 pub(super) fn read_built(c: &Connection, folder: i64) -> Result<BTreeMap<String, Built>> {
     let mut stmt = c.prepare(
         "SELECT target, game, roms, size, mtime_ns, build_id, sha256, torrentzip, loose, chd, chd_sha1,
-                chd_raw_sha1, disk
+                chd_raw_sha1, disk, addition_id
          FROM built_files
          WHERE folder_id = ?1",
     )?;
@@ -121,6 +123,7 @@ pub(super) fn read_built(c: &Connection, folder: i64) -> Result<BTreeMap<String,
                 chd_sha1: r.get(10)?,
                 chd_raw_sha1: r.get(11)?,
                 disk: r.get(12)?,
+                addition: r.get(13)?,
             },
         ))
     })?;
@@ -769,10 +772,10 @@ fn removals(
     };
     let targets: HashSet<&str> = items.iter().map(|i| i.target.as_str()).collect();
     let lowered: HashSet<String> = items.iter().map(|i| name_key(&i.target)).collect();
-    // Files a selected game's item converts, kept aside by that item once its new file is written.
+    // Files a selected game's new files convert, kept aside once every one of them is written.
     let converted: HashSet<&str> = items
         .iter()
-        .filter_map(|i| i.converts.as_ref().map(|k| k.name.as_str()))
+        .flat_map(|i| i.converts.iter().map(|k| k.name.as_str()))
         .collect();
     // The game's files in a disc layout the storage policy no longer says: where a format or a layout moved them.
     let moved = |built: &Built, target: &str, item: &PlanItem| {
@@ -791,6 +794,7 @@ fn removals(
             reason,
             keep: None,
             converts_to: None,
+            addition_id: built.addition,
         };
         // A placed game you removed to delete is kept aside, then deleted, as any other built file.
         if let Some(placed) = inputs.placed.iter().find(|p| p.path == *target)
@@ -846,7 +850,7 @@ fn removals(
         // A disc's SBI file is an item of its game too, but never replaces a file of the disc's ROMs.
         if let Some(item) = items
             .iter()
-            .find(|i| i.game == built.game && i.generated.is_none())
+            .find(|i| GameId::of(i) == GameId::of_built(built) && i.generated.is_none())
             .filter(|_| !generated)
         {
             let outcome = scan
@@ -864,6 +868,7 @@ fn removals(
                 ),
                 keep: None,
                 converts_to: None,
+                addition_id: built.addition,
             };
             let intact = folder.files.get(&name_key(target)).filter(|f| {
                 f.regular
@@ -875,28 +880,39 @@ fn removals(
                         )
                     )
             });
-            // A conversion put the game's file in place, then stopped before it disposed of the original: only the
-            // same ROMs, and only the very file the conversion recorded before it did.
+            // A Conversion put the Game's files in place, then stopped before it disposed of the original: only the
+            // Game's own ROMs, every file of the Game in place, and only the very file the Conversion recorded, for
+            // each of them, before it wrote any. A stop between two of a Game's originals leaves the rest holding
+            // only part of its ROMs, so each is held to the Game's ROMs alone, as the Conversion compared them all.
+            let of_game = files_of_game(items, GameId::of_built(built));
+            let converted = of_game.iter().all(|i| i.kind == ItemKind::Unchanged)
+                && of_game.first().is_some_and(|first| !built.stored_as(first))
+                && !built.disk
+                && !built.roms.is_empty()
+                && built
+                    .roms
+                    .iter()
+                    .all(|rom| of_game.iter().any(|i| i.roms.contains(rom)));
             let recorded = |found: &Found| {
-                same_roms(&built.roms, &item.roms)
-                    && inputs.originals.contains(&(
-                        target.clone(),
-                        item.target.clone(),
-                        found.identity,
-                    ))
+                converted
+                    && of_game.iter().all(|i| {
+                        inputs.originals.contains(&(
+                            target.clone(),
+                            i.target.clone(),
+                            found.identity,
+                        ))
+                    })
             };
+            let (names, verb) = named_files(&of_game, ("is", "are"));
             if outcome == Some(FileOutcome::Missing) {
                 removal.kind = RemovalKind::Forget;
                 removal.reason = format!("{target} is gone already; its record is dropped");
-            } else if let Some(found) = intact.filter(|f| {
-                item.kind == ItemKind::Unchanged && !built.stored_as(item) && recorded(f)
-            }) {
+            } else if let Some(found) = intact.filter(|f| recorded(f)) {
                 removal.kind = RemovalKind::Keep;
                 removal.reason = format!(
-                    "{target} was converted to {}, which is in place; it is set aside{}",
-                    item.target,
+                    "{target} was converted to {names}, in place already; it is set aside{}",
                     match inputs.storage.delete_originals {
-                        true => format!(", then deleted once {} is verified", item.target),
+                        true => format!(", then deleted once {names} {verb} verified"),
                         false => String::new(),
                     }
                 );
@@ -946,6 +962,7 @@ fn removals(
             reason: String::new(),
             keep: None,
             converts_to: None,
+            addition_id: built.addition,
         };
         let outcome = checked.map(|c| c.outcome);
         let removed = removed_as(inputs, &built.game);
@@ -958,7 +975,7 @@ fn removals(
         // be written. A release written as it was, or no longer selected, needs it no more.
         let of_release: Vec<&PlanItem> = items
             .iter()
-            .filter(|i| generated && i.addition.is_none() && release_of(&i.game) == release)
+            .filter(|i| generated && i.addition_of().is_none() && release_of(&i.game) == release)
             .collect();
         let held = of_release.iter().find(|i| !builds(i.kind));
         let replaced = of_release.iter().any(|i| i.kind != ItemKind::Unchanged);
@@ -1821,8 +1838,10 @@ fn plan_items(
             adoptable: false,
             keepable: false,
             keep: None,
-            converts: None,
+            converts: Vec::new(),
             addition: None,
+            // An Addition's id is its identity whatever becomes of it, so it is known before anything is decided.
+            addition_id: addition.map(|a| a.addition.id),
             generated: None,
             place: None,
             changes_source_set: false,
@@ -2009,8 +2028,6 @@ fn plan_items(
                 parent: a.addition.parent.clone(),
                 loose: a.addition.loose,
             });
-            // Converting it between formats keeps aside, and may delete, its old file as a game's conversion does.
-            item.converts = converts(inputs, files, scan, &item);
             items.push(item);
             continue;
         }
@@ -2112,7 +2129,6 @@ fn plan_items(
                         ctime_ns: by_fd.then_some(c.ctime_ns),
                     })
                     .collect();
-                item.converts = converts(inputs, files, scan, &item);
             }
         }
         items.push(item);
@@ -2122,7 +2138,7 @@ fn plan_items(
         wanted_len,
         "one item for each file wanted with something to build"
     );
-    let additions = items.split_off(officials - nothing.games.len());
+    let mut additions = items.split_off(officials - nothing.games.len());
     let unbuilt_of = |title: &str| -> Vec<String> {
         files_of(title)
             .into_iter()
@@ -2273,6 +2289,8 @@ fn plan_items(
         items.insert(at, item);
     }
     whole_releases(&mut items, &nothing.held);
+    conversions(inputs, files, scan, &mut items);
+    conversions(inputs, files, scan, &mut additions);
     place::place(
         roots,
         inputs,
@@ -2435,7 +2453,7 @@ fn whole_releases(items: &mut [PlanItem], held: &BTreeMap<String, String>) {
                 item.target
             ));
             item.keep = None;
-            item.converts = None;
+            item.converts.clear();
         }
     }
 }
@@ -2598,8 +2616,9 @@ fn generate(
         adoptable: false,
         keepable: false,
         keep: None,
-        converts: None,
+        converts: Vec::new(),
         addition: None,
+        addition_id: None,
         generated: Some(file),
         place: None,
         changes_source_set: false,
@@ -2723,31 +2742,161 @@ fn generate(
     item
 }
 
-/// The file built for `item`'s game in the other format, under its other name, that writing `item` converts: only
-/// while the check found it as it was built, so that it can be kept aside.
-fn converts(
+/// The files built for the Game of `items`, its files as the plan lays it out, in another format and under other
+/// names, whose ROMs are exactly the ones `items` hold, however many files hold them on either side (ADR 0032): the
+/// files the Game's new files convert. None when no file was built for it so, or the ROMs differ: the new files then
+/// replace them. A Disk of an Arcade DAT's Game is copied as it is, never converted, so it counts on neither side.
+fn originals_of<'a>(
+    inputs: &'a Inputs,
+    items: &[&PlanItem],
+) -> Option<Vec<(&'a String, &'a Built)>> {
+    let first = items.first()?;
+    let targets: HashSet<&str> = items.iter().map(|i| i.target.as_str()).collect();
+    let originals: Vec<(&String, &Built)> = inputs
+        .built
+        .iter()
+        .filter(|(target, b)| {
+            GameId::of_built(b) == GameId::of(first)
+                && !b.roms.is_empty()
+                && !b.disk
+                && !targets.contains(target.as_str())
+                && !b.stored_as(first)
+        })
+        .collect();
+    let held: Vec<ExpectedRom> = originals
+        .iter()
+        .flat_map(|(_, b)| b.roms.iter().cloned())
+        .collect();
+    let wanted: Vec<ExpectedRom> = items.iter().flat_map(|i| i.roms.iter().cloned()).collect();
+    (!originals.is_empty() && same_roms(&held, &wanted)).then_some(originals)
+}
+
+/// Settles which Addition each file built before builds recorded it was built from: the one active Addition of the
+/// folder's system named as its Game, with the very ROM it holds. When `dat` lists a Game of that name too, either
+/// could have built it, so it stays a file of no Addition.
+fn identify_additions(
+    built: &mut BTreeMap<String, Built>,
+    known: &[crate::additions::AdditionRow],
+    dat: &Dat,
+) {
+    let listed: HashSet<&str> = dat.games.iter().map(String::as_str).collect();
+    for b in built.values_mut() {
+        if b.addition.is_some() || b.roms.len() != 1 || listed.contains(b.game.as_str()) {
+            continue;
+        }
+        let mut named = known
+            .iter()
+            .filter(|a| a.addition.name == b.game && a.addition.rom.as_ref() == b.roms.first());
+        if let (Some(a), None) = (named.next(), named.next()) {
+            b.addition = Some(a.addition.id);
+        }
+    }
+}
+
+/// Which Game a file is of: a DAT's Game by its name, or an Addition by its id, so that an Addition named as a Game
+/// is never one of that Game's files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GameId<'a> {
+    name: &'a str,
+    addition: Option<i64>,
+}
+
+impl<'a> GameId<'a> {
+    pub(crate) fn of(item: &'a PlanItem) -> Self {
+        GameId {
+            name: &item.game,
+            addition: item.addition_of(),
+        }
+    }
+
+    fn of_built(built: &'a Built) -> Self {
+        GameId {
+            name: &built.game,
+            addition: built.addition,
+        }
+    }
+}
+
+/// The files of the Game `game` in `items` that a Conversion of it converts: every one but those generated beside
+/// them and its Disks, which are copied as they are.
+pub(crate) fn files_of_game<'a>(items: &'a [PlanItem], game: GameId) -> Vec<&'a PlanItem> {
+    items
+        .iter()
+        .filter(|i| GameId::of(i) == game && i.generated.is_none() && !i.disk)
+        .collect()
+}
+
+/// The files of a Game, `of_game`, as a note names them: the one file, or how many there are, with the verb that
+/// agrees, `one` or `many`.
+pub(crate) fn named_files(
+    of_game: &[&PlanItem],
+    (one, many): (&'static str, &'static str),
+) -> (String, &'static str) {
+    match of_game {
+        [only] => (only.target.clone(), one),
+        _ => (
+            format!(
+                "the {} files of {}",
+                of_game.len(),
+                of_game.first().map_or("", |i| i.game.as_str())
+            ),
+            many,
+        ),
+    }
+}
+
+/// Makes each Game of `items` that changes format with exactly the same ROMs a Conversion (ADR 0032): the files built
+/// for it in the other format go on the first of its files the plan writes, to be read before any is written and
+/// kept aside once all are in place. Only while every file of the Game is written or in place already, and the check
+/// found each original as it was built, so that it can be kept aside.
+fn conversions(
     inputs: &Inputs,
     files: Option<&Files>,
     scan: Option<&Scan>,
-    item: &PlanItem,
-) -> Option<KeepAside> {
-    let (target, built) = inputs.built.iter().find(|(t, b)| {
-        **t != item.target
-            && b.game == item.game
-            && !b.stored_as(item)
-            && same_roms(&b.roms, &item.roms)
-    })?;
-    let found = files?
-        .get(&name_key(target))
-        .filter(|f| f.regular && f.name == *target)?;
-    let intact = scan?.files.iter().any(|c| {
-        c.target == *target
-            && matches!(
-                c.outcome,
-                FileOutcome::Unchanged | FileOutcome::Refreshed | FileOutcome::Repacked
-            )
-    });
-    intact.then(|| keep_of(KeepReason::Replacement, found, scan, built.sha256.as_ref()))
+    items: &mut [PlanItem],
+) {
+    let mut games: Vec<GameId> = Vec::new();
+    for item in items.iter().filter(|i| i.generated.is_none()) {
+        if !games.contains(&GameId::of(item)) {
+            games.push(GameId::of(item));
+        }
+    }
+    let mut converting: Vec<(usize, Vec<KeepAside>)> = Vec::new();
+    for game in games {
+        let of_game = files_of_game(items, game);
+        let converts = |i: &&PlanItem| matches!(i.kind, ItemKind::Copy | ItemKind::Repack);
+        if !of_game.iter().any(converts)
+            || !of_game
+                .iter()
+                .all(|i| converts(i) || i.kind == ItemKind::Unchanged)
+        {
+            continue;
+        }
+        let Some(originals) = originals_of(inputs, &of_game) else {
+            continue;
+        };
+        let kept: Option<Vec<KeepAside>> = originals
+            .iter()
+            .map(|(target, built)| {
+                let found = files?
+                    .get(&name_key(target))
+                    .filter(|f| f.regular && f.name == **target)?;
+                as_built(scan, target)
+                    .then(|| keep_of(KeepReason::Replacement, found, scan, built.sha256.as_ref()))
+            })
+            .collect();
+        let Some(kept) = kept else {
+            continue;
+        };
+        let first = items
+            .iter()
+            .position(|i| GameId::of(i) == game && i.generated.is_none() && !i.disk && converts(&i))
+            .expect("one is written");
+        converting.push((first, kept));
+    }
+    for (at, kept) in converting {
+        items[at].converts = kept;
+    }
 }
 
 /// How the storage policy stores each game of `dat`, as [`lay_out`] decides.
@@ -2964,7 +3113,7 @@ fn storage_notes(storage: Storage, dat: Option<&Dat>, items: &[PlanItem]) -> Vec
         .iter()
         .filter(|i| !i.loose && !i.chd && !i.roms.is_empty())
     {
-        let why = match &item.addition {
+        let why = match item.addition_of() {
             Some(_) => {
                 let names: Vec<&str> = item.roms.iter().map(|r| r.name.as_str()).collect();
                 stage_select_api::storage::target_of(storage, &item.game, &names).2
@@ -3249,6 +3398,11 @@ impl Store {
         } else {
             None
         };
+        if let Some(dat) = &dat {
+            let known =
+                self.read(|c| crate::additions::active_additions(c, inputs.folder.dat_id))?;
+            identify_additions(&mut inputs.built, &known, dat);
+        }
         for removal in &choices.remove {
             let placed = inputs.placed.iter().any(|p| p.game == removal.game);
             if removal.action == RemoveAction::Delete && placed {

@@ -1256,7 +1256,15 @@ impl Store {
     /// Source Sets shows, in one read.
     pub fn source_set_summaries(&self) -> Result<Vec<SourceSetSummary>> {
         let sets = self.source_sets()?;
-        self.read(|c| sets.into_iter().map(|set| set_summary(c, set)).collect())
+        self.read(|c| {
+            let mut folders = crate::folders::bound_folders(c, None)?;
+            sets.into_iter()
+                .map(|set| {
+                    let bound = folders.remove(&set.name).unwrap_or_default();
+                    set_summary(c, set, bound)
+                })
+                .collect()
+        })
     }
 
     /// The Source Set `name`'s row of [`Store::source_set_summaries`], read in one transaction.
@@ -1264,7 +1272,10 @@ impl Store {
         self.read(|conn| {
             let tx = conn.unchecked_transaction()?;
             let set = crate::sets::set_by_name(&tx, name)?.record;
-            set_summary(&tx, set)
+            let bound = crate::folders::bound_folders(&tx, Some(name))?
+                .remove(name)
+                .unwrap_or_default();
+            set_summary(&tx, set, bound)
         })
     }
 
@@ -1468,8 +1479,12 @@ fn page<T>(mut items: Vec<T>, limit: usize, seq: impl Fn(&T) -> u64) -> (Vec<T>,
 }
 
 /// Refuses an Audit that is not finished or whose Entries were pruned.
-/// `set` with its latest finished Audit and its open Repair.
-fn set_summary(c: &Connection, set: stage_select_api::SourceSetRecord) -> Result<SourceSetSummary> {
+/// `set` with its latest finished Audit, its open Repair and `library_folders`, the folders bound to it.
+fn set_summary(
+    c: &Connection,
+    set: stage_select_api::SourceSetRecord,
+    library_folders: Vec<stage_select_api::BoundFolder>,
+) -> Result<SourceSetSummary> {
     let latest = c
         .prepare_cached(&format!(
             "{SUMMARY_QUERY} WHERE s.name = ?1 AND s.unregistered_at IS NULL AND a.status = 'finished'
@@ -1485,6 +1500,7 @@ fn set_summary(c: &Connection, set: stage_select_api::SourceSetRecord) -> Result
         outside_coverage: None,
         covered_entries: None,
         coverage_unavailable: false,
+        library_folders,
     })
 }
 

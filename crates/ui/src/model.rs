@@ -939,21 +939,7 @@ pub fn age(elapsed_ms: f64) -> String {
     format!("{n} {unit}{plural} ago")
 }
 
-/// A UTC timestamp as `(seconds, nanoseconds)` text that sorts in time order, or `None` when it is not one.
-fn instant(timestamp: &str) -> Option<(&str, String)> {
-    let rest = timestamp.strip_suffix('Z')?;
-    let seconds = rest.get(..19)?;
-    let fraction = rest[19..].strip_prefix('.').unwrap_or("");
-    fraction
-        .bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| (seconds, format!("{fraction:0<9}")))
-}
-
-/// Whether UTC timestamp `a` is before `b`; false when either is not a timestamp.
-pub fn earlier(a: &str, b: &str) -> bool {
-    matches!((instant(a), instant(b)), (Some(a), Some(b)) if a < b)
-}
+pub use stage_select_api::earlier;
 
 /// Whether a response is a plain-text file. The Service answers a path it has no file for with the workbench's
 /// HTML page, so a missing licence text arrives as `200 text/html`.
