@@ -811,6 +811,17 @@ fn a_deselected_group_is_removed_by_keeping_its_file_aside() {
         names(&dir),
         BTreeSet::from([".stage-select".to_string(), "Pong (USA).zip".to_string()])
     );
+    // Each removal item says what it did, so that a forgotten record is never counted as a file removed.
+    let done: BTreeMap<String, Option<RemovalKind>> = items(&env, &folder)
+        .into_iter()
+        .filter(|i| i.kind == ItemKind::Remove)
+        .map(|i| (i.target, i.removal))
+        .collect();
+    let recorded: BTreeMap<String, Option<RemovalKind>> = expected
+        .iter()
+        .map(|(t, k)| (t.to_string(), Some(*k)))
+        .collect();
+    assert_eq!(done, recorded);
     let kept = env.store.kept_files(folder.id).unwrap();
     assert_eq!(kept.len(), built.len() - 1);
     let generation = dir.join(RETAINED).join("2");

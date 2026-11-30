@@ -193,7 +193,7 @@ pub(crate) fn folder_hold(c: &Connection, folder: i64) -> Result<Option<String>>
     }))
 }
 
-fn games(n: i64) -> String {
+pub(crate) fn games(n: i64) -> String {
     match n {
         1 => "1 game".to_owned(),
         n => format!("{n} games"),
@@ -474,6 +474,21 @@ pub(crate) fn laid_beside(c: &Connection, set: i64) -> Result<Vec<(i64, String, 
         }
     }
     Ok(found)
+}
+
+/// The Source Set and Game the Placed Game's file `path` in Library Folder `folder` is a file of; none when it is no
+/// such file.
+pub(crate) fn placed_owner(
+    c: &Connection,
+    folder: i64,
+    path: &str,
+) -> Result<Option<(i64, String)>> {
+    Ok(c.query_row(
+        "SELECT source_set_id, game FROM placed_files WHERE folder_id = ?1 AND path = ?2",
+        params![folder, path],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()?)
 }
 
 /// The Game the Placed Game's file `path` in Library Folder `folder` is a file of; none when it is no such file.
@@ -1482,9 +1497,9 @@ fn stamp(tx: &Transaction, audit: i64, path: &str, now: &Stat, stamped: Stamped)
     Ok(())
 }
 
-/// A placed file whose Entries [`rewritten_entries`] writes: its path as an Audit names it, the ROMs of `game` it
-/// holds, as members of an archive or, `loose`, as the file itself, and for each ROM the Source Set's Entry it was
-/// written from.
+/// A placed file whose Entries [`rewritten_entries`] or [`converted_entries`] writes: its path as an Audit names it,
+/// the ROMs of `game` it holds, as members of an archive or, `loose`, as the file itself, and for each ROM the Source
+/// Set's Entry it was written from, none for a file the plan keeps as it is.
 pub(crate) struct Rewritten<'a> {
     pub path: &'a str,
     pub game: &'a str,
@@ -1553,6 +1568,50 @@ fn carry<'r>(
         });
     }
     Ok(out)
+}
+
+/// The Entries the files `to` of a Placed Game get once it is converted where it is placed from its placed files
+/// `from`, in Audit `audit`: one for each ROM of each, carried from the matched Entry of `from` its source names, as
+/// [`rewritten`] carries them. A file with no sources, one the plan keeps as it is once a stopped Build put it in place,
+/// carries each ROM from the matched Entry of `from` that holds a ROM of its Game by that name. None when one ROM's
+/// Entry can't be carried over.
+fn converted(
+    c: &Connection,
+    audit: i64,
+    from: &[&str],
+    to: &[Rewritten],
+) -> Result<Option<Vec<Carried>>> {
+    let mut was = Vec::new();
+    for path in from {
+        was.extend(entries_at(c, audit, path)?);
+    }
+    let mut out = Vec::new();
+    for t in to {
+        if !t.sources.is_empty() {
+            match carry(&was, (t.path, t.loose), t.roms, t.sources, str::to_owned) {
+                Ok(carried) => out.extend(carried),
+                Err(_) => return Ok(None),
+            }
+            continue;
+        }
+        for rom in t.roms {
+            let held = was.iter().find_map(|e| {
+                let holds = e.finding == stage_select_api::report::Finding::Matched
+                    && (e.roms.iter()).any(|r| r.name == rom.name && r.game == t.game);
+                Some((e, e.evidence.clone().filter(|_| holds)?))
+            });
+            let Some((e, evidence)) = held else {
+                return Ok(None);
+            };
+            out.push(Carried {
+                path: t.path.to_owned(),
+                member: (!t.loose).then(|| rom.name.clone()),
+                roms: e.roms.clone(),
+                evidence,
+            });
+        }
+    }
+    Ok(Some(out))
 }
 
 /// Writes `carried` into Audit `audit`, after its last Entry.
@@ -1627,7 +1686,36 @@ pub(crate) fn rewritten_entries(
 ) -> Result<()> {
     let paths: Vec<&str> = from.iter().map(|o| o.path.as_str()).collect();
     let carried = rewritten(tx, audit, &paths, to)?.map_err(Error::Io)?;
-    for path in &paths {
+    write_rewritten(tx, (set, audit), &paths, to, &carried)
+}
+
+/// Records, in Source Set `set`'s Audit `audit`, that its Placed Game's files `from` were converted where they are
+/// placed into its files `to`: each ROM's Entry is now of the file of `to` that holds it, with the ROMs and the
+/// Evidence of the Entry it was written from ([`converted`]), and `from`'s Entries and payload reads are forgotten.
+/// Neither `from` nor `to` keeps a stamp, as nothing carries `from`'s on, so that an Incremental Audit reads `to`.
+/// When one ROM's Entry can't be carried over, `from`'s Entries are forgotten all the same and `to` gets none: the
+/// Audit no longer names a file that is going, and the next Audit finds the Game where it is placed.
+pub(crate) fn converted_entries(
+    tx: &Transaction,
+    (set, audit): (i64, i64),
+    from: &[&str],
+    to: &[Rewritten],
+) -> Result<()> {
+    let carried = converted(tx, audit, from, to)?.unwrap_or_default();
+    write_rewritten(tx, (set, audit), from, to, &carried)?;
+    forget_stamps(tx, audit, from.iter().copied())
+}
+
+/// Replaces Audit `audit`'s Entries of the files `paths` with `carried`, of the files `to`, and forgets `paths`'
+/// payload reads, `to`'s stamps and the Audit's content SHA-256s.
+fn write_rewritten(
+    tx: &Transaction,
+    (set, audit): (i64, i64),
+    paths: &[&str],
+    to: &[Rewritten],
+    carried: &[Carried],
+) -> Result<()> {
+    for path in paths {
         tx.execute(
             "DELETE FROM audit_entries WHERE audit_id = ?1 AND path = ?2",
             params![audit, path],
@@ -1637,7 +1725,7 @@ pub(crate) fn rewritten_entries(
             params![set, path],
         )?;
     }
-    insert_carried(tx, audit, &carried)?;
+    insert_carried(tx, audit, carried)?;
     crate::audits::forget_content_sha256(tx, audit)?;
     forget_stamps(tx, audit, to.iter().map(|t| t.path))
 }

@@ -1038,6 +1038,7 @@ mod tests {
                     kind: ItemKind::Copy,
                     state,
                     error: None,
+                    removal: None,
                 })
                 .collect(),
         }
@@ -1098,6 +1099,7 @@ mod tests {
             kind: ItemKind::Copy,
             state,
             error: None,
+            removal: None,
         };
         let mut detail = BuildDetail {
             build: BuildSummary {
