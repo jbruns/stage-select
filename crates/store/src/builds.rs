@@ -1691,7 +1691,7 @@ fn set_item(tx: &Transaction, build: i64, seq: i64, state: ItemState, error: &st
 
 fn build_items(c: &Connection, build: i64) -> Result<Vec<BuildItem>> {
     let mut stmt = c.prepare(
-        "SELECT target, game, kind, state, error FROM build_items WHERE build_id = ?1 ORDER BY seq",
+        "SELECT target, game, kind, state, error, removal FROM build_items WHERE build_id = ?1 ORDER BY seq",
     )?;
     let rows = stmt.query_map([build], |r| {
         let kind: String = r.get(2)?;
@@ -1702,6 +1702,10 @@ fn build_items(c: &Connection, build: i64) -> Result<Vec<BuildItem>> {
             kind: ItemKind::parse(&kind).unwrap_or(ItemKind::Repack),
             state: ItemState::parse(&state).unwrap_or(ItemState::Failed),
             error: r.get(4)?,
+            removal: r
+                .get::<_, Option<String>>(5)?
+                .as_deref()
+                .and_then(RemovalKind::parse),
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -1724,16 +1728,81 @@ pub(super) fn end_cancelled(
     build: i64,
     folder: i64,
 ) -> Result<()> {
+    end_early(
+        tx,
+        meter,
+        (job, build, folder),
+        JobState::Interrupted,
+        CANCELLED_BUILD,
+    )
+}
+
+/// Ends Build `build` of `folder`, and its Job `job`, Failed: it did the rest, but couldn't remove the files in
+/// `unremoved`, each by its target with why. Each item it did stays done, and any it never got to, as the Operator
+/// cancelled it, says so. The folder stays at its generation, and a new plan tries the removals again.
+fn end_unremoved(
+    tx: &Transaction,
+    meter: &Meter,
+    (job, build, folder): (i64, i64, i64),
+    unremoved: &[(String, String)],
+) -> Result<()> {
+    end_early(
+        tx,
+        meter,
+        (job, build, folder),
+        JobState::Failed,
+        &unremoved_error(unremoved),
+    )
+}
+
+/// The error a Build ends with that couldn't remove the files in `unremoved`: its first line names each, as the
+/// outcome shows only that, and the lines after it say why.
+fn unremoved_error(unremoved: &[(String, String)]) -> String {
+    let whys = unremoved.iter().map(|(_, why)| why.as_str());
+    match unremoved {
+        [_] => whys.collect(),
+        _ => std::iter::once(format!(
+            "{} files weren't removed: {}. Each was left as it is, and a new plan tries again",
+            unremoved.len(),
+            unremoved
+                .iter()
+                .map(|(target, _)| target.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+        .chain(whys.map(str::to_string))
+        .collect::<Vec<_>>()
+        .join("\n"),
+    }
+}
+
+/// Ends Build `build` of `folder`, stopped early, and its Job `job` as `state` with `error`: each item it did stays
+/// done, and each it never got to says the Operator cancelled it. The folder stays at its generation; nothing is
+/// left to recover.
+fn end_early(
+    tx: &Transaction,
+    meter: &Meter,
+    (job, build, folder): (i64, i64, i64),
+    state: JobState,
+    error: &str,
+) -> Result<()> {
     tx.execute(
         "UPDATE build_items SET error = ?2 WHERE build_id = ?1 AND state = 'pending'",
         params![build, CANCELLED_ITEM],
     )?;
     tx.execute(
-        "UPDATE builds SET state = 'interrupted', finished_at = ?2, cleaned_at = ?2 WHERE id = ?1",
-        params![build, now()],
+        "UPDATE builds SET state = ?3, finished_at = ?2, cleaned_at = ?2 WHERE id = ?1",
+        params![
+            build,
+            now(),
+            match state {
+                JobState::Interrupted => "interrupted",
+                _ => "failed",
+            }
+        ],
     )?;
     tx.execute("DELETE FROM folder_temps WHERE folder_id = ?1", [folder])?;
-    finish_running(tx, meter, job, JobState::Interrupted, Some(CANCELLED_BUILD))
+    finish_running(tx, meter, job, state, Some(error))
 }
 
 /// The state of item `seq` of Build `build`.
@@ -2278,16 +2347,16 @@ impl Store {
             }
             for (seq, r) in &removals {
                 tx.execute(
-                    "INSERT INTO build_items (build_id, seq, target, game, kind, state)
-                     VALUES (?1, ?2, ?3, ?4, 'remove', 'pending')",
-                    params![id, seq, r.target, r.game],
+                    "INSERT INTO build_items (build_id, seq, target, game, kind, state, removal)
+                     VALUES (?1, ?2, ?3, ?4, 'remove', 'pending', ?5)",
+                    params![id, seq, r.target, r.game, r.kind.as_str()],
                 )?;
             }
             for (seq, w, k) in &conversions {
                 tx.execute(
-                    "INSERT INTO build_items (build_id, seq, target, game, kind, state)
-                     VALUES (?1, ?2, ?3, ?4, 'remove', 'pending')",
-                    params![id, seq, k.name, w.item.game],
+                    "INSERT INTO build_items (build_id, seq, target, game, kind, state, removal)
+                     VALUES (?1, ?2, ?3, ?4, 'remove', 'pending', ?5)",
+                    params![id, seq, k.name, w.item.game, RemovalKind::Keep.as_str()],
                 )?;
             }
             for (seq, r) in &returning {
@@ -2349,26 +2418,31 @@ impl Store {
                     .then_some(of_game)
             })
         };
+        // The files a removal's release writes anew, which replace it. An Addition's file is replaced by the
+        // Addition's own new file alone, never by a DAT Game's of its name.
+        let replaces = |removal: &PlanRemoval, w: &Work| {
+            w.item.kind.writes()
+                && match removal.addition_id {
+                    Some(addition) => w.item.addition_of() == Some(addition),
+                    None => {
+                        w.item.addition_of().is_none()
+                            && stage_select_api::storage::release_of(&w.item.game)
+                                == stage_select_api::storage::release_of(&removal.game)
+                    }
+                }
+        };
+        // Carries out a removal. Returns why it failed, when it was tried and failed: the file is then left in the
+        // folder, or its record kept, and the Build ends Failed. A file left because what replaces it wasn't written
+        // is not one: that item failed already.
         let remove = |seq: i64,
                       removal: &PlanRemoval,
                       retention: &mut Option<Retention>|
-         -> Result<()> {
+         -> Result<Option<String>> {
             check_marker(&dir, &expected).map_err(Error::Refused)?;
             // A file its release's new files replace is kept aside only once every one of them is in place: the
-            // release's whole unit committed and finished. If it rolled back, the file stays. An Addition's file is
-            // replaced by the Addition's own new file alone, never by a DAT Game's of its name.
-            let release = stage_select_api::storage::release_of(&removal.game);
+            // release's whole unit committed and finished. If it rolled back, the file stays.
             let mut replacing = None;
-            for w in all.iter().filter(|w| {
-                w.item.kind.writes()
-                    && match removal.addition_id {
-                        Some(addition) => w.item.addition_of() == Some(addition),
-                        None => {
-                            w.item.addition_of().is_none()
-                                && stage_select_api::storage::release_of(&w.item.game) == release
-                        }
-                    }
-            }) {
+            for w in all.iter().filter(|w| replaces(removal, w)) {
                 if item_state(self, id, w.seq)?.as_deref() != Some("applied") {
                     replacing = Some(w);
                     break;
@@ -2402,14 +2476,16 @@ impl Store {
                             &approved.actor,
                         )?,
                     )?;
-                    Ok(())
+                    return Ok(None);
                 }
                 (RemovalKind::Keep, Some(_)) if replacing.is_some() => {
-                    Err(format!(
+                    let error = format!(
                         "{} was not written, so {} stays as it is",
                         replacing.expect("matched").item.target,
                         removal.target
-                    ))
+                    );
+                    self.write(|tx| set_item(tx, id, seq, ItemState::Failed, &error))?;
+                    return Ok(None);
                 }
                 (RemovalKind::Keep, Some(keep)) => {
                     open_area(retention)?;
@@ -2448,10 +2524,13 @@ impl Store {
                 },
                 _ => Err(format!("{} has nothing to remove", removal.target)),
             };
-            if let Err(error) = outcome {
-                self.write(|tx| set_item(tx, id, seq, ItemState::Failed, &error))?;
+            match outcome {
+                Ok(()) => Ok(None),
+                Err(error) => {
+                    self.write(|tx| set_item(tx, id, seq, ItemState::Failed, &error))?;
+                    Ok(Some(error))
+                }
             }
-            Ok(())
         };
         let cancel_asked = || self.cancel_requested(job).unwrap_or(false);
         let limits = self.settings()?.chd_limits();
@@ -2523,15 +2602,60 @@ impl Store {
             std::fs::create_dir_all(&chd_work.tmp).map_err(|e| Error::Io(e.to_string()))?;
         }
         let mut cancelled = false;
-        // The originals earlier conversions left are disposed of first, before any new file is written.
-        for (seq, removal) in removals.iter().filter(|(_, r)| survivor(r).is_some()) {
+        // Each removal that failed, by its target with why, which ends the Build Failed once the rest is done.
+        let mut unremoved: Vec<(String, String)> = Vec::new();
+        // The removals carried out, or tried.
+        let mut settled: HashSet<i64> = HashSet::new();
+        // The originals earlier conversions left are disposed of first, before any new file is written; then the
+        // records of built files gone already are forgotten, which touches no file.
+        for (seq, removal) in removals
+            .iter()
+            .filter(|(_, r)| survivor(r).is_some())
+            .chain(
+                removals
+                    .iter()
+                    .filter(|(_, r)| r.kind == RemovalKind::Forget),
+            )
+        {
             if self.cancel_requested(job)? {
                 cancelled = true;
                 break;
             }
-            remove(*seq, removal, &mut retention)?;
+            settled.insert(*seq);
+            unremoved.extend(
+                remove(*seq, removal, &mut retention)?.map(|e| (removal.target.clone(), e)),
+            );
             tick(&mut done);
         }
+        // Each game's removals run once every file of it the Build writes is done: the files they replace are kept
+        // aside as soon as the game is wholly new, so that a cancel or a stop leaves every game wholly old or wholly
+        // new. `written` holds the items of the units done.
+        let settle = |written: &HashSet<i64>,
+                      settled: &mut HashSet<i64>,
+                      cleared: &HashSet<i64>,
+                      retention: &mut Option<Retention>,
+                      unremoved: &mut Vec<(String, String)>,
+                      done: &mut usize|
+         -> Result<()> {
+            for (seq, removal) in &removals {
+                if settled.contains(seq)
+                    || cleared.contains(seq)
+                    || removal.kind != RemovalKind::Keep
+                {
+                    continue;
+                }
+                let mut replacing = work.iter().filter(|w| replaces(removal, w)).peekable();
+                if replacing.peek().is_none() || !replacing.all(|w| written.contains(&w.seq)) {
+                    continue;
+                }
+                settled.insert(*seq);
+                unremoved
+                    .extend(remove(*seq, removal, retention)?.map(|e| (removal.target.clone(), e)));
+                tick(done);
+            }
+            Ok(())
+        };
+        let mut written: HashSet<i64> = HashSet::new();
         // Each game is done before the next starts: its files written, put in place and recorded, and the originals
         // they convert kept aside, or deleted. The discs of one release that change format, or become CHDs, are one
         // unit: every disc is written and verified before any is put in place, and once one is renamed into place
@@ -2664,6 +2788,15 @@ impl Store {
                 for _ in unit {
                     tick(&mut done);
                 }
+                written.extend(unit.iter().map(|w| w.seq));
+                settle(
+                    &written,
+                    &mut settled,
+                    &cleared,
+                    &mut retention,
+                    &mut unremoved,
+                    &mut done,
+                )?;
                 continue;
             }
             // A release of several files, or any disc release, which may clear its other layout or keep an original
@@ -3105,6 +3238,15 @@ impl Store {
                     tick(&mut done);
                 }
             }
+            written.extend(unit.iter().map(|w| w.seq));
+            settle(
+                &written,
+                &mut settled,
+                &cleared,
+                &mut retention,
+                &mut unremoved,
+                &mut done,
+            )?;
         }
         // The releases placed here that go home go last, each whole or not at all, once every file the plan reads from
         // their placed files is written.
@@ -3170,15 +3312,18 @@ impl Store {
         for _ in &cleared {
             tick(&mut done);
         }
+        // Then the files of games no longer selected.
         for (seq, removal) in removals
             .iter()
-            .filter(|(seq, r)| survivor(r).is_none() && !cleared.contains(seq))
+            .filter(|(seq, _)| !settled.contains(seq) && !cleared.contains(seq))
         {
             if cancelled || self.cancel_requested(job)? {
                 cancelled = true;
                 break;
             }
-            remove(*seq, removal, &mut retention)?;
+            unremoved.extend(
+                remove(*seq, removal, &mut retention)?.map(|e| (removal.target.clone(), e)),
+            );
             tick(&mut done);
         }
         // A disc layout folder a Build made, whose every file was kept aside, goes too.
@@ -3197,6 +3342,10 @@ impl Store {
             remove_layout_dir(self, &dir, folder, target)?;
         }
         drop(retention);
+        if !unremoved.is_empty() {
+            // As for a cancel, what is in place stays, and a new plan finishes the folder.
+            return self.write(|tx| end_unremoved(tx, &self.meter, (job, id, folder), &unremoved));
+        }
         if cancelled {
             // What is in place stays, recorded as built; the folder stays at its generation, and a new plan
             // finishes it.
@@ -3949,5 +4098,31 @@ impl Store {
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unremoved_error;
+
+    #[test]
+    fn a_build_that_couldnt_remove_files_names_each_in_its_first_line_and_says_why_after() {
+        let one = [(
+            "A.zip".to_string(),
+            "A.zip was not set aside: why".to_string(),
+        )];
+        assert_eq!(unremoved_error(&one), "A.zip was not set aside: why");
+        let two = [
+            one[0].clone(),
+            (
+                "B.zip".to_string(),
+                "B.zip is back in the folder".to_string(),
+            ),
+        ];
+        assert_eq!(
+            unremoved_error(&two),
+            "2 files weren't removed: A.zip, B.zip. Each was left as it is, and a new plan tries again\n\
+             A.zip was not set aside: why\nB.zip is back in the folder"
+        );
     }
 }
