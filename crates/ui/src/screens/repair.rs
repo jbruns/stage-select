@@ -14,14 +14,17 @@ use stage_select_api::SourceSetSummary;
 use stage_select_api::additions::NewAddition;
 use stage_select_api::build::ApprovePlan;
 use stage_select_api::planning::PlanningKind;
-use stage_select_api::repair::{PlanRepair, RepairChoice, RepairItem, RepairPlan, RepairStep};
+use stage_select_api::repair::{
+    Fill, LeftIncomplete, PlanRepair, RepairChoice, RepairItem, RepairPlan, RepairStep,
+};
 use stage_select_api::storage::{Storage, StorageFormat};
 
 use crate::api;
+use crate::dats_model::cue_packs_href;
 use crate::events::use_live;
 use crate::parts::help::Help;
 use crate::parts::icon::Glyph;
-use crate::parts::list::{Column, ListRow, Width};
+use crate::parts::list::{Clip, Column, List, ListRow, Width};
 use crate::parts::message::{Live, Message, MessageKind, Problem};
 use crate::parts::outcome::JobOutcome;
 use crate::parts::pending::Pending;
@@ -32,8 +35,8 @@ use crate::parts::status::{FindingStatus, ItemOutcome, PlanKind, Status, StatusC
 use crate::parts::url_state::use_query_edit;
 use crate::repair_model::{
     ChangeMark, Found, LoadTicket, Loads, apply_to_keys, apply_to_kind, choices_for, chosen,
-    could_change, current, fetch_after, follow_up_audit, item_outcome, kind_choices, may_propose,
-    place, plan_line, proposed, repair_lead, repair_to_show, requested, steps_by_item,
+    could_change, current, fetch_after, fills_cell, follow_up_audit, item_outcome, kind_choices,
+    may_propose, place, plan_line, proposed, repair_lead, repair_to_show, requested, steps_by_item,
     suggested_addition, to_add, unfinished_note, unplanned,
 };
 use crate::screens::additions::AdditionFields;
@@ -905,6 +908,11 @@ fn PlanShown(desk: RepairDesk, plan: RepairPlan, replaced: bool) -> impl IntoVie
     let detail_steps = steps.clone();
     let audit_href = format!("/audits/{}", p.content.audit);
     let notes = p.content.notes.clone();
+    let left = p.content.left_incomplete.clone();
+    let nothing = match left.is_empty() {
+        true => "Nothing to repair.".to_owned(),
+        false => format!("{summary}."),
+    };
     let replaced_note = replaced.then(|| {
         view! {
             <Message kind=MessageKind::NOTICE live=Live::Off>
@@ -991,7 +999,7 @@ fn PlanShown(desk: RepairDesk, plan: RepairPlan, replaced: bool) -> impl IntoVie
         {if p.content.items.is_empty() {
             view! {
                 {approve()}
-                <p class="note">"Nothing to repair."</p>
+                <p class="note">{nothing}</p>
                 <Help summary="About this plan">{help()}</Help>
             }
                 .into_any()
@@ -1017,7 +1025,139 @@ fn PlanShown(desk: RepairDesk, plan: RepairPlan, replaced: bool) -> impl IntoVie
             }
                 .into_any()
         }}
+        {(!left.is_empty()).then(|| view! { <LeftIncompleteGames games=left /> })}
     }
+}
+
+/// The URL scope of the list of games a repair plan leaves incomplete: its open game is `left-incomplete-row`.
+pub const LEFT_INCOMPLETE: &str = "left-incomplete";
+
+/// The games a repair plan leaves incomplete because nothing holds a ROM each lacks, in a list of their own, each
+/// one's detail saying what it lacks, where Stage Select looked and what would fill it.
+#[component]
+pub fn LeftIncompleteGames(games: Vec<LeftIncomplete>) -> impl IntoView {
+    let count = games.len();
+    let rows = Arc::new(games.into_iter().map(LeftRow).collect::<Vec<_>>());
+    view! {
+        <section aria-labelledby="left-incomplete-title">
+            <h3 id="left-incomplete-title">{format!("Left incomplete ({count})")}</h3>
+            <List
+                id="left-incomplete"
+                label="Left incomplete"
+                rows=Signal::stored(rows)
+                empty="Every game this plan repairs is made whole."
+                placeholder="Filter by game or ROM"
+                detail=Callback::new(left_detail)
+                scope=LEFT_INCOMPLETE
+            />
+            <Help summary="Why a game is left incomplete">
+                <p>
+                    "A repair fills a game only from what you have: your source set, the items in your ingest \
+                    folders and, for a .cue sheet, the cue packs you imported for its DAT. None of them holds what \
+                    these games lack, so no repair can make them whole yet. Open a game to see what would fill it, \
+                    then plan again."
+                </p>
+            </Help>
+        </section>
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftCol {
+    Game,
+    Lacks,
+    Fills,
+}
+
+/// A game a repair plan leaves incomplete.
+#[derive(Clone, PartialEq)]
+struct LeftRow(LeftIncomplete);
+
+impl ListRow for LeftRow {
+    type Col = LeftCol;
+    const COLUMNS: &'static [LeftCol] = &[LeftCol::Game, LeftCol::Lacks, LeftCol::Fills];
+
+    fn column(col: LeftCol) -> Column {
+        let flex = |share| Width::Flex { min: 10.0, share };
+        match col {
+            LeftCol::Game => Column::new("game", "Game", flex(3)).sortable(),
+            LeftCol::Lacks => Column::new("lacks", "Lacks", Width::Fixed(6.0))
+                .sortable()
+                .numeric()
+                .hint("How many of its ROMs nothing you have holds"),
+            LeftCol::Fills => Column::new("fills", "Would fill it", flex(2))
+                .hint("What you could add to fill what it lacks"),
+        }
+    }
+
+    fn key(&self) -> String {
+        self.0.game.clone()
+    }
+
+    fn title(&self) -> String {
+        self.0.game.clone()
+    }
+
+    fn search(&self) -> String {
+        let roms: Vec<&str> = self.0.lacks.iter().map(|r| r.name.as_str()).collect();
+        format!("{} {} {}", self.0.game, roms.join(" "), fills_cell(&self.0))
+    }
+
+    fn cell(&self, col: LeftCol) -> AnyView {
+        match col {
+            LeftCol::Game => view! { <Clip text=self.0.game.clone() /> }.into_any(),
+            LeftCol::Lacks => self.0.lacks.len().to_string().into_any(),
+            LeftCol::Fills => view! { <Clip text=fills_cell(&self.0) /> }.into_any(),
+        }
+    }
+
+    fn compare(&self, other: &Self, col: LeftCol) -> Ordering {
+        match col {
+            LeftCol::Game => self.0.game.cmp(&other.0.game),
+            LeftCol::Lacks => self.0.lacks.len().cmp(&other.0.lacks.len()),
+            LeftCol::Fills => Ordering::Equal,
+        }
+    }
+}
+
+/// Why a game is left incomplete: what it lacks, what would fill each ROM, where Stage Select looked, and for a
+/// `.cue` sheet a link to the cue packs of its DAT.
+fn left_detail(row: LeftRow) -> AnyView {
+    let l = row.0;
+    // The ROMs each fill would fill, in the order the game lacks them.
+    let mut by_fill: Vec<(Fill, Vec<&str>)> = Vec::new();
+    for rom in &l.lacks {
+        match by_fill.iter_mut().find(|(fill, _)| *fill == rom.fill) {
+            Some((_, names)) => names.push(&rom.name),
+            None => by_fill.push((rom.fill, vec![&rom.name])),
+        }
+    }
+    let fills = by_fill
+        .into_iter()
+        .map(|(fill, names)| {
+            let line = format!("{}: {}", names.join(", "), l.fill_line(fill));
+            view! { <li>{line}</li> }
+        })
+        .collect_view();
+    let cue = l.lacks_cue();
+    view! {
+        <p>{format!("{}.", l.lacks_line())}</p>
+        <ul class="plain">{fills}</ul>
+        <p>{l.looked_line()}</p>
+        {cue.then(|| view! {
+            <p><A href=cue_packs_href(Some(&l.dat))>{format!("Open the cue packs for {}", l.dat)}</A></p>
+        })}
+        {l.item.is_some().then(|| view! {
+            <p>"This plan still writes what it can of the game: its item is in the plan above."</p>
+        })}
+        <dl class="facts">
+            <dt>"Game"</dt>
+            <dd>{l.game.clone()}</dd>
+            <dt>"DAT"</dt>
+            <dd>{l.dat.clone()}</dd>
+        </dl>
+    }
+    .into_any()
 }
 
 /// The repair's job, live: its outcome, a way to cancel it while it runs, and the plan fetched again with its
