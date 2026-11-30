@@ -199,6 +199,36 @@ pub fn copy(source: &Path, dest: &mut File, from: &Tally, to: &Tally) -> io::Res
     Ok(copied)
 }
 
+/// Copies `source`, from its start, into `dest`, a new, empty file the caller created, hashing what it copies as it goes:
+/// so the copy is never read back for its SHA-256. Returns that SHA-256 and the bytes copied. Counts what it reads to
+/// `from` and what it writes to `to`. Unlike [`copy`], it copies through this process, never by `copy_file_range`.
+pub fn copy_hashed(
+    source: &File,
+    from: &Tally,
+    dest: &File,
+    to: &Tally,
+) -> io::Result<(String, u64)> {
+    let mut at = source;
+    at.seek(SeekFrom::Start(0))?;
+    let mut reader = Counting::new(source, from);
+    let mut writer = Metered::new(dest, to);
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0; CHUNK];
+    let mut size = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        std::io::Write::write_all(&mut writer, &buf[..n])?;
+        size += n as u64;
+    }
+    from.file_read();
+    to.file_written();
+    Ok((crate::hex(&hasher.finalize()), size))
+}
+
 /// Writes the TorrentZip of `roms` into `dest`, a new, empty file the caller created, each ROM's payload read from
 /// its source, whose bytes read are counted to `from`. A payload of the wrong size is refused; checksums are checked by
 /// [`verify`] afterwards.
@@ -738,6 +768,36 @@ pub(crate) fn hash_loose(file: &File, rom: &ExpectedRom, tally: &Tally) -> io::R
     seeking.seek(SeekFrom::Start(0))?;
     let mut reader = Counting::new(file, tally);
     hash_as(rom, &mut reader)
+}
+
+/// The name of the one member of the ZIP `file`, from its directory alone, opened within the default bounds: no payload
+/// is read. Directory entries are not members, as a probe skips them. `None` when it is not a ZIP; why not, when it is
+/// one that holds other than one file, or can't be opened.
+pub fn sole_member(file: &File) -> Result<Option<String>, String> {
+    let reader = || {
+        let mut at = file;
+        at.seek(SeekFrom::Start(0))?;
+        Ok(BufReader::new(at))
+    };
+    let archive =
+        match zipdir::open(file, &DirectoryLimits::default(), reader).map_err(|e| e.to_string())? {
+            Gated::NotZip => return Ok(None),
+            Gated::Refused(why) => return Err(why),
+            Gated::Archive(archive) => archive.map_err(|e| e.to_string())?,
+        };
+    let names = archive
+        .file_names()
+        .map(|name| name.map(|name| name.into_owned()))
+        .collect::<Result<Vec<String>, _>>()
+        .map_err(|e| e.to_string())?;
+    let files: Vec<&String> = names
+        .iter()
+        .filter(|name| !name.ends_with(['/', '\\']))
+        .collect();
+    match files.as_slice() {
+        [only] => Ok(Some((*only).clone())),
+        _ => Err(format!("it holds {} files, not one", files.len())),
+    }
 }
 
 /// The name and payload checksums of the one member of `file`, read from its start, when it is valid TorrentZip,

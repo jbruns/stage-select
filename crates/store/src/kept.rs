@@ -28,6 +28,7 @@ use super::folder_dir::{
 use super::folders::{check_marker, folder_by_id, open_writable_folder, store_id};
 use super::plans::{json, to_json};
 use super::{Error, Fault, Result, Store, now};
+use stage_select_engine::build::Probe;
 use stage_select_engine::meter::Tally;
 
 /// What a kept file cites, in `audit_citations` and `selection_citations`: the provenance of the file a Build wrote,
@@ -901,6 +902,20 @@ pub(super) struct Keep<'a> {
     pub original: Option<Original>,
 }
 
+/// What the plan's check read of the file `keep` names, by name, as `probes` holds it: the file as it was when read,
+/// with its SHA-256, while that is the file the plan keeps aside. [`Store::keep_aside`] trusts it, rather than reading
+/// the file again, only while the file is still exactly as read, change time included.
+pub(super) fn checked(
+    probes: Option<&HashMap<String, (Seen, Probe)>>,
+    keep: &KeepAside,
+) -> Option<(Seen, String)> {
+    let (seen, probe) = probes?.get(&keep.name)?;
+    (seen.identity == Identity::from(keep.identity)
+        && seen.file == keep.file
+        && keep.sha256.as_ref().is_none_or(|s| *s == probe.sha256))
+    .then(|| (seen.clone(), probe.sha256.clone()))
+}
+
 /// An original as its conversion read it, through one descriptor while it held still, before the converted file was
 /// put in place: from the store's conversion record, which nothing updates.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1035,10 +1050,19 @@ impl Store {
         // A directory is moved whole, by identity, and never read.
         let sha256 = if directory {
             None
-        } else if let Some((_, sha256)) = trusted {
+        } else if let Some((was, sha256)) = trusted {
             if k.keep.sha256.as_ref().is_some_and(|s| s != sha256) {
                 return left("it is not the file the plan was made with");
             }
+            // Not read again: held instead, while it is still the file as read, from here across the rename, as a
+            // file this step read is. A conversion's original is held only while it is what its conversion read.
+            let as_read = k
+                .original
+                .as_ref()
+                .is_none_or(|o| o.seen == *was && o.sha256 == *sha256);
+            held = dir.open_file(name).ok().filter(|file| {
+                as_read && rustix::fs::fstat(file).is_ok_and(|st| Seen::of(&st) == *was)
+            });
             Some(sha256.clone())
         } else {
             self.fault_point(Fault::KeepRead(k.seq));
@@ -1156,14 +1180,20 @@ impl Store {
                 Ok((Seen::of(&before) == Seen::of(&after)
                     && Identity::of(&after) == id
                     && file_stat(&after) == k.keep.file)
-                    .then_some(read))
+                    .then_some((read, file)))
             });
-            if !matches!(read, Ok(Some(ref read)) if read == sha256)
-                || !is_kept_entry(dir, name, id, Some(&k.keep.file), directory)
-            {
-                return forget(format!(
-                    "{name} was not set aside: it changed while it was read; it was left as it is"
-                ));
+            match read {
+                Ok(Some((read, file)))
+                    if read == *sha256
+                        && is_kept_entry(dir, name, id, Some(&k.keep.file), directory) =>
+                {
+                    held = k.original.is_none().then_some(file);
+                }
+                _ => {
+                    return forget(format!(
+                        "{name} was not set aside: it changed while it was read; it was left as it is"
+                    ));
+                }
             }
         }
         if let Err(e) = dir.rename_new(name, &retention.generation, &kept) {

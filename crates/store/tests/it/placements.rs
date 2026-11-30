@@ -1779,9 +1779,17 @@ fn a_fill_of_a_partly_vanished_zipped_placed_game_rebuilds_it_in_place() {
         "{:#?}",
         plan.content.steps
     );
+    let library = env.store.meter().root("play");
 
     env.repair(&plan);
 
+    let library = env.store.meter().root("play") - library;
+    // Its file is read back where it is placed once, as it is written, to check and stamp it: not again to record it
+    // placed.
+    let zip = std::fs::metadata(env.library().join("Joust (USA).zip"))
+        .unwrap()
+        .len();
+    assert!(library.read < 2 * zip, "{library:?}");
     assert!(
         !env.set().join("Joust (USA).zip").exists(),
         "a game is never split between two folders"

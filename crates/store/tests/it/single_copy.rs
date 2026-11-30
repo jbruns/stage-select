@@ -763,9 +763,22 @@ fn a_torrentzip_stored_loose_is_converted_on_the_way_and_its_original_deleted() 
     let place = item(&plan, "Pong (USA)").place.clone().unwrap();
     assert_eq!(place.how, PlaceHow::Convert);
     assert_eq!(place.written, 4);
+    let zip = std::fs::metadata(env.set().join("Pong (USA).zip"))
+        .unwrap()
+        .len();
+    std::fs::copy(
+        env.set().join("Pong (USA).zip"),
+        env.tmp.path().join("pong.zip"),
+    )
+    .unwrap();
+    let sets = env.store.meter().root("sets");
 
     let job = env.build(&plan);
     assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    let sets = env.store.meter().root("sets") - sets;
+    // The ZIP is read once to be converted, which records what it read of it: then once more, by the disposal that
+    // proves it unchanged before it is deleted (ADR 0010).
+    assert_eq!(sets.read, converting_reads(&env) + zip, "{sets:?}");
     assert_eq!(
         env.files(),
         (Vec::<String>::new(), vec!["Pong (USA).a26".into()])
@@ -788,6 +801,62 @@ fn a_torrentzip_stored_loose_is_converted_on_the_way_and_its_original_deleted() 
         .find(|e| e.path == placed_path(env.folder.id, "Pong (USA).a26"))
         .unwrap_or_else(|| panic!("{:?}", next.entries));
     assert_eq!(entry.finding, Finding::Matched);
+}
+
+#[test]
+fn a_loose_file_stored_as_torrentzip_is_repacked_on_the_way_and_read_once_before_its_disposal() {
+    let env = Env::new();
+    loose_pong(&env);
+    env.audit(AuditEvidence::Full);
+    env.single_copy(StorageFormat::TorrentZip);
+    let selection = env.select(&["Pong (USA)"]);
+
+    let plan = env.plan(&env.folder, selection);
+    assert_eq!(
+        item(&plan, "Pong (USA)").place.as_ref().unwrap().how,
+        PlaceHow::Convert
+    );
+    let sets = env.store.meter().root("sets");
+
+    let job = env.build(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    let sets = env.store.meter().root("sets") - sets;
+    // The loose file is read once to be repacked, which records what it read of it: then once more, by the disposal
+    // that proves it unchanged before it is deleted (ADR 0010).
+    assert_eq!(sets.read, 2 * 4, "{sets:?}");
+    assert_eq!(
+        env.files(),
+        (Vec::<String>::new(), vec!["Pong (USA).zip".into()])
+    );
+    let placed = env.store.placed_files(SET).unwrap();
+    assert_eq!(placed[0].path, "Pong (USA).zip");
+}
+
+/// What converting Pong's ZIP in the Source Set to its loose file reads of it, from first byte to last: the reads of
+/// its directory and its member included, the same file read once.
+fn converting_reads(env: &Env) -> u64 {
+    let scratch = tempfile::tempdir().unwrap();
+    let source = std::fs::File::open(env.tmp.path().join("pong.zip")).unwrap();
+    let dest = std::fs::File::create_new(scratch.path().join("Pong (USA).a26")).unwrap();
+    let rom = stage_select_api::build::ExpectedRom {
+        name: "Pong (USA).a26".into(),
+        size: 4,
+        crc: None,
+        md5: None,
+        sha1: None,
+        sha256: None,
+        header: None,
+    };
+    let detached = stage_select_engine::meter::Tally::default();
+    let before = stage_select_store::payload_read();
+    stage_select_engine::build::write_loose(
+        &dest,
+        &[(&rom, 0, Some("Pong (USA).a26"))],
+        &[(&source, &detached)],
+        &detached,
+    )
+    .unwrap();
+    stage_select_store::payload_read() - before
 }
 
 /// Places Pong, written in the Source Set by `write`, in a folder storing each game as `format`, after an Audit with
@@ -2196,4 +2265,148 @@ fn a_placed_rom_whose_bytes_changed_after_a_placing_build_still_makes_the_folder
     );
     env.audit(AuditEvidence::Incremental);
     assert_source_set_changed(&env);
+}
+
+/// Each ROM of a disc, by name, as its bytes.
+type Roms = &'static [(&'static str, &'static [u8])];
+
+/// Saga, a Multi-disc Game of two discs, each of several ROMs.
+const SAGA: [(&str, Roms); 2] = [
+    (
+        "Saga (USA) (Disc 1)",
+        &[
+            ("Saga (USA) (Disc 1) (A).a26", b"saga a"),
+            ("Saga (USA) (Disc 1) (B).a26", b"saga bb"),
+            ("Saga (USA) (Disc 1) (C).a26", b"saga ccc"),
+        ],
+    ),
+    (
+        "Saga (USA) (Disc 2)",
+        &[
+            ("Saga (USA) (Disc 2) (D).a26", b"saga dddd"),
+            ("Saga (USA) (Disc 2) (E).a26", b"saga eeeee"),
+        ],
+    ),
+];
+
+/// A Source Set holding Saga's ROMs loose, audited, with a plan placing both discs in a folder storing each game as
+/// TorrentZip: each disc is converted to one ZIP of its ROMs as it is placed.
+fn saga_converted() -> (Env, Plan) {
+    let games: Vec<(&'static str, Vec<RomSpec>)> = SAGA
+        .iter()
+        .map(|(game, roms)| {
+            (
+                *game,
+                roms.iter().map(|(name, bytes)| rom(name, bytes)).collect(),
+            )
+        })
+        .collect();
+    let env = Env::with(&games);
+    for (_, roms) in &SAGA {
+        for (name, bytes) in *roms {
+            std::fs::write(env.set().join(name), bytes).unwrap();
+        }
+    }
+    env.audit(AuditEvidence::Full);
+    env.single_copy(StorageFormat::TorrentZip);
+    let selection = env.select(&[SAGA[0].0, SAGA[1].0]);
+    let plan = env.plan(&env.folder, selection);
+    for (game, _) in &SAGA {
+        assert_eq!(
+            item(&plan, game).place.as_ref().unwrap().how,
+            PlaceHow::Convert
+        );
+    }
+    (env, plan)
+}
+
+#[test]
+fn a_release_converted_as_it_is_placed_reads_each_written_file_once_as_its_originals_are_deleted() {
+    let (env, plan) = saga_converted();
+    // The bytes hashed between each original's last check of the files written and its deletion: the reads that
+    // prove the written files still hold.
+    let checks = std::sync::Arc::new(std::sync::Mutex::new((None::<u64>, 0u64)));
+    let counting = checks.clone();
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |fault| {
+            let mut checks = counting.lock().unwrap();
+            match fault {
+                Fault::PlaceChecking(_) => checks.0 = Some(stage_select_store::payload_read()),
+                Fault::PlaceDisposed(_) => {
+                    if let Some(from) = checks.0.take() {
+                        checks.1 += stage_select_store::payload_read() - from;
+                    }
+                }
+                _ => {}
+            }
+        })));
+
+    let job = env.build(&plan);
+
+    env.store.hook_faults(None);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert_eq!(
+        env.files().0,
+        Vec::<String>::new(),
+        "every original deleted"
+    );
+    for (game, _) in &SAGA {
+        assert!(env.item(job.id, game).error.is_none());
+    }
+    let zips: u64 = SAGA
+        .iter()
+        .map(|(game, _)| {
+            std::fs::metadata(env.library().join(format!("{game}.zip")))
+                .unwrap()
+                .len()
+        })
+        .sum();
+    // Five originals, and each ZIP read once for all of them, not once for each.
+    assert_eq!(checks.lock().unwrap().1, zips);
+}
+
+#[test]
+fn a_written_file_changed_after_one_original_is_deleted_keeps_every_original_checked_after_it() {
+    let (env, plan) = saga_converted();
+    // Disc 1's ZIP written over in place, its size and modification time set back, once its first original is
+    // deleted: just before the second is checked a last time.
+    let placed = env.library().join(format!("{}.zip", SAGA[0].0));
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |fault| {
+            if matches!(fault, Fault::PlaceChecking(_))
+                && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+            {
+                overwrite_keeping_stamp(&placed);
+            }
+        })));
+
+    let job = env.build(&plan);
+
+    env.store.hook_faults(None);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    // The first original went before the change; every one checked after it is kept.
+    assert_eq!(env.files().0, Vec::<String>::new());
+    let error = env.item(job.id, SAGA[0].0).error.unwrap();
+    assert!(
+        error.contains("kept in source set Alpha's kept files"),
+        "{error}"
+    );
+    let mut kept: Vec<String> = env
+        .store
+        .source_kept_files(SET)
+        .unwrap()
+        .into_iter()
+        .map(|k| k.name)
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            "Saga (USA) (Disc 1) (B).a26",
+            "Saga (USA) (Disc 1) (C).a26",
+            "Saga (USA) (Disc 2) (D).a26",
+            "Saga (USA) (Disc 2) (E).a26",
+        ]
+    );
 }

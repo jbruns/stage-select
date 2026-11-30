@@ -297,6 +297,20 @@ fn move_from_row(r: &Row) -> rusqlite::Result<MoveRow> {
     })
 }
 
+/// The copy move `id` published, as it was just after the rename that published it, read through the descriptor held
+/// from its writing across that rename; none for a move that published no copy, or recorded no such stamp.
+pub(crate) fn published_stamp(c: &Connection, id: i64) -> Result<Option<Seen>> {
+    let m = move_by_id(c, id)?;
+    Ok(match (m.staged, m.staged_stamp, m.published_ctime) {
+        (Some(identity), Some(file), Some(ctime_ns)) => Some(Seen {
+            identity,
+            file,
+            ctime_ns,
+        }),
+        _ => None,
+    })
+}
+
 fn move_by_id(c: &Connection, id: i64) -> Result<MoveRow> {
     c.query_row(&format!("{MOVE_QUERY} WHERE id = ?1"), [id], move_from_row)
         .optional()?

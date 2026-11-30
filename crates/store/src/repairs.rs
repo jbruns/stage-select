@@ -468,16 +468,35 @@ fn checks_as(
 }
 
 /// Why Rename source `from`, which is `name` in `dir`, can't be renamed: it is not the file the plan saw (`in_place`
-/// false), or no longer reads as exactly `roms`. None when it can be.
+/// false), or no longer reads as exactly `roms`. None when it can be. The plan saw it exactly as its Audit read it,
+/// change time included, so that read stands for its payloads while a descriptor opened on it now finds it still
+/// exactly that; a TorrentZip's headers are checked again, as the plan read only its directory. Only a rename a stop
+/// cut short, `resumed`, reads it all again (ADR 0024).
 fn source_changed(
     (dir, name): (&FolderDir, &str),
-    in_place: bool,
+    (in_place, resumed): (bool, bool),
     from: &str,
     (seen, roms, loose): (&Seen, &[ExpectedRom], bool),
     tally: &Tally,
 ) -> Result<Option<String>> {
     if !in_place {
         return Ok(Some(format!("{from} changed since the plan was made")));
+    }
+    if !resumed {
+        let file = dir.open_file(name).map_err(io_err)?;
+        let st = rustix::fs::fstat(&file).map_err(|e| io_err(e.into()))?;
+        if Seen::of(&st) != *seen {
+            return Ok(Some(format!("{from} changed since the plan was made")));
+        }
+        // The plan checked a TorrentZip's central directory alone; its local headers are checked here, without
+        // reading a payload, so a ZIP that is not TorrentZip is never renamed into place as one.
+        if !loose
+            && let Err(e) =
+                stage_select_engine::torrentzip::validate(&mut io::BufReader::new(&file))
+        {
+            return Ok(Some(format!("{from} is not valid TorrentZip: {e}")));
+        }
+        return Ok(None);
     }
     Ok(holds_exactly(dir, name, seen, roms, loose, tally)
         .map_err(io_err)?
@@ -3887,7 +3906,7 @@ impl Store {
         if step.state == "pending" || (in_place && step.state == "moving") {
             if let Some(why) = source_changed(
                 (parent, name),
-                in_place,
+                (in_place, step.state == "moving"),
                 from,
                 (seen, roms, loose),
                 r.tally(from),
@@ -4008,7 +4027,7 @@ impl Store {
                     let in_place = is_seen(parent, name, &seen).map_err(io_err)?;
                     source_changed(
                         (parent, name),
-                        in_place,
+                        (in_place, false),
                         from,
                         (&seen, roms, *loose),
                         r.tally(from),
@@ -4339,14 +4358,15 @@ impl Store {
     }
 
     /// The file Fill step `step` wrote as `target`, where the Placed Game its item completes is placed, to record
-    /// placed: its Game, its stat and its SHA-256, read again, which must be `sha256` when the move recorded it. Err
-    /// says why it can't be.
+    /// placed: its Game, its stat and its SHA-256. That is `sha256`, what the move recorded, while the file is still
+    /// exactly as the move published it, `published`, read through the descriptor it held from writing it across that
+    /// rename; otherwise it is read again, and must be `sha256` when the move recorded it. Err says why it can't be.
     fn filled_placed(
         &self,
         r: &Repairing,
         step: &StepRow,
         target: &str,
-        sha256: Option<String>,
+        (sha256, published): (Option<String>, Option<Seen>),
     ) -> Result<std::result::Result<Filled, String>> {
         let game = r
             .game_of(step)
@@ -4361,14 +4381,18 @@ impl Store {
             }
         };
         let st = rustix::fs::fstat(&file).map_err(|e| io_err(e.into()))?;
-        // Read again whatever the move recorded: what is recorded placed is what is there.
-        let read = match sha256_of(&file, r.tally(target)) {
-            Ok((read, _)) => read,
-            Err(e) => {
-                return Ok(Err(format!(
-                    "{target} was written, but can't be read now ({e})"
-                )));
-            }
+        // What is recorded placed is what is there: as published, or read again.
+        let as_published = published.is_some_and(|p| p == Seen::of(&st));
+        let read = match sha256.clone().filter(|_| as_published) {
+            Some(written) => written,
+            None => match sha256_of(&file, r.tally(target)) {
+                Ok((read, _)) => read,
+                Err(e) => {
+                    return Ok(Err(format!(
+                        "{target} was written, but can't be read now ({e})"
+                    )));
+                }
+            },
         };
         if sha256.is_some_and(|written| written != read) {
             return Ok(Err(format!(
@@ -4973,6 +4997,8 @@ impl Store {
         // whatever is at its path now.
         let placed_in = split_placed(target).map(|(folder, _)| folder);
         let held = placed_in.and_then(|folder| r.placed.get(&folder).map(|(dir, _)| dir));
+        // A move a stop cut short is settled by reading what it published again (ADR 0024).
+        let resumed = step.state == "moving";
         let move_id = match (step.state.as_str(), step.move_id) {
             ("moving", Some(move_id)) => move_id,
             _ => {
@@ -5100,7 +5126,15 @@ impl Store {
                 let placed = match placed_in {
                     Some(folder) => {
                         let filled = match self.held_in_place(r, folder)? {
-                            Ok(_) => self.filled_placed(r, step, target, moved.dest_sha256)?,
+                            Ok(_) => {
+                                let published = match resumed {
+                                    true => None,
+                                    false => self.read(|c| {
+                                        crate::ingest::moves::published_stamp(c, move_id)
+                                    })?,
+                                };
+                                self.filled_placed(r, step, target, (moved.dest_sha256, published))?
+                            }
                             Err(why) => Err(format!("{target} was written, but {why}")),
                         };
                         match filled {

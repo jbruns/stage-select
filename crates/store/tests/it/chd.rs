@@ -1102,6 +1102,57 @@ fn a_cancel_while_the_last_disc_is_copied_and_hashed_leaves_its_game_as_it_was()
 }
 
 #[test]
+fn a_chd_whose_copy_into_the_folder_comes_out_wrong_is_not_published() {
+    let Some(_) = chdman() else { return };
+    let env = Env::new(None);
+    let (_, _, plan) = saga_converting(&env);
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    // Once the first disc's CHD is copied into the folder, one byte of the copy, in its hunks, comes out wrong; its
+    // length and header stay as they were.
+    let staging = env.dir().join(stage_select_api::build::STAGING);
+    let fired = std::sync::atomic::AtomicBool::new(false);
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |fault| {
+            if matches!(fault, stage_select_store::Fault::ChdCopied(_))
+                && !fired.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                let staged = walkdir::WalkDir::new(&staging)
+                    .into_iter()
+                    .map(|e| e.unwrap())
+                    .find(|e| e.file_type().is_file())
+                    .expect("the staged CHD")
+                    .into_path();
+                let mut bytes = std::fs::read(&staged).unwrap();
+                let at = bytes.len() / 2;
+                bytes[at] ^= 0xff;
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&staged)
+                    .unwrap();
+                std::io::Write::write_all(&mut file, &bytes).unwrap();
+            }
+        })));
+    let ended = env.store.run_build_job(job.id, None).unwrap();
+    env.store.hook_faults(None);
+
+    let disc = env
+        .items(&ended)
+        .into_iter()
+        .find(|i| i.target == SAGA_CHDS[0])
+        .unwrap();
+    assert_eq!(disc.state, ItemState::Failed, "{disc:?}");
+    assert!(
+        !saga_files(&env).iter().any(|n| n == SAGA_CHDS[0]),
+        "{:?}",
+        saga_files(&env)
+    );
+}
+
+#[test]
 fn a_cancel_once_a_games_discs_are_going_in_place_lets_them_all_finish() {
     let Some(_) = chdman() else { return };
     let env = Env::new(None);
