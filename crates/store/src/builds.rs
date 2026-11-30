@@ -910,7 +910,7 @@ fn stage_by_fd(
     file.set_modified(built_at)
         .and_then(|()| file.sync_all())
         .map_err(staged)?;
-    let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), to, staged)?;
+    let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), to)?;
     Ok(Staged {
         sha256,
         size,
@@ -923,22 +923,18 @@ fn stage_by_fd(
 }
 
 /// Verifies `file`, staged and synced with its modification time set, as the file holding `roms` loose, or as a ZIP,
-/// and returns its SHA-256 and size: a loose file verified and stamped by one read, a ZIP's payloads checked and then
-/// the ZIP hashed whole. What is read is counted to `to`.
+/// and returns its SHA-256 and size: verified and stamped by one read. What is read is counted to `to`.
 fn verified_stamp(
     file: &File,
     (loose, roms): (bool, &[ExpectedRom]),
     to: &Tally,
-    staged: impl Fn(io::Error) -> Failure,
 ) -> std::result::Result<(String, u64), Failure> {
     match (loose, roms) {
-        (true, [rom]) => build::verify_loose_stamped(file, rom, to).map_err(Failure::Item),
-        (true, _) => Err(Failure::Item("a loose file holds one ROM".into())),
-        (false, _) => {
-            verify(file, roms, to).map_err(Failure::Item)?;
-            sha256_of(file, to).map_err(staged)
-        }
+        (true, [rom]) => build::verify_loose_stamped(file, rom, to),
+        (true, _) => Err("a loose file holds one ROM".into()),
+        (false, _) => build::verify_stamped(file, roms, to),
     }
+    .map_err(Failure::Item)
 }
 
 /// Writes `item`, the Build's item `seq`, to `file`, new in the staging directory at `staged`, and verifies it.
@@ -1018,9 +1014,7 @@ fn stage(
         file.set_modified(built_at)
             .and_then(|()| file.sync_all())
             .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
-        let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), &chd.to, |e| {
-            Failure::Folder(format!("{}: {e}", staged.display()))
-        })?;
+        let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), &chd.to)?;
         if whole && sha256 != addition.sha256 {
             return Err(changed());
         }
@@ -1105,9 +1099,7 @@ fn stage(
     file.set_modified(built_at)
         .and_then(|()| file.sync_all())
         .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
-    let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), &chd.to, |e| {
-        Failure::Folder(format!("{}: {e}", staged.display()))
-    })?;
+    let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), &chd.to)?;
     Ok(Staged {
         sha256,
         size,

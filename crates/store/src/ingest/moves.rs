@@ -31,7 +31,8 @@ use stage_select_api::build::{ExpectedRom, FileStat, Marker, STATE};
 use stage_select_api::ingest::IngestMarker;
 use stage_select_api::lifecycle::RegistrationKind;
 use stage_select_engine::build::{
-    FromSource, repack_sources, sole_payload, verify, verify_loose, write_loose, write_loose_member,
+    FromSource, repack_sources, sole_payload, verify_loose_stamped, verify_stamped, write_loose,
+    write_loose_member,
 };
 use stage_select_engine::meter::{self, Tally, copy_chunked_seen};
 use stage_select_engine::payload::{Checksums, Hasher};
@@ -2457,7 +2458,7 @@ fn checksums_of(mut file: &std::fs::File, tally: &Tally) -> io::Result<Checksums
 }
 
 /// Checks the staged file `file` of `m`: a copy reads back as `source_sha`, when that is known; a repack is valid
-/// TorrentZip of its ROMs. Returns its SHA-256, and a copy's every checksum, read in the same pass.
+/// TorrentZip of its ROMs. Returns its SHA-256, and a copy's every checksum, read in the same pass: each is read once.
 fn check_written(
     m: &MoveRow,
     file: &std::fs::File,
@@ -2465,36 +2466,34 @@ fn check_written(
     to: &Tally,
 ) -> std::result::Result<(String, Option<Checksums>), String> {
     file.sync_all().map_err(|e| e.to_string())?;
+    if let Some(roms) = &m.roms {
+        let roms: Vec<ExpectedRom> = roms.iter().map(|(rom, _)| rom.clone()).collect();
+        let (sha, _) = match (m.loose, roms.as_slice()) {
+            (true, [rom]) => verify_loose_stamped(file, rom, to),
+            (true, _) => Err("a loose file is one ROM".into()),
+            (false, _) => verify_stamped(file, &roms, to),
+        }
+        .map_err(|why| {
+            format!(
+                "the repack of {} did not check: {why}; it was left as it is",
+                m.name
+            )
+        })?;
+        return Ok((sha, None));
+    }
     // Every checksum only of a copy whose original may be deleted, once it is exactly its ROM.
-    let (sha, sums) = match m.roms.is_none() && m.exact.is_some() {
+    let (sha, sums) = match m.exact.is_some() {
         true => {
             let sums = checksums_of(file, to).map_err(|e| e.to_string())?;
             (sums.sha256.clone(), Some(sums))
         }
         false => (sha256_of(file, to).map_err(|e| e.to_string())?.0, None),
     };
-    match &m.roms {
-        Some(roms) => {
-            let roms: Vec<ExpectedRom> = roms.iter().map(|(rom, _)| rom.clone()).collect();
-            match (m.loose, roms.as_slice()) {
-                (true, [rom]) => verify_loose(file, rom, to),
-                (true, _) => Err("a loose file is one ROM".into()),
-                (false, _) => verify(file, &roms, to),
-            }
-            .map_err(|why| {
-                format!(
-                    "the repack of {} did not check: {why}; it was left as it is",
-                    m.name
-                )
-            })?;
-        }
-        None if source_sha.is_some_and(|source| !source.eq_ignore_ascii_case(&sha)) => {
-            return Err(format!(
-                "the copy of {} did not read back the same; it was left as it is",
-                m.name
-            ));
-        }
-        None => {}
+    if source_sha.is_some_and(|source| !source.eq_ignore_ascii_case(&sha)) {
+        return Err(format!(
+            "the copy of {} did not read back the same; it was left as it is",
+            m.name
+        ));
     }
     Ok((sha, sums))
 }
@@ -2628,6 +2627,7 @@ mod tests {
     use std::io::Write;
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
+    use stage_select_engine::build::verify;
     use stage_select_engine::sha256_hex;
 
     use super::*;
@@ -2830,6 +2830,26 @@ mod tests {
             assert_eq!(read, 2 * 4, "{exact}");
         }
         FORCE_COPY.with(|f| f.set(false));
+    }
+
+    #[test]
+    fn a_repack_reads_its_original_once_and_its_repack_once() {
+        let env = env();
+        env.put("pong.a26", b"pong");
+        let rom = rom_of("Pong (USA).a26", b"pong");
+        let mv = env.mv("pong.a26", atari("Pong (USA).zip"), Some(vec![(rom, None)]));
+
+        let hashed = crate::payload_read();
+        let moved = env.store.move_out(mv).unwrap().unwrap();
+        let read = crate::payload_read() - hashed;
+
+        assert_eq!(moved.kind, "repack");
+        let zip = std::fs::metadata(env.tmp.path().join("lib/Atari/Pong (USA).zip"))
+            .unwrap()
+            .len();
+        // The original read as it is repacked, the repack read back once: checked against its ROM and hashed for its
+        // stamp in the same pass.
+        assert_eq!(read, 4 + zip);
     }
 
     #[test]

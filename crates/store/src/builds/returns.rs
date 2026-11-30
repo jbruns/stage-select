@@ -32,7 +32,7 @@ use stage_select_api::build::{
 };
 use stage_select_api::lifecycle::RegistrationKind;
 use stage_select_api::storage::placed_path;
-use stage_select_engine::build::{verify, verify_loose};
+use stage_select_engine::build::{verify_loose_stamped, verify_stamped};
 use stage_select_engine::meter::Tally;
 
 use super::place::SetDirs;
@@ -673,8 +673,8 @@ impl Store {
     }
 
     /// The placed file `pl`, back where it was placed, as statted and read, when it is the file the plan found, of
-    /// its size and modification time, verified against the DAT as `f`, then read whole through its own descriptor
-    /// while that holds; or None.
+    /// its size and modification time, verified against the DAT as `f` and hashed whole in the same read through its
+    /// own descriptor, while its stamp, ctime included, holds still across that read; or None.
     fn verified_back(
         &self,
         p: &Returning,
@@ -689,16 +689,16 @@ impl Store {
             return Ok(None);
         }
         let verified = match (f.loose, f.roms.as_slice()) {
-            (true, [rom]) => verify_loose(&file, rom, p.from),
+            (true, [rom]) => verify_loose_stamped(&file, rom, p.from),
             (true, _) => Err("a loose file holds one ROM".into()),
-            (false, roms) => verify(&file, roms, p.from),
+            (false, roms) => verify_stamped(&file, roms, p.from),
         };
-        if verified.is_err() {
+        let Ok((sha, _)) = verified else {
             return Ok(None);
-        }
-        Ok(still_sha256(&file, ctime_ns(&st), p.from)
-            .map_err(io_err)?
-            .map(|sha| (st, sha)))
+        };
+        let after = rustix::fs::fstat(&file).map_err(io_err)?;
+        let held = ctime_ns(&after) == ctime_ns(&st) && file_stat(&after) == file_stat(&st);
+        Ok(held.then_some((st, sha)))
     }
 
     /// Puts the placed file `pl`, placed file `k` of item `seq`, renamed home to `h`, back where it was placed, marked

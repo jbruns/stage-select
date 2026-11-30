@@ -566,7 +566,7 @@ fn a_builds_written_bytes_are_counted_for_its_job_and_root_and_kept_across_a_res
         (bytes, written.len() as u64)
     );
     assert_eq!(env.store.meter().total().written - before.written, bytes);
-    // Every source is read from the source set's root, at least once; each built file is read back to verify it.
+    // Every source is read from the source set's root, at least once.
     let sources: std::collections::BTreeSet<&str> = plan
         .content
         .items
@@ -582,8 +582,11 @@ fn a_builds_written_bytes_are_counted_for_its_job_and_root_and_kept_across_a_res
     assert!(sets.read >= source_bytes, "{} of {source_bytes}", sets.read);
     assert!(sets.files_read >= sources.len() as u64);
     assert_eq!(sets.written, 0, "a build only reads its source set");
-    // Each is hashed whole again once verified.
-    assert!(play.read > written.iter().sum::<u64>());
+    // Each is read back once, verified and hashed whole in the same pass.
+    assert_eq!(
+        (play.read, play.files_read),
+        (written.iter().sum::<u64>(), written.len() as u64)
+    );
 
     // Recorded in the write that ended it, so the Job as it ended carries it.
     let throughput = job.throughput.unwrap();
@@ -6361,6 +6364,52 @@ fn a_repack_keeps_the_old_copy_aside_by_the_hash_it_read_while_rewriting_it() {
 }
 
 #[test]
+fn a_cleanup_repack_reads_the_old_file_once_and_the_new_one_once() {
+    let (env, folder, dir, old) = complete_with_a_stored_zip();
+    let plan = cleanup(&env, &folder, repack("Combat (USA).zip"));
+    let play = env.store.meter().root("play");
+    let hashed = stage_select_store::payload_read();
+
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+
+    let new = std::fs::metadata(dir.join("Combat (USA).zip"))
+        .unwrap()
+        .len();
+    let play = env.store.meter().root("play") - play;
+    assert_eq!(stage_select_store::payload_read() - hashed, play.read);
+    // The old file is read as the rewrite reads it, hashing it whole for keeping it aside, and the new one once,
+    // checked against its ROMs and hashed for its stamp in the same pass.
+    let rewrite = {
+        let scratch = tempfile::tempdir().unwrap();
+        let (from, to) = (
+            scratch.path().join("old.zip"),
+            scratch.path().join("new.zip"),
+        );
+        std::fs::write(&from, &old).unwrap();
+        let rom = stage_select_api::build::ExpectedRom {
+            name: "Combat (USA).a26".into(),
+            size: b"combat".len() as u64,
+            crc: None,
+            md5: None,
+            sha1: None,
+            sha256: None,
+            header: None,
+        };
+        let read = stage_select_store::payload_read();
+        stage_select_engine::build::repack_from(
+            &std::fs::File::create_new(to).unwrap(),
+            &[rom],
+            &std::fs::File::open(from).unwrap(),
+            &Default::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        stage_select_store::payload_read() - read
+    };
+    assert_eq!((play.read, play.files_read), (rewrite + new, 2), "{play:?}");
+}
+
+#[test]
 fn an_interrupted_repack_of_a_file_no_longer_selected_leaves_the_folder_lacking_nothing() {
     let (env, folder, dir, old) = complete_with_a_stored_zip();
     // Combat's group becomes unresolved, with Yars its winner; building the resolved groups only leaves Combat's
@@ -6496,6 +6545,27 @@ fn built_as_zips(env: &Env) -> (LibraryFolder, i64) {
     let folder = env.folder("atari2600");
     assert_eq!(env.build(&env.plan(&folder, id)).state, JobState::Succeeded);
     (folder, id)
+}
+
+#[test]
+fn a_game_built_as_a_torrentzip_is_verified_and_stamped_reading_it_once() {
+    let env = Env::new();
+    env.audit();
+    let id = titles(&env, &["Pong (USA)", "Combat (USA)", "Breakout (USA)"]);
+    let folder = env.folder("atari2600");
+    let plan = env.plan(&folder, id);
+    let play = env.store.meter().root("play");
+
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+
+    let dir = env.play().join("atari2600");
+    let zips: u64 = ["Pong (USA).zip", "Combat (USA).zip", "Breakout (USA).zip"]
+        .iter()
+        .map(|n| std::fs::metadata(dir.join(n)).unwrap().len())
+        .sum();
+    // Each ZIP written is read once: checked against its ROMs and hashed for its stamp in the same pass.
+    let play = env.store.meter().root("play") - play;
+    assert_eq!((play.read, play.files_read), (zips, 3));
 }
 
 fn item<'a>(plan: &'a Plan, game: &str) -> &'a stage_select_api::build::PlanItem {
