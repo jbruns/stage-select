@@ -478,6 +478,12 @@ pub enum Fault {
     /// After both folders are synced when a stopped publish step with this sequence number, whose file was to be
     /// kept aside, finds it in neither place, before anything found there is recorded or the step ends.
     RepairFoundSynced(u32),
+    /// After a repair's publish step with this sequence number fails to put its new file in place, before the file
+    /// kept aside to clear that place is put back.
+    RepairPublishFailed(u32),
+    /// After the file a repair's publish step with this sequence number cleared its place of is renamed back, before
+    /// either folder is synced or anything is recorded.
+    RepairPutBack(u32),
     /// After recovery syncs both folders a stopped deletion of the kept file with this id touches, before it is
     /// checked, deleted or recorded.
     KeptDeletionSynced(i64),

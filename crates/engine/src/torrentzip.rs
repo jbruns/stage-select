@@ -173,6 +173,11 @@ fn put64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
+/// A member's general purpose flags: maximum compression, and UTF-8 when its name is stored so.
+fn flags_for(utf8: bool) -> u16 {
+    FLAG_MAX_COMPRESSION | if utf8 { FLAG_UTF8 } else { 0 }
+}
+
 /// A 32-bit field, or `0xFFFFFFFF` when ZIP64 carries the value.
 fn narrow(v: u64, limits: Limits) -> u32 {
     if v >= limits.wide { u32::MAX } else { v as u32 }
@@ -233,26 +238,11 @@ impl<W: Write + Seek> Writer<W> {
     /// Deflates `size` bytes read from `payload` as the member `name`. Members must be added in [`compare_names`]
     /// order, and `size` must be the payload's exact size: it decides the member's header before it is read.
     pub fn add(&mut self, name: &str, size: u64, payload: &mut dyn Read) -> Result<(), Error> {
-        if let Some(why) = unsafe_name(name) {
-            return Err(invalid(format!("{name:?}: {why}")));
-        }
-        let (stored, utf8) = encode_name(name);
-        if stored.is_empty() || stored.len() > u16::MAX as usize {
-            return Err(invalid(format!(
-                "{name:?}: a member name is 1 to 65535 bytes"
-            )));
-        }
-        if let Some((last, _)) = self.members.last()
-            && compare_stored(last, &stored) != Ordering::Less
-        {
-            return Err(invalid(format!(
-                "{name}: members are added once each, in TorrentZip order"
-            )));
-        }
+        let (stored, utf8) = self.next_name(name)?;
         let limits = self.limits;
         let offset = self.out.stream_position()? - self.start;
         let zip64 = size >= limits.wide;
-        let flags = FLAG_MAX_COMPRESSION | if utf8 { FLAG_UTF8 } else { 0 };
+        let flags = flags_for(utf8);
         let local = local_header(&stored, flags, 0, size, 0, offset, zip64, limits);
         self.out.write_all(&local)?;
 
@@ -305,6 +295,96 @@ impl<W: Write + Seek> Writer<W> {
             },
         ));
         Ok(())
+    }
+
+    /// Adds `member` of the TorrentZip `source`, as [`central`] lists it, as the member `name`, its deflated data
+    /// copied unchanged: TorrentZip's deflate stream depends on the payload alone, so only its headers change. The
+    /// member's local header is read and checked as [`validate`] checks it; its data is neither inflated nor checked
+    /// against its CRC-32, which whoever reads the archive next checks. Members must be added in [`compare_names`]
+    /// order.
+    pub fn copy(
+        &mut self,
+        name: &str,
+        source: &mut (impl Read + Seek),
+        member: &Member,
+    ) -> Result<(), Error> {
+        let (stored, utf8) = self.next_name(name)?;
+        let limits = self.limits;
+        let Member {
+            size,
+            crc,
+            compressed,
+            ..
+        } = *member;
+        let zip64 = size >= limits.wide;
+        let (theirs, their_utf8) = encode_name(&member.name);
+        let their_flags = flags_for(their_utf8);
+        let want = local_header(
+            &theirs,
+            their_flags,
+            crc,
+            size,
+            compressed,
+            member.offset,
+            zip64,
+            limits,
+        );
+        source.seek(SeekFrom::Start(member.offset))?;
+        let mut got = vec![0; want.len()];
+        source
+            .read_exact(&mut got)
+            .map_err(|_| invalid(format!("{}: the archive is cut short", member.name)))?;
+        if got != want {
+            return Err(invalid(format!(
+                "{}: its local header differs from TorrentZip's for its central directory entry",
+                member.name
+            )));
+        }
+        let offset = self.out.stream_position()? - self.start;
+        let flags = flags_for(utf8);
+        self.out.write_all(&local_header(
+            &stored, flags, crc, size, compressed, offset, zip64, limits,
+        ))?;
+        let copied = io::copy(&mut source.take(compressed), &mut self.out)?;
+        if copied != compressed {
+            return Err(invalid(format!(
+                "{}: the archive is cut short",
+                member.name
+            )));
+        }
+        self.members.push((
+            stored,
+            Member {
+                name: name.to_owned(),
+                size,
+                crc,
+                compressed,
+                offset,
+                utf8,
+            },
+        ));
+        Ok(())
+    }
+
+    /// The stored form of `name`, the next member's, once it is a name TorrentZip can hold that comes after the last.
+    fn next_name(&self, name: &str) -> Result<(Vec<u8>, bool), Error> {
+        if let Some(why) = unsafe_name(name) {
+            return Err(invalid(format!("{name:?}: {why}")));
+        }
+        let (stored, utf8) = encode_name(name);
+        if stored.is_empty() || stored.len() > u16::MAX as usize {
+            return Err(invalid(format!(
+                "{name:?}: a member name is 1 to 65535 bytes"
+            )));
+        }
+        if let Some((last, _)) = self.members.last()
+            && compare_stored(last, &stored) != Ordering::Less
+        {
+            return Err(invalid(format!(
+                "{name}: members are added once each, in TorrentZip order"
+            )));
+        }
+        Ok((stored, utf8))
     }
 
     /// Writes the central directory and its end records, and returns the output.
@@ -763,7 +843,7 @@ fn validate_with(file: &mut (impl Read + Seek), limits: Limits) -> Result<Vec<Me
         )?;
         let (stored, utf8) = encode_name(&m.name);
         let zip64 = m.size >= limits.wide;
-        let flags = FLAG_MAX_COMPRESSION | if utf8 { FLAG_UTF8 } else { 0 };
+        let flags = flags_for(utf8);
         let want = local_header(
             &stored,
             flags,
