@@ -23,7 +23,7 @@ use stage_select_api::ingest::FolderEntry;
 use stage_select_api::lifecycle::RegistrationKind;
 use stage_select_api::planning::PlanStep;
 use stage_select_api::repair::{
-    KeptFileReviewed, PlanRepair, PlannedStep, RepairChoice, RepairOutcome, RepairPlan,
+    KeptFileReviewed, PlanRepair, PlannedStep, RepairChoice, RepairKind, RepairOutcome, RepairPlan,
     RepairPlanContent, RepairRom, RepairStep, SeenFile, SourceSetMarker,
 };
 use stage_select_api::storage::{StorageScope, placed_path, release_of, split_placed};
@@ -882,8 +882,11 @@ struct Held {
     proven_by: HashMap<String, Vec<u32>>,
     /// The original each Delete step deletes, by the Delete step.
     original_of: HashMap<u32, String>,
-    /// The last Delete step each Build step's file proves, by the Build step.
+    /// The last Delete or Keep step each Build step's file proves, by the Build step.
     last_proof: HashMap<u32, u32>,
+    /// Each Keep step that sets a Conversion's original aside once its new files are in place, with the Build and
+    /// Publish steps of every file converted from it, each to verify in place before it is set aside.
+    converted: HashMap<u32, Vec<(u32, u32)>>,
 }
 
 /// An original a Delete step deletes, as its Conversion holds it.
@@ -907,23 +910,68 @@ struct HeldStaged {
 }
 
 impl Held {
-    /// Nothing held yet, for the Delete steps of `plan`.
+    /// Nothing held yet, for the Delete steps of `plan` and the Keep steps that set a Conversion's original aside.
     fn of(plan: &RepairPlan) -> Held {
         let mut held = Held::default();
-        for (seq, s) in plan.content.steps.iter().enumerate() {
+        let steps = &plan.content.steps;
+        let converts: HashSet<&str> = (plan.content.items.iter())
+            .filter(|i| matches!(i.kind, RepairKind::Convert | RepairKind::Rename))
+            .map(|i| i.key.as_str())
+            .collect();
+        let mut deleted: HashSet<u32> = HashSet::new();
+        for (seq, s) in steps.iter().enumerate() {
             if let RepairStep::Delete {
-                path, build, also, ..
+                path,
+                build,
+                keep,
+                publish,
+                also,
             } = &s.step
             {
-                let builds: Vec<u32> = std::iter::once(*build)
-                    .chain(also.iter().map(|(b, _)| *b))
+                let pairs: Vec<(u32, u32)> = std::iter::once((*build, *publish))
+                    .chain(also.iter().copied())
                     .collect();
-                for b in &builds {
+                for (b, _) in &pairs {
                     held.last_proof.insert(*b, seq as u32);
                 }
-                held.proven_by.insert(path.clone(), builds);
+                held.proven_by
+                    .insert(path.clone(), pairs.iter().map(|(b, _)| *b).collect());
                 held.original_of.insert(seq as u32, path.clone());
+                // An original in the way of a new file is kept aside before that file is put in place.
+                if *publish < *keep {
+                    held.converted.insert(*keep, pairs);
+                }
+                deleted.insert(*keep);
             }
+        }
+        // With no Delete step, as when you don't delete originals, a Conversion's original is set aside once each
+        // file its Keep step waits for is in place: its own item's Publish steps, each with its Build step.
+        for (seq, s) in steps.iter().enumerate() {
+            let seq = seq as u32;
+            let RepairStep::Keep { needs, .. } = &s.step else {
+                continue;
+            };
+            if deleted.contains(&seq) || !converts.contains(s.item.as_str()) {
+                continue;
+            }
+            let pairs: Vec<(u32, u32)> = (needs.iter())
+                .filter(|&&n| n < seq)
+                .filter_map(|&n| match steps.get(n as usize) {
+                    Some(PlannedStep {
+                        item,
+                        step: RepairStep::Publish { build, .. },
+                    }) if *item == s.item => Some((*build, n)),
+                    _ => None,
+                })
+                .collect();
+            if pairs.is_empty() {
+                continue;
+            }
+            for (b, _) in &pairs {
+                let last = held.last_proof.entry(*b).or_insert(seq);
+                *last = (*last).max(seq);
+            }
+            held.converted.insert(seq, pairs);
         }
         held
     }
@@ -961,7 +1009,7 @@ impl Repairing<'_> {
         }
     }
 
-    /// Drops what Delete step `delete` held that no later Delete step needs.
+    /// Drops what Delete or Keep step `delete` held that no later step needs.
     fn release(&self, delete: u32) {
         let mut held = self.held.borrow_mut();
         let Held {
@@ -2642,87 +2690,10 @@ impl Store {
                 sources,
                 loose,
             } => self.run_build(r, step, (target, roms, sources, *loose), droppable),
-            RepairStep::Keep {
-                path,
-                kept_name,
-                reason,
-                seen,
-                needs,
-                ..
-            } => {
-                for need in needs {
-                    let needed = self.other_step(r.plan.id, *need)?;
-                    if needed.state != "done" {
-                        let why = match &needed.step {
-                            // A placed CHD is released only with every file laid out beside it.
-                            RepairStep::Keep { path: beside, .. } => format!(
-                                "{path} was left as it is, since {beside} could not be set aside with it"
-                            ),
-                            // A file of another item, written with a copy of what this one holds.
-                            RepairStep::Build { target, .. }
-                            | RepairStep::Publish { target, .. }
-                            | RepairStep::Fill { target, .. }
-                            | RepairStep::Rename { to: target, .. }
-                                if needed.item != step.item =>
-                            {
-                                format!(
-                                    "{path} was left as it is, since {target}, which would hold a copy of \
-                                     what it holds, was not written"
-                                )
-                            }
-                            _ => format!(
-                                "{path} was left as it is, since its game's new file was not written"
-                            ),
-                        };
-                        return self.step_failed(
-                            step,
-                            "skipped",
-                            format!("{why}: {}", needed.error.unwrap_or_default()),
-                        );
-                    }
-                }
-                // A Conversion's original that is to be deleted is set aside only once every file converted from it
-                // verifies, so that one that does not leaves it where it is. A Keep a stop left moving finishes.
-                let converted = r.plan.content.steps.iter().find_map(|s| match &s.step {
-                    RepairStep::Delete {
-                        keep,
-                        build,
-                        publish,
-                        also,
-                        ..
-                    } if *keep == step.seq && *publish < step.seq && step.state == "pending" => {
-                        Some((*build, *publish, also))
-                    }
-                    _ => None,
-                });
-                if let Some((build, publish, also)) = converted {
-                    for &(build, publish) in std::iter::once(&(build, publish)).chain(also) {
-                        if let Err(why) = self.converted_verified(r, build, publish)? {
-                            return self.step_failed(
-                                step,
-                                "skipped",
-                                format!(
-                                    "{path} was left as it is, since its converted file did not verify: {why}"
-                                ),
-                            );
-                        }
-                    }
-                }
-                // The file at a Rename's target is set aside only once the file renamed there still reads as
-                // the plan found it, so that one changed since leaves both where they are: before a Keep starts, and
-                // again when a stop left it moving with the file still in place.
-                let unmoved = step.state == "pending"
-                    || (step.state == "moving" && still_seen(r, path, &seen_of(seen))?);
-                if unmoved && let Some(why) = self.rename_onto_changed(r, path)? {
-                    return self.step_failed(
-                        step,
-                        "skipped",
-                        format!(
-                            "{path} was left as it is, as the file to be renamed in its place can't be: {why}"
-                        ),
-                    );
-                }
-                self.run_keep(r, step, path, kept_name, reason, &seen_of(seen))
+            RepairStep::Keep { .. } => {
+                let ran = self.run_keep_step(r, step);
+                r.release(step.seq);
+                ran
             }
             RepairStep::Rename {
                 from,
@@ -2745,6 +2716,88 @@ impl Store {
                 ran
             }
         }
+    }
+
+    /// Runs Keep step `step` once every step it waits for is done, and, for a Conversion's original, once every file
+    /// converted from it verifies in place.
+    fn run_keep_step(&self, r: &Repairing, step: &StepRow) -> Ran {
+        let RepairStep::Keep {
+            path,
+            kept_name,
+            reason,
+            seen,
+            needs,
+            ..
+        } = &step.step
+        else {
+            unreachable!("a keep step");
+        };
+        for need in needs {
+            let needed = self.other_step(r.plan.id, *need)?;
+            if needed.state != "done" {
+                let why = match &needed.step {
+                    // A placed CHD is released only with every file laid out beside it.
+                    RepairStep::Keep { path: beside, .. } => format!(
+                        "{path} was left as it is, since {beside} could not be set aside with it"
+                    ),
+                    // A file of another item, written with a copy of what this one holds.
+                    RepairStep::Build { target, .. }
+                    | RepairStep::Publish { target, .. }
+                    | RepairStep::Fill { target, .. }
+                    | RepairStep::Rename { to: target, .. }
+                        if needed.item != step.item =>
+                    {
+                        format!(
+                            "{path} was left as it is, since {target}, which would hold a copy of \
+                                 what it holds, was not written"
+                        )
+                    }
+                    _ => format!(
+                        "{path} was left as it is, since its game's new file was not written"
+                    ),
+                };
+                return self.step_failed(
+                    step,
+                    "skipped",
+                    format!("{why}: {}", needed.error.unwrap_or_default()),
+                );
+            }
+        }
+        // A Conversion's original is set aside only once every file converted from it verifies, whether it is
+        // to be deleted or not, and after a stop as before one, so that one that does not leaves it where it
+        // is. A Keep a stop left moving finishes.
+        let converted = match step.state.as_str() {
+            "pending" => r.held.borrow().converted.get(&step.seq).cloned(),
+            _ => None,
+        };
+        if let Some(pairs) = converted {
+            for (build, publish) in pairs {
+                if let Err(why) = self.converted_verified(r, build, publish)? {
+                    return self.step_failed(
+                            step,
+                            "skipped",
+                            format!(
+                                "{path} was left as it is, since its converted file did not verify: {why}"
+                            ),
+                        );
+                }
+            }
+        }
+        // The file at a Rename's target is set aside only once the file renamed there still reads as
+        // the plan found it, so that one changed since leaves both where they are: before a Keep starts, and
+        // again when a stop left it moving with the file still in place.
+        let unmoved = step.state == "pending"
+            || (step.state == "moving" && still_seen(r, path, &seen_of(seen))?);
+        if unmoved && let Some(why) = self.rename_onto_changed(r, path)? {
+            return self.step_failed(
+                    step,
+                    "skipped",
+                    format!(
+                        "{path} was left as it is, as the file to be renamed in its place can't be: {why}"
+                    ),
+                );
+        }
+        self.run_keep(r, step, path, kept_name, reason, &seen_of(seen))
     }
 
     /// Writes a Build step's file under a staged name recorded first, from its sources while each is still the file
