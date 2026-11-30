@@ -8,7 +8,9 @@ use crate::common::*;
 use crate::sevenz_fixtures;
 use stage_select_api::build::PlanKeptDeletion;
 use stage_select_api::ingest::Need;
-use stage_select_api::repair::{PlanRepair, RepairChoice, RepairKind, RepairPlan, RepairStep};
+use stage_select_api::repair::{
+    PlanRepair, RepairChoice, RepairKind, RepairOutcome, RepairPlan, RepairStep,
+};
 use stage_select_api::storage::{StorageFormat, SystemStorage};
 use stage_select_api::{AuditEvidence, Finding, GameStatus, ImportOutcome, JobKind, JobState};
 use stage_select_engine::build::is_torrentzip;
@@ -3687,6 +3689,173 @@ fn a_torrentzip_renamed_member_by_member_whose_new_file_breaks_keeps_its_origina
         "the original stays in the kept files: {kept:?}"
     );
     assert!(zip.exists());
+}
+
+/// Runs the repair of Adventure's misnamed members, `plan`, with a folder made at `Adventure (USA).zip` once the
+/// original is kept aside, so that the new file can't be put in place; `hook` sees every other fault. Returns the
+/// repair as it ended.
+fn renamed_members_blocked(
+    env: &Env,
+    plan: &RepairPlan,
+    hook: impl Fn(Fault, u32) + Send + Sync + 'static,
+) -> RepairPlan {
+    let keep = step_seq(
+        plan,
+        |s| matches!(s, RepairStep::Keep { path, .. } if path == "Adventure (USA).zip"),
+    );
+    let publish = step_seq(plan, |s| matches!(s, RepairStep::Publish { .. }));
+    assert!(keep < publish, "{:#?}", plan.content.steps);
+    let zip = env.set().join("Adventure (USA).zip");
+    env.store.hook_faults(Some(std::sync::Arc::new(move |at| {
+        if at == Fault::RepairStepDone(keep) {
+            std::fs::create_dir(&zip).unwrap();
+        }
+        hook(at, publish);
+    })));
+    let approved = env
+        .store
+        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.run_repair_job(&approved)
+    }));
+    if ran.is_err() {
+        env.store.hook_faults(None);
+        env.store.recover_jobs(WORKERS).unwrap();
+        env.run_repair_job(&env.store.repair_plan(plan.id).unwrap());
+    }
+    env.store.hook_faults(None);
+    env.store.fulfil_repair_audits().unwrap();
+    env.store.repair_plan(plan.id).unwrap()
+}
+
+/// The outcome of Adventure in `done`, which failed as its new file could not be put in place.
+fn adventure_failed(done: &RepairPlan) -> &RepairOutcome {
+    assert!(done.finished_at.is_some(), "{done:?}");
+    let outcome = done
+        .outcomes
+        .iter()
+        .find(|o| o.item == "game:Adventure (USA)")
+        .unwrap();
+    assert!(!outcome.done, "{outcome:?}");
+    assert!(
+        outcome
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("could not be put in place")),
+        "{outcome:?}"
+    );
+    outcome
+}
+
+#[test]
+fn a_torrentzip_whose_renamed_members_cant_be_put_in_place_has_its_original_put_back() {
+    for delete_originals in [false, true] {
+        let env = Env::new();
+        set_source_policy(&env, StorageFormat::TorrentZip, delete_originals);
+        let zip = adventure_with_misnamed_members(&env);
+        let original = std::fs::read(&zip).unwrap();
+        env.audit(AuditEvidence::Full);
+        let plan = env.plan();
+        let blocker = zip.clone();
+        // The folder in the way is gone once the publish has failed, so the original can go back.
+        let done = renamed_members_blocked(&env, &plan, move |at, publish| {
+            if at == Fault::RepairPublishFailed(publish) {
+                std::fs::remove_dir(&blocker).unwrap();
+            }
+        });
+
+        let outcome = adventure_failed(&done);
+        assert_eq!(std::fs::read(&zip).unwrap(), original, "{outcome:?}");
+        assert!(
+            outcome
+                .detail
+                .iter()
+                .any(|d| d.contains("Adventure (USA).zip was put back")),
+            "{outcome:?}"
+        );
+        // Only the new file that could not be put in place is kept.
+        let kept = env.store.source_kept_files("Alpha").unwrap();
+        assert_eq!(kept.len(), 1, "{kept:#?}");
+        assert!(
+            kept[0].reason.contains("could not be put in place"),
+            "{kept:#?}"
+        );
+
+        env.run_queued_audit(&done);
+        let again = env.plan();
+        let adventure = item(&again, "game:Adventure (USA)");
+        assert_eq!(adventure.kind, RepairKind::Rename, "{adventure:?}");
+        let done = env.approve(&again);
+        env.run_queued_audit(&done);
+        assert_eq!(status_of(&env, "Adventure (USA)"), GameStatus::Complete);
+        assert!(is_torrentzip(&zip));
+    }
+}
+
+#[test]
+fn an_original_put_back_as_a_stop_cut_short_is_recorded_put_back_on_recovery() {
+    let env = Env::new();
+    let zip = adventure_with_misnamed_members(&env);
+    let original = std::fs::read(&zip).unwrap();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan();
+    let blocker = zip.clone();
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop = stopped.clone();
+    // The service stops once the original is renamed back, before that is recorded.
+    let done = renamed_members_blocked(&env, &plan, move |at, publish| {
+        if at == Fault::RepairPublishFailed(publish) {
+            std::fs::remove_dir(&blocker).unwrap();
+        } else if at == Fault::RepairPutBack(publish) {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            panic!("stopped");
+        }
+    });
+
+    assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+    adventure_failed(&done);
+    assert_eq!(std::fs::read(&zip).unwrap(), original);
+    let kept = env.store.source_kept_files("Alpha").unwrap();
+    assert!(
+        kept.iter()
+            .all(|k| k.name != "Adventure (USA).zip"
+                || k.reason.contains("could not be put in place")),
+        "{kept:#?}"
+    );
+    env.run_queued_audit(&done);
+    let done = env.approve(&env.plan());
+    env.run_queued_audit(&done);
+    assert_eq!(status_of(&env, "Adventure (USA)"), GameStatus::Complete);
+}
+
+#[test]
+fn an_original_that_cant_be_put_back_stays_kept_and_the_outcome_says_where() {
+    let env = Env::new();
+    let zip = adventure_with_misnamed_members(&env);
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan();
+    let done = renamed_members_blocked(&env, &plan, |_, _| {});
+
+    let outcome = adventure_failed(&done);
+    let kept = env.store.source_kept_files("Alpha").unwrap();
+    let original = kept
+        .iter()
+        .find(|k| !k.reason.contains("could not be put in place"))
+        .unwrap_or_else(|| panic!("{kept:#?}"));
+    let at = format!(
+        ".stage-select/retained/{}/{}",
+        original.generation, original.kept_name
+    );
+    assert!(env.set().join(&at).is_file());
+    assert!(
+        outcome
+            .detail
+            .iter()
+            .any(|d| d.contains("could not be put back") && d.contains(&at)),
+        "{outcome:?}"
+    );
+    assert!(zip.is_dir());
 }
 
 #[test]
