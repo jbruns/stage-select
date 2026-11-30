@@ -554,6 +554,22 @@ pub enum RemovalKind {
     Leave,
 }
 
+impl RemovalKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RemovalKind::Keep => "keep",
+            RemovalKind::Forget => "forget",
+            RemovalKind::Leave => "leave",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<RemovalKind> {
+        [RemovalKind::Keep, RemovalKind::Forget, RemovalKind::Leave]
+            .into_iter()
+            .find(|k| k.as_str() == s)
+    }
+}
+
 /// A built file whose game is no longer selected, and what the plan does with it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanRemoval {
@@ -1288,6 +1304,10 @@ pub struct BuildItem {
     pub state: ItemState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// For a `remove` item, what it does with the built file: keeps it aside, or forgets the record of one gone
+    /// already, which removes nothing. None for other items, and for removals recorded before Builds recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removal: Option<RemovalKind>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1347,14 +1347,13 @@ fn with_delete_originals_on_a_disc_converted_from_torrentzip_to_loose_files_has_
     }
 }
 
-#[test]
-fn a_disc_whose_roms_differ_from_its_torrentzip_is_replaced_not_converted() {
+/// Builds every game as a TorrentZip, then imports a newer revision listing another second track for Orbit, under
+/// the same name, which the source set now holds, and stores the games loose: Orbit's loose files hold other ROMs than
+/// its ZIP, so the ZIP is replaced, not converted. `delete` is Delete Originals After Conversion.
+fn built_as_zips_then_orbit_revised(delete: bool) -> (Env, LibraryFolder) {
     let mut env = Env::new(StorageFormat::TorrentZip);
     let folder = env.folder();
     env.built(&folder, env.selection(&ALL));
-
-    // The newer revision lists another second track for Orbit, under the same name, which the source set now holds:
-    // its loose files hold other ROMs than its ZIP.
     let track = rom("Orbit (USA) (Track 2).bin", &noise(40, 2352 * 200));
     write_loose_folder(
         &env.tmp.path().join("roots/sets").join(SET),
@@ -1380,9 +1379,26 @@ fn a_disc_whose_roms_differ_from_its_torrentzip_is_replaced_not_converted() {
         .unwrap();
     env.set(SystemStorage {
         format: Some(StorageFormat::LooseFolder),
-        delete_originals: Some(true),
+        delete_originals: Some(delete),
         ..Default::default()
     });
+    (env, folder)
+}
+
+/// The Build item seq of each file `plan` writes, by its game, in the order the Build writes them.
+fn written_seqs(plan: &Plan) -> Vec<(&str, i64)> {
+    plan.content
+        .items
+        .iter()
+        .filter(|i| i.kind.writes())
+        .enumerate()
+        .map(|(seq, i)| (i.game.as_str(), seq as i64))
+        .collect()
+}
+
+#[test]
+fn a_disc_whose_roms_differ_from_its_torrentzip_is_replaced_not_converted() {
+    let (env, folder) = built_as_zips_then_orbit_revised(true);
     let plan = env.plan(&folder, env.selection(&ALL));
     let orbit = items_of(&plan, CD);
     assert!(orbit.iter().all(|i| i.converts.is_empty()), "{orbit:#?}");
@@ -1402,6 +1418,112 @@ fn a_disc_whose_roms_differ_from_its_torrentzip_is_replaced_not_converted() {
     assert_eq!(job.state, JobState::Succeeded, "{job:?}");
     // Delete Originals After Conversion never applies to a replacement: the ZIP is only kept aside.
     assert_eq!(env.kept(&folder), ["Orbit (USA).zip"]);
+}
+
+#[test]
+fn a_build_cancelled_once_a_games_files_are_in_place_has_set_aside_the_file_they_replace_and_left_the_next_game()
+ {
+    let (env, folder) = built_as_zips_then_orbit_revised(false);
+    let plan = env.plan(&folder, env.selection(&ALL));
+    let seqs = written_seqs(&plan);
+    let orbit = seqs.iter().filter(|(g, _)| *g == CD).map(|(_, s)| *s);
+    let last = orbit.clone().max().unwrap();
+    // The games written after Orbit, which the cancel comes before.
+    let after: Vec<&str> = seqs
+        .iter()
+        .filter(|(_, s)| *s > last)
+        .map(|(g, _)| *g)
+        .collect();
+    assert!(!after.is_empty(), "{seqs:?}");
+    let ended = env.build_cancelled_at(&plan, move |f| {
+        f == stage_select_store::Fault::AfterPublish(last)
+    });
+
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+    // Orbit is wholly new: its loose files are in place, and the ZIP they replace is kept aside.
+    let files = env.files();
+    assert!(!files.iter().any(|f| f == "Orbit (USA).zip"), "{files:?}");
+    assert!(
+        files
+            .iter()
+            .filter(|f| f.starts_with("Orbit (USA).cue/"))
+            .count()
+            == 3,
+        "{files:?}"
+    );
+    assert!(
+        env.kept(&folder).iter().any(|k| k == "Orbit (USA).zip"),
+        "{:?}",
+        env.kept(&folder)
+    );
+    // The next game is wholly old.
+    for game in after {
+        let release = stage_select_api::storage::release_of(game);
+        assert!(
+            files
+                .iter()
+                .any(|f| !f.contains('/') && f.starts_with(&release) && f.ends_with(".zip")),
+            "{game}: {files:?}"
+        );
+        assert!(
+            !files
+                .iter()
+                .any(|f| f.contains('/') && f.starts_with(&release)),
+            "{game}: {files:?}"
+        );
+    }
+}
+
+#[test]
+fn a_build_whose_replaced_file_changed_since_the_plan_ends_failed_and_names_it() {
+    let (env, folder) = built_as_zips_then_orbit_revised(false);
+    let plan = env.plan(&folder, env.selection(&ALL));
+    let first = written_seqs(&plan)
+        .into_iter()
+        .find(|(g, _)| *g == CD)
+        .unwrap()
+        .1;
+    let zip = env.dir().join("Orbit (USA).zip");
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    // Touched once Orbit's first loose file is in place, before the ZIP it replaces is set aside.
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |fault| {
+            if fault == stage_select_store::Fault::AfterPublish(first) {
+                std::fs::File::options()
+                    .write(true)
+                    .open(&zip)
+                    .unwrap()
+                    .set_modified(
+                        std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
+                    )
+                    .unwrap();
+            }
+        })));
+    let ended = env.store.run_build_job(job.id, None).unwrap();
+    env.store.hook_faults(None);
+
+    assert_eq!(ended.state, JobState::Failed, "{ended:?}");
+    let error = ended.error.as_deref().unwrap();
+    assert!(
+        error.contains("Orbit (USA).zip was not set aside: it changed since you approved the plan"),
+        "{error}"
+    );
+    let build = env.store.build_of_job(ended.id).unwrap().unwrap();
+    assert_eq!(build.state, stage_select_api::build::BuildState::Failed);
+    // Every other game was still built, and the ZIP is left where it is.
+    assert!(env.files().iter().any(|f| f == "Orbit (USA).zip"));
+    let items = env.items(&ended);
+    assert!(
+        items
+            .iter()
+            .filter(|i| i.target != "Orbit (USA).zip")
+            .all(|i| i.state == ItemState::Applied),
+        "{items:#?}"
+    );
 }
 
 #[test]

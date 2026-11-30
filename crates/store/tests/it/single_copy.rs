@@ -2120,7 +2120,7 @@ fn an_upgraded_store_whose_builds_audit_kept_its_content_from_before_placing_rea
     // As 0.14.0 left it: the Audit's Entries name the placed files, its content SHA-256 the files as it found them.
     db(&env)
         .execute_batch(&format!(
-            "UPDATE audits SET content_sha256 = '{before}'; DROP TABLE dat_cue_sheets; ALTER TABLE dat_revisions DROP COLUMN cue_sheets; PRAGMA user_version = 10;"
+            "UPDATE audits SET content_sha256 = '{before}'; DROP TABLE dat_cue_sheets; ALTER TABLE dat_revisions DROP COLUMN cue_sheets; ALTER TABLE build_items DROP COLUMN removal; PRAGMA user_version = 10;"
         ))
         .unwrap();
     let (env, blocked) = env.restart();
