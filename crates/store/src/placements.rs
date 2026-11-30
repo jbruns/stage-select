@@ -543,13 +543,19 @@ fn drop_unplaced(tx: &Transaction, set: i64, game: &str) -> Result<()> {
 
 /// The Library Folder `rel` in the Root `root`, holding Placed Games. A folder through a symlink is left for the walk
 /// that opens it, never following one, to report its files Unreadable. One that is otherwise not there, as when its
-/// share is unmounted, refuses the Audit, so that its Placed Games never read Missing for it.
-fn placed_folder(roots: &crate::roots::Roots, root: &str, rel: &str) -> Result<Resolved> {
+/// share is unmounted, refuses the Audit, so that its Placed Games never read Missing for it; unless it was `deleted`
+/// ([`crate::recreate::deleted`]), when the walk finds its files gone.
+fn placed_folder(
+    roots: &crate::roots::Roots,
+    root: &str,
+    rel: &str,
+    deleted: bool,
+) -> Result<Resolved> {
     let root_config = roots
         .root(root)
         .ok_or_else(|| Error::Refused(format!("no root named {root} is registered")))?;
     let beneath = resolve_beneath(root_config, rel, "a library folder's path")?;
-    if beneath.no_symlink().is_ok() {
+    if beneath.no_symlink().is_ok() && !deleted {
         beneath.existing_dir().map_err(|e| {
             let why = match e {
                 Error::Refused(why) => why,
@@ -580,8 +586,13 @@ impl Store {
             match folders.last_mut() {
                 Some((folder, _, paths)) if *folder == file.library_folder => paths.push(file.path),
                 _ => {
-                    let row = self.read(|c| folder_by_id(c, file.library_folder))?;
-                    let resolved = placed_folder(roots, &row.root, &row.path)?;
+                    let (row, deleted) = self.read(|c| {
+                        Ok((
+                            folder_by_id(c, file.library_folder)?,
+                            crate::recreate::deleted(c, roots, file.library_folder)?,
+                        ))
+                    })?;
+                    let resolved = placed_folder(roots, &row.root, &row.path, deleted)?;
                     folders.push((file.library_folder, resolved, vec![file.path]));
                 }
             }

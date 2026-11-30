@@ -18,6 +18,7 @@ pub mod lifecycle;
 mod operations;
 pub mod permissions;
 mod profiles;
+mod recreate;
 pub mod repair;
 mod roots;
 pub mod selection;

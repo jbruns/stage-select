@@ -8244,6 +8244,7 @@ fn a_built_file_recorded_before_its_identity_was_is_read_once_and_then_trusted_u
         "ALTER TABLE built_files DROP COLUMN dev;
          ALTER TABLE built_files DROP COLUMN ino;
          ALTER TABLE built_files DROP COLUMN ctime_ns;
+         DROP TABLE library_folder_recreations;
          PRAGMA user_version = 13;",
     )
     .unwrap();

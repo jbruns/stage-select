@@ -577,7 +577,13 @@ fn check_folder(
         Err(reason) => {
             blockers.push(blocker(
                 BlockerKind::FolderMissing,
-                format!("the library folder cannot be opened: {reason}. Is its share mounted?"),
+                crate::recreate::unopened(
+                    roots,
+                    &folder.root,
+                    &folder.path,
+                    &reason,
+                    &inputs.placed,
+                ),
             ));
             return None;
         }
@@ -658,7 +664,15 @@ fn check_folder(
     );
     let scan = match &problem {
         Some(problem) => {
-            blockers.push(blocker(BlockerKind::Marker, problem.clone()));
+            let lost =
+                crate::recreate::lost_note(crate::recreate::lost_in(Some(&dir), &inputs.placed));
+            blockers.push(blocker(
+                BlockerKind::Marker,
+                match lost {
+                    Some(lost) => format!("{problem}. {lost}"),
+                    None => problem.clone(),
+                },
+            ));
             None
         }
         None => Some({

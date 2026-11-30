@@ -1358,8 +1358,15 @@ impl Store {
                 finish_running(tx, &self.meter, job, JobState::Succeeded, None)
             });
         }
-        let dir = open_folder(roots, &inputs.folder.root, &inputs.folder.path)
-            .map_err(|e| Error::Refused(format!("the library folder cannot be opened: {e}")))?;
+        let dir = open_folder(roots, &inputs.folder.root, &inputs.folder.path).map_err(|e| {
+            Error::Refused(crate::recreate::unopened(
+                roots,
+                &inputs.folder.root,
+                &inputs.folder.path,
+                &e,
+                &inputs.placed,
+            ))
+        })?;
         let entries =
             listing(&dir, &disk_dirs(&inputs.built)).map_err(|e| Error::Io(e.to_string()))?;
         let home = match inputs.placed.is_empty() {
@@ -1388,7 +1395,14 @@ impl Store {
         );
         let scan = match problem {
             Some(problem) => {
-                check.summary.marker = Some(problem);
+                let lost = crate::recreate::lost_note(crate::recreate::lost_in(
+                    Some(&dir),
+                    &inputs.placed,
+                ));
+                check.summary.marker = Some(match lost {
+                    Some(lost) => format!("{problem}. {lost}"),
+                    None => problem,
+                });
                 None
             }
             None => {

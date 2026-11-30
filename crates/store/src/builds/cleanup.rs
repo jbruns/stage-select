@@ -53,6 +53,8 @@ enum Step<'a> {
     Restore(&'a CleanupRestore),
     Repack(&'a CleanupRepack),
     Acknowledge(&'a CleanupEntry),
+    /// Forgets the record of a built file missing from the folder.
+    Forget(&'a str),
 }
 
 impl Step<'_> {
@@ -62,6 +64,7 @@ impl Step<'_> {
             Step::Adopt(e) => e.target.as_deref().unwrap_or(&e.name),
             Step::Restore(r) => &r.target,
             Step::Repack(r) => &r.target,
+            Step::Forget(target) => target,
         }
     }
 
@@ -72,6 +75,7 @@ impl Step<'_> {
             }
             Step::Restore(r) => r.game.as_deref().unwrap_or_default(),
             Step::Repack(r) => &r.game,
+            Step::Forget(_) => "",
         }
     }
 
@@ -82,7 +86,13 @@ impl Step<'_> {
             Step::Restore(_) => "restore",
             Step::Repack(_) => "repack",
             Step::Acknowledge(_) => "acknowledge",
+            Step::Forget(_) => "remove",
         }
+    }
+
+    /// How it removes a built file, as a Build's removal item records it.
+    fn removal(&self) -> Option<&'static str> {
+        matches!(self, Step::Forget(_)).then_some("forget")
     }
 }
 
@@ -100,6 +110,7 @@ fn steps(cleanup: &Cleanup) -> Vec<Step<'_>> {
         .chain(cleanup.restores.iter().map(Step::Restore))
         .chain(cleanup.repacks.iter().map(Step::Repack))
         .chain(chosen(CleanupAction::Acknowledge).map(Step::Acknowledge))
+        .chain(cleanup.forgets.iter().map(|t| Step::Forget(t.as_str())))
         .collect()
 }
 
@@ -820,6 +831,42 @@ fn store_refreshed(tx: &Transaction, folder: i64, refreshed: Option<Planned>) ->
 
 /// Acknowledges entry `e` for item `seq` of Build `build`, if `found`, its `lstat` now, is the entry the plan
 /// found: a check then reports it as acknowledged until it changes. Nothing in the folder is written.
+/// Forgets the record of built file `target` of Library Folder `folder`, while nothing is at its name, as item `seq`
+/// of cleanup Build `build`.
+fn forget(
+    tx: &Transaction,
+    build: i64,
+    folder: i64,
+    seq: i64,
+    target: &str,
+    found: Option<&Stat>,
+) -> Result<()> {
+    if found.is_some() {
+        return set_item(
+            tx,
+            build,
+            seq,
+            ItemState::Failed,
+            &format!(
+                "{target} was not forgotten: it is in the folder again since you approved the plan"
+            ),
+        );
+    }
+    tx.execute(
+        "DELETE FROM built_files WHERE folder_id = ?1 AND target = ?2",
+        params![folder, target],
+    )?;
+    tx.execute(
+        "DELETE FROM folder_probes WHERE folder_id = ?1 AND name = ?2",
+        params![folder, target],
+    )?;
+    tx.execute(
+        "UPDATE build_items SET state = 'applied', error = NULL WHERE build_id = ?1 AND seq = ?2",
+        params![build, seq],
+    )?;
+    Ok(())
+}
+
 fn acknowledge(
     tx: &Transaction,
     build: i64,
@@ -944,9 +991,16 @@ impl Store {
             let id = tx.last_insert_rowid();
             for (seq, step) in steps.iter().enumerate() {
                 tx.execute(
-                    "INSERT INTO build_items (build_id, seq, target, game, kind, state)
-                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending')",
-                    params![id, seq as i64, step.target(), step.game(), step.kind()],
+                    "INSERT INTO build_items (build_id, seq, target, game, kind, state, removal)
+                     VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6)",
+                    params![
+                        id,
+                        seq as i64,
+                        step.target(),
+                        step.game(),
+                        step.kind(),
+                        step.removal()
+                    ],
                 )?;
             }
             Ok(id)
@@ -964,8 +1018,12 @@ impl Store {
             let id = self.write(|tx| {
                 let id = insert(tx, "running", content.generation)?;
                 for (seq, (step, found)) in steps.iter().zip(&found).enumerate() {
-                    if let Step::Acknowledge(e) = step {
-                        acknowledge(tx, id, folder, seq as i64, e, found.as_ref())?;
+                    match step {
+                        Step::Acknowledge(e) => {
+                            acknowledge(tx, id, folder, seq as i64, e, found.as_ref())?
+                        }
+                        Step::Forget(target) => forget(tx, id, folder, seq as i64, target, found.as_ref())?,
+                        _ => {}
                     }
                 }
                 tx.execute(
@@ -1027,6 +1085,11 @@ impl Store {
                         .stat(&e.name)
                         .map_err(|e| Error::Io(e.to_string()))?;
                     self.write(|tx| acknowledge(tx, id, folder, seq, e, found.as_ref()))?;
+                    Ok(())
+                }
+                Step::Forget(target) => {
+                    let found = run.dir.stat(target).map_err(|e| Error::Io(e.to_string()))?;
+                    self.write(|tx| forget(tx, id, folder, seq, target, found.as_ref()))?;
                     Ok(())
                 }
             };

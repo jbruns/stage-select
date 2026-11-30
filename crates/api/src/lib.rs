@@ -533,6 +533,10 @@ pub struct Placements {
 pub struct PlacedIn {
     pub library_folder: i64,
     pub games: u64,
+    /// How many of them lost their only copy there, as the folder or its marker is gone: a Repair fill gets them back
+    /// from an Ingest Folder, or a Recreate gives them up.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lost: u64,
 }
 
 /// The request to name the Library Folder that holds a Source Set's Placed Games, or to name none with `null`.

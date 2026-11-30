@@ -94,6 +94,9 @@ pub struct LibraryFolder {
     /// The games you removed from the folder, by name: every build leaves them out until you restore them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<RemovedGame>,
+    /// What of the folder is gone, when the folder or its marker is: it can then be recreated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gone: Option<crate::lifecycle::RecreateGone>,
 }
 
 impl LibraryFolder {
@@ -1756,11 +1759,17 @@ pub struct PlanCleanup {
     /// For each entry added as an Addition, by name: what to add it as.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub additions: BTreeMap<String, crate::additions::NewAddition>,
+    /// Built files that are missing from the folder whose record to forget, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forget: Vec<String>,
 }
 
 impl PlanCleanup {
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.restore.is_empty() && self.repack.is_empty()
+        self.entries.is_empty()
+            && self.restore.is_empty()
+            && self.repack.is_empty()
+            && self.forget.is_empty()
     }
 }
 
@@ -1867,6 +1876,10 @@ pub struct Cleanup {
     pub restores: Vec<CleanupRestore>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repacks: Vec<CleanupRepack>,
+    /// Built files missing from the folder whose record it forgets, by name. Forgetting changes nothing in the
+    /// folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forgets: Vec<String>,
     /// The SHA-256 of what the folder held as the cleanup was planned: each entry in it, each built file's record
     /// and what is at its name, each acknowledged entry and each kept file, by identity, size and modification time.
     /// The plan is carried out only while the folder still holds the same.

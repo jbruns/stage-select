@@ -25,6 +25,7 @@ mod lifecycle;
 mod permissions;
 mod placed_recovery;
 mod placements;
+mod recreate;
 mod repair;
 mod returns;
 mod romm;

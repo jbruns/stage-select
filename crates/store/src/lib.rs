@@ -32,6 +32,7 @@ mod placements;
 pub mod plan_meter;
 mod plans;
 mod profiles;
+mod recreate;
 mod removed;
 mod repairs;
 pub mod romm;

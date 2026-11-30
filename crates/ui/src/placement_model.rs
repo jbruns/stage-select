@@ -44,6 +44,23 @@ pub fn placed_line(placed: u64, games: Option<u64>, folder: &str) -> String {
     }
 }
 
+/// What the source set's placements say of a folder whose folder or marker is gone, where `lost` placed games lost
+/// their only copy, and the two ways out.
+pub fn lost_line(lost: u64) -> Option<String> {
+    match lost {
+        0 => None,
+        1 => Some(
+            "1 placed game lost its only copy there. Add it to an ingest folder and plan a repair, or recreate the \
+             folder to give it up."
+                .into(),
+        ),
+        n => Some(format!(
+            "{n} placed games lost their only copy there. Add them to an ingest folder and plan a repair, or \
+             recreate the folder to give them up."
+        )),
+    }
+}
+
 /// How a library folder reads: "root: path", as the library folder lists show it, or by its number once it is gone.
 pub fn folder_name(folders: &[LibraryFolder], id: i64) -> String {
     folders.iter().find(|f| f.id == id).map_or_else(
@@ -303,6 +320,18 @@ pub fn flag_detail(flag: &ReviewFlag) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_folder_whose_placed_games_lost_their_only_copy_says_both_ways_out() {
+        assert_eq!(super::lost_line(0), None);
+        assert_eq!(
+            super::lost_line(2).as_deref(),
+            Some(
+                "2 placed games lost their only copy there. Add them to an ingest folder and plan a repair, or \
+                 recreate the folder to give them up."
+            )
+        );
+    }
+
     use super::*;
     use serde_json::json;
 
