@@ -622,6 +622,10 @@ pub struct PlanItem {
     /// For an Addition: which, read from its Additions Set. Its `game` is the addition's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addition: Option<PlanAddition>,
+    /// For an Addition, whatever becomes of it: its id, so that its files are told apart from a DAT Game's of the
+    /// same name. A plan from before set it only through [`addition`](Self::addition).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addition_id: Option<i64>,
     /// For a file a disc layout adds to the Game's own, which the DAT does not list: what it holds. Its `roms` are
     /// empty, and it is written loose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -646,6 +650,13 @@ pub struct PlanItem {
     /// for, which the Operator may choose for the group in the Selection. The Selection itself never depends on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available: Option<String>,
+}
+
+impl PlanItem {
+    /// The Addition it is of, by id, when it is one, whatever its kind.
+    pub fn addition_of(&self) -> Option<i64> {
+        self.addition_id.or(self.addition.as_ref().map(|a| a.id))
+    }
 }
 
 /// How a Game is placed.

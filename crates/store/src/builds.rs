@@ -1666,7 +1666,7 @@ fn record_applied(
             seq,
             torrentzip && !item.loose && !item.chd,
             item.loose,
-            item.addition.as_ref().map(|a| a.id),
+            item.addition_of(),
             item.chd,
             item.disk
         ],
@@ -2360,7 +2360,7 @@ impl Store {
             let mut replacing = None;
             for w in all.iter().filter(|w| {
                 w.item.kind.writes()
-                    && w.item.addition.is_none()
+                    && w.item.addition_of().is_none()
                     && stage_select_api::storage::release_of(&w.item.game) == release
             }) {
                 if item_state(self, id, w.seq)?.as_deref() != Some("applied") {
@@ -2538,7 +2538,7 @@ impl Store {
             // Every file of a release goes in place with the rest of it, whatever its format and layout: each disc,
             // each track, and the files generated beside them. An addition goes alone. The files of a release placed
             // under Single Copy are placed together, apart from those written fresh beside them.
-            if w.item.addition.is_none() {
+            if w.item.addition_of().is_none() {
                 let release = (
                     stage_select_api::storage::release_of(&w.item.game),
                     w.item.kind == ItemKind::Place,
@@ -2559,7 +2559,7 @@ impl Store {
         // Each release's units sort by where its first one was, its files written fresh before its files placed.
         let mut first: HashMap<String, usize> = HashMap::new();
         for (i, u) in units.iter().enumerate() {
-            if u[0].item.addition.is_none() {
+            if u[0].item.addition_of().is_none() {
                 first
                     .entry(stage_select_api::storage::release_of(&u[0].item.game))
                     .or_insert(i);
@@ -2569,7 +2569,7 @@ impl Store {
             .into_iter()
             .enumerate()
             .map(|(i, u)| {
-                let at = match u[0].item.addition {
+                let at = match u[0].item.addition_of() {
                     None => first[&stage_select_api::storage::release_of(&u[0].item.game)],
                     Some(_) => i,
                 };
@@ -2612,7 +2612,7 @@ impl Store {
             }
             let release = stage_select_api::storage::release_of(&unit[0].item.game);
             let follows = unit[0].item.kind == ItemKind::Place && beside.as_ref() == Some(&release);
-            beside = (unit[0].item.kind != ItemKind::Place && unit[0].item.addition.is_none())
+            beside = (unit[0].item.kind != ItemKind::Place && unit[0].item.addition_of().is_none())
                 .then(|| release.clone());
             if !follows && self.cancel_requested(job)? {
                 cancelled = true;
@@ -2625,7 +2625,7 @@ impl Store {
                 let mut culprit = None;
                 for w in work.iter().filter(|w| {
                     w.item.kind != ItemKind::Place
-                        && w.item.addition.is_none()
+                        && w.item.addition_of().is_none()
                         && stage_select_api::storage::release_of(&w.item.game) == release
                 }) {
                     if item_state(self, id, w.seq)?.as_deref() != Some("applied") {
@@ -2662,7 +2662,7 @@ impl Store {
             }
             // A release of several files, or any disc release, which may clear its other layout or keep an original
             // aside before it goes in place, commits durably: recovery then finishes it rather than drops it.
-            let shared = (unit.len() > 1 || (disc_system && unit[0].item.addition.is_none()))
+            let shared = (unit.len() > 1 || (disc_system && unit[0].item.addition_of().is_none()))
                 .then(|| stage_select_api::storage::release_of(&unit[0].item.game));
             if let Some(release) = &shared {
                 self.write(|tx| {

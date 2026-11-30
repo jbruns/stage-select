@@ -216,6 +216,7 @@ fn output_item(f: &ReturnFile) -> PlanItem {
         keep: None,
         converts: Vec::new(),
         addition: None,
+        addition_id: None,
         generated: None,
         place: None,
         changes_source_set: true,

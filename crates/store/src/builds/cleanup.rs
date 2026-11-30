@@ -133,6 +133,7 @@ fn built_item(
         keep: None,
         converts: Vec::new(),
         addition: None,
+        addition_id: None,
         generated: None,
         place: None,
         changes_source_set: false,

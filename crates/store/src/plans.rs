@@ -972,7 +972,7 @@ fn removals(
         // be written. A release written as it was, or no longer selected, needs it no more.
         let of_release: Vec<&PlanItem> = items
             .iter()
-            .filter(|i| generated && i.addition.is_none() && release_of(&i.game) == release)
+            .filter(|i| generated && i.addition_of().is_none() && release_of(&i.game) == release)
             .collect();
         let held = of_release.iter().find(|i| !builds(i.kind));
         let replaced = of_release.iter().any(|i| i.kind != ItemKind::Unchanged);
@@ -1837,6 +1837,8 @@ fn plan_items(
             keep: None,
             converts: Vec::new(),
             addition: None,
+            // An Addition's id is its identity whatever becomes of it, so it is known before anything is decided.
+            addition_id: addition.map(|a| a.addition.id),
             generated: None,
             place: None,
             changes_source_set: false,
@@ -2613,6 +2615,7 @@ fn generate(
         keep: None,
         converts: Vec::new(),
         addition: None,
+        addition_id: None,
         generated: Some(file),
         place: None,
         changes_source_set: false,
@@ -2765,6 +2768,28 @@ fn originals_of<'a>(
     (!originals.is_empty() && same_roms(&held, &wanted)).then_some(originals)
 }
 
+/// Settles which Addition each file built before builds recorded it was built from: the one active Addition of the
+/// folder's system named as its Game, with the very ROM it holds. When `dat` lists a Game of that name too, either
+/// could have built it, so it stays a file of no Addition.
+fn identify_additions(
+    built: &mut BTreeMap<String, Built>,
+    known: &[crate::additions::AdditionRow],
+    dat: &Dat,
+) {
+    let listed: HashSet<&str> = dat.games.iter().map(String::as_str).collect();
+    for b in built.values_mut() {
+        if b.addition.is_some() || b.roms.len() != 1 || listed.contains(b.game.as_str()) {
+            continue;
+        }
+        let mut of = known
+            .iter()
+            .filter(|a| a.addition.name == b.game && a.addition.rom.as_ref() == b.roms.first());
+        if let (Some(a), None) = (of.next(), of.next()) {
+            b.addition = Some(a.addition.id);
+        }
+    }
+}
+
 /// Which Game a file is of: a DAT's Game by its name, or an Addition by its id, so that an Addition named as a Game
 /// is never one of that Game's files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2777,7 +2802,7 @@ impl<'a> GameId<'a> {
     pub(crate) fn of(item: &'a PlanItem) -> Self {
         GameId {
             name: &item.game,
-            addition: item.addition.as_ref().map(|a| a.id),
+            addition: item.addition_of(),
         }
     }
 
@@ -3085,7 +3110,7 @@ fn storage_notes(storage: Storage, dat: Option<&Dat>, items: &[PlanItem]) -> Vec
         .iter()
         .filter(|i| !i.loose && !i.chd && !i.roms.is_empty())
     {
-        let why = match &item.addition {
+        let why = match item.addition_of() {
             Some(_) => {
                 let names: Vec<&str> = item.roms.iter().map(|r| r.name.as_str()).collect();
                 stage_select_api::storage::target_of(storage, &item.game, &names).2
@@ -3370,6 +3395,11 @@ impl Store {
         } else {
             None
         };
+        if let Some(dat) = &dat {
+            let known =
+                self.read(|c| crate::additions::active_additions(c, inputs.folder.dat_id))?;
+            identify_additions(&mut inputs.built, &known, dat);
+        }
         for removal in &choices.remove {
             let placed = inputs.placed.iter().any(|p| p.game == removal.game);
             if removal.action == RemoveAction::Delete && placed {

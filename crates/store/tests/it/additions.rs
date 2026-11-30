@@ -2119,3 +2119,272 @@ fn a_game_converted_to_a_loose_file_is_not_held_up_by_an_addition_of_its_name() 
         "an addition named as the game is not one of the game's files, so the game's ZIP goes"
     );
 }
+
+#[test]
+fn a_game_converted_beside_a_blocked_addition_of_its_name_has_its_original_deleted() {
+    use stage_select_api::storage::StorageFormat;
+
+    let env = Env::new();
+    env.audit();
+    env.ingest("hack.bin", |path| write_file(path, b"hack"));
+    env.approve_ingest(&env.plan_ingest("hack.bin", new("Pong (USA)")));
+    env.opt_in(true);
+    let folder = env.folder();
+    let selection = env.record(&pong(&env.sha256));
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.format = StorageFormat::Loose;
+    policy.play_libraries.delete_originals = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    env.build(&env.store.plan_build(folder.id, selection).unwrap());
+
+    policy.play_libraries.format = StorageFormat::TorrentZip;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    let plan = env.store.plan_build(folder.id, selection).unwrap();
+    assert_eq!(
+        plan.content
+            .items
+            .iter()
+            .find(|item| item.kind.writes())
+            .unwrap()
+            .converts
+            .first()
+            .map(|keep| keep.name.as_str()),
+        Some("Pong (USA).a26"),
+        "{:#?}",
+        plan.content
+    );
+    env.build(&plan);
+    assert!(env.play().join("atari/Pong (USA).zip").is_file());
+    assert!(
+        !env.play().join("atari/Pong (USA).a26").exists(),
+        "the blocked namesake is independent of the game's conversion"
+    );
+}
+
+#[test]
+fn an_additions_zip_left_by_a_stopped_conversion_is_converted_by_the_next_plan() {
+    use stage_select_api::storage::StorageFormat;
+
+    let env = Env::new();
+    env.audit();
+    env.ingest("hack.bin", |path| write_file(path, b"hack"));
+    env.approve_ingest(&env.plan_ingest("hack.bin", new("My Hack")));
+    env.opt_in(true);
+    let folder = env.folder();
+    let selection = env.record(&pong(&env.sha256));
+    env.build(&env.store.plan_build(folder.id, selection).unwrap());
+
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.format = StorageFormat::Loose;
+    policy.play_libraries.delete_originals = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    let plan = env.store.plan_build(folder.id, selection).unwrap();
+    let seq = plan
+        .content
+        .items
+        .iter()
+        .filter(|item| item.kind.writes())
+        .position(|item| item.target == "My Hack.bin")
+        .unwrap() as i64;
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |fault| {
+            if fault == Fault::AfterPublish(seq) {
+                panic!("stopped after publishing the addition");
+            }
+        })));
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| env.build_only(&plan)));
+    assert!(stopped.is_err());
+    let env = env.restart();
+    assert!(env.store.recover_builds().unwrap().is_empty());
+    let plan = env.store.plan_build(folder.id, selection).unwrap();
+    let removal = plan
+        .content
+        .removals
+        .iter()
+        .find(|removal| removal.target == "My Hack.zip")
+        .unwrap();
+    assert_eq!(
+        removal.converts_to.as_deref(),
+        Some("My Hack.bin"),
+        "{removal:?}"
+    );
+}
+
+#[test]
+fn an_additions_original_stays_while_its_new_file_is_in_conflict() {
+    use stage_select_api::build::RemovalKind;
+    use stage_select_api::storage::StorageFormat;
+
+    let env = Env::new();
+    env.audit();
+    env.ingest("hack.bin", |path| write_file(path, b"hack"));
+    env.approve_ingest(&env.plan_ingest("hack.bin", new("My Hack")));
+    env.opt_in(true);
+    let folder = env.folder();
+    let selection = env.record(&pong(&env.sha256));
+    env.build(&env.store.plan_build(folder.id, selection).unwrap());
+
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.format = StorageFormat::Loose;
+    policy.play_libraries.delete_originals = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    let dir = env.play().join("atari");
+    write_file(&dir.join("My Hack.bin"), b"other file");
+    let plan = env.store.plan_build(folder.id, selection).unwrap();
+    let item = plan
+        .content
+        .items
+        .iter()
+        .find(|i| i.target == "My Hack.bin")
+        .unwrap();
+    assert_eq!(item.kind, ItemKind::Conflict);
+    let removal = plan
+        .content
+        .removals
+        .iter()
+        .find(|r| r.target == "My Hack.zip")
+        .unwrap();
+    env.build(&plan);
+    assert!(dir.join("My Hack.zip").is_file(), "{removal:?}");
+    assert_eq!(removal.kind, RemovalKind::Leave, "{removal:?}");
+}
+
+#[test]
+fn an_adopted_addition_is_converted_as_an_addition_later() {
+    use stage_select_api::build::{PlanBuild, PlanChoices};
+    use stage_select_api::storage::StorageFormat;
+
+    let env = Env::new();
+    env.audit();
+    env.ingest("hack.bin", |path| write_file(path, b"hack"));
+    env.approve_ingest(&env.plan_ingest("hack.bin", new("My Hack")));
+    let addition = env.only_addition();
+    let folder = env.folder();
+    env.build(
+        &env.store
+            .plan_build(folder.id, env.record(&pong(&env.sha256)))
+            .unwrap(),
+    );
+
+    env.opt_in(true);
+    let selection = env.record(&pong(&env.sha256));
+    let dir = env.play().join("atari");
+    std::fs::copy(
+        env.additions().join(&addition.file_name),
+        dir.join("My Hack.zip"),
+    )
+    .unwrap();
+    let plan = env
+        .store
+        .plan_build_with(
+            folder.id,
+            &PlanBuild {
+                selection,
+                choices: PlanChoices {
+                    adopt: vec!["My Hack.zip".into()],
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap();
+    let adopted = plan
+        .content
+        .items
+        .iter()
+        .find(|i| i.target == "My Hack.zip")
+        .unwrap();
+    assert_eq!(adopted.kind, ItemKind::Adopt, "{adopted:?}");
+    env.build(&plan);
+
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.format = StorageFormat::Loose;
+    policy.play_libraries.delete_originals = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    let plan = env.store.plan_build(folder.id, selection).unwrap();
+    let item = plan
+        .content
+        .items
+        .iter()
+        .find(|i| i.target == "My Hack.bin")
+        .unwrap();
+    env.build(&plan);
+    assert_eq!(
+        item.converts.first().map(|k| k.name.as_str()),
+        Some("My Hack.zip"),
+        "{item:?}"
+    );
+}
+
+/// Forgets which Addition the folder's files were built from, as a build before builds recorded it left them.
+fn forget_additions(env: &Env) {
+    let db = rusqlite::Connection::open(env.store.dir().join("stage-select.sqlite")).unwrap();
+    db.execute("UPDATE built_files SET addition_id = NULL", [])
+        .unwrap();
+}
+
+#[test]
+fn an_addition_built_before_builds_recorded_it_is_still_converted() {
+    use stage_select_api::storage::StorageFormat;
+
+    let env = Env::new();
+    env.audit();
+    env.ingest("hack.bin", |path| write_file(path, b"hack"));
+    env.approve_ingest(&env.plan_ingest("hack.bin", new("My Hack")));
+    env.opt_in(true);
+    let folder = env.folder();
+    let selection = env.record(&pong(&env.sha256));
+    env.build(&env.store.plan_build(folder.id, selection).unwrap());
+    forget_additions(&env);
+
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.format = StorageFormat::Loose;
+    policy.play_libraries.delete_originals = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    let plan = env.store.plan_build(folder.id, selection).unwrap();
+    let item = plan
+        .content
+        .items
+        .iter()
+        .find(|i| i.target == "My Hack.bin")
+        .unwrap();
+    assert_eq!(
+        item.converts.first().map(|k| k.name.as_str()),
+        Some("My Hack.zip"),
+        "{item:?}"
+    );
+    env.build(&plan);
+    let dir = env.play().join("atari");
+    assert!(dir.join("My Hack.bin").is_file());
+    assert!(!dir.join("My Hack.zip").exists());
+}
+
+#[test]
+fn a_file_built_before_builds_recorded_additions_is_no_additions_when_a_game_has_its_name() {
+    use stage_select_api::storage::StorageFormat;
+
+    let env = Env::new();
+    env.audit();
+    env.ingest("hack.bin", |path| write_file(path, b"hack"));
+    env.approve_ingest(&env.plan_ingest("hack.bin", new("Pong (USA)")));
+    env.opt_in(true);
+    let folder = env.folder();
+    let selection = env.record(&pong(&env.sha256));
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.format = StorageFormat::Loose;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    env.build(&env.store.plan_build(folder.id, selection).unwrap());
+    forget_additions(&env);
+
+    // Either the game or the addition of its name could have built Pong (USA).bin, so it isn't taken for the
+    // addition's: the game's ROMs on its files are then not the game's alone, and its new ZIP only replaces them.
+    policy.play_libraries.format = StorageFormat::TorrentZip;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    let plan = env.store.plan_build(folder.id, selection).unwrap();
+    let game = plan
+        .content
+        .items
+        .iter()
+        .find(|i| i.target == "Pong (USA).zip" && i.kind.writes())
+        .unwrap();
+    assert!(game.converts.is_empty(), "{game:?}");
+}
