@@ -98,7 +98,7 @@ impl ListRow for FetchRow {
                 "dat",
                 "DAT",
                 Width::Flex {
-                    min: 11.0,
+                    min: 10.5,
                     share: 3,
                 },
             )
@@ -108,7 +108,7 @@ impl ListRow for FetchRow {
                 Column::new("fetches", "Fetches", Width::Flex { min: 7.0, share: 2 })
                     .hint("What each fetch asks for")
             }
-            FetchCol::SourceSets => Column::new("source-sets", "Source sets", Width::Fixed(6.0))
+            FetchCol::SourceSets => Column::new("source-sets", "Source sets", Width::Fixed(6.5))
                 .sortable()
                 .numeric()
                 .hint("How many source sets it is fetched for"),
@@ -147,7 +147,12 @@ impl ListRow for FetchRow {
             FetchCol::Provider => self.provider.name().into_any(),
             FetchCol::What => view! { <Clip text=self.what().to_string() /> }.into_any(),
             FetchCol::Fetches => view! { <Clip text=self.fetches() /> }.into_any(),
-            FetchCol::SourceSets => self.source_sets().len().to_string().into_any(),
+            FetchCol::SourceSets => match self.fetched {
+                Fetched::System(_) | Fetched::Support(_) => {
+                    self.source_sets().len().to_string().into_any()
+                }
+                Fetched::Release(_) | Fetched::Nothing => ().into_any(),
+            },
             FetchCol::Last => view! { <Clip text=last_text(self) /> }.into_any(),
             FetchCol::Next => view! { <Clip text=next_text(self) /> }.into_any(),
         }
@@ -194,24 +199,39 @@ fn fetch_actions(
     }
 }
 
+/// Fetching from a provider now, by its key, and a count that each fetch's answer bumps. It lives with the DATs page,
+/// so a fetch's pending status and problem outlive a change of tab.
+#[derive(Clone, Copy)]
+pub struct Fetching {
+    pub fetch: Action<String, Result<FetchStatus, String>>,
+    pub fetched: RwSignal<u32>,
+}
+
+impl Fetching {
+    pub fn new() -> Self {
+        let fetched = RwSignal::new(0u32);
+        let fetch = Action::new_local(move |provider: &String| {
+            let path = format!("/fetch/{provider}");
+            async move {
+                let now: Result<FetchStatus, String> = api::post(&path, &()).await;
+                fetched.update(|n| *n += 1);
+                now
+            }
+        });
+        Fetching { fetch, fetched }
+    }
+}
+
 /// The Fetching tab: a row for each thing each provider fetches, with a strip of counts by state that filters the
 /// list, and a way to fetch from each provider now.
 #[component]
-pub fn FetchingTab() -> impl IntoView {
+pub fn FetchingTab(fetching: Fetching) -> impl IntoView {
     let live = use_live();
-    let fetched = RwSignal::new(0u32);
+    let Fetching { fetch, fetched } = fetching;
     let status = LocalResource::new(move || {
         live.settled.track();
         fetched.track();
         api::get::<FetchStatus>("/fetch")
-    });
-    let fetch = Action::new_local(move |provider: &String| {
-        let path = format!("/fetch/{provider}");
-        async move {
-            let now: Result<FetchStatus, String> = api::post(&path, &()).await;
-            fetched.update(|n| *n += 1);
-            now
-        }
     });
     // The event stream carries jobs only, so a fetch that the schedule starts, or one still running after its POST
     // returned, shows up by polling.

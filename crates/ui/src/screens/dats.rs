@@ -331,6 +331,7 @@ pub fn DatRevisions() -> impl IntoView {
         changed.track();
         cue_rows()
     });
+    let fetching = super::fetching::Fetching::new();
     let url_tab = use_tab();
     let open = Memo::new(move |_| DatsTab::parse(url_tab.current().as_deref()));
     let tabs = Signal::derive(move || {
@@ -353,7 +354,7 @@ pub fn DatRevisions() -> impl IntoView {
         {move || match open.get() {
             DatsTab::Revisions => view! { <RevisionsTab changed /> }.into_any(),
             DatsTab::CuePacks => view! { <CuePacksTab rows=cues changed /> }.into_any(),
-            DatsTab::Fetching => view! { <super::fetching::FetchingTab /> }.into_any(),
+            DatsTab::Fetching => view! { <super::fetching::FetchingTab fetching /> }.into_any(),
         }}
     }
 }

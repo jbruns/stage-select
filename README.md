@@ -2732,7 +2732,7 @@ Its screens:
   last fetch stands, when it was last fetched and when it may be fetched next; a strip of counts by state filters the
   list. Its detail says why a fetch failed, whether its provider is off and where to turn it on, the latest release
   found, the source sets it is fetched for, and, for the support files, whether they have been fetched for your newest
-  ListXML DAT revision. **Fetch from Redump now** and **Fetch from MAME now**, in the toolbar and among each row's
+  ListXML DAT revisions. **Fetch from Redump now** and **Fetch from MAME now**, in the toolbar and among each row's
   actions, fetch what is due.
 - **Audit** shows the audit's source set, DAT revision, times and evidence, the DAT's header rule and how many games
   may not play without their header, exports its JSON report and re-audits. Its summary
@@ -2807,9 +2807,9 @@ Its screens:
   when it last changed. Its detail adds those source sets, each linking to its page, its ceilings, and who changed it
   last; editing a source sets root lists them too.
   You switch each on its source set: the **Stage Select may change this source set** choice when you register it, on
-  by default, and in its overview's **About it**, where turning it off lists the approved plans it voided. You register a root there with **Register a root**, with **Browse…** beside its path to
-  browse from `/` and **Create this folder** for a folder that doesn't exist yet, edit one, its name aside, or
-  unregister one, under its ⋯ menu, after you confirm; a refusal says why, and an edit that voids approved plans lists them. Under them, **Permission policy** sets the file mode, folder mode and group for every root, and any root's own;
+  by default, and in its overview's **About it**, where turning it off lists the approved plans it voided. **Register a root** registers one, with **Browse…** beside its path to
+  browse from `/` and **Create this folder** for a folder that doesn't exist yet. Each root's actions edit it, its
+  name aside, or, under its ⋯ menu, unregister it after you confirm; a refusal says why, and an edit that voids approved plans lists them. Under them, **Permission policy** sets the file mode, folder mode and group for every root, and any root's own;
   see "Permission policy". **About**, also linked
   from every screen's footer, says where selection comes from, explains the default orders, and shows the licence
   texts of Stage Select, the selection engine and its clone lists and metadata, and the Lucide icons, served from

@@ -67,7 +67,7 @@ Approve is never below the list, and no paragraph sits above it.
 ## One of each
 
 - **One list.** Every list of rows is a `List`: no other table component, and no bulleted list of rows with inline
-  actions. A small table of settings (roots, ceilings) may be a plain `<table>`.
+  actions. A small table of settings (the permission policy, ceilings) may be a plain `<table>`.
 - **One kept-files view**, wherever kept files are shown: `screens::kept::KeptFiles { place?, scope?, busy?, refresh? }`
   on a source set's, a library folder's and an ingest folder's Kept tab, under each additions set, and (without
   `place`) on Activity. Its pure parts (rows, the count and size, the "set aside by" link, the deletion's summary)

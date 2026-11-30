@@ -213,15 +213,17 @@ def messages(page):
 class Drawer:
     """An open drawer, whole: the window grows to hold the drawer's body for the screenshot, then shrinks back."""
 
-    def __init__(self, page):
+    def __init__(self, page, drawer=None):
         self.page = page
+        # The drawer to capture, when another is open beneath it (below 1100px, the open row's detail).
+        self.drawer = drawer or page.locator(".drawer")
 
     def screenshot(self, path):
         size = self.page.viewport_size
-        tall = self.page.evaluate("() => { const b = document.querySelector('.drawer-body'); return b.offsetTop + b.scrollHeight + 1; }")
+        tall = self.drawer.locator(".drawer-body").evaluate("b => b.offsetTop + b.scrollHeight + 1")
         self.page.set_viewport_size({"width": size["width"], "height": max(size["height"], tall)})
         self.page.wait_for_timeout(300)
-        self.page.locator(".drawer").screenshot(path=path)
+        self.drawer.screenshot(path=path)
         self.page.set_viewport_size(size)
 
 
@@ -235,9 +237,10 @@ def root_register(page):
 def root_edit(page):
     """The Roots screen's "Edit the root sets" drawer: what it says of the source sets in it Stage Select may change."""
     page.locator(".detail-actions").get_by_role("button", name="Edit the root sets").click()
-    page.locator(".drawer").wait_for()
+    drawer = page.get_by_role("dialog", name="Edit the root sets")
+    drawer.wait_for()
     page.wait_for_timeout(300)
-    return Drawer(page)
+    return Drawer(page, drawer)
 
 
 def source_set_about(page):
