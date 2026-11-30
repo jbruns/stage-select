@@ -372,6 +372,11 @@ impl crate::carry::Intents for StepCarry<'_> {
         })
     }
 
+    fn setting_aside(&self) {
+        self.store
+            .fault_point(Fault::RepairCarrySettingAside(self.seq));
+    }
+
     fn moved(&self) {
         self.store.fault_point(Fault::RepairCarryMoved(self.seq));
     }

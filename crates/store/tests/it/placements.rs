@@ -1279,6 +1279,61 @@ fn a_placed_file_changed_after_it_was_copied_aside_stays_placed_and_its_copy_sta
 }
 
 #[test]
+fn a_placed_file_changed_just_before_it_is_set_aside_to_delete_stays_placed() {
+    let env = Env::new();
+    env.store.copy_across_filesystems(true);
+    env.place("Combat (USA)", &[("junk.bin", b"junk")]);
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+    let seq = plan
+        .content
+        .steps
+        .iter()
+        .position(|s| matches!(s.step, RepairStep::Keep { .. }))
+        .unwrap() as u32;
+    // Checked unchanged since it was copied, then written over in place, as long and with its modification time set
+    // back, just before it is renamed aside: only its change time tells, and the rename moves that too.
+    let original = env.library().join("Combat (USA).zip");
+    let spoiled = original.clone();
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |at: Fault| {
+            if at == Fault::RepairCarrySettingAside(seq) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let mtime = std::fs::metadata(&spoiled).unwrap().modified().unwrap();
+                let mut bytes = std::fs::read(&spoiled).unwrap();
+                let last = bytes.len() - 1;
+                bytes[last] ^= 1;
+                let mut file = std::fs::File::options().write(true).open(&spoiled).unwrap();
+                std::io::Write::write_all(&mut file, &bytes).unwrap();
+                file.set_modified(mtime).unwrap();
+            }
+        })));
+
+    let done = env.repair(&plan);
+    env.store.hook_faults(None);
+
+    let combat = placed_path(env.folder.id, "Combat (USA).zip");
+    assert!(
+        original.is_file(),
+        "the changed original stays where it was placed"
+    );
+    let placed = env.store.placed_files(SET).unwrap();
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    let outcome = done
+        .outcomes
+        .iter()
+        .find(|o| o.item == format!("file:{combat}"))
+        .unwrap();
+    assert!(
+        outcome
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("it stays placed")),
+        "{outcome:?}"
+    );
+}
+
+#[test]
 fn a_placed_file_is_never_deleted_once_its_copy_aside_changed_even_across_a_stop() {
     let env = Env::new();
     env.store.copy_across_filesystems(true);

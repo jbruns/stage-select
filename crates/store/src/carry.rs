@@ -83,6 +83,8 @@ pub(crate) struct Intent {
 pub(crate) trait Intents {
     fn load(&self) -> Result<Intent>;
     fn save(&self, intent: &Intent) -> Result<()>;
+    /// Called once the original's slot is recorded, just before it is moved there: a point a test can change it at.
+    fn setting_aside(&self) {}
     /// Called once the original is moved into its `.deleting` slot, before its change time there is recorded: a point a
     /// test can stop at.
     fn moved(&self) {}
@@ -503,7 +505,7 @@ pub(crate) fn dispose_as(
     // Held from before the original is touched until it is deleted, so that the copy checked last is the one held.
     let held = open_published(d, &intent)?;
     // The original, held since it was copied, unchanged until just before this call moved it to be deleted.
-    let mut trusted: Option<&File> = None;
+    let mut trusted: Option<&(File, Stat)> = None;
     let unslot = |intent: &mut Intent| -> Result<()> {
         intent.slot = None;
         intent.moved_ctime = None;
@@ -539,8 +541,7 @@ pub(crate) fn dispose_as(
                     Identity::of(st) == o.id
                         && file_stat(st) == o.file
                         && rustix::fs::fstat(file).is_ok_and(|now| same_stamp(&now, st))
-                })
-                .map(|(file, _)| file);
+                });
             let slot = format!("carried-{}", unique());
             intent.slot = Some(slot.clone());
             intent.moved_ctime = None;
@@ -553,6 +554,11 @@ pub(crate) fn dispose_as(
                     o.label
                 )));
             }
+            intents.setting_aside();
+            // Checked again just before the rename, whose own change time would hide a write before it: otherwise it is
+            // read again in its slot.
+            trusted = trusted
+                .filter(|(file, st)| rustix::fs::fstat(file).is_ok_and(|now| same_stamp(&now, st)));
             if let Err(e) = o.dir.rename_new(o.name, o.deleting, &slot) {
                 unslot(&mut intent)?;
                 return Ok(Err(format!(
@@ -593,7 +599,7 @@ pub(crate) fn dispose_as(
         // gave it, nothing is read again.
         Some(ctime)
             if is_file(&st, o.id)
-                && let Some(file) = trusted
+                && let Some((file, _)) = trusted
                 && rustix::fs::fstat(file).is_ok_and(|now| {
                     Identity::of(&now) == o.id
                         && file_stat(&now) == o.file
