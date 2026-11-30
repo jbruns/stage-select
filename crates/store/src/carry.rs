@@ -80,6 +80,11 @@ pub(crate) trait Intents {
     /// Called once the published copy is read back as recorded, with its stat as held for that read: the content of
     /// the file it stats, whose change time held still across the read.
     fn verified(&self, _now: &Stat) {}
+    /// The stat the published copy was held with when this change last read it back as recorded, if it did: while it
+    /// still has that stat, it is not read again.
+    fn read_back(&self) -> Option<Stat> {
+        None
+    }
     /// Whether the folder the copy was published in is still the one at its registered path, checked last, once the
     /// copy holds: why not, otherwise, and the original is then not deleted.
     fn in_place(&self) -> Result<std::result::Result<(), String>> {
@@ -222,8 +227,8 @@ pub(crate) fn copy(
 }
 
 /// A published copy, opened without following a symlink and held, with its stat as it was opened: what is checked
-/// once more, last, before the original it stands in for is deleted. A carry's ([`dispose`]) and an Ingest Folder
-/// move's alike.
+/// once more, last, before the original it stands in for is deleted; read again unless this change read it already
+/// with the stat it still has ([`Held::still_since`]). A carry's ([`dispose`]) and an Ingest Folder move's alike.
 pub(crate) struct Held {
     file: File,
     st: Stat,
@@ -266,6 +271,21 @@ impl Held {
         sha: &str,
         tally: &Tally,
     ) -> Result<std::result::Result<(), String>> {
+        Ok(self.still_since(dir, name, sha, tally, None)?.map(|_| ()))
+    }
+
+    /// As [`Held::still`], but not read again while it still has `read`, the stat it was held with when this change
+    /// last read it as `sha`: the same identity, size, modification time and change time (ADR 0010). One read proves
+    /// it for every original it stands in for. Returns the stat it is proven to read as `sha` with: `read`, or the
+    /// stat it was opened with, which held still across the read.
+    pub(crate) fn still_since(
+        &self,
+        dir: &FolderDir,
+        name: &str,
+        sha: &str,
+        tally: &Tally,
+        read: Option<&Stat>,
+    ) -> Result<std::result::Result<Stat, String>> {
         match dir.stat(name).map_err(io_err)? {
             Some(st) if is_file(&st, Identity::of(&self.st)) => {}
             _ => {
@@ -278,9 +298,16 @@ impl Held {
         if file_stat(&now) != file_stat(&self.st) {
             return Ok(Err("its copy changed since it was published".into()));
         }
+        if let Some(read) = read
+            && Identity::of(read) == Identity::of(&now)
+            && file_stat(read) == file_stat(&now)
+            && ctime_ns(read) == ctime_ns(&now)
+        {
+            return Ok(Ok(*read));
+        }
         Ok(
             match still_sha256(&self.file, ctime_ns(&self.st), tally).map_err(io_err)? {
-                Some(read) if read == sha => Ok(()),
+                Some(read) if read == sha => Ok(self.st),
                 _ => Err("its copy changed since it was published".into()),
             },
         )
@@ -295,9 +322,15 @@ fn open_published(d: &Dest, intent: &Intent) -> Result<std::result::Result<Held,
     }
 }
 
-/// Whether `held` is still the copy at `d`'s name, as [`Held::still`], reading as `sha`.
-fn still_holds(d: &Dest, held: &Held, sha: &str) -> Result<std::result::Result<(), String>> {
-    held.still(d.dir, d.name, sha, d.tally)
+/// Whether `held` is still the copy at `d`'s name, as [`Held::still_since`], reading as `sha`: read again only when
+/// `intents` has not read it back already as it still is. Returns the stat it is proven with.
+fn still_holds(
+    d: &Dest,
+    intents: &dyn Intents,
+    held: &Held,
+    sha: &str,
+) -> Result<std::result::Result<Stat, String>> {
+    held.still_since(d.dir, d.name, sha, d.tally, intents.read_back().as_ref())
 }
 
 /// Whether the copy [`copy`] published as `d` is still the copy it made, reading as the SHA-256 recorded: so that a
@@ -321,13 +354,9 @@ fn published_holds_as(
         return Ok(Err("no copy of it is recorded".into()));
     };
     Ok(match open_published(d, &intent)? {
-        Ok(held) => {
-            let holds = still_holds(d, &held, published.unwrap_or(sha))?;
-            if holds.is_ok() {
-                intents.verified(held.stat());
-            }
-            holds
-        }
+        Ok(held) => still_holds(d, intents, &held, published.unwrap_or(sha))?.map(|proven| {
+            intents.verified(&proven);
+        }),
         Err(why) => Err(why),
     })
 }
@@ -454,9 +483,9 @@ pub(crate) fn dispose_as(
     let holds = match (&held, unchanged) {
         (Ok(held), true) => {
             intents.verifying();
-            match still_holds(d, held, published.unwrap_or(&sha))? {
-                Ok(()) => {
-                    intents.verified(held.stat());
+            match still_holds(d, intents, held, published.unwrap_or(&sha))? {
+                Ok(proven) => {
+                    intents.verified(&proven);
                     intents.in_place()?
                 }
                 Err(why) => Err(why),

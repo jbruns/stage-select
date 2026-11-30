@@ -29,8 +29,8 @@ use stage_select_api::repair::{
 use stage_select_api::storage::{StorageScope, placed_path, release_of, split_placed};
 use stage_select_api::{AuditEvidence, Job, JobKind, JobState, OpenRepair, Workers};
 use stage_select_engine::build::{
-    FromSource, repack_sources, verify, verify_loose, verify_loose_stamped, write_loose,
-    write_loose_members,
+    FromSource, copy_members, repack_sources, verify, verify_loose, verify_loose_stamped,
+    write_loose, write_loose_members,
 };
 use stage_select_engine::dat::Dat;
 use stage_select_engine::meter::{Interruptible, Tally};
@@ -482,16 +482,35 @@ fn checks_stamped(
 }
 
 /// Why Rename source `from`, which is `name` in `dir`, can't be renamed: it is not the file the plan saw (`in_place`
-/// false), or no longer reads as exactly `roms`. None when it can be.
+/// false), or no longer reads as exactly `roms`. None when it can be. The plan saw it exactly as its Audit read it,
+/// change time included, so that read stands for its payloads while a descriptor opened on it now finds it still
+/// exactly that; a TorrentZip's headers are checked again, as the plan read only its directory. Only a rename a stop
+/// cut short, `resumed`, reads it all again (ADR 0024).
 fn source_changed(
     (dir, name): (&FolderDir, &str),
-    in_place: bool,
+    (in_place, resumed): (bool, bool),
     from: &str,
     (seen, roms, loose): (&Seen, &[ExpectedRom], bool),
     tally: &Tally,
 ) -> Result<Option<String>> {
     if !in_place {
         return Ok(Some(format!("{from} changed since the plan was made")));
+    }
+    if !resumed {
+        let file = dir.open_file(name).map_err(io_err)?;
+        let st = rustix::fs::fstat(&file).map_err(|e| io_err(e.into()))?;
+        if Seen::of(&st) != *seen {
+            return Ok(Some(format!("{from} changed since the plan was made")));
+        }
+        // The plan checked a TorrentZip's central directory alone; its local headers are checked here, without
+        // reading a payload, so a ZIP that is not TorrentZip is never renamed into place as one.
+        if !loose
+            && let Err(e) =
+                stage_select_engine::torrentzip::validate(&mut io::BufReader::new(&file))
+        {
+            return Ok(Some(format!("{from} is not valid TorrentZip: {e}")));
+        }
+        return Ok(None);
     }
     Ok(holds_exactly(dir, name, seen, roms, loose, tally)
         .map_err(io_err)?
@@ -2674,7 +2693,7 @@ impl Store {
                         publish,
                         also,
                         ..
-                    } if *keep == step.seq && step.state == "pending" => {
+                    } if *keep == step.seq && *publish < step.seq && step.state == "pending" => {
                         Some((*build, *publish, also))
                     }
                     _ => None,
@@ -2860,9 +2879,23 @@ impl Store {
                 .enumerate()
                 .map(|(i, file)| (file, if i < in_set { tallies[i] } else { &store }))
                 .collect();
-            let read = match loose {
-                true => write_loose(&file, &from, &refs, &r.to)?,
-                false => repack_sources(&file, &from, &refs, &r.to)?,
+            // Every ROM a member of one ZIP of the Source Set: copied, not deflated again, when that ZIP is TorrentZip.
+            let members: Option<Vec<(&ExpectedRom, &str)>> =
+                (!loose && in_set == 1 && packs.is_empty())
+                    .then(|| {
+                        roms.iter()
+                            .map(|rom| Some((&rom.rom, rom.member.as_deref()?)))
+                            .collect()
+                    })
+                    .flatten();
+            let copied = match &members {
+                Some(members) => copy_members(&file, members, &opened[0], tallies[0], &r.to)?,
+                None => None,
+            };
+            let read = match (copied, loose) {
+                (Some(read), _) => vec![read],
+                (None, true) => write_loose(&file, &from, &refs, &r.to)?,
+                (None, false) => repack_sources(&file, &from, &refs, &r.to)?,
             };
             written_as = Some(Seen::of(
                 &rustix::fs::fstat(&file).map_err(|e| e.to_string())?,
@@ -4070,7 +4103,7 @@ impl Store {
         if step.state == "pending" || (in_place && step.state == "moving") {
             if let Some(why) = source_changed(
                 (parent, name),
-                in_place,
+                (in_place, step.state == "moving"),
                 from,
                 (seen, roms, loose),
                 r.tally(from),
@@ -4191,7 +4224,7 @@ impl Store {
                     let in_place = is_seen(parent, name, &seen).map_err(io_err)?;
                     source_changed(
                         (parent, name),
-                        in_place,
+                        (in_place, false),
                         from,
                         (&seen, roms, *loose),
                         r.tally(from),
@@ -4250,6 +4283,7 @@ impl Store {
         let mut renamed = None;
         if step.state == "pending" || (at_staged && step.state == "moving") {
             if !at_staged {
+                self.put_back_cleared(r, step, target)?;
                 return self.step_failed(
                     step,
                     "failed",
@@ -4280,6 +4314,7 @@ impl Store {
                     return self.publish_across(r, step, &built, (staged_name, staged), target);
                 }
                 let why = format!("the new {target} could not be put in place: {e}");
+                self.put_back_cleared(r, step, target)?;
                 let kept = match self.record_aside(r, step, staged_name, staged, target, &why)? {
                     Ok(kept) => kept,
                     Err(left) => return self.step_failed(step, "failed", left),
@@ -4306,6 +4341,7 @@ impl Store {
             Err(_) => None,
         };
         let Some(st) = in_place else {
+            self.put_back_cleared(r, step, target)?;
             return self.step_failed(
                 step,
                 "failed",
@@ -4400,6 +4436,7 @@ impl Store {
             Ok(st) => st,
             Err(why) => {
                 let why = format!("the new {target} could not be put in place: {why}");
+                self.put_back_cleared(r, step, target)?;
                 let kept = match self.record_aside(r, step, staged_name, staged, target, &why)? {
                     Ok(kept) => kept,
                     Err(left) => return self.step_failed(step, "failed", left),
@@ -4412,6 +4449,7 @@ impl Store {
         // otherwise it is kept aside as one not published is, and nothing is recorded placed.
         if let Err(why) = crate::carry::published_holds(&dest, &intents)? {
             let why = format!("the new {target} was copied into place, but {why}");
+            self.put_back_cleared(r, step, target)?;
             let kept = match self.record_aside(r, step, staged_name, staged, target, &why)? {
                 Ok(kept) => kept,
                 Err(left) => return self.step_failed(step, "failed", left),
@@ -4537,14 +4575,15 @@ impl Store {
     }
 
     /// The file Fill step `step` wrote as `target`, where the Placed Game its item completes is placed, to record
-    /// placed: its Game, its stat and its SHA-256, read again, which must be `sha256` when the move recorded it. Err
-    /// says why it can't be.
+    /// placed: its Game, its stat and its SHA-256. That is `sha256`, what the move recorded, while the file is still
+    /// exactly as the move published it, `published`, read through the descriptor it held from writing it across that
+    /// rename; otherwise it is read again, and must be `sha256` when the move recorded it. Err says why it can't be.
     fn filled_placed(
         &self,
         r: &Repairing,
         step: &StepRow,
         target: &str,
-        sha256: Option<String>,
+        (sha256, published): (Option<String>, Option<Seen>),
     ) -> Result<std::result::Result<Filled, String>> {
         let game = r
             .game_of(step)
@@ -4559,14 +4598,18 @@ impl Store {
             }
         };
         let st = rustix::fs::fstat(&file).map_err(|e| io_err(e.into()))?;
-        // Read again whatever the move recorded: what is recorded placed is what is there.
-        let read = match sha256_of(&file, r.tally(target)) {
-            Ok((read, _)) => read,
-            Err(e) => {
-                return Ok(Err(format!(
-                    "{target} was written, but can't be read now ({e})"
-                )));
-            }
+        // What is recorded placed is what is there: as published, or read again.
+        let as_published = published.is_some_and(|p| p == Seen::of(&st));
+        let read = match sha256.clone().filter(|_| as_published) {
+            Some(written) => written,
+            None => match sha256_of(&file, r.tally(target)) {
+                Ok((read, _)) => read,
+                Err(e) => {
+                    return Ok(Err(format!(
+                        "{target} was written, but can't be read now ({e})"
+                    )));
+                }
+            },
         };
         if sha256.is_some_and(|written| written != read) {
             return Ok(Err(format!(
@@ -4833,6 +4876,119 @@ impl Store {
         }
     }
 
+    /// Puts back the file a Keep step of `step`'s item set aside, before the Publish step `step`, to clear the place of
+    /// its new file `target`, now that that file won't be put there: such as a TorrentZip whose members alone are
+    /// renamed, kept aside from its own name. It is renamed back out of the kept files without replacing anything, and
+    /// is then no longer recorded kept. One that can't be put back stays kept, and its Keep step says where. From
+    /// wherever a stop left it: the kept file found back at `target` is recorded put back. A Placed Game's file is left
+    /// kept, and its Keep step says so, as its placement is forgotten once it is kept.
+    fn put_back_cleared(&self, r: &Repairing, step: &StepRow, target: &str) -> Result<()> {
+        let cleared = r.plan.content.steps.iter().enumerate().find(|(n, s)| {
+            s.item == step.item
+                && (*n as u32) < step.seq
+                && matches!(&s.step, RepairStep::Keep { path, .. } if path == target)
+        });
+        let Some((keep, _)) = cleared else {
+            return Ok(());
+        };
+        let keep = keep as u32;
+        let (state, kept_id): (String, Option<i64>) = self.read(|c| {
+            Ok(c.query_row(
+                "SELECT state, kept_id FROM repair_steps WHERE plan_id = ?1 AND seq = ?2",
+                params![r.plan.id, keep as i64],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })?;
+        let Some(kept_id) = kept_id.filter(|_| state == "done") else {
+            return Ok(());
+        };
+        type Kept = (u64, String, String, i64, i64, i64, String);
+        let (generation, kept, kept_state, size, dev, ino, mtime): Kept = self.read(|c| {
+            Ok(c.query_row(
+                "SELECT generation, kept_name, state, size, dev, ino, mtime_ns FROM source_kept WHERE id = ?1",
+                [kept_id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as u64,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
+            )?)
+        })?;
+        if kept_state != "kept" {
+            return Ok(());
+        }
+        self.fault_point(Fault::RepairPublishFailed(step.seq));
+        let at = format!("{}/{kept}", crate::kept::generation_dir(generation));
+        let note = |note: String| {
+            self.write(|tx| {
+                tx.execute(
+                    "UPDATE repair_steps SET note = ?2 WHERE plan_id = ?1 AND seq = ?3",
+                    params![r.plan.id, note, keep as i64],
+                )?;
+                Ok(())
+            })
+        };
+        let left = |why: String| {
+            note(format!(
+                "{target} stays in the kept files, at {at}: it could not be put back ({why})"
+            ))
+        };
+        if split_placed(target).is_some() {
+            return left("it was placed in a library folder, which no longer records it".into());
+        }
+        let id = Identity::from_sql(dev, ino);
+        let file = FileStat {
+            size: size as u64,
+            mtime_ns: mtime.parse().unwrap_or_default(),
+        };
+        let held = match open_retention(self, r.scope(), &r.dir, generation, false)? {
+            Ok(Some(retention)) => retention.generation,
+            Ok(None) => {
+                return note(format!(
+                    "{target} could not be put back: it was set aside as {at}, but the kept files folder is \
+                     missing"
+                ));
+            }
+            Err(why) => return left(why),
+        };
+        let (base, rel) = r.locate(target).map_err(io_err)?;
+        let (parent, name) = match parent_made(base, rel) {
+            Ok(found) => found,
+            Err(e) => return left(e.to_string()),
+        };
+        let parent = parent.as_ref().unwrap_or(base);
+        if crate::kept::is_kept_entry(&held, &kept, id, Some(&file), false) {
+            let _pin = held.pin(&kept, id);
+            if let Err(e) = held.rename_new(&kept, parent, name) {
+                return left(e.to_string());
+            }
+            self.fault_point(Fault::RepairPutBack(step.seq));
+        }
+        // Whether this call or one before a stop moved it, both folders are synced before it is recorded put back.
+        parent.sync().map_err(io_err)?;
+        held.sync().map_err(io_err)?;
+        if !crate::kept::is_kept_entry(parent, name, id, Some(&file), false) {
+            return note(format!(
+                "{target} could not be put back: it was set aside as {at}, but it is no longer there as it was kept"
+            ));
+        }
+        let put_back = format!("{target} was put back, as its new file could not be put in place");
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE repair_steps SET kept_id = NULL, note = ?2 WHERE plan_id = ?1 AND seq = ?3",
+                params![r.plan.id, put_back, keep as i64],
+            )?;
+            tx.execute("DELETE FROM source_kept WHERE id = ?1", [kept_id])?;
+            Ok(())
+        })
+    }
+
     /// Fills a Game from an Ingest Folder item with the move out of an Ingest Folder, its intent recorded with the
     /// step. The item's original is deleted only when the move names the one ROM it is, exactly.
     /// Deletes `path`, the original a conversion read and kept aside, once the converted file is verified: still the
@@ -4861,10 +5017,15 @@ impl Store {
             )?)
         })?;
         let Some(kept_id) = kept_id.filter(|_| keep_state == "done") else {
+            // A Keep done with no file kept put it back ([`Store::put_back_cleared`]).
+            let why = match keep_state.as_str() {
+                "done" => "it was put back, as its converted file could not be put in place",
+                _ => "it was not set aside",
+            };
             return self.step_failed(
                 step,
                 "skipped",
-                format!("{path} was not deleted, since it was not set aside"),
+                format!("{path} was not deleted, since {why}"),
             );
         };
         let (state, kept_ctime, error): (String, Option<String>, Option<String>) =
@@ -5071,6 +5232,8 @@ impl Store {
         // whatever is at its path now.
         let placed_in = split_placed(target).map(|(folder, _)| folder);
         let held = placed_in.and_then(|folder| r.placed.get(&folder).map(|(dir, _)| dir));
+        // A move a stop cut short is settled by reading what it published again (ADR 0024).
+        let resumed = step.state == "moving";
         let move_id = match (step.state.as_str(), step.move_id) {
             ("moving", Some(move_id)) => move_id,
             _ => {
@@ -5198,7 +5361,15 @@ impl Store {
                 let placed = match placed_in {
                     Some(folder) => {
                         let filled = match self.held_in_place(r, folder)? {
-                            Ok(_) => self.filled_placed(r, step, target, moved.dest_sha256)?,
+                            Ok(_) => {
+                                let published = match resumed {
+                                    true => None,
+                                    false => self.read(|c| {
+                                        crate::ingest::moves::published_stamp(c, move_id)
+                                    })?,
+                                };
+                                self.filled_placed(r, step, target, (moved.dest_sha256, published))?
+                            }
                             Err(why) => Err(format!("{target} was written, but {why}")),
                         };
                         match filled {

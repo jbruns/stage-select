@@ -29,7 +29,7 @@ use stage_select_api::lifecycle::{AdditionsSetAside, RegistrationKind};
 use stage_select_api::storage::{Storage, StorageScope, target_of};
 use stage_select_api::{Job, JobKind, JobState};
 use stage_select_engine::build::{
-    probe, repack_sources, sole_payload, verify, verify_loose, write_loose,
+    probe, repack_sources, sole_member, sole_payload, verify, verify_loose, write_loose,
 };
 use stage_select_engine::meter::Tally;
 
@@ -849,6 +849,13 @@ pub(crate) fn build_reading(c: &Connection, set: i64) -> Result<Option<String>> 
     }))
 }
 
+/// Why an addition isn't added from its kept file `name`: the file no longer holds the ROM it was approved as.
+fn unheld(name: &str) -> String {
+    format!(
+        "its kept file {name} no longer holds exactly the ROM recorded when you approved it; it stays kept, as it is"
+    )
+}
+
 /// Whether `found`, read from a file now, is `recorded`: the same name and exactly the same hashes and size.
 fn same_rom(found: &ExpectedRom, recorded: &ExpectedRom) -> bool {
     found.name == recorded.name
@@ -912,13 +919,19 @@ fn still_published((dir, tally): (&FolderDir, &Tally), name: &str, p: &Published
 }
 
 /// Whether `file` holds `rom` and nothing else, exactly: as a TorrentZip, or, `loose`, as its bytes. What is read
-/// back to check it is counted to `tally`, of the Root `file` is in.
+/// back to check it is counted to `tally`, of the Root `file` is in. Its payload is read once: [`verify`] proves it a
+/// TorrentZip of the one member `rom`, hashing as every checksum `rom` lists, which is [`exactly`] once `rom` lists one
+/// at least. Only a ROM under a Header Rule, which `verify` hashes without its Header, is hashed again whole.
 fn holds_exactly(file: &std::fs::File, rom: &ExpectedRom, loose: bool, tally: &Tally) -> bool {
     if loose {
         return verify_loose(file, rom, tally).is_ok();
     }
-    verify(file, std::slice::from_ref(rom), tally).is_ok()
-        && matches!(sole_payload(file, tally), Ok((name, sums)) if name == rom.name && exactly(rom, &sums))
+    let lists =
+        rom.crc.is_some() || rom.md5.is_some() || rom.sha1.is_some() || rom.sha256.is_some();
+    lists
+        && verify(file, std::slice::from_ref(rom), tally).is_ok()
+        && (rom.header.is_none()
+            || matches!(sole_payload(file, tally), Ok((name, sums)) if name == rom.name && exactly(rom, &sums)))
 }
 
 /// Retires addition `id`, as [`Store::retire_addition`] does, leaving its Additions Job to be queued.
@@ -1738,6 +1751,7 @@ impl Store {
                 name,
                 identity,
                 file,
+                kept_ctime,
             } => {
                 let dest = match self.ensure_set_dir(row.set_id)? {
                     Ok(dest) => dest,
@@ -1748,7 +1762,12 @@ impl Store {
                     meter.tally(Some(&root)),
                     meter.tally(self.additions_root_name().as_deref()),
                 );
-                self.publish_kept(row, (&dir, &name, identity, &file), &dest, (&from, &to))
+                self.publish_kept(
+                    row,
+                    (&dir, &name, identity, (&file, kept_ctime)),
+                    &dest,
+                    (&from, &to),
+                )
             }
         }
     }
@@ -1970,7 +1989,7 @@ impl Store {
         if is_kept_entry(&dir, file_name, kept.identity, Some(&kept.file), false)
             && let Some(held) = dir.pin(file_name, kept.identity)
         {
-            return self.restored(id, &kept, &sha, &held, &dir, file_name);
+            return self.restored(id, &kept, &sha, (&held, false), &dir, file_name);
         }
         // Anything else at its kept name, such as what a rollback a stop cut short put back, is kept as found.
         let Some(held) = area.pin(&kept.kept_name, kept.identity) else {
@@ -1985,10 +2004,11 @@ impl Store {
             );
         };
         let st = rustix::fs::fstat(&held).map_err(|e| io(e.into()))?;
+        let read_at = ctime_ns(&st);
         if file_stat(&st) != kept.file
             || still_sha256(
                 &held,
-                ctime_ns(&st),
+                read_at,
                 &Tally::of_this_thread(self.additions_root_name().as_deref()),
             )
             .map_err(io)?
@@ -2005,6 +2025,19 @@ impl Store {
                 ),
             );
         }
+        // Moved back only while it is still as read: held from here, it is not read again.
+        let st = rustix::fs::fstat(&held).map_err(|e| io(e.into()))?;
+        if file_stat(&st) != kept.file || ctime_ns(&st) != read_at {
+            return self.unrestore_found(
+                id,
+                &kept,
+                &area,
+                format!(
+                    "its kept file {} changed while it was read; it stays kept, as found, for you to review",
+                    kept.kept_name
+                ),
+            );
+        }
         if let Err(e) = area.rename_new(&kept.kept_name, &dir, file_name) {
             return self.unrestore(id, None, format!("it cannot be moved back: {e}"));
         }
@@ -2012,7 +2045,7 @@ impl Store {
         area.sync().map_err(io)?;
         dir.sync().map_err(io)?;
         if is_kept_entry(&dir, file_name, kept.identity, Some(&kept.file), false) {
-            return self.restored(id, &kept, &sha, &held, &dir, file_name);
+            return self.restored(id, &kept, &sha, (&held, true), &dir, file_name);
         }
         let back = dir.rename_new(file_name, &area, &kept.kept_name);
         self.fault_point(Fault::AdditionRestoreReturned);
@@ -2077,23 +2110,28 @@ impl Store {
     }
 
     /// Records addition `id` added again, its file, kept as `kept`, found at `file_name` in `dir` as `held`, which
-    /// hashes as `sha` while its stamps stay still; or, if it does not, retired, its file left there as it is.
+    /// hashes as `sha` while its stamps stay still; or, if it does not, retired, its file left there as it is. With
+    /// `read`, `held` was read as `sha` just before it was moved back, and its stamps were checked unchanged before the
+    /// move: held since, it is not read again (ADR 0024).
     fn restored(
         &self,
         id: i64,
         kept: &KeptRec,
         sha: &str,
-        held: &std::fs::File,
+        (held, read): (&std::fs::File, bool),
         dir: &FolderDir,
         file_name: &str,
     ) -> Result<Settled> {
         let st = rustix::fs::fstat(held).map_err(|e| io(e.into()))?;
-        let found = still_sha256(
-            held,
-            ctime_ns(&st),
-            &Tally::of_this_thread(self.additions_root_name().as_deref()),
-        )
-        .map_err(io)?;
+        let found = match read {
+            true => Some(sha.to_owned()),
+            false => still_sha256(
+                held,
+                ctime_ns(&st),
+                &Tally::of_this_thread(self.additions_root_name().as_deref()),
+            )
+            .map_err(io)?,
+        };
         let in_place = dir
             .stat(file_name)
             .map_err(io)?
@@ -2254,25 +2292,36 @@ impl Store {
             }
             Some(_) => return Ok(Kept::Waiting),
         };
-        type KeptRow = (i64, i64, String, String, i64, String, Identity);
-        let (set, generation, kept_name, state, size, mtime, identity): KeptRow = self.read(|c| {
-            Ok(c.query_row(
-                "SELECT source_set_id, generation, kept_name, state, size, mtime_ns, dev, ino FROM source_kept
-                 WHERE id = ?1",
-                [kept_id],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                        Identity::from_sql(r.get(6)?, r.get(7)?),
-                    ))
-                },
-            )?)
-        })?;
+        type KeptRow = (
+            i64,
+            i64,
+            String,
+            String,
+            i64,
+            String,
+            Identity,
+            Option<String>,
+        );
+        let (set, generation, kept_name, state, size, mtime, identity, kept_ctime): KeptRow =
+            self.read(|c| {
+                Ok(c.query_row(
+                    "SELECT source_set_id, generation, kept_name, state, size, mtime_ns, dev, ino, kept_ctime_ns
+                     FROM source_kept WHERE id = ?1",
+                    [kept_id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            Identity::from_sql(r.get(6)?, r.get(7)?),
+                            r.get(8)?,
+                        ))
+                    },
+                )?)
+            })?;
         if state != "kept" {
             return Ok(Kept::Failed(format!(
                 "the file the repair set aside is {state}"
@@ -2300,16 +2349,18 @@ impl Store {
                 size: size as u64,
                 mtime_ns: mtime.parse().unwrap_or_default(),
             },
+            kept_ctime: parse_ns(kept_ctime),
         })
     }
 
     /// The file cleanup `plan` kept aside from the drift entry `origin`, once it has.
     fn drift_kept(&self, plan: i64, origin: &str) -> Result<Kept> {
         let roots = &*self.roots();
-        type KeptRow = (i64, i64, String, String, i64, i64, Identity);
+        type KeptRow = (i64, i64, String, String, i64, i64, Identity, Option<String>);
         let kept: Option<KeptRow> = self.read(|c| {
             Ok(c.query_row(
-                "SELECT k.folder_id, k.generation, k.kept_name, k.state, k.size, k.mtime_ns, k.dev, k.ino
+                "SELECT k.folder_id, k.generation, k.kept_name, k.state, k.size, k.mtime_ns, k.dev, k.ino,
+                        k.kept_ctime_ns
                  FROM kept_files k JOIN builds b ON b.id = k.build_id
                  WHERE b.plan_id = ?1 AND k.name = ?2 AND k.reason = 'drift'
                  ORDER BY k.id DESC LIMIT 1",
@@ -2323,12 +2374,14 @@ impl Store {
                         r.get(4)?,
                         r.get(5)?,
                         Identity::from_sql(r.get(6)?, r.get(7)?),
+                        r.get(8)?,
                     ))
                 },
             )
             .optional()?)
         })?;
-        let Some((folder, generation, kept_name, state, size, mtime, identity)) = kept else {
+        let Some((folder, generation, kept_name, state, size, mtime, identity, kept_ctime)) = kept
+        else {
             let running: bool = self.read(|c| {
                 Ok(c.query_row(
                     "SELECT EXISTS (SELECT 1 FROM jobs WHERE plan_id = ?1 AND state IN ('queued', 'running'))
@@ -2375,6 +2428,7 @@ impl Store {
                 size: size as u64,
                 mtime_ns: mtime as i128,
             },
+            kept_ctime: parse_ns(kept_ctime),
         })
     }
 
@@ -2385,7 +2439,12 @@ impl Store {
     fn publish_kept(
         &self,
         row: &AdditionRow,
-        (src, name, identity, file): (&FolderDir, &str, Identity, &FileStat),
+        (src, name, identity, (file, kept_ctime)): (
+            &FolderDir,
+            &str,
+            Identity,
+            (&FileStat, Option<i128>),
+        ),
         dest: &FolderDir,
         (from, to): (&Tally, &Tally),
     ) -> Result<Settled> {
@@ -2449,23 +2508,38 @@ impl Store {
                 ),
             );
         }
-        let read = probe(&source, from).map_err(io)?;
-        let found = sole_rom(&read, &row.addition.origin);
-        let Some((rom, member)) = found.filter(|(rom, _)| same_rom(rom, recorded)) else {
-            return self.fail_addition(
-                id,
-                format!(
-                    "its kept file {name} no longer holds exactly the ROM recorded when you approved it; it stays \
-                     kept, as it is"
+        // Unchanged since it was kept, by the stamp held across the rename that kept it, its one ROM is read from it
+        // once, as it is written: what is written must then hold exactly the ROM recorded when you approved it, or
+        // nothing is published. Only its directory is read first, for the member that ROM is. Changed in any way
+        // since, even only its permissions, it is read first to check it still holds that ROM.
+        let (rom, member) = if kept_ctime == Some(ctime) {
+            let leaf = row.addition.origin.rsplit('/').next().unwrap_or_default();
+            match sole_member(&source) {
+                Ok(member) if member.as_deref().unwrap_or(leaf) == recorded.name => (
+                    ExpectedRom {
+                        header: None,
+                        ..recorded.clone()
+                    },
+                    member,
                 ),
-            );
+                _ => return self.fail_addition(id, unheld(name)),
+            }
+        } else {
+            let read = probe(&source, from).map_err(io)?;
+            let found = sole_rom(&read, &row.addition.origin);
+            let Some(found) = found.filter(|(rom, _)| same_rom(rom, recorded)) else {
+                return self.fail_addition(id, unheld(name));
+            };
+            if !unchanged(&source)? {
+                return self.fail_addition(
+                    id,
+                    format!(
+                        "its kept file {name} changed while it was read; it stays kept, as it is"
+                    ),
+                );
+            }
+            found
         };
-        if !unchanged(&source)? {
-            return self.fail_addition(
-                id,
-                format!("its kept file {name} changed while it was read; it stays kept, as it is"),
-            );
-        }
         if dest.stat(file_name).map_err(io)?.is_some() {
             return self.fail_addition(
                 id,
@@ -2652,6 +2726,9 @@ enum Kept {
         name: String,
         identity: Identity,
         file: FileStat,
+        /// Its ctime read just after the rename that kept it, through the descriptor held across that rename, when
+        /// it held still: while it still has it, nothing has changed it since it was kept.
+        kept_ctime: Option<i128>,
     },
 }
 

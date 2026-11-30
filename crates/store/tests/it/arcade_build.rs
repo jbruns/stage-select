@@ -476,12 +476,30 @@ fn a_clone_winners_disk_is_copied_into_a_folder_of_its_own_and_built_for_the_lis
     let disk = item(&plan, "blasterj/blaster.chd");
     assert_eq!((disk.kind, disk.disk), (ItemKind::Copy, true));
     assert_eq!(disk.sources[0].path, "blaster/blaster.chd");
+    let (sets, play) = (
+        env.store.meter().root("sets"),
+        env.store.meter().root("play"),
+    );
+    let hashed = stage_select_store::payload_read();
     env.build(&plan);
 
     assert_eq!(
         files(&env.library()),
         ["blasterj.zip", "blasterj/blaster.chd"]
     );
+    let (sets, play) = (
+        env.store.meter().root("sets") - sets,
+        env.store.meter().root("play") - play,
+    );
+    // The Disk is read once from the Source Set, hashed as it is copied, and its copy once, by chdman's verify: it is
+    // never read back to be stamped.
+    let chd = std::fs::metadata(env.library().join("blasterj/blaster.chd"))
+        .unwrap()
+        .len();
+    assert!(sets.read >= chd && sets.read < 2 * chd, "{sets:?}");
+    assert!(play.read < chd, "{play:?}");
+    let by_chdman = stage_select_store::payload_read() - hashed - sets.read - play.read;
+    assert!(by_chdman >= chd && by_chdman < 2 * chd, "{by_chdman}");
     assert_eq!(
         std::fs::read(env.library().join("blasterj/blaster.chd")).unwrap(),
         std::fs::read(env.set().join("blaster/blaster.chd")).unwrap()
