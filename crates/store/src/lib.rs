@@ -264,6 +264,14 @@ pub fn pretend_kernel_copy(how: Option<stage_select_engine::meter::PretendKernel
 #[doc(hidden)]
 pub use stage_select_engine::meter::PretendKernel;
 
+/// Runs `hook` on this thread, or, with `None`, nothing, each time a ZIP being verified and stamped in one read has
+/// had a member checked and is about to read the next, passing it the ZIP. Only with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn hook_between_members(hook: Option<stage_select_engine::build::MembersHook>) {
+    stage_select_engine::build::hook_between_members(hook);
+}
+
 /// What a test runs at each [`Fault`] point.
 #[doc(hidden)]
 pub type FaultHook = std::sync::Arc<dyn Fn(Fault) + Send + Sync>;

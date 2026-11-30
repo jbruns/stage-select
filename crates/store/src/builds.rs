@@ -87,6 +87,9 @@ struct Staged {
     /// Each source it was written from that was read whole as it was written: its path, its identity, and its
     /// SHA-256 as read. The source held still across the read, as its descriptor's stamps show.
     read: Vec<(String, Identity, String)>,
+    /// Its stat through its descriptor from before it was verified and stamped, for a file whose read checked that
+    /// it held still across it: what it must still be when it is put in place. None where it is statted once staged.
+    verified: Option<Seen>,
 }
 
 /// What a Build needs to make a CHD: chdman, or why it can't be run, the store's scratch directory, and whether you
@@ -469,6 +472,7 @@ fn stage_chd(
         chd_raw_sha1: Some(header.raw_sha1),
         cue,
         read,
+        verified: None,
     })
 }
 
@@ -910,7 +914,7 @@ fn stage_by_fd(
     file.set_modified(built_at)
         .and_then(|()| file.sync_all())
         .map_err(staged)?;
-    let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), to)?;
+    let (sha256, size, verified) = verified_stamp(file, (item.loose, &item.roms), to)?;
     Ok(Staged {
         sha256,
         size,
@@ -919,17 +923,22 @@ fn stage_by_fd(
         chd_raw_sha1: None,
         cue: None,
         read,
+        verified: Some(verified),
     })
 }
 
 /// Verifies `file`, staged and synced with its modification time set, as the file holding `roms` loose, or as a ZIP,
-/// and returns its SHA-256 and size: verified and stamped by one read. What is read is counted to `to`.
+/// and returns its SHA-256 and size: verified and stamped by one read, while it held still across it. With them, its
+/// stat from before that read: what it must still be when it is put in place, so that a change made as it was read, or
+/// since, is never taken for the file verified. What is read is counted to `to`.
 fn verified_stamp(
     file: &File,
     (loose, roms): (bool, &[ExpectedRom]),
     to: &Tally,
-) -> std::result::Result<(String, u64), Failure> {
-    build::verify_as_stamped(file, roms, loose, to).map_err(Failure::Item)
+) -> std::result::Result<(String, u64, Seen), Failure> {
+    let before = rustix::fs::fstat(file).map_err(|e| Failure::Item(e.to_string()))?;
+    let (sha256, size) = build::verify_as_stamped(file, roms, loose, to).map_err(Failure::Item)?;
+    Ok((sha256, size, Seen::of(&before)))
 }
 
 /// Writes `item`, the Build's item `seq`, to `file`, new in the staging directory at `staged`, and verifies it.
@@ -1009,7 +1018,7 @@ fn stage(
         file.set_modified(built_at)
             .and_then(|()| file.sync_all())
             .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
-        let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), &chd.to)?;
+        let (sha256, size, verified) = verified_stamp(file, (item.loose, &item.roms), &chd.to)?;
         if whole && sha256 != addition.sha256 {
             return Err(changed());
         }
@@ -1021,6 +1030,7 @@ fn stage(
             chd_raw_sha1: None,
             cue: None,
             read: Vec::new(),
+            verified: Some(verified),
         });
     }
     // A Placed Game is read from the Library Folder holding it, by descriptor.
@@ -1094,7 +1104,7 @@ fn stage(
     file.set_modified(built_at)
         .and_then(|()| file.sync_all())
         .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
-    let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), &chd.to)?;
+    let (sha256, size, verified) = verified_stamp(file, (item.loose, &item.roms), &chd.to)?;
     Ok(Staged {
         sha256,
         size,
@@ -1103,6 +1113,7 @@ fn stage(
         chd_raw_sha1: None,
         cue: None,
         read: Vec::new(),
+        verified: Some(verified),
     })
 }
 
@@ -1174,6 +1185,7 @@ fn stage_disk(
         chd_raw_sha1: Some(header.raw_sha1),
         cue: None,
         read: Vec::new(),
+        verified: None,
     })
 }
 
@@ -1249,6 +1261,7 @@ fn stage_from_placed_chd(
             chd_raw_sha1: Some(header.raw_sha1),
             cue: None,
             read: Vec::new(),
+            verified: None,
         });
     }
     let dir = chd_dir(&work.tmp, work.build, seq);
@@ -1355,6 +1368,7 @@ fn stage_generated(
         chd_raw_sha1: None,
         cue: None,
         read: Vec::new(),
+        verified: None,
     })
 }
 
@@ -2128,6 +2142,7 @@ fn hold_renamed(
             cue: None,
             // The placed file renamed is no source read for it.
             read: Vec::new(),
+            verified: None,
         },
         Seen::of(&st),
     ))
@@ -3045,7 +3060,8 @@ impl Store {
             /// For a file of a Placed Game only laid out anew: the placed file it is, renamed, held open, and moved
             /// into the staging folder only once its unit commits.
             renamed_from: Option<&'a str>,
-            /// Its stat through `file` once verified and stamped: what it must still be when it is put in place.
+            /// Its stat through `file` from before it was verified and stamped, or, where its read did not check that it
+            /// held still, once staged: what it must still be when it is put in place.
             seen: Seen,
         }
         let disc_system = stage_select_api::storage::is_disc_system(&folder_row.system);
@@ -3296,8 +3312,12 @@ impl Store {
                         return Err(Error::Io(error));
                     }
                     Ok(staged) => {
-                        let seen = match rustix::fs::fstat(&file) {
-                            Ok(st) => Seen::of(&st),
+                        let seen = match staged
+                            .verified
+                            .clone()
+                            .map_or_else(|| rustix::fs::fstat(&file).map(|st| Seen::of(&st)), Ok)
+                        {
+                            Ok(seen) => seen,
                             Err(e) => {
                                 let error = format!("{}: {e}", staged_path.display());
                                 self.write(|tx| {

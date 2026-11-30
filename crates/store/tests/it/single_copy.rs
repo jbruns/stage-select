@@ -2489,6 +2489,54 @@ fn a_written_file_changed_after_one_original_is_deleted_keeps_every_original_che
 }
 
 #[test]
+fn a_zip_written_over_between_two_of_its_members_being_verified_is_never_put_in_place() {
+    let (env, plan) = saga_converted();
+    // The first ZIP staged has its first member's payload written over in place, its size and modification time set
+    // back, once that member has been checked and before the next is read.
+    let once = std::cell::Cell::new(false);
+    stage_select_store::hook_between_members(Some(Box::new(move |file| {
+        if !once.replace(true) {
+            overwrite_first_member_keeping_stamp(file);
+        }
+    })));
+
+    let job = env.build(&plan);
+
+    stage_select_store::hook_between_members(None);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    let error = env.item(job.id, SAGA[0].0).error.unwrap();
+    assert!(error.contains("changed while it was read"), "{error}");
+    // Neither disc's ZIP is put in place, as the release is placed whole, and every original stays in the source set.
+    let (set, library) = env.files();
+    assert!(
+        SAGA.iter()
+            .all(|(game, _)| !library.contains(&format!("{game}.zip"))),
+        "{library:?}"
+    );
+    let originals: Vec<String> = SAGA
+        .iter()
+        .flat_map(|(_, roms)| roms.iter().map(|(name, _)| name.to_string()))
+        .collect();
+    assert_eq!(set, originals);
+}
+
+/// Flips a byte of the first member's payload of the ZIP `file`, through its descriptor, and sets its modification
+/// time back: its size and modification time are as they were, its change time is not.
+fn overwrite_first_member_keeping_stamp(file: &std::fs::File) {
+    use std::os::unix::fs::FileExt;
+    let modified = file.metadata().unwrap().modified().unwrap();
+    let mut header = [0; 30];
+    file.read_exact_at(&mut header, 0).unwrap();
+    let at = 30
+        + u64::from(u16::from_le_bytes([header[26], header[27]]))
+        + u64::from(u16::from_le_bytes([header[28], header[29]]));
+    let mut byte = [0];
+    file.read_exact_at(&mut byte, at).unwrap();
+    file.write_all_at(&[byte[0] ^ 0xff], at).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+#[test]
 fn a_game_copied_across_filesystems_reads_its_original_once_and_its_copy_once() {
     let env = Env::new();
     let bytes = pong_zip(&env);
