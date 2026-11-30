@@ -53,7 +53,7 @@ pub fn live_status(folder: &LibraryFolder, jobs: &[Job]) -> LibraryStatus {
 }
 
 /// The status `status` the Service gave folder `id`, Running instead while any of `jobs` not yet ended works on it.
-/// The Library folders list and the source sets list's folder lines both go through it.
+/// The Library Folders list and the Source Sets list's folder lines both go through it.
 pub fn with_live_jobs(id: i64, status: LibraryStatus, jobs: &[Job]) -> LibraryStatus {
     let working = jobs
         .iter()

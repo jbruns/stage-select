@@ -98,8 +98,8 @@ fn folder_from_row(r: &Row) -> rusqlite::Result<FolderRow> {
 }
 
 /// The registered Library Folders bound to each registered Source Set, or only to the one named `only`, by the Source
-/// Set's name, each set's by Root and path: in one query, with each folder's status worked out by [`status_facts`] and how many of the Source Set's
-/// Placed Games it holds.
+/// Set's name, each set's by Root and path: in one query, with each folder's status worked out by [`status_facts`]
+/// and how many of the Source Set's Placed Games it holds.
 pub(super) fn bound_folders(
     c: &Connection,
     only: Option<&str>,
@@ -160,8 +160,9 @@ pub(super) fn bound_folders(
     Ok(out)
 }
 
-/// What is true of the folder, as [`LibraryFolder::facts`] of its [`record`] says, worked out without reading its
-/// plans' items or its checks' files: each fact is read only when no fact of higher precedence settles the status.
+/// What is true of the folder, enough for its status to be what [`LibraryFolder::status`] of its [`record`] says,
+/// worked out without reading its plans' items or its checks' files. Each fact is read only when no fact of higher
+/// precedence settles the status, so only the status of what it returns is meaningful, not each fact.
 ///
 /// Incomplete leaves out what the latest check found at the Selection's targets, which [`incomplete`] adds: such a
 /// check, at the folder's generation, was made after the Build advanced the generation and so after it began, while no
