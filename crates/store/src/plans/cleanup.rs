@@ -634,7 +634,9 @@ impl Store {
                                     seen.identity == f.identity && seen.file == f.file
                                 })
                                 .map(|(_, p)| p.sha256.clone())
-                                .or_else(|| built.sha256.clone().filter(|_| built.file == f.file));
+                                .or_else(|| {
+                                    built.sha256.clone().filter(|_| built.unchanged(&f.seen()))
+                                });
                             match sha256 {
                                 Some(sha256) => Ok(CleanupRepack {
                                     target: target.clone(),

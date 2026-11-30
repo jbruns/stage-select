@@ -1667,8 +1667,9 @@ it had moved aside is deleted then only once it is read whole and hashes as it w
 Until then its kept files stay recorded and plans for the folder are blocked. Checks and drift never report the retention area.
 
 Planning also checks the folder, as a check job does. A check job (`POST /libraries/{id}/checks`) reads the
-folder and writes only to the store. It reads a built file only when its size or modification time differs from the
-store's record: a file with the same content refreshes the record; one holding the same ROMs in another ZIP is
+folder and writes only to the store. It reads a built file only when its device, inode, size, modification time or
+change time differs from the store's record: a file with the same content refreshes the record, so a change of
+permissions alone costs one read; one holding the same ROMs in another ZIP is
 recorded as built and flagged not TorrentZip; anything else is a conflict. Every other entry is drift, reported as a
 known title that is not selected, a selected title the store did not build, a known title under another name, an
 unknown file, or a directory, which is never opened. Symlinks and special files are unknown and never opened. Stage

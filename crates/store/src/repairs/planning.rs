@@ -2483,6 +2483,25 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             // A misnamed loose file that is exactly its ROM is renamed into place, like one matched under its name.
             let renames =
                 |path: &str| exact(path) || misnamed_loose(path) == Some(MisnamedLoose::Exact);
+            // Stored as TorrentZip, a TorrentZip in the Source Set's folder whose members are exactly the Game's ROMs,
+            // some under other names, holding nothing another Game needs: rewritten with only its members renamed,
+            // the same ROMs before and after, so a Conversion (ADR 0032). A Placed Game's is rewritten where it is
+            // placed, as before.
+            let members_renamed = |path: &str| {
+                !loose
+                    && location.is_none()
+                    && (i.torrentzip)(path)
+                    && usable.get(path).is_some_and(|file| {
+                        file.entries.len() == roms.len()
+                            && file.entries.iter().all(|e| {
+                                e.member.is_some()
+                                    && matches!(e.finding, Finding::Matched | Finding::Misnamed)
+                                    && !e.roms.is_empty()
+                                    && e.roms.iter().all(|r| r.game == *game)
+                            })
+                            && (0..roms.len()).all(|n| file.entries.iter().any(|e| holds(e, n)))
+                    })
+            };
             let in_place = match folder {
                 Some(_) => (0..roms.len())
                     .zip(&targets)
@@ -2848,6 +2867,29 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                         vec![(
                             from.to_owned(),
                             format!("it was converted to {target}, stored {}", format.label()),
+                        )],
+                    )
+                }
+                // Exactly the Game, only its members misnamed: rewritten with their deflated data copied.
+                Some(from) if !others_target(from) && members_renamed(from) => {
+                    converts = vec![from.to_owned()];
+                    let summary = match from == target {
+                        true => {
+                            format!("rename the members of {target} to the names the DAT gives")
+                        }
+                        false => format!(
+                            "rename {from} to {target}, and its members to the names the DAT gives"
+                        ),
+                    };
+                    (
+                        Proposal::Build { roms: all_roms() },
+                        RepairKind::Rename,
+                        summary,
+                        vec![(
+                            from.to_owned(),
+                            format!(
+                                "its members were renamed to the names the DAT gives, in {target}"
+                            ),
                         )],
                     )
                 }
@@ -3871,15 +3913,28 @@ fn steps_of(i: &Inputs, proposed: &[Proposed]) -> (Vec<PlannedStep>, Vec<Ungated
                 && fills_by.get(p.item.key.as_str()).is_none_or(Vec::is_empty),
             "a conversion only builds"
         );
+        // An original at a new file's name, such as a TorrentZip whose members alone are renamed, is in its way: it
+        // is kept aside once that file is staged and verified, before it is put in place.
+        let in_way = |path: &str| built.iter().any(|(_, target)| target == path);
         let mut occupants = Vec::new();
         keeps_of(
             i,
             p,
-            |path| !originals.iter().any(|o| o == path),
+            |path| !originals.iter().any(|o| o == path) || in_way(path),
             built.iter().map(|b| b.0).collect(),
             &mut names,
             &mut occupants,
         );
+        let kept_in_way: Vec<(String, u32)> = occupants
+            .iter()
+            .enumerate()
+            .filter_map(|(n, s)| match &s.step {
+                RepairStep::Keep { path, .. } if originals.contains(path) => {
+                    Some((path.clone(), (steps.len() + n) as u32))
+                }
+                _ => None,
+            })
+            .collect();
         steps.extend(occupants);
         let mut pairs = Vec::new();
         for (build, target) in built {
@@ -3891,18 +3946,24 @@ fn steps_of(i: &Inputs, proposed: &[Proposed]) -> (Vec<PlannedStep>, Vec<Ungated
         }
         let needs: Vec<u32> = pairs.iter().flat_map(|&(b, p)| [b, p]).collect();
         for original in originals {
-            let keep = steps.len() as u32;
-            let mut keeps = Vec::new();
-            keeps_of(
-                i,
-                p,
-                |path| path == original,
-                needs.clone(),
-                &mut names,
-                &mut keeps,
-            );
-            assert_eq!(keeps.len(), 1, "the original is kept");
-            steps.extend(keeps);
+            let keep = match kept_in_way.iter().find(|(path, _)| path == original) {
+                Some((_, keep)) => *keep,
+                None => {
+                    let keep = steps.len() as u32;
+                    let mut keeps = Vec::new();
+                    keeps_of(
+                        i,
+                        p,
+                        |path| path == original,
+                        needs.clone(),
+                        &mut names,
+                        &mut keeps,
+                    );
+                    assert_eq!(keeps.len(), 1, "the original is kept");
+                    steps.extend(keeps);
+                    keep
+                }
+            };
             if i.storage.delete_originals {
                 let (build, publish) = pairs[0];
                 steps.push(PlannedStep {

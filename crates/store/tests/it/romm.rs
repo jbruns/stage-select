@@ -1624,6 +1624,54 @@ mod scans {
             assert_eq!((reconciled.counts.files, reconciled.counts.clean), (2, 1));
         }
 
+        /// A file rewritten in place since its Build, with its size and modification time put back, is not the file
+        /// built: it is Drift's to report, and what it now holds is never taken for what it was built as.
+        #[test]
+        fn a_file_rewritten_in_place_keeping_its_size_and_mtime_is_not_compared_as_built() {
+            use std::io::Write;
+            let mut ines = b"NES\x1a".to_vec();
+            ines.resize(16, 0x01);
+            let zelda = noise(1, 64);
+            let env = Env::headered(
+                "No-Intro",
+                vec![("Zelda (USA)", vec![rom("Zelda (USA).nes", &zelda)])],
+                Some(SystemStorage {
+                    format: Some(StorageFormat::Loose),
+                    ..Default::default()
+                }),
+                Some(("No-Intro_NES.xml", &ines)),
+            );
+            let folder = env.folder("famicom");
+            env.build_of(&folder, &["Zelda (USA)"]);
+            let path = env.dir("famicom").join("Zelda (USA).nes");
+            let whole = [ines.clone(), zelda].concat();
+            assert_eq!(std::fs::read(&path).unwrap(), whole);
+            let romm = library(
+                "famicom",
+                vec![rom_of(
+                    1,
+                    "famicom",
+                    "Zelda (USA).nes",
+                    Some("Zelda"),
+                    vec![file("famicom", "Zelda (USA).nes", &sha1(&whole))],
+                )],
+            );
+            env.romm(true, &romm.url, "play");
+            // Other bytes of its length, written through a descriptor, its mtime put back.
+            let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+            let mut rewritten = std::fs::File::options().write(true).open(&path).unwrap();
+            rewritten
+                .write_all(&whole.iter().map(|b| !b).collect::<Vec<_>>())
+                .unwrap();
+            rewritten.set_modified(mtime).unwrap();
+            drop(rewritten);
+
+            let reconciled = reconcile(&env, &folder, 50).unwrap();
+
+            assert_eq!(flags(&reconciled), [], "{reconciled:?}");
+            assert_eq!((reconciled.counts.files, reconciled.counts.clean), (1, 1));
+        }
+
         #[test]
         fn only_the_latest_reconciliation_of_a_folder_is_kept_and_one_that_fails_says_why() {
             let env = atari();
