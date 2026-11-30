@@ -2471,7 +2471,7 @@ fn placed_conversions(inputs: &Inputs, items: &mut [PlanItem], notes: &mut Vec<S
         return false;
     }
     let mut stayed = false;
-    let mut converting = 0;
+    let (mut converting, mut renaming) = (0, 0);
     for game in games {
         let of_game: Vec<&str> = inputs
             .placed
@@ -2500,7 +2500,14 @@ fn placed_conversions(inputs: &Inputs, items: &mut [PlanItem], notes: &mut Vec<S
                         .any(|i| i.target == *p && i.kind == ItemKind::Unchanged)
             });
         if converts {
-            converting += usize::from(files.iter().any(|i| i.kind.writes()));
+            let writes = files.iter().any(|i| i.kind.writes());
+            // Only a disc system's Game is laid out anew, and its release goes in place as a unit a Build renames.
+            let renamed = stage_select_api::storage::is_disc_system(&inputs.folder.system)
+                && renames(inputs.folder.id, items, id).is_some();
+            match renamed {
+                true => renaming += usize::from(writes),
+                false => converting += usize::from(writes),
+            }
             continue;
         }
         for item in items.iter_mut().filter(|i| {
@@ -2523,11 +2530,22 @@ fn placed_conversions(inputs: &Inputs, items: &mut [PlanItem], notes: &mut Vec<S
             stayed = true;
         }
     }
+    let agree = |n: usize| match n {
+        1 => ("is", "it is", "its"),
+        _ => ("are", "they are", "their"),
+    };
+    if renaming > 0 {
+        let (verb, pronoun, their) = agree(renaming);
+        notes.push(format!(
+            "{} placed here from source set {} {verb} renamed where {pronoun} placed, into the layout the storage \
+             policy now gives this folder. Your source set keeps each one here under its new names: {their} files \
+             are renamed, not copied",
+            crate::placements::games(renaming as i64),
+            inputs.folder.source_set,
+        ));
+    }
     if converting > 0 {
-        let (verb, pronoun) = match converting {
-            1 => ("is", "it is"),
-            _ => ("are", "they are"),
-        };
+        let (verb, pronoun, _) = agree(converting);
         notes.push(format!(
             "{} placed here from source set {} {verb} converted where {pronoun} placed, into the format the storage \
              policy now gives this folder. Your source set keeps each one here, in its new files, and its old files \
@@ -2907,14 +2925,21 @@ fn generate(
 
 /// The files built for the Game of `items`, its files as the plan lays it out, in another format and under other
 /// names, whose ROMs are exactly the ones `items` hold, however many files hold them on either side (ADR 0032): the
-/// files the Game's new files convert. None when no file was built for it so, or the ROMs differ: the new files then
-/// replace them. A Disk of an Arcade DAT's Game is copied as it is, never converted, so it counts on neither side.
+/// files the Game's new files convert. A disc system's Placed Game's files in the same format count too, in another
+/// disc layout: its new files are only those files renamed ([`renames`]). None when no file was built for it so, or the ROMs differ: the
+/// new files then replace them. A Disk of an Arcade DAT's Game is copied as it is, never converted, so it counts on
+/// neither side.
 fn originals_of<'a>(
     inputs: &'a Inputs,
     items: &[&PlanItem],
 ) -> Option<Vec<(&'a String, &'a Built)>> {
     let first = items.first()?;
     let targets: HashSet<&str> = items.iter().map(|i| i.target.as_str()).collect();
+    // A disc system's Placed Game in the format the plan stores it in, at other names: in another disc layout.
+    let laid_out_anew = |target: &str| {
+        stage_select_api::storage::is_disc_system(&inputs.folder.system)
+            && inputs.placed.iter().any(|p| p.path == target)
+    };
     let originals: Vec<(&String, &Built)> = inputs
         .built
         .iter()
@@ -2923,7 +2948,7 @@ fn originals_of<'a>(
                 && !b.roms.is_empty()
                 && !b.disk
                 && !targets.contains(target.as_str())
-                && !b.stored_as(first)
+                && (!b.stored_as(first) || laid_out_anew(target.as_str()))
         })
         .collect();
     let held: Vec<ExpectedRom> = originals
@@ -2987,6 +3012,65 @@ pub(crate) fn files_of_game<'a>(items: &'a [PlanItem], game: GameId) -> Vec<&'a 
         .iter()
         .filter(|i| GameId::of(i) == game && i.generated.is_none() && !i.disk)
         .collect()
+}
+
+/// The original that `item`, a loose file of a Game placed in Library Folder `folder`, is that file renamed: its one
+/// source, a whole loose file placed in this folder under another name, one of `converts`, the originals of the Game's
+/// Conversion. None for any other file.
+pub(crate) fn renamed_from<'k>(
+    folder: i64,
+    item: &PlanItem,
+    converts: &[&'k KeepAside],
+) -> Option<&'k KeepAside> {
+    if !matches!(item.kind, ItemKind::Copy | ItemKind::Repack)
+        || !item.loose
+        || item.chd
+        || item.disk
+        || item.generated.is_some()
+    {
+        return None;
+    }
+    let [source] = item.sources.as_slice() else {
+        return None;
+    };
+    if source.member.is_some() {
+        return None;
+    }
+    let (from, rel) = stage_select_api::storage::split_placed(&source.path)?;
+    if from != folder || rel == item.target {
+        return None;
+    }
+    converts.iter().copied().find(|k| k.name == rel)
+}
+
+/// The renames that carry out the Conversion of `game`, placed in Library Folder `folder` and only laid out anew
+/// (ADR 0032: a file that a rename alone corrects is renamed, not rewritten): each file of it the plan writes, with
+/// the original it renames. None unless every file of it the plan writes renames one of its originals, and every
+/// original is renamed once; the Game's files are then written, and its originals disposed of, as any other
+/// Conversion's.
+pub(crate) fn renames<'a>(
+    folder: i64,
+    items: &'a [PlanItem],
+    game: GameId,
+) -> Option<Vec<(&'a PlanItem, &'a KeepAside)>> {
+    let of_game = files_of_game(items, game);
+    let converts: Vec<&KeepAside> = of_game.iter().flat_map(|i| &i.converts).collect();
+    let written: Vec<&PlanItem> = of_game
+        .iter()
+        .copied()
+        .filter(|i| i.kind.writes())
+        .collect();
+    if converts.is_empty() || written.len() != converts.len() {
+        return None;
+    }
+    let pairs: Vec<(&PlanItem, &KeepAside)> = written
+        .iter()
+        .map(|i| renamed_from(folder, i, &converts).map(|k| (*i, k)))
+        .collect::<Option<_>>()?;
+    let mut names: Vec<&str> = pairs.iter().map(|(_, k)| k.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    (names.len() == converts.len()).then_some(pairs)
 }
 
 /// The files of a Game, `of_game`, as a note names them: the one file, or how many there are, with the verb that
@@ -3722,7 +3806,8 @@ impl Store {
 
     /// Plans building `request.selection` into Library Folder `folder` with your choices, and stores the plan for
     /// review with the check of the folder it was made with. While a Build or Check of the folder is queued or
-    /// running, the check is not stored and nothing it found is recorded.
+    /// running, or a Build of it that places, returns or renames Placed Games is unfinished, the check is not stored
+    /// and nothing it found is recorded.
     pub fn plan_build_with(&self, folder: i64, request: &PlanBuild) -> Result<Plan> {
         self.plan_build_metered(folder, request, &PlanMeter::default())
     }
@@ -3772,8 +3857,11 @@ impl Store {
         planned.content.repaired = self.repaired_in(folder)?;
         self.write(|tx| {
             let active = folder_by_id(tx, folder)?.active_job;
+            // Nor while a Build of the folder that changes where its Placed Games are is unfinished: their records
+            // may name files its recovery has yet to put in place.
+            let unfinished = crate::placements::unfinished_placing_in(tx, folder)?.is_some();
             let check = match (&planned.check, active) {
-                (Some(check), None) => Some(
+                (Some(check), None) if !unfinished => Some(
                     store_check(tx, folder, None, planned.scan.as_ref(), check.clone())?
                         .summary
                         .id,
