@@ -1233,12 +1233,13 @@ fn leave_alike(
 /// Whether the placed CHD at `path` is healthy: every Entry of it Matched on Payload Evidence, and its Game Complete
 /// on them.
 fn healthy_chd(i: &Inputs, path: &str) -> bool {
-    let mut entries = i
-        .report
-        .entries
-        .iter()
-        .filter(|e| e.path == path)
-        .peekable();
+    healthy_placed_chd(i.report, i.placed_files, path)
+}
+
+/// Whether the placed CHD at `path` is healthy as `report` found it ([`healthy_chd`]), the Game each placed file is of
+/// by its path being `placed_files`.
+fn healthy_placed_chd(report: &Report, placed_files: &HashMap<String, String>, path: &str) -> bool {
+    let mut entries = report.entries.iter().filter(|e| e.path == path).peekable();
     entries.peek().is_some()
         && entries.all(|e| {
             e.finding == Finding::Matched
@@ -1246,8 +1247,8 @@ fn healthy_chd(i: &Inputs, path: &str) -> bool {
                     .as_ref()
                     .is_some_and(|ev| ev.level == EvidenceLevel::Payload)
         })
-        && i.placed_files.get(path).is_some_and(|game| {
-            i.report.games.iter().any(|g| {
+        && placed_files.get(path).is_some_and(|game| {
+            report.games.iter().any(|g| {
                 g.name == *game
                     && g.status == stage_select_api::GameStatus::Complete
                     && g.claimed_roms.is_empty()
@@ -1293,29 +1294,14 @@ fn releases(
             };
             freed.push((game, path, how));
         }
-        let unsettled = freed.iter().any(|(_, _, how)| how.is_none());
-        // A disc of the release placed no longer, and missing from the Source Set, was set aside by a repair that
-        // stopped short of the rest of it: the release is released again, whole.
-        let parted = i.dat.games.iter().any(|g| {
-            release_of(g) == release
-                && !chds.iter().any(|(game, _)| game == g)
-                && !i.placed_files.values().any(|placed| placed == g)
-                && i.report
-                    .games
-                    .iter()
-                    .any(|s| s.name == *g && s.status == stage_select_api::GameStatus::Missing)
-        });
-        let damaged = parted
-            || freed
-                .iter()
-                .any(|(_, _, how)| matches!(how, Some(Freed::Damaged | Freed::Gone)));
-        // A release every CHD of which is gone is released only for what is laid out beside them: its records are
-        // dropped as the last of that is set aside. With nothing beside them, each disc is filled as any Placed Game
-        // with no file left is.
-        let present = freed
-            .iter()
-            .any(|(_, _, how)| matches!(how, Some(Freed::Damaged | Freed::Healthy)));
-        if unsettled || !damaged || !(present || i.beside.contains_key(&release)) {
+        let how: Vec<Option<Freed>> = freed.iter().map(|(_, _, how)| *how).collect();
+        let found = Release {
+            release: &release,
+            discs: &chds,
+            how: &how,
+            beside: i.beside.contains_key(&release),
+        };
+        if !found.released(i.dat, i.report, i.placed_files) {
             continue;
         }
         let several = i
@@ -1349,6 +1335,44 @@ fn releases(
         released.insert(release, discs);
     }
     released
+}
+
+/// A placed release as a repair finds it, for whether it releases it ([`releases`]).
+struct Release<'a> {
+    release: &'a str,
+    /// Each placed CHD of it, by its Game and path.
+    discs: &'a [(String, String)],
+    /// What becomes of each of them once released, in the same order: `None` for one the Audit didn't read as it is
+    /// now.
+    how: &'a [Option<Freed>],
+    /// Whether a file is laid out beside its CHDs.
+    beside: bool,
+}
+
+impl Release<'_> {
+    /// Whether a repair releases it: every CHD of it read as it is now, and one damaged or gone, or a disc of it set
+    /// aside before, and a CHD of it there or a file beside them. `report` is the Audit, and `placed_files` the Game
+    /// each placed file is of, by its path in it.
+    fn released(&self, dat: &Dat, report: &Report, placed_files: &HashMap<String, String>) -> bool {
+        let unsettled = self.how.iter().any(Option::is_none);
+        // A disc of the release placed no longer, and missing from the Source Set, was set aside by a repair that
+        // stopped short of the rest of it: the release is released again, whole.
+        let parted = dat.games.iter().any(|g| {
+            release_of(g) == self.release
+                && !self.discs.iter().any(|(game, _)| game == g)
+                && !placed_files.values().any(|placed| placed == g)
+                && (report.games.iter())
+                    .any(|s| s.name == *g && s.status == stage_select_api::GameStatus::Missing)
+        });
+        let damaged = parted
+            || (self.how.iter()).any(|how| matches!(how, Some(Freed::Damaged | Freed::Gone)));
+        // A release every CHD of which is gone is released only for what is laid out beside them: its records are
+        // dropped as the last of that is set aside. With nothing beside them, each disc is filled as any Placed Game
+        // with no file left is.
+        let present =
+            (self.how.iter()).any(|how| matches!(how, Some(Freed::Damaged | Freed::Healthy)));
+        !unsettled && damaged && (present || self.beside)
+    }
 }
 
 /// What releasing disc `game` of a placed release, as `r` says, means for the Operator.

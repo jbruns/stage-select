@@ -1106,6 +1106,10 @@ impl Store {
         let candidates =
             self.read(|c| fill_candidates(c, &record.name, &report.dat_revision.sha256))?;
         let covering = self.covering(record)?;
+        // Whether a release every CHD of which is gone is released turns on whether what is beside them is there.
+        let beside: HashSet<String> = (self.laid_beside_now(&self.roots(), set.id)?)
+            .into_keys()
+            .collect();
         Ok(planning::unfillable(&planning::Stored {
             report: &report,
             looked: planning::Looked::new(
@@ -1122,7 +1126,33 @@ impl Store {
             covers: &|game| covering.covers(game),
             placed_files: &placed.files,
             placed_chds: &placed.chds,
+            beside: &beside,
         }))
+    }
+
+    /// The files a build laid out beside each of Source Set `set`'s placed releases' CHDs, such as its `.m3u`, by
+    /// release: each that is there now, by its path in an Audit, as seen now.
+    fn laid_beside_now(
+        &self,
+        roots: &crate::roots::Roots,
+        set: i64,
+    ) -> Result<BTreeMap<String, Vec<(String, Seen)>>> {
+        let mut beside: BTreeMap<String, Vec<(String, Seen)>> = BTreeMap::new();
+        for (folder, path, release) in self.read(|c| crate::placements::laid_beside(c, set))? {
+            let row = self.read(|c| folder_by_id(c, folder))?;
+            let Ok(opened) = open_folder(roots, &row.root, &row.path) else {
+                continue;
+            };
+            if let Some(st) = opened.stat(&path).map_err(io_err)?
+                && FolderDir::kind(&st) == FileType::RegularFile
+            {
+                beside
+                    .entry(release)
+                    .or_default()
+                    .push((placed_path(folder, &path), Seen::of(&st)));
+            }
+        }
+        Ok(beside)
     }
 
     /// Where Source Set `set`'s Placed Games are, as a plan reads them: each one's Library Folder and folder there,
@@ -1294,21 +1324,7 @@ impl Store {
             }
         }
         // The files laid out beside each placed release's CHDs, as seen now, which go with it when it is released.
-        let mut beside: BTreeMap<String, Vec<(String, Seen)>> = BTreeMap::new();
-        for (folder, path, release) in self.read(|c| crate::placements::laid_beside(c, set.id))? {
-            let row = self.read(|c| folder_by_id(c, folder))?;
-            let Ok(opened) = open_folder(roots, &row.root, &row.path) else {
-                continue;
-            };
-            if let Some(st) = opened.stat(&path).map_err(io_err)?
-                && FolderDir::kind(&st) == FileType::RegularFile
-            {
-                beside
-                    .entry(release)
-                    .or_default()
-                    .push((placed_path(folder, &path), Seen::of(&st)));
-            }
-        }
+        let beside = self.laid_beside_now(roots, set.id)?;
         let torrentzip = |path: &str| -> bool {
             let (dir, path) = match split_placed(path) {
                 None => (&dir, path),

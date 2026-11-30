@@ -8,12 +8,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use stage_select_api::build::{ExpectedRom, invalid_name};
 use stage_select_api::repair::{Fill, LackedRom, LeftIncomplete};
 use stage_select_api::storage::{Placement, Storage, is_reserved_name, release_of};
-use stage_select_api::{Finding, GameStatus, Report, report};
+use stage_select_api::{EvidenceLevel, Finding, GameStatus, Report, report};
 use stage_select_engine::dat::{Dat, Rom};
 
 use super::{
-    CueSheet, LayoutIndex, Located, OneRom, RomKey, Scopes, attributes, base_name, fills_disks,
-    is_cue, name_is_zip, placements_of, wanted_roms,
+    CueSheet, Freed, GameFiles, LayoutIndex, Located, OneRom, Release, RomKey, Scopes, attributes,
+    base_name, fills_disks, healthy_placed_chd, is_cue, name_is_zip, placements_of, wanted_roms,
 };
 use crate::ingest::FillCandidate;
 
@@ -208,7 +208,8 @@ pub(super) fn add_left(
     }
 }
 
-/// What a Source Set's summary reads to say which Games no repair can fill: all of it stored, none of it a file.
+/// What a Source Set's summary reads to say which Games no repair can fill: all of it stored, none of it a file but
+/// whether what a build laid out beside a placed release's CHDs is still there.
 pub(in crate::repairs) struct Stored<'a> {
     pub report: &'a Report,
     pub looked: Looked<'a>,
@@ -224,6 +225,8 @@ pub(in crate::repairs) struct Stored<'a> {
     pub placed_files: &'a HashMap<String, String>,
     /// The Placed Games' files that are CHDs, by their paths in the Audit.
     pub placed_chds: &'a HashSet<String>,
+    /// Each placed release a file is laid out beside the CHDs of, such as its `.m3u`, as seen now.
+    pub beside: &'a HashSet<String>,
 }
 
 /// The Games a repair planned now would leave Incomplete, with each one's reason, as [`super::plan`] gives them, but
@@ -289,16 +292,19 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
     let others_target = |path: &str, g: usize| {
         layout_index.has_layout() && target_of.get(path).is_some_and(|t| *t != g)
     };
+    // The files that may be each Game's, looked up for it rather than searched for among every Entry.
+    let mut by_path: BTreeMap<&str, Vec<&report::Entry>> = BTreeMap::new();
+    for e in &s.report.entries {
+        by_path.entry(&e.path).or_default().push(e);
+    }
+    let game_files = GameFiles::of(&by_path);
     // Every file holding an Entry the Audit couldn't read.
     let unreadable: HashSet<&str> = (s.report.entries.iter())
         .filter(|e| e.finding == Finding::Unreadable)
         .map(|e| e.path.as_str())
         .collect();
-    // A release placed as CHDs is released by a repair, or left placed, and never filled.
-    let chd_releases: HashSet<String> = (s.placed_chds.iter())
-        .filter_map(|path| s.placed_files.get(path))
-        .map(|game| release_of(game))
-        .collect();
+    // A release a repair releases is set aside whole, and never filled.
+    let released = released(s, &by_path);
     // Only an Incomplete Game, or the parent whose merged ZIP holds one, can be left Incomplete.
     let mut reached = BTreeSet::new();
     for (g, game) in l.dat.games.iter().enumerate() {
@@ -313,7 +319,7 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
         let Some((placed, _)) = &placements[index] else {
             continue;
         };
-        if !(s.covers)(game) || chd_releases.contains(&release_of(game)) {
+        if !(s.covers)(game) || released.contains(&release_of(game)) {
             continue;
         }
         let scope = scopes.game(game);
@@ -372,12 +378,17 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
             }
         } else {
             let is_target = |path: &str| targets.iter().any(|t| t == path);
-            let attributable: BTreeSet<&str> = (s.report.entries.iter())
-                .filter(|e| scopes.file(&e.path) == scope)
-                .filter(|e| is_target(&e.path) || attributes(e, game, &is_target, roms))
-                .map(|e| e.path.as_str())
-                .filter(|path| !others_target(path, index))
-                .collect();
+            let attributable: BTreeSet<&str> = (game_files
+                .candidates(game, targets.iter().map(String::as_str)))
+            .into_iter()
+            .filter(|(path, _)| scopes.file(path) == scope)
+            .filter(|(path, entries)| {
+                (entries.iter().inspect(|_| visited()))
+                    .any(|e| is_target(path) || attributes(e, game, &is_target, roms))
+            })
+            .map(|(path, _)| *path)
+            .filter(|path| !others_target(path, index))
+            .collect();
             if attributable.iter().any(|p| conflicted.contains(p)) {
                 continue;
             }
@@ -411,6 +422,48 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
     left
 }
 
+/// The placed releases a repair would release, as [`super::releases`] finds them, but from the Audit as it was stored,
+/// each of whose files `by_path` gives the Entries of: a CHD it found no Entry of is gone, and one it read only by its
+/// claim isn't released.
+fn released(s: &Stored, by_path: &BTreeMap<&str, Vec<&report::Entry>>) -> HashSet<String> {
+    let mut discs: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for path in s.placed_chds {
+        if let Some(game) = s.placed_files.get(path) {
+            (discs.entry(release_of(game)).or_default()).push((game.clone(), path.clone()));
+        }
+    }
+    let claimed = |e: &&report::Entry| {
+        e.evidence
+            .as_ref()
+            .is_some_and(|ev| ev.level == EvidenceLevel::Claim)
+    };
+    discs
+        .into_iter()
+        .filter(|(release, chds)| {
+            let mut chds = chds.clone();
+            chds.sort();
+            let how: Vec<Option<Freed>> = (chds.iter())
+                .map(|(_, path)| match by_path.get(path.as_str()) {
+                    None => Some(Freed::Gone),
+                    Some(entries) if entries.iter().any(claimed) => None,
+                    Some(_) if healthy_placed_chd(s.report, s.placed_files, path) => {
+                        Some(Freed::Healthy)
+                    }
+                    Some(_) => Some(Freed::Damaged),
+                })
+                .collect();
+            let found = Release {
+                release,
+                discs: &chds,
+                how: &how,
+                beside: s.beside.contains(release),
+            };
+            found.released(s.looked.dat, s.report, s.placed_files)
+        })
+        .map(|(release, _)| release)
+        .collect()
+}
+
 /// Whether a cue pack holds `rom`, a `.cue` sheet.
 fn cue_holds(cues: &[CueSheet], rom: &ExpectedRom) -> bool {
     is_cue(&rom.name) && cues.iter().any(|c| c.is(rom))
@@ -421,4 +474,123 @@ fn ingest_holds(candidates: &[FillCandidate], game: &str, rom: &ExpectedRom) -> 
     candidates
         .iter()
         .any(|c| c.matched.game == game && c.matched.roms.iter().any(|m| m.rom == rom.name))
+}
+
+/// Counts each Entry the summary examines for whether it is a Game's file, in a test.
+#[cfg(test)]
+fn visited() {
+    tests::VISITED.with(|v| v.set(v.get() + 1));
+}
+
+#[cfg(not(test))]
+fn visited() {}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::collections::{HashMap, HashSet};
+    use std::path::Path;
+
+    use stage_select_api::report::{DatRevision, Summary};
+    use stage_select_api::storage::Storage;
+    use stage_select_api::{AuditEvidence, Entry, Finding, GameStatus, Report, RomRef, report};
+    use stage_select_engine::dat::Dat;
+    use stage_select_test_fixtures::{listxml, mame_rom_xml};
+
+    use super::{Looked, Stored, unfillable};
+
+    thread_local! {
+        pub(super) static VISITED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// How many Entries the summary examines for `games` Games, each Incomplete with one ROM in its ZIP and one nowhere,
+    /// having checked that it leaves each of them Incomplete.
+    fn visits(games: usize) -> usize {
+        let machines: Vec<(String, &str, String)> = (0..games)
+            .map(|g| {
+                let held = mame_rom_xml("a.bin", None, &[g as u8, (g >> 8) as u8, 1]);
+                let lacked = mame_rom_xml("b.bin", None, &[g as u8, (g >> 8) as u8, 2]);
+                (format!("g{g}"), "", format!("{held}\n{lacked}"))
+            })
+            .collect();
+        let machines: Vec<(&str, &str, &str)> = (machines.iter())
+            .map(|(n, a, b)| (n.as_str(), *a, b.as_str()))
+            .collect();
+        let dat = Dat::parse(listxml(&machines).as_bytes(), Path::new("mame.xml")).unwrap();
+        let entries = (0..games)
+            .map(|g| Entry {
+                path: format!("g{g}.zip"),
+                member: Some("a.bin".into()),
+                finding: Finding::Matched,
+                roms: vec![RomRef {
+                    game: format!("g{g}"),
+                    name: "a.bin".into(),
+                }],
+                named_rom: None,
+                evidence: None,
+                reason: None,
+                disks: Vec::new(),
+                parent_sha1: None,
+                complete_in: None,
+            })
+            .collect();
+        let games_found: Vec<report::Game> = (0..games)
+            .map(|g| {
+                serde_json::from_value(serde_json::json!({
+                    "name": format!("g{g}"),
+                    "status": GameStatus::Incomplete,
+                    "missing_roms": ["b.bin"],
+                }))
+                .unwrap()
+            })
+            .collect();
+        let report = Report {
+            schema: String::new(),
+            dat_revision: DatRevision {
+                sha256: String::new(),
+                name: String::new(),
+                version: String::new(),
+                file: String::new(),
+                header_rule: None,
+            },
+            source_set: "mame".into(),
+            evidence: AuditEvidence::Full,
+            started_at: jiff::Timestamp::UNIX_EPOCH,
+            finished_at: jiff::Timestamp::UNIX_EPOCH,
+            summary: Summary {
+                findings: Default::default(),
+                games: Default::default(),
+                warnings: Default::default(),
+            },
+            entries,
+            games: games_found,
+        };
+        let placed = HashMap::new();
+        let folders = ["in".to_owned()];
+        VISITED.with(|v| v.set(0));
+        let left = unfillable(&Stored {
+            report: &report,
+            looked: Looked::new(&report, &dat, "mame", &[], &folders, &placed),
+            storage: Storage::default(),
+            cues: &[],
+            candidates: &[],
+            covers: &|_| true,
+            placed_files: &HashMap::new(),
+            placed_chds: &HashSet::new(),
+            beside: &HashSet::new(),
+        });
+        assert_eq!(left.len(), games, "{left:#?}");
+        VISITED.with(|v| v.get())
+    }
+
+    #[test]
+    fn a_games_files_are_looked_up_not_searched_for_among_every_entry() {
+        let (few, many) = (visits(100), visits(400));
+        assert!(few > 0);
+        // Four times the Games, each with its own file, is about four times the Entries examined, not sixteen.
+        assert!(
+            many <= 5 * few,
+            "{few} Entries examined for 100 Games, {many} for 400"
+        );
+    }
 }
