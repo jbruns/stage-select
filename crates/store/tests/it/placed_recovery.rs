@@ -942,3 +942,59 @@ fn a_placed_file_kept_here_by_its_return_keeps_its_refreshed_stamp() {
     let file = checked(&check, "Pong (USA).zip");
     assert_eq!((file.outcome, file.hashed), (FileOutcome::Unchanged, false));
 }
+
+fn built_stamp(env: &Env) -> (Option<i64>, Option<i64>, Option<i64>) {
+    let db =
+        rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
+    db.query_row(
+        "SELECT dev, ino, ctime_ns FROM built_files WHERE target = 'Pong (USA).zip'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .unwrap()
+}
+
+fn stamp_on_disk(at: &Path) -> (Option<i64>, Option<i64>, Option<i64>) {
+    let m = std::fs::symlink_metadata(at).unwrap();
+    (
+        Some(m.dev() as i64),
+        Some(m.ino() as i64),
+        Some(m.ctime() * 1_000_000_000 + m.ctime_nsec()),
+    )
+}
+
+#[test]
+fn a_built_and_placed_file_whose_mode_changed_has_its_built_stamp_refreshed_too() {
+    let env = Env::new();
+    let at = env.place_pong(StorageFormat::TorrentZip, pong);
+    chmod(&at);
+
+    let check = env.check();
+    assert_eq!(
+        checked(&check, "Pong (USA).zip").outcome,
+        FileOutcome::Refreshed
+    );
+    let again = env.check();
+    let file = checked(&again, "Pong (USA).zip");
+    assert_eq!((file.outcome, file.hashed), (FileOutcome::Unchanged, false));
+    assert_eq!(built_stamp(&env), stamp_on_disk(&at));
+}
+
+#[test]
+fn a_built_and_placed_file_recorded_with_no_built_stamp_has_it_filled_in_by_a_check() {
+    let env = Env::new();
+    let at = env.place_pong(StorageFormat::TorrentZip, pong);
+    let db =
+        rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
+    db.execute(
+        "UPDATE built_files SET dev = NULL, ino = NULL, ctime_ns = NULL",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    env.check();
+    env.check();
+
+    assert_eq!(built_stamp(&env), stamp_on_disk(&at));
+}

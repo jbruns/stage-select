@@ -42,6 +42,19 @@ pub(super) struct Update {
     torrentzip: bool,
 }
 
+/// A built file's record restamped as `st`, still holding what it was recorded to hold.
+fn restamped(target: &str, built: &Built, st: &Stat) -> Update {
+    Update {
+        target: target.to_owned(),
+        build: built.build,
+        was: built.file.clone(),
+        was_stamp: built.stamp,
+        now: Seen::of(st),
+        sha256: built.sha256.clone(),
+        torrentzip: built.torrentzip,
+    }
+}
+
 /// A file as `lstat` or `fstat` saw it: what it is, and every time its content or metadata could change. What was
 /// read of a file is reused only while all of it is the same.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -555,9 +568,19 @@ pub(super) fn scan(
             // A file both built and placed is trusted as its placement records it, by its whole stamp, below; here, by
             // its size and modification time alone, as a placement by rename records no SHA-256 of it to tell a
             // refreshed file from a repacked one.
+            // Proven by its placement's whole stamp, its own is brought up to date with it.
             Some(st)
                 if input.placed.iter().any(|p| p.path == *target)
-                    && file_stat(&st) == built.file => {}
+                    && file_stat(&st) == built.file =>
+            {
+                if input
+                    .placed
+                    .iter()
+                    .any(|p| p.path == *target && crate::placements::unchanged(p, &st))
+                {
+                    out.updates.push(restamped(target, built, &st));
+                }
+            }
             // A CHD's data was checked against the DAT when it was built: it is the same CHD while the SHA-1 its
             // header holds, of its data and metadata, is the one recorded then, however it was recompressed since.
             Some(st) if built.chd => match chd_header(dir, target, &st) {
@@ -665,6 +688,10 @@ pub(super) fn scan(
                 Ok((Ok(()), p)) => {
                     if file.outcome == FileOutcome::Unchanged {
                         file.outcome = FileOutcome::Refreshed;
+                    }
+                    // Proven, its built record is stamped as it is now too, unless the check above already did.
+                    if !built.unchanged(&Seen::of(&st)) && !out.updates.iter().any(|u| u.target == *target) {
+                        out.updates.push(restamped(target, built, &st));
                     }
                     out.placed_updates.push(PlacedUpdate {
                         was: placed.clone(),
