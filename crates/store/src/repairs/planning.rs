@@ -2599,9 +2599,19 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                 } else if !cued.is_empty() {
                     cue_kind()
                 } else if parts.iter().all(|p| matches!(p, Part::Rename { .. })) {
+                    // Only the files renamed: one already under its name stays where it is.
+                    let moved: Vec<&str> = from
+                        .iter()
+                        .copied()
+                        .filter(|f| {
+                            parts
+                                .iter()
+                                .any(|p| matches!(p, Part::Rename { from, .. } if from == f))
+                        })
+                        .collect();
                     (
                         RepairKind::Rename,
-                        format!("move {} into {target}", from.join(", ")),
+                        format!("move {} into {target}", moved.join(", ")),
                     )
                 } else if local.iter().any(|(rank, ..)| *rank >= 2) {
                     (

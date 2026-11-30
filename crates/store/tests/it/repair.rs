@@ -3532,6 +3532,55 @@ fn a_misnamed_loose_file_is_renamed_into_place_with_nothing_written_or_kept() {
 }
 
 #[test]
+fn a_misnamed_loose_file_changed_while_its_rename_is_queued_leaves_the_file_at_its_name_in_place() {
+    let env = Env::new();
+    set_source_policy(&env, StorageFormat::Loose, false);
+    env.put("Pong (Europe).a26", b"pong");
+    env.put("Pong (USA).a26", b"not pong");
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan();
+    let steps: Vec<&RepairStep> = plan.content.steps.iter().map(|s| &s.step).collect();
+    assert!(
+        steps
+            .iter()
+            .any(|s| matches!(s, RepairStep::Keep { path, .. } if path == "Pong (USA).a26"))
+            && steps
+                .iter()
+                .any(|s| matches!(s, RepairStep::Rename { from, to, .. }
+                if from == "Pong (Europe).a26" && to == "Pong (USA).a26")),
+        "{steps:#?}"
+    );
+    let approved = env
+        .store
+        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+
+    // While the repair is queued, the file to be renamed changes.
+    env.put("Pong (Europe).a26", b"pong, changed");
+    env.run_repair_job(&approved);
+
+    assert_eq!(
+        std::fs::read(env.set().join("Pong (USA).a26")).unwrap(),
+        b"not pong",
+        "the file at the name is never set aside for a rename that cannot happen"
+    );
+    assert_eq!(
+        std::fs::read(env.set().join("Pong (Europe).a26")).unwrap(),
+        b"pong, changed"
+    );
+    assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
+    let done = env.store.repair_plan(plan.id).unwrap();
+    assert!(
+        done.outcomes.iter().any(|o| !o.done
+            && o.error
+                .as_deref()
+                .is_some_and(|e| e.contains("Pong (Europe).a26 changed since the plan was made"))),
+        "{:#?}",
+        done.outcomes
+    );
+}
+
+#[test]
 fn a_systems_own_format_beats_the_default() {
     let env = Env::new();
     let mut policy = env.store.storage_policy().unwrap();
@@ -4262,6 +4311,31 @@ fn a_loose_folder_whose_files_are_misnamed_is_renamed_file_by_file() {
     assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
     env.run_queued_audit(&done);
     assert_eq!(status_of(&env, "Quest (USA)"), GameStatus::Complete);
+}
+
+#[test]
+fn a_loose_folders_rename_names_only_the_files_it_moves() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    // The tracks are misnamed; the cue sheet is already under its own name.
+    for r in &quest {
+        let name = match r.name.ends_with(".cue") {
+            true => r.name.to_owned(),
+            false => r.name.replace("Quest (USA)", "Quest (Europe)"),
+        };
+        env.put(&format!("Quest (USA)/{name}"), &r.payload);
+    }
+    env.audit(AuditEvidence::Full);
+
+    let plan = env.plan();
+
+    let item = item(&plan, "game:Quest (USA)");
+    assert_eq!(item.kind, RepairKind::Rename, "{item:?}");
+    assert_eq!(
+        item.summary,
+        "move Quest (USA)/Quest (Europe) (Track 1).bin, Quest (USA)/Quest (Europe) (Track 2).bin, \
+         Quest (USA)/Quest (Europe) (Track 3).bin into Quest (USA)/"
+    );
 }
 
 #[test]

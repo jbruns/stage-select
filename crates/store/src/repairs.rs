@@ -466,6 +466,28 @@ fn checks_as(
     }
 }
 
+/// Why Rename source `from`, `name` in `dir` and `in_place` as the plan saw it or not, can't be renamed: it changed
+/// since the plan was made, or no longer reads as exactly `roms`. None when it can.
+fn source_changed(
+    (dir, name): (&FolderDir, &str),
+    in_place: bool,
+    from: &str,
+    (seen, roms, loose): (&Seen, &[ExpectedRom], bool),
+    tally: &Tally,
+) -> Result<Option<String>> {
+    if !in_place {
+        return Ok(Some(format!(
+            "{from} changed since the plan was made; it was left as it is"
+        )));
+    }
+    Ok(holds_exactly(dir, name, seen, roms, loose, tally)
+        .map_err(io_err)?
+        .err()
+        .map(|why| {
+            format!("{from} no longer reads as the audit found it: {why}; it was left as it is")
+        }))
+}
+
 /// Whether `name` in `dir` is, without following a symlink, the regular file `id`.
 fn is_file(dir: &FolderDir, name: &str, id: Identity) -> io::Result<bool> {
     Ok(matches!(dir.stat(name)?, Some(st)
@@ -2538,6 +2560,17 @@ impl Store {
                         }
                     }
                 }
+                // The file at a Rename's target is set aside only once the file renamed there still reads as
+                // the plan found it, so that one changed since leaves both where they are.
+                if step.state == "pending"
+                    && let Some(why) = self.rename_onto_changed(r, path)?
+                {
+                    return self.step_failed(
+                        step,
+                        "skipped",
+                        format!("{path} was left as it is, since {why}"),
+                    );
+                }
                 self.run_keep(r, step, path, kept_name, reason, &seen_of(seen))
             }
             RepairStep::Rename {
@@ -3815,23 +3848,14 @@ impl Store {
         let in_place = is_seen(parent, name, seen).map_err(io_err)?;
         let mut _pin = None;
         if step.state == "pending" || (in_place && step.state == "moving") {
-            if !in_place {
-                return self.step_failed(
-                    step,
-                    "failed",
-                    format!("{from} changed since the plan was made; it was left as it is"),
-                );
-            }
-            if let Err(why) =
-                holds_exactly(parent, name, seen, roms, loose, r.tally(from)).map_err(io_err)?
-            {
-                return self.step_failed(
-                    step,
-                    "failed",
-                    format!(
-                        "{from} no longer reads as the audit found it: {why}; it was left as it is"
-                    ),
-                );
+            if let Some(why) = source_changed(
+                (parent, name),
+                in_place,
+                from,
+                (seen, roms, loose),
+                r.tally(from),
+            )? {
+                return self.step_failed(step, "failed", why);
             }
             self.step_state(step, "moving")?;
             _pin = parent.pin(name, seen.identity);
@@ -3897,6 +3921,9 @@ impl Store {
                     );
                 };
                 self.write(|tx| {
+                    // The file at `to` is this one, just checked: a Placement still recorded there is of a file
+                    // that vanished, and is forgotten, as a Repair forgets every vanished Placement.
+                    crate::placements::forget_placed(tx, folder, to_rel)?;
                     crate::placements::move_placed(tx, folder, (from_rel, to_rel), &st, roms)?;
                     tx.execute(
                         "UPDATE repair_steps SET state = 'done', finished_at = ?2 WHERE id = ?1",
@@ -3914,6 +3941,49 @@ impl Store {
         }
         self.fault_point(Fault::RepairStepDone(step.seq));
         Ok(Ok(()))
+    }
+
+    /// Why a pending Rename of this repair onto `path` can't happen, its source changed since the plan was made:
+    /// that Rename is failed with the reason, which is returned. None when every one onto `path` still can.
+    fn rename_onto_changed(&self, r: &Repairing, path: &str) -> Result<Option<String>> {
+        for s in self.read(|c| steps_of(c, r.plan.id))? {
+            let RepairStep::Rename {
+                from,
+                to,
+                seen,
+                roms,
+                loose,
+            } = &s.step
+            else {
+                continue;
+            };
+            if to != path || s.state != "pending" {
+                continue;
+            }
+            let seen = seen_of(seen);
+            let why = match r
+                .locate(from)
+                .and_then(|(base, rel)| Ok((base, parent_of(base, rel)?)))
+            {
+                Err(e) => Some(format!("{e}; it was left as it is")),
+                Ok((base, (parent, name))) => {
+                    let parent = parent.as_ref().unwrap_or(base);
+                    let in_place = is_seen(parent, name, &seen).map_err(io_err)?;
+                    source_changed(
+                        (parent, name),
+                        in_place,
+                        from,
+                        (&seen, roms, *loose),
+                        r.tally(from),
+                    )?
+                }
+            };
+            if let Some(why) = why {
+                self.fail_step(&s, "failed", why.clone())?;
+                return Ok(Some(why));
+            }
+        }
+        Ok(None)
     }
 
     /// Publishes the staged file of Build step `build` as `target`, by one rename that never replaces anything. A
