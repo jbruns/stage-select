@@ -3335,3 +3335,128 @@ fn a_later_plan_sets_aside_a_game_removed_to_delete_and_says_it_only_keeps_it() 
     assert_eq!(kept.len(), 1, "set aside, not deleted: {kept:?}");
     assert_eq!(kept[0].name, "Pong (USA).zip");
 }
+
+#[test]
+fn a_placed_game_both_misnamed_and_repacked_is_put_in_place_and_its_original_kept_aside() {
+    let env = Env::new();
+    // Pong's placed ZIP has neither its name nor its ROM's: one item renames and repacks it where it is placed.
+    write_torrentzip(&env.library().join("pong.zip"), &[("pong.a26", b"pong")]);
+    env.store
+        .record_placement(SET, "Pong (USA)", env.folder.id, &["pong.zip"])
+        .unwrap();
+    env.audit(AuditEvidence::Full);
+
+    env.repair(&env.plan(&[]));
+
+    assert!(
+        !env.library().join("pong.zip").exists(),
+        "the original is set aside once the new file verifies"
+    );
+    assert!(env.library().join("Pong (USA).zip").exists());
+    let kept = env.store.source_kept_files(SET).unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let placed = env.store.placed_files(SET).unwrap();
+    assert_eq!(
+        placed.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(),
+        ["Pong (USA).zip"]
+    );
+    assert!(
+        env.plan(&[]).content.items.is_empty(),
+        "nothing more to repair"
+    );
+}
+
+#[test]
+fn with_delete_originals_on_a_placed_games_repacked_original_is_kept_aside_once_its_new_file_verifies()
+ {
+    let env = Env::new();
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.source_sets.delete_originals = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    // Pong's placed ZIP has neither its name nor its ROM's: a repack rewrites it beside it, where it is placed.
+    write_torrentzip(&env.library().join("pong.zip"), &[("pong.a26", b"pong")]);
+    env.store
+        .record_placement(SET, "Pong (USA)", env.folder.id, &["pong.zip"])
+        .unwrap();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+    // A placed game is never converted, so nothing of it is deleted: its original is kept aside, as with the
+    // setting off.
+    assert!(
+        !(plan.content.steps.iter()).any(|s| matches!(s.step, RepairStep::Delete { .. })),
+        "{:#?}",
+        (plan.content.steps.iter())
+            .map(|s| s.step.describe())
+            .collect::<Vec<_>>()
+    );
+
+    let done = env.repair(&plan);
+
+    assert_eq!(
+        Env::files_under(&env.library())
+            .into_iter()
+            .filter(|f| f != ".stage-select/marker")
+            .collect::<Vec<_>>(),
+        ["Pong (USA).zip"],
+        "the original is set aside once the new file verifies: {:#?}",
+        done.outcomes
+    );
+    let kept = env.store.source_kept_files(SET).unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].name, placed_path(env.folder.id, "pong.zip"));
+    assert!(
+        env.plan(&[]).content.items.is_empty(),
+        "nothing more to repair"
+    );
+}
+
+#[test]
+fn a_placed_games_new_file_changed_once_it_is_in_place_leaves_its_original_where_it_is() {
+    let env = Env::new();
+    write_torrentzip(&env.library().join("pong.zip"), &[("pong.a26", b"pong")]);
+    env.store
+        .record_placement(SET, "Pong (USA)", env.folder.id, &["pong.zip"])
+        .unwrap();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+    let publish = (plan.content.steps.iter())
+        .position(|s| matches!(s.step, RepairStep::Publish { .. }))
+        .unwrap() as u32;
+    // Once it is put in place, the new file is written over, as long and with its modification time set back.
+    let new = env.library().join("Pong (USA).zip");
+    let spoiled = new.clone();
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |at: Fault| {
+            if at == Fault::RepairStepDone(publish) {
+                let mtime = std::fs::metadata(&spoiled).unwrap().modified().unwrap();
+                let mut bytes = std::fs::read(&spoiled).unwrap();
+                let last = bytes.len() - 1;
+                bytes[last] ^= 1;
+                let mut file = std::fs::File::options().write(true).open(&spoiled).unwrap();
+                std::io::Write::write_all(&mut file, &bytes).unwrap();
+                file.set_modified(mtime).unwrap();
+            }
+        })));
+
+    let done = env.repair(&plan);
+    env.store.hook_faults(None);
+
+    assert!(
+        env.library().join("pong.zip").is_file(),
+        "the original stays where it was placed"
+    );
+    assert!(env.store.source_kept_files(SET).unwrap().is_empty());
+    let pong = (done.outcomes.iter())
+        .find(|o| o.item == "game:Pong (USA)")
+        .unwrap();
+    let target = placed_path(env.folder.id, "Pong (USA).zip");
+    let why = pong.error.as_deref().unwrap_or_default();
+    // As long and as old as it was, it is the file written by its stamp, but its change time shows the descriptor
+    // that wrote it no longer proves it: read again, it no longer reads as it was written.
+    assert!(
+        why.contains(&format!(
+            "its converted file did not verify: {target} no longer reads as it was written"
+        )),
+        "it is refused because the new file changed, not because it could not be read: {pong:?}"
+    );
+}
