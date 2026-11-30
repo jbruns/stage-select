@@ -1374,6 +1374,7 @@ fn CleanupView(
                 (Glyph::CirclePlus, CleanupChoice::AddAddition),
                 (Glyph::Package, CleanupChoice::Repack),
                 (Glyph::Undo2, CleanupChoice::PutBack),
+                (Glyph::FileX, CleanupChoice::Forget),
             ],
             &offered,
             CleanupChoice::label,

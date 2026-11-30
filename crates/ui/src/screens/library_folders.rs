@@ -67,6 +67,7 @@ use crate::screens::lifecycle::{
     LifecycleSection, MoveFolderAction, Paths, PlanAction, UnregisterAction,
 };
 use crate::screens::permissions::{PermissionsTab, Place};
+use crate::screens::recreate::RecreateFolder;
 use crate::selection_model::capitalised;
 
 fn folder_href(id: i64) -> String {
@@ -1307,9 +1308,13 @@ fn Overview(folder: LibraryFolder, busy: Signal<bool>, refresh: RwSignal<u64>) -
             .clone()
             .map(|b| view! { <LastBuild summary=b /> }.into_any()),
     };
+    let recreate = folder
+        .gone
+        .map(|gone| view! { <RecreateFolder folder=id gone refresh /> });
     view! {
         {folder.active_job.map(|job| view! { <JobOutcome job cancel=true /> })}
         {reasons(&folder, false)}
+        {recreate}
         {latest}
         {folder.incomplete.clone().map(|counts| {
             let set = folder.source_set.clone();

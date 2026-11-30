@@ -41,7 +41,7 @@ use crate::parts::status::{
 };
 use crate::parts::tabs::{Tab, Tabs, use_tab};
 use crate::placement_model::{
-    Holding, flag_detail, folder_name, placed_line, present_games, review_line,
+    Holding, flag_detail, folder_name, lost_line, placed_line, present_games, review_line,
 };
 use crate::screens::additions::{AdditionsList, SetView};
 use crate::screens::audit::{AuditCounts, EntriesPanel, FollowAudit, GamesPanel, load};
@@ -761,11 +761,13 @@ fn SingleCopy(name: String, present: Option<u64>) -> impl IntoView {
                         .iter()
                         .map(|p| {
                             let line = placed_line(p.games, present, &folder_name(&folders, p.library_folder));
+                            let lost = lost_line(p.lost).map(|l| view! { ". " <strong>{l}</strong> });
                             view! {
                                 <li>
                                     <StatusIcon status=Placement::Placed />
                                     " "
                                     <A href=format!("/libraries/{}", p.library_folder)>{line}</A>
+                                    {lost}
                                 </li>
                             }
                         })

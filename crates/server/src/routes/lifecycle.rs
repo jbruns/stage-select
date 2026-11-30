@@ -13,8 +13,8 @@ use stage_select_api::build::{
     ApprovePlan, LibraryFolder, Plan, PlanKeptDeletion, RemoveGames, RestoreGames,
 };
 use stage_select_api::lifecycle::{
-    AdditionsSetAside, FolderMove, Forgotten, Holds, PlanFolderMove, RegistrationHistory,
-    RegistrationKind, UnregisteredRecord, Unregistration,
+    AdditionsSetAside, ApproveRecreation, FolderMove, Forgotten, Holds, PlanFolderMove, Recreation,
+    RegistrationHistory, RegistrationKind, UnregisteredRecord, Unregistration,
 };
 use stage_select_api::repair::{RepairPlan, SourceKeptDeletion, SourceKeptFile};
 
@@ -47,6 +47,15 @@ pub(super) fn routes() -> Router<AppState> {
         .route(
             "/library-moves/{id}/approval",
             post(approve_library_folder_move),
+        )
+        .route(
+            "/libraries/{id}/recreations",
+            post(plan_library_folder_recreation),
+        )
+        .route("/library-recreations/{id}", get(library_folder_recreation))
+        .route(
+            "/library-recreations/{id}/approval",
+            post(approve_library_folder_recreation),
         )
         .route("/additions-set/holds", get(additions_set_holds))
         .route(
@@ -238,6 +247,47 @@ async fn approve_library_folder_move(
     Ok(Json(
         blocking(&state, move |store| {
             store.approve_library_folder_move(id, &approve.digest, &actor)
+        })
+        .await?,
+    ))
+}
+
+/// Plans recreating a Library Folder whose folder or marker is gone; nothing changes until the plan is approved.
+async fn plan_library_folder_recreation(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<(StatusCode, Json<Recreation>)> {
+    let Path(id) = id?;
+    let plan = blocking(&state, move |store| {
+        store.plan_library_folder_recreation(id)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(plan)))
+}
+
+async fn library_folder_recreation(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<Recreation>> {
+    let Path(id) = id?;
+    Ok(Json(
+        blocking(&state, move |store| store.library_folder_recreation(id)).await?,
+    ))
+}
+
+/// Approves a recreation with the digest you reviewed and each placed game you confirm it abandons, and recreates
+/// the folder before it answers.
+async fn approve_library_folder_recreation(
+    State(state): State<AppState>,
+    Extension(Actor(actor)): Extension<Actor>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<ApproveRecreation>, JsonRejection>,
+) -> ApiResult<Json<Recreation>> {
+    let Path(id) = id?;
+    let Json(approve) = body?;
+    Ok(Json(
+        blocking(&state, move |store| {
+            store.approve_library_folder_recreation(id, &approve, &actor)
         })
         .await?,
     ))

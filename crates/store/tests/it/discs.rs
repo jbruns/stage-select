@@ -1850,6 +1850,12 @@ fn a_disc_converted_where_it_is_placed_is_named_by_its_new_files_in_the_latest_a
 /// The source set's latest audit names each Placed Game's loose files, and no ZIP, one matched Entry for each ROM
 /// with the evidence it was written from.
 fn latest_audit_names_placed_loose(env: &Env) {
+    latest_audit_names_placed(env, &placed_loose());
+}
+
+/// The source set's latest audit names each Placed Game's files at `paths`, and nothing else, one matched Entry for
+/// each ROM with the evidence it was written from.
+fn latest_audit_names_placed(env: &Env, paths: &[String]) {
     let latest = &env.store.history(SET).unwrap()[0];
     let report = env.store.report(latest.id).unwrap();
     let mut named: Vec<String> = report
@@ -1862,7 +1868,7 @@ fn latest_audit_names_placed_loose(env: &Env) {
         .collect();
     named.sort();
     named.dedup();
-    assert_eq!(named, placed_loose(), "{:#?}", report.entries);
+    assert_eq!(named, paths, "{:#?}", report.entries);
     for e in &report.entries {
         assert!(
             e.finding == stage_select_api::report::Finding::Matched
@@ -2093,6 +2099,408 @@ fn a_placed_zip_the_service_stopped_before_setting_aside_once_its_loose_files_we
     assert_eq!(placed(&env), placed_loose());
     assert_eq!(env.kept(&folder), ZIPS);
     audits_complete(&env);
+}
+
+/// Places every disc in the folder loose in the ES-DE layout under Single Copy, converted there from TorrentZip as
+/// #427 does when `converted`, else placed loose from the start, audits the source set, then gives the system the flat
+/// layout: each Placed Game is in the right format but the wrong layout.
+fn placed_es_de_then_flat(converted: bool) -> (Env, LibraryFolder, i64) {
+    let (env, folder, selection) = match converted {
+        true => {
+            let (env, folder, selection) = placed_as_torrentzip_then_loose(false);
+            env.built(&folder, selection);
+            (env, folder, selection)
+        }
+        false => {
+            let env = Env::new(StorageFormat::LooseFolder);
+            crate::let_change(&env.store, SET);
+            env.single_copy(true);
+            let folder = env.folder();
+            let selection = env.selection(&ALL);
+            let plan = env.built(&folder, selection);
+            assert!(
+                plan.content
+                    .items
+                    .iter()
+                    .filter(|i| i.generated.is_none())
+                    .all(|i| i.kind == ItemKind::Place),
+                "{:#?}",
+                plan.content.items
+            );
+            (env, folder, selection)
+        }
+    };
+    assert_eq!(placed(&env), placed_loose());
+    audits_complete(&env);
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        layout: Some(DiscLayout::Flat),
+        ..Default::default()
+    });
+    (env, folder, selection)
+}
+
+/// The inode of each file in the folder, by its name without its layout folder.
+fn inodes_by_leaf(env: &Env) -> BTreeMap<String, u64> {
+    use std::os::unix::fs::MetadataExt;
+    env.files()
+        .into_iter()
+        .map(|f| {
+            let ino = std::fs::metadata(env.dir().join(&f)).unwrap().ino();
+            (f.rsplit('/').next().unwrap().to_owned(), ino)
+        })
+        .collect()
+}
+
+/// The plan of `folder` renames each Placed Game's ES-DE files where they are placed, holding nothing back and
+/// leaving no placed file as it is; its Build leaves every disc placed in the flat layout, each file the very one it
+/// was, with nothing kept aside but the `.m3u` the flat layout doesn't write, and a fresh audit finds every disc
+/// Complete where it is placed.
+fn renamed_to_flat(env: &Env, folder: &LibraryFolder, selection: i64) {
+    let before = inodes_by_leaf(env);
+    let kept = env.kept(folder);
+    let plan = env.plan(folder, selection);
+    assert!(
+        !plan
+            .content
+            .items
+            .iter()
+            .any(|i| matches!(i.kind, ItemKind::Blocked | ItemKind::Place)),
+        "{:#?}",
+        plan.content.items
+    );
+    assert!(
+        !plan
+            .content
+            .removals
+            .iter()
+            .any(|r| r.kind == RemovalKind::Leave),
+        "{:#?}",
+        plan.content.removals
+    );
+    assert!(
+        plan.content.notes.iter().any(|n| n.starts_with(
+            "3 games placed here from source set Test - System are renamed where they are placed"
+        )),
+        "{:?}",
+        plan.content.notes
+    );
+    env.build(&plan);
+
+    assert_eq!(env.files(), FLAT_LOOSE);
+    assert_eq!(placed(env), FLAT_LOOSE);
+    let after = inodes_by_leaf(env);
+    for (name, ino) in &after {
+        assert_eq!(before.get(name), Some(ino), "{name} is renamed, not copied");
+    }
+    let mut kept_now = kept.clone();
+    kept_now.push(M3U.to_owned());
+    kept_now.sort();
+    assert_eq!(env.kept(folder), kept_now);
+    // Not audited since: the latest audit names each Game's files by their new names.
+    latest_audit_names_placed(env, &FLAT_LOOSE.map(str::to_owned));
+    all_unchanged(env, folder, selection);
+    audits_complete(env);
+    all_unchanged(env, folder, selection);
+}
+
+#[test]
+fn a_disc_converted_to_es_de_where_it_is_placed_is_renamed_where_it_is_placed_once_the_layout_is_flat()
+ {
+    let (env, folder, selection) = placed_es_de_then_flat(true);
+    renamed_to_flat(&env, &folder, selection);
+}
+
+#[test]
+fn a_disc_placed_loose_in_the_es_de_layout_is_renamed_where_it_is_placed_once_the_layout_is_flat() {
+    let (env, folder, selection) = placed_es_de_then_flat(false);
+    renamed_to_flat(&env, &folder, selection);
+}
+
+#[test]
+fn a_disc_placed_loose_in_the_flat_layout_is_renamed_where_it_is_placed_once_the_layout_is_es_de() {
+    let env = Env::new(StorageFormat::LooseFolder);
+    crate::let_change(&env.store, SET);
+    env.single_copy(true);
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        layout: Some(DiscLayout::Flat),
+        ..Default::default()
+    });
+    let folder = env.folder();
+    let selection = env.selection(&ALL);
+    env.built(&folder, selection);
+    assert_eq!(placed(&env), FLAT_LOOSE);
+    let before = inodes_by_leaf(&env);
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        layout: Some(DiscLayout::EsDe),
+        ..Default::default()
+    });
+
+    let plan = env.plan(&folder, selection);
+    assert!(
+        !plan
+            .content
+            .items
+            .iter()
+            .any(|i| matches!(i.kind, ItemKind::Blocked | ItemKind::Place)),
+        "{:#?}",
+        plan.content.items
+    );
+    env.build(&plan);
+
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert_eq!(placed(&env), placed_loose());
+    for (name, ino) in inodes_by_leaf(&env) {
+        if name != "Saga (USA).m3u" {
+            assert_eq!(
+                before.get(&name),
+                Some(&ino),
+                "{name} is renamed, not copied"
+            );
+        }
+    }
+    assert!(env.kept(&folder).is_empty(), "{:?}", env.kept(&folder));
+    all_unchanged(&env, &folder, selection);
+    audits_complete(&env);
+}
+
+/// Every disc has a placed copy, and each placed file the store records is in the folder, the very file it recorded.
+fn placements_match_disk(env: &Env) {
+    use std::os::unix::fs::MetadataExt;
+    let placed = env.store.placed_files(SET).unwrap();
+    for game in ALL {
+        assert!(
+            placed.iter().any(|p| p.game == game),
+            "{game} has a placed copy: {placed:#?}"
+        );
+    }
+    for p in &placed {
+        let found = std::fs::metadata(env.dir().join(&p.path));
+        assert!(
+            found.as_ref().is_ok_and(|m| m.ino() == p.ino),
+            "{} is in the folder as it is placed: {found:?}; {:?}",
+            p.path,
+            env.files()
+        );
+    }
+}
+
+/// The plan of `folder` finishes the switch to the flat layout: its Build leaves every disc placed in the flat layout,
+/// and a fresh audit finds every disc Complete where it is placed.
+fn finishes_flat(env: &Env, folder: &LibraryFolder, selection: i64) {
+    let next = env.plan(folder, selection);
+    assert!(
+        !next
+            .content
+            .items
+            .iter()
+            .any(|i| matches!(i.kind, ItemKind::Blocked | ItemKind::Conflict)),
+        "{:#?}",
+        next.content.items
+    );
+    assert!(
+        !next
+            .content
+            .removals
+            .iter()
+            .any(|r| r.kind == RemovalKind::Leave),
+        "{:#?}",
+        next.content.removals
+    );
+    env.build(&next);
+    assert_eq!(env.files(), FLAT_LOOSE);
+    assert_eq!(placed(env), FLAT_LOOSE);
+    all_unchanged(env, folder, selection);
+    audits_complete(env);
+}
+
+/// The sequence numbers of the Build's items for `game`'s files in `plan`, in order.
+fn seqs_of(plan: &Plan, game: &str) -> Vec<i64> {
+    plan.content
+        .items
+        .iter()
+        .filter(|i| i.kind.writes() || i.kind == ItemKind::Adopt)
+        .enumerate()
+        .filter(|(_, i)| i.game == game)
+        .map(|(seq, _)| seq as i64)
+        .collect()
+}
+
+#[test]
+fn a_build_cancelled_between_two_placed_releases_it_renames_leaves_each_where_its_placements_say() {
+    let (env, folder, selection) = placed_es_de_then_flat(false);
+    let plan = env.plan(&folder, selection);
+    let last = *seqs_of(&plan, CD).last().unwrap();
+    let ended = env.build_cancelled_at(&plan, move |f| {
+        f == stage_select_store::Fault::AfterPublish(last)
+    });
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+    // Orbit is renamed, and the next release isn't begun.
+    let files = env.files();
+    for file in ["Orbit (USA) (Track 1).bin", "Orbit (USA).cue"] {
+        assert!(files.iter().any(|f| f == file), "{file}: {files:?}");
+    }
+    assert!(
+        files.iter().any(|f| f.starts_with("Saga (USA).m3u/")),
+        "{files:?}"
+    );
+    placements_match_disk(&env);
+    finishes_flat(&env, &folder, selection);
+}
+
+#[test]
+fn a_build_stopped_before_a_placed_release_it_renames_commits_leaves_it_as_it_is_placed() {
+    let (env, folder, selection) = placed_es_de_then_flat(false);
+    let plan = env.plan(&folder, selection);
+    let last = *seqs_of(&plan, CD).last().unwrap();
+    let env = killed_at(env, &plan, move |f| {
+        f == stage_select_store::Fault::Staged(last)
+    });
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert_eq!(placed(&env), placed_loose());
+    placements_match_disk(&env);
+    finishes_flat(&env, &folder, selection);
+}
+
+#[test]
+fn a_build_stopped_while_setting_aside_the_files_it_renames_finishes_the_release_on_recovery() {
+    let (env, folder, selection) = placed_es_de_then_flat(false);
+    let plan = env.plan(&folder, selection);
+    let first = seqs_of(&plan, CD)[0];
+    // Once the first of Orbit's files is in the staging folder, the others still in Orbit (USA).cue/.
+    let env = killed_at(env, &plan, move |f| {
+        f == stage_select_store::Fault::RenamedAside(first)
+    });
+    let files = env.files();
+    for file in loose_files_of(CD) {
+        let flat = file.rsplit('/').next().unwrap();
+        assert!(files.iter().any(|f| f == flat), "{flat}: {files:?}");
+    }
+    assert!(
+        !files.iter().any(|f| f.starts_with("Orbit (USA).cue/")),
+        "{files:?}"
+    );
+    placements_match_disk(&env);
+    finishes_flat(&env, &folder, selection);
+}
+
+#[test]
+fn a_build_stopped_once_a_file_it_renames_is_in_place_finishes_the_release_on_recovery() {
+    let (env, folder, selection) = placed_es_de_then_flat(false);
+    let plan = env.plan(&folder, selection);
+    let first = seqs_of(&plan, CD)[0];
+    let env = killed_at(env, &plan, move |f| {
+        f == stage_select_store::Fault::AfterPublish(first)
+    });
+    let files = env.files();
+    for file in loose_files_of(CD) {
+        let flat = file.rsplit('/').next().unwrap();
+        assert!(files.iter().any(|f| f == flat), "{flat}: {files:?}");
+    }
+    placements_match_disk(&env);
+    finishes_flat(&env, &folder, selection);
+}
+
+#[test]
+fn a_build_whose_staging_folder_went_before_a_release_it_renames_moved_finishes_the_release() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (env, folder, selection) = placed_es_de_then_flat(false);
+    let before = inodes_by_leaf(&env);
+    let plan = env.plan(&folder, selection);
+    let last = *seqs_of(&plan, CD).last().unwrap();
+    // The empty staging folder goes once Orbit's last file is held, before its unit commits; the Build goes on.
+    let staging = env.dir().join(stage_select_api::build::STAGING);
+    let removed = AtomicBool::new(false);
+    env.store.hook_faults(Some(std::sync::Arc::new(move |f| {
+        if f == stage_select_store::Fault::Staged(last) && !removed.swap(true, Ordering::SeqCst) {
+            std::fs::remove_dir(&staging).unwrap();
+        }
+    })));
+    env.run(&plan);
+    env.store.hook_faults(None);
+
+    // Orbit's originals are each where it is placed now, the very files they were.
+    let files = env.files();
+    for file in loose_files_of(CD) {
+        let flat = file.rsplit('/').next().unwrap();
+        assert!(files.iter().any(|f| f == flat), "{flat}: {files:?}");
+    }
+    for (name, ino) in inodes_by_leaf(&env) {
+        if let Some(was) = before.get(&name) {
+            assert_eq!(was, &ino, "{name} is the very file it was");
+        }
+    }
+    placements_match_disk(&env);
+    assert!(env.store.recover_builds().unwrap().is_empty());
+    finishes_flat(&env, &folder, selection);
+}
+
+#[test]
+fn an_unfinished_build_that_renames_a_placed_release_holds_audits_and_checks_until_it_is_recovered()
+{
+    use std::os::unix::fs::PermissionsExt;
+    let (env, folder, selection) = placed_es_de_then_flat(false);
+    // Orbit's files can't be moved out of its disc layout folder once its unit commits.
+    let layout = env.dir().join("Orbit (USA).cue");
+    let mode = |m| std::fs::set_permissions(&layout, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let plan = env.plan(&folder, selection);
+    let ended = env.run(&plan);
+    assert_eq!(ended.state, JobState::Failed, "{ended:?}");
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert!(!env.store.recover_builds().unwrap().is_empty());
+    let check = env
+        .store
+        .latest_check(folder.id)
+        .unwrap()
+        .unwrap()
+        .summary
+        .id;
+    let audits = env.store.history(SET).unwrap().len();
+
+    // Neither an audit nor a check reads the folder while Orbit's records name files not there yet.
+    let audit = env
+        .store
+        .audit_source_set(SET, None, stage_select_engine::AuditEvidence::Full);
+    assert!(
+        matches!(&audit, Err(stage_select_store::Error::Conflict(why)) if why.contains("is unfinished")),
+        "{:?}",
+        audit.map(|a| a.report.games)
+    );
+    let queued = env.store.enqueue_check(folder.id, "Operator");
+    assert!(
+        matches!(&queued, Err(stage_select_store::Error::Conflict(why)) if why.contains("is unfinished")),
+        "{queued:?}"
+    );
+    // Nor does a plan of the folder, which waits for the build's recovery, record the check it was made with.
+    let blocked = env.plan(&folder, selection);
+    assert!(
+        blocked
+            .content
+            .blockers
+            .iter()
+            .any(|b| b.kind == stage_select_api::build::BlockerKind::Recovery),
+        "{:?}",
+        blocked.content.blockers
+    );
+    assert_eq!(env.store.history(SET).unwrap().len(), audits);
+    assert_eq!(
+        env.store
+            .latest_check(folder.id)
+            .unwrap()
+            .unwrap()
+            .summary
+            .id,
+        check
+    );
+
+    mode(0o755);
+    assert!(env.store.recover_builds().unwrap().is_empty());
+    placements_match_disk(&env);
+    audits_complete(&env);
+    finishes_flat(&env, &folder, selection);
 }
 
 #[test]

@@ -290,6 +290,39 @@ pub(super) fn pretend_mount(path: &Path, on: bool) {
     }
 }
 
+/// The folders a test says read as on another device, with the device: each folder below one too, as a filesystem
+/// mounted there again with a new device number reads. By path, as a mount is. Built only with the `test-seams`
+/// feature.
+#[cfg(feature = "test-seams")]
+static DEVICES: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Makes the folder at `path`, and each below it, read as on device `dev`, or, with `None`, as on its own.
+#[cfg(feature = "test-seams")]
+pub(super) fn pretend_device(path: &Path, dev: Option<u64>) {
+    let mut devices = DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+    devices.retain(|(of, _)| of != path);
+    if let Some(dev) = dev {
+        devices.push((path.to_path_buf(), dev));
+    }
+}
+
+/// The device the folder at `path`, on device `dev`, reads as on: `dev`, unless a test said otherwise.
+#[cfg_attr(not(feature = "test-seams"), allow(unused_variables))]
+fn device_at(path: &Path, dev: u64) -> u64 {
+    #[cfg(feature = "test-seams")]
+    {
+        let devices = DEVICES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, dev)) = devices
+            .iter()
+            .filter(|(of, _)| path.starts_with(of))
+            .max_by_key(|(of, _)| of.components().count())
+        {
+            return *dev;
+        }
+    }
+    dev
+}
+
 /// Whether a test said a rename from the folder at `from` to the one at `to` crosses a mount: never without the
 /// `test-seams` feature.
 #[cfg_attr(not(feature = "test-seams"), allow(unused_variables))]
@@ -926,6 +959,11 @@ impl FolderDir {
             exposed: self.exposed.clone(),
             policy: self.policy,
         })
+    }
+
+    /// The device this folder is on: as its identity says, unless a test said otherwise.
+    pub fn device(&self) -> io::Result<u64> {
+        Ok(device_at(&self.path, self.identity()?.dev))
     }
 
     /// The identity of this directory as it was opened.

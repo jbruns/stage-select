@@ -270,7 +270,13 @@ impl Store {
             let tx = c.unchecked_transaction()?;
             let row = folder_by_id(&tx, folder)?;
             row.check_registered()?;
-            let Some(build) = row.current_build else {
+            // A folder whose first Build was interrupted is cleaned up after that Build.
+            let latest: Option<i64> = tx.query_row(
+                "SELECT max(id) FROM builds WHERE folder_id = ?1",
+                [folder],
+                |r| r.get(0),
+            )?;
+            let Some(build) = row.current_build.or(latest) else {
                 return Err(Error::Refused(format!(
                     "library folder {folder} has no build yet; build into it first, then clean up what a check \
                      finds"
@@ -379,10 +385,11 @@ impl Store {
         let mut entries = Vec::new();
         let mut restores = Vec::new();
         let mut repacks = Vec::new();
+        let mut forgets = Vec::new();
         let mut probed = Vec::new();
         match found.as_ref().and_then(|f| f.scan.as_ref().map(|s| (f, s))) {
             None => {
-                for name in choices.entries.keys() {
+                for name in choices.entries.keys().chain(&choices.forget) {
                     blockers.push(refuse(name, format!("{name} could not be checked")));
                 }
             }
@@ -602,6 +609,27 @@ impl Store {
                     }
                 }
 
+                for target in &choices.forget {
+                    let refused = if !inputs.built.contains_key(target) {
+                        Some(format!("{target} is not a file Stage Select built"))
+                    } else if inputs.placed.iter().any(|p| p.path == *target) {
+                        Some(format!(
+                            "{target} is a placed game's only copy, so its record is not forgotten: add the game to an \
+                             ingest folder and plan a repair, or recreate the folder to give it up"
+                        ))
+                    } else if folder_found.files.contains_key(&name_key(target)) {
+                        Some(format!(
+                            "{target} is in the folder, so it is not forgotten; check the folder, then plan again"
+                        ))
+                    } else {
+                        None
+                    };
+                    match refused {
+                        Some(why) => blockers.push(refuse(target, why)),
+                        None => forgets.push(target.clone()),
+                    }
+                }
+
                 for target in &choices.repack {
                     let built = inputs.built.get(target);
                     let checked = scan.files.iter().find(|c| c.target == *target);
@@ -753,6 +781,7 @@ impl Store {
                     entries,
                     restores,
                     repacks,
+                    forgets,
                     fingerprint,
                 }),
                 storage: inputs.storage,
@@ -912,13 +941,22 @@ impl Store {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        choices.forget = choices
+            .forget
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let mut planned = self.compute_cleanup(folder, &choices)?;
         planned.content.repaired = self.repaired_in(folder)?;
         self.fault_point(Fault::Scanned);
         self.write(|tx| {
             let active = folder_by_id(tx, folder)?.active_job;
+            // Nor while a Build of the folder that changes where its Placed Games are is unfinished: their records
+            // may name files its recovery has yet to put in place.
+            let unfinished = crate::placements::unfinished_placing_in(tx, folder)?.is_some();
             let check = match (&planned.check, active) {
-                (Some(check), None) => Some(
+                (Some(check), None) if !unfinished => Some(
                     store_check(tx, folder, None, planned.scan.as_ref(), check.clone())?
                         .summary
                         .id,

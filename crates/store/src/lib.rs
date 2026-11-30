@@ -32,6 +32,7 @@ mod placements;
 pub mod plan_meter;
 mod plans;
 mod profiles;
+mod recreate;
 mod removed;
 mod repairs;
 pub mod romm;
@@ -220,6 +221,15 @@ pub fn pretend_mount(path: &Path, on: bool) {
     folder_dir::pretend_mount(path, on);
 }
 
+/// Makes the folder at `path`, and each below it, read as on device `dev` while it is given, as a filesystem mounted
+/// there again with a new device number reads: only where a Recreate looks for a mount point. Only with the
+/// `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn pretend_device(path: &Path, dev: Option<u64>) {
+    folder_dir::pretend_device(path, dev);
+}
+
 #[cfg(feature = "test-seams")]
 thread_local! {
     static STATEMENTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -250,8 +260,8 @@ pub type FaultHook = std::sync::Arc<dyn Fn(Fault) + Send + Sync>;
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fault {
-    /// After the file of the item with this sequence number is written and verified in the staging folder, before the
-    /// next file of its unit is.
+    /// After the file of the item with this sequence number is written and verified in the staging folder, or, for a
+    /// placed file it renames, held open as it was read, before the next file of its unit is.
     Staged(i64),
     /// After the publish intent of the item with this sequence number is committed, before its file is renamed.
     BeforePublish(i64),
@@ -263,6 +273,9 @@ pub enum Fault {
     /// After the file of the item with this sequence number is renamed into place and both folders are synced, before
     /// the store records it.
     AfterPublish(i64),
+    /// After the placed file the item with this sequence number renames is moved into the staging folder, once its
+    /// unit committed, before the next file of its unit is.
+    RenamedAside(i64),
     /// After the intent to keep aside the file of the item with this sequence number is committed, before it is
     /// moved.
     BeforeKeep(i64),

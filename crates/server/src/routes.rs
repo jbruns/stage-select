@@ -1738,8 +1738,10 @@ async fn placements(
 }
 
 fn placements_of(store: &Store, name: &str) -> Result<Placements, Error> {
+    let placed = store.placed_files(name)?;
+    let lost = store.lost_placements(&placed)?;
     let mut games: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-    for file in store.placed_files(name)? {
+    for file in placed {
         games
             .entry(file.library_folder)
             .or_default()
@@ -1752,6 +1754,7 @@ fn placements_of(store: &Store, name: &str) -> Result<Placements, Error> {
             .map(|(library_folder, games)| PlacedIn {
                 library_folder,
                 games: games.len() as u64,
+                lost: lost.get(&library_folder).copied().unwrap_or(0),
             })
             .collect(),
         review_flags: store.review_flags(name)?,

@@ -1223,7 +1223,8 @@ struct CheckInputs {
 
 impl Store {
     /// Queues a read-only Check of Library Folder `folder`, started by `actor`. Refused while the folder has a Build
-    /// or a Check queued or running.
+    /// or a Check queued or running, or while a Build that places, returns or renames its Source Set's Placed Games
+    /// is unfinished.
     pub fn enqueue_check(&self, folder: i64, actor: &str) -> Result<Job> {
         self.write(|tx| {
             let row = folder_by_id(tx, folder)?;
@@ -1231,6 +1232,13 @@ impl Store {
             if let Some(job) = row.active_job {
                 return Err(Error::Conflict(format!(
                     "library folder {folder} already has a build or check queued or running: job {job}"
+                )));
+            }
+            // A Build that stopped part way through changing where the Source Set's Games are placed leaves records
+            // that name files recovery has yet to put there: a check would find them missing.
+            if let Some(why) = crate::placements::unfinished_placing(tx, row.source_set_id)? {
+                return Err(Error::Conflict(format!(
+                    "library folder {folder} can't be checked now: {why}"
                 )));
             }
             let revision: i64 = match row.current_build {
@@ -1358,8 +1366,15 @@ impl Store {
                 finish_running(tx, &self.meter, job, JobState::Succeeded, None)
             });
         }
-        let dir = open_folder(roots, &inputs.folder.root, &inputs.folder.path)
-            .map_err(|e| Error::Refused(format!("the library folder cannot be opened: {e}")))?;
+        let dir = open_folder(roots, &inputs.folder.root, &inputs.folder.path).map_err(|e| {
+            Error::Refused(crate::recreate::unopened(
+                roots,
+                &inputs.folder.root,
+                &inputs.folder.path,
+                &e,
+                &inputs.placed,
+            ))
+        })?;
         let entries =
             listing(&dir, &disk_dirs(&inputs.built)).map_err(|e| Error::Io(e.to_string()))?;
         let home = match inputs.placed.is_empty() {
@@ -1388,7 +1403,14 @@ impl Store {
         );
         let scan = match problem {
             Some(problem) => {
-                check.summary.marker = Some(problem);
+                let lost = crate::recreate::lost_note(crate::recreate::lost_in(
+                    Some(&dir),
+                    &inputs.placed,
+                ));
+                check.summary.marker = Some(match lost {
+                    Some(lost) => format!("{problem}. {lost}"),
+                    None => problem,
+                });
                 None
             }
             None => {

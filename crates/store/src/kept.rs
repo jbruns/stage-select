@@ -2115,11 +2115,20 @@ impl Store {
     /// and its marker shows it is the store's folder; a deletion left so keeps its kept files recorded and its
     /// folder's plans blocked until the next start. Returns, for each, the deletion and why.
     pub fn recover_kept_deletions(&self) -> Result<Vec<(i64, String)>> {
+        self.recover_kept_deletions_of(None)
+    }
+
+    /// As [`Store::recover_kept_deletions`], of Library Folder `folder` alone when it is given.
+    pub(crate) fn recover_kept_deletions_of(
+        &self,
+        folder: Option<i64>,
+    ) -> Result<Vec<(i64, String)>> {
         let unfinished: Vec<(i64, i64)> = self.read(|c| {
             let mut stmt = c.prepare(
-                "SELECT id, folder_id FROM kept_deletions WHERE approved_at IS NOT NULL AND finished_at IS NULL",
+                "SELECT id, folder_id FROM kept_deletions WHERE approved_at IS NOT NULL AND finished_at IS NULL
+                   AND (?1 IS NULL OR folder_id = ?1)",
             )?;
-            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let rows = stmt.query_map([folder], |r| Ok((r.get(0)?, r.get(1)?)))?;
             Ok(rows.collect::<Result<_, _>>()?)
         })?;
         let mut blocked = Vec::new();

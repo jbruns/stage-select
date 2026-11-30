@@ -1762,6 +1762,21 @@ fn record_applied(
             crate::folder_dir::ctime_ns(found) as i64
         ],
     )?;
+    // A placed file renamed into place is placed as it is once renamed.
+    let (dev, ino) = Identity::of(found).to_sql();
+    tx.execute(
+        "UPDATE placed_files SET size = ?3, mtime_ns = ?4, ctime_ns = ?5
+         WHERE folder_id = ?1 AND path = ?2 AND dev = ?6 AND ino = ?7",
+        params![
+            folder,
+            item.target,
+            file.size as i64,
+            file.mtime_ns as i64,
+            crate::folder_dir::ctime_ns(found) as i64,
+            dev,
+            ino
+        ],
+    )?;
     // A file kept aside to be repacked is no longer missing once a file is built at its name.
     tx.execute(
         "DELETE FROM build_incomplete
@@ -2093,6 +2108,222 @@ struct Publishing {
     kept_id: Option<i64>,
     /// The release whose discs it is put in place with, as one unit.
     unit: Option<String>,
+}
+
+/// Holds `keep`, the placed file a Build's item renames, open while it is the very file its Conversion read before
+/// anything was done for its Game, as `recorded`: the item is then that file under its new name, as it was read.
+/// Returns why not.
+fn hold_renamed(
+    dir: &FolderDir,
+    keep: &stage_select_api::build::KeepAside,
+    recorded: Option<&Original>,
+) -> std::result::Result<(File, Identity, Staged, Seen), String> {
+    let name = &keep.name;
+    let recorded = recorded.ok_or_else(|| {
+        format!("the build has no record of reading {name}, so it stays as it is placed")
+    })?;
+    let changed = || format!("{name} changed since it was read; it stays as it is placed");
+    let file = dir.open_file(name).map_err(|_| changed())?;
+    let st = rustix::fs::fstat(&file).map_err(|e| e.to_string())?;
+    if Seen::of(&st) != recorded.seen {
+        return Err(changed());
+    }
+    let stat = file_stat(&st);
+    Ok((
+        file,
+        Identity::of(&st),
+        Staged {
+            sha256: recorded.sha256.clone(),
+            size: stat.size,
+            mtime_ns: stat.mtime_ns,
+            chd_sha1: None,
+            chd_raw_sha1: None,
+            cue: None,
+            // The placed file renamed is no source read for it.
+            read: Vec::new(),
+        },
+        Seen::of(&st),
+    ))
+}
+
+/// Moves `from`, the placed file of identity `id` that a Build's item renames to `target`, into the staging folder as
+/// `name`, once the item's unit committed: unless it is there, or at `target`, already. Returns why it can't be found.
+fn set_aside_renamed(
+    (dir, staging): (&FolderDir, &FolderDir),
+    (from, name, target): (&str, &str, &str),
+    id: Identity,
+) -> std::result::Result<(), String> {
+    if is_file(staging, name, id)? || is_file(dir, target, id)? {
+        return Ok(());
+    }
+    if !is_file(dir, from, id)? {
+        return Err(format!(
+            "{from} changed since the build read it, so it wasn't renamed to {target}"
+        ));
+    }
+    dir.rename_new(from, staging, name)
+        .map_err(|e| e.to_string())
+}
+
+/// A file of a Placed Game a Build's unit renames where it is placed, as its unit commits.
+struct Renamed<'a> {
+    seq: i64,
+    item: &'a PlanItem,
+    /// The placed file it is, by its name now.
+    from: &'a str,
+    file: &'a File,
+    sha256: &'a str,
+}
+
+/// Records, as Build `build` commits a unit, each file the unit renames where its Game is placed, in Library Folder
+/// `folder`, at its new name: its Placement follows it there, and the Source Set `set`'s latest Audit names it there,
+/// before any file of the unit moves, so that the Game's records name the files recovery puts in place once the unit
+/// has committed (ADR 0032). The record of it built at its old name goes, and the original's disposal is done: a file
+/// renamed is the Game's new file. Each item records the name its file is renamed from, for recovery.
+fn rename_records(
+    tx: &Transaction,
+    (set, folder, build): (i64, i64, i64),
+    items: &[PlanItem],
+    renames: &[Renamed],
+) -> Result<()> {
+    let mut games: Vec<super::plans::GameId> = Vec::new();
+    for r in renames {
+        let game = super::plans::GameId::of(r.item);
+        if !games.contains(&game) {
+            games.push(game);
+        }
+    }
+    // The Audit first, while the Game's placed files are its old ones.
+    for game in games {
+        let of_game = super::plans::files_of_game(items, game);
+        let first = renames
+            .iter()
+            .find(|r| super::plans::GameId::of(r.item) == game)
+            .expect("a file of it is renamed");
+        if let Some((owner, placed)) = crate::placements::placed_owner(tx, folder, first.from)?
+            && owner == set
+        {
+            name_converted_in_latest_audit(tx, (set, folder), (first.from, &placed), &of_game)?;
+        }
+    }
+    for r in renames {
+        tx.execute(
+            "UPDATE build_items SET origin = ?3 WHERE build_id = ?1 AND seq = ?2",
+            params![build, r.seq, r.from],
+        )?;
+        if let Some((owner, placed)) = crate::placements::placed_owner(tx, folder, r.from)? {
+            let st = rustix::fs::fstat(r.file).map_err(|e| Error::Io(e.to_string()))?;
+            crate::placements::place_file_as(
+                tx,
+                owner,
+                folder,
+                &r.item.target,
+                &placed,
+                &st,
+                Some(r.sha256),
+            )?;
+            crate::placements::forget_placed(tx, folder, r.from)?;
+        }
+        for table in ["built_files", "conversion_originals"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE folder_id = ?1 AND target = ?2"),
+                params![folder, r.from],
+            )?;
+        }
+        tx.execute(
+            "UPDATE build_items SET state = 'applied', error = NULL
+             WHERE build_id = ?1 AND kind = 'remove' AND target = ?2",
+            params![build, r.from],
+        )?;
+    }
+    Ok(())
+}
+
+/// Moves into the staging folder, as recovery finishes `unit`, a committed unit of a Build in Library Folder `folder`,
+/// each placed file it renames that is still at its old name, then removes each disc layout folder that emptied:
+/// out of the way of the unit's new names, as the Build does once the unit commits. `temps` names the staging folder.
+/// When the staging folder is gone, what is on disk decides: a file at its new name is renamed already, and while
+/// every other is at its old name, the staging folder is made anew, recorded in `temps`, and they are moved through
+/// it; one at neither name, which may have been in the staging folder, holds the unit.
+/// Returns, for a file that can't be, its target and why.
+fn set_aside_unit(
+    store: &Store,
+    dir: &FolderDir,
+    (folder, temps): (i64, &mut HashMap<String, Identity>),
+    unit: &[&Publishing],
+) -> Result<std::result::Result<(), (String, String)>> {
+    let renamed: Vec<(&Publishing, &str, Identity)> = unit
+        .iter()
+        .filter_map(|p| {
+            let (from, dev, ino) = (p.origin.as_deref()?, p.dev?, p.ino?);
+            Some((*p, from, Identity::from_sql(dev, ino)))
+        })
+        .collect();
+    if renamed.is_empty() {
+        return Ok(Ok(()));
+    }
+    let io = |e: String| Error::Io(e);
+    let staging = match dir.stat(STAGING).map_err(|e| io(e.to_string()))? {
+        Some(st)
+            if FolderDir::kind(&st) == rustix::fs::FileType::Directory
+                && temps.get(STAGING) == Some(&Identity::of(&st)) =>
+        {
+            dir.sub(STAGING).map_err(|e| io(e.to_string()))?
+        }
+        Some(_) => {
+            let (p, ..) = renamed[0];
+            return Ok(Err((p.target.clone(), not_ours(dir, STAGING))));
+        }
+        None => {
+            let mut moving = false;
+            for (p, from, id) in &renamed {
+                if is_file(dir, &p.target, *id).map_err(io)? {
+                    continue;
+                }
+                if !is_file(dir, from, *id).map_err(io)? {
+                    return Ok(Err((
+                        p.target.clone(),
+                        format!(
+                            "the build's staging folder is gone, and the file the build renames to {} is at neither \
+                             {from} nor {}. Put that file back at {from} or at {}, then restart the service",
+                            p.target, p.target, p.target
+                        ),
+                    )));
+                }
+                moving = true;
+            }
+            if !moving {
+                for (_, from, _) in &renamed {
+                    remove_layout_dir(store, dir, folder, from)?;
+                }
+                return Ok(Ok(()));
+            }
+            let staging = match create_dir(store, folder, dir, STAGING, STAGING)? {
+                Ok(staging) => staging,
+                Err(why) => {
+                    let (p, ..) = renamed[0];
+                    return Ok(Err((p.target.clone(), why)));
+                }
+            };
+            temps.insert(
+                STAGING.to_owned(),
+                staging.identity().map_err(|e| io(e.to_string()))?,
+            );
+            staging
+        }
+    };
+    for (p, from, id) in &renamed {
+        let name = format!("{}.zip", p.seq);
+        record_temp(store, folder, &staged_temp(&name), *id)?;
+        temps.insert(staged_temp(&name), *id);
+        if let Err(why) = set_aside_renamed((dir, &staging), (from, &name, &p.target), *id) {
+            return Ok(Err((p.target.clone(), why)));
+        }
+    }
+    for (_, from, _) in &renamed {
+        remove_layout_dir(store, dir, folder, from)?;
+    }
+    Ok(Ok(()))
 }
 
 /// Why the discs of `release`, committed to go in place as one unit, are not all in place: `target` could not be
@@ -2824,6 +3055,9 @@ impl Store {
             file_id: Identity,
             staged: Staged,
             staged_path: PathBuf,
+            /// For a file of a Placed Game only laid out anew: the placed file it is, renamed, held open, and moved
+            /// into the staging folder only once its unit commits.
+            renamed_from: Option<&'a str>,
             /// Its stat through `file` once verified and stamped: what it must still be when it is put in place.
             seen: Seen,
         }
@@ -2928,6 +3162,23 @@ impl Store {
                     Ok(())
                 })?;
             }
+            // The files of a Placed Game only laid out anew are renamed where it is placed, by target, with the placed
+            // file each one is: only in a unit that commits durably, which recovery finishes once it has begun.
+            let renamed: HashMap<&str, &stage_select_api::build::KeepAside> = match &shared {
+                Some(_) => unit
+                    .iter()
+                    .filter_map(|w| {
+                        super::plans::renames(
+                            folder,
+                            &content.items,
+                            super::plans::GameId::of(w.item),
+                        )
+                    })
+                    .flatten()
+                    .map(|(i, k)| (i.target.as_str(), k))
+                    .collect(),
+                None => HashMap::new(),
+            };
             // The original a conversion replaces is read and recorded before anything is written for it, and the
             // descriptor that read it held until it is disposed of.
             let mut originals = HashMap::new();
@@ -2972,6 +3223,28 @@ impl Store {
                 }
                 if cancelled || failed.is_some() {
                     break;
+                }
+                if let Some(keep) = renamed.get(w.item.target.as_str()) {
+                    match hold_renamed(&dir, keep, originals.get(&keep.name).map(|(o, _)| o)) {
+                        Ok((file, file_id, staged, seen)) => {
+                            ready.push(Ready {
+                                w,
+                                staged_path: staging.path().join(&name),
+                                name,
+                                file,
+                                file_id,
+                                staged,
+                                renamed_from: Some(keep.name.as_str()),
+                                seen,
+                            });
+                            self.fault_point(Fault::Staged(w.seq));
+                        }
+                        Err(error) => {
+                            failed = Some((w.seq, error));
+                            break;
+                        }
+                    }
+                    continue;
                 }
                 let created = staging.create_new(&name).and_then(|file| {
                     let id = Identity::of_fd(&file)?;
@@ -3053,6 +3326,7 @@ impl Store {
                             file_id,
                             staged,
                             staged_path,
+                            renamed_from: None,
                             seen,
                         });
                         self.fault_point(Fault::Staged(w.seq));
@@ -3102,6 +3376,24 @@ impl Store {
                                 params![id, release],
                             )?;
                             intents(tx, &ready)?;
+                            let renames: Vec<Renamed> = ready
+                                .iter()
+                                .filter_map(|r| {
+                                    Some(Renamed {
+                                        seq: r.w.seq,
+                                        item: r.w.item,
+                                        from: r.renamed_from?,
+                                        file: &r.file,
+                                        sha256: &r.staged.sha256,
+                                    })
+                                })
+                                .collect();
+                            rename_records(
+                                tx,
+                                (folder_row.source_set_id, folder, id),
+                                &content.items,
+                                &renames,
+                            )?;
                             Ok(true)
                         })?;
                         cancelled = !committed;
@@ -3166,7 +3458,10 @@ impl Store {
                 }
                 for r in ready.drain(..) {
                     drop(r.file);
-                    remove_staged(&staging, &r.name, r.file_id).map_err(Error::Refused)?;
+                    // A file renamed is still the placed file, where it is placed: nothing of it was staged.
+                    if r.renamed_from.is_none() {
+                        remove_staged(&staging, &r.name, r.file_id).map_err(Error::Refused)?;
+                    }
                 }
                 if let Some(release) = &shared {
                     self.write(|tx| {
@@ -3212,6 +3507,40 @@ impl Store {
                             return Err(stuck(&r.w.item.target, &error));
                         }
                     }
+                }
+                // Each placed file renamed is moved into the staging folder first, out of the way of the unit's new
+                // names: a file of the other disc layout may be at a name its folder goes, or be in a folder named as
+                // one of its files. Its records already name it where it goes, and recovery puts it there.
+                for r in ready.iter_mut().filter(|r| r.renamed_from.is_some()) {
+                    let from = r.renamed_from.expect("filtered above");
+                    check_marker(&dir, &expected).map_err(Error::Refused)?;
+                    record_temp(self, folder, &staged_temp(&r.name), r.file_id)?;
+                    staged_ids.insert(r.name.clone(), r.file_id);
+                    if let Err(error) = set_aside_renamed(
+                        (&dir, &staging),
+                        (from, &r.name, &r.w.item.target),
+                        r.file_id,
+                    ) {
+                        return Err(stuck(&r.w.item.target, &error));
+                    }
+                    // Moving it aside moves its ctime: it must otherwise be the file read, and is proven from here on
+                    // by what it is now.
+                    let now = rustix::fs::fstat(&r.file)
+                        .map(|st| Seen::of(&st))
+                        .map_err(|e| Error::Io(format!("{}: {e}", r.staged_path.display())))?;
+                    if now.file != r.seen.file || now.identity != r.seen.identity {
+                        return Err(stuck(
+                            &r.w.item.target,
+                            &format!(
+                                "{from} changed since the build read it, so it wasn't renamed"
+                            ),
+                        ));
+                    }
+                    r.seen = now;
+                    self.fault_point(Fault::RenamedAside(r.w.seq));
+                }
+                for from in ready.iter().filter_map(|r| r.renamed_from) {
+                    remove_layout_dir(self, &dir, folder, from)?;
                 }
                 for r in ready.drain(..) {
                     let (w, name, target) = (r.w, &r.name, &r.w.item.target);
@@ -3337,6 +3666,11 @@ impl Store {
                     super::plans::files_of_game(&content.items, super::plans::GameId::of(w.item));
                 let mut checked = None;
                 for (seq, _, keep) in conversions.iter().filter(|(_, c, _)| c.seq == w.seq) {
+                    // An original renamed into place is one of the Game's new files, settled as its unit committed.
+                    if item_state(self, id, *seq)?.as_deref() == Some("applied") {
+                        tick(&mut done);
+                        continue;
+                    }
                     check_marker(&dir, &expected).map_err(Error::Refused)?;
                     let mut unwritten = None;
                     for g in work.iter().filter(|g| {
@@ -3989,7 +4323,7 @@ impl Store {
         }
         // Read once the directories being created are settled: a staging directory renamed into place is then
         // recorded among them.
-        let temps = self.read(|c| temps(c, folder.id))?;
+        let mut temps = self.read(|c| temps(c, folder.id))?;
         if let Err(reason) = self.settle_keeping(&dir, folder.id, build)? {
             return Ok(Err(reason));
         }
@@ -4024,6 +4358,21 @@ impl Store {
                 Ok(rows.collect::<Result<_, _>>()?)
             })?;
             for release in &committing {
+                if content.cleanup.is_none() {
+                    let unit: Vec<&Publishing> = unfinished
+                        .publishing
+                        .iter()
+                        .filter(|p| p.unit.as_ref() == Some(release))
+                        .collect();
+                    if let Err(reason) = check_marker(&dir, &marker) {
+                        return Ok(Err(reason));
+                    }
+                    if let Err((target, why)) =
+                        set_aside_unit(self, &dir, (folder.id, &mut temps), &unit)?
+                    {
+                        return Ok(Err(unit_stuck(release, &target, &why)));
+                    }
+                }
                 for p in unfinished
                     .publishing
                     .iter()

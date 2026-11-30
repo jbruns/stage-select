@@ -365,6 +365,10 @@ fn record(c: &Connection, roots: &crate::roots::Roots, row: FolderRow) -> Result
         )?
         .query_map([row.id], |r| r.get(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
+    let gone = match row.unregistered_at {
+        None => crate::recreate::gone(roots, &row),
+        Some(_) => None,
+    };
     Ok(LibraryFolder {
         id: row.id,
         writable: roots.root(&row.root).is_some_and(|r| r.writable),
@@ -386,6 +390,7 @@ fn record(c: &Connection, roots: &crate::roots::Roots, row: FolderRow) -> Result
         stale,
         built_for,
         disk_folders,
+        gone,
         removed: crate::removed::removed_games(c, row.id)?,
     })
 }
@@ -842,13 +847,19 @@ pub(super) fn marker_problem(
     generation: u64,
     empty: bool,
 ) -> Option<String> {
+    // Registering a folder writes its marker, and a Build refuses a folder without one: so is a plan.
     match read_marker(dir) {
-        MarkerState::Absent if empty && generation == 0 => None,
+        MarkerState::Absent if empty && generation == 0 => Some(
+            "the folder is empty and has no marker; is its share mounted? If the folder was deleted, recreate it"
+                .to_owned(),
+        ),
         MarkerState::Absent if empty => Some(format!(
-            "the folder is empty and has no marker, though {generation} builds went into it; is its share mounted?"
+            "the folder is empty and has no marker, though {generation} builds went into it; is its share mounted? \
+             If the folder was deleted, recreate it"
         )),
         MarkerState::Absent => Some(
-            "the folder has files but no .stage-select marker; is this the right folder, or the right mount?"
+            "the folder has files but no .stage-select marker; is this the right folder, or the right mount? If \
+             its marker was deleted, recreate the folder"
                 .to_owned(),
         ),
         MarkerState::Unreadable(e) => Some(format!("its .stage-select marker cannot be read: {e}")),

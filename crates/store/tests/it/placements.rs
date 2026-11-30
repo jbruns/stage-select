@@ -1550,8 +1550,14 @@ fn an_audit_is_refused_while_the_library_folder_holding_its_placed_games_is_gone
     let env = Env::new();
     env.place("Pong (USA)", &[("Pong (USA).a26", b"pong")]);
     env.audit(AuditEvidence::Full);
-    // As an unmounted share would leave it: the folder gone, its Root still there.
+    // As an unmounted share would leave it: the folder gone, its Root still there, but not on the device its files
+    // were on. A folder deleted from the device its files were on is read as holding none of them
+    // (`recreate::a_deleted_folders_lost_games_are_got_back_by_ingest_and_repair_before_it_is_recreated`).
     std::fs::remove_dir_all(env.library()).unwrap();
+    rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE))
+        .unwrap()
+        .execute("UPDATE placed_files SET dev = dev + 1", [])
+        .unwrap();
 
     for evidence in [AuditEvidence::Incremental, AuditEvidence::Full] {
         let refused = env.store.audit_source_set(SET, None, evidence).map(|_| ());
