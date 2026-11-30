@@ -4,7 +4,8 @@ Date: 2026-11-02
 
 ## Status
 
-Accepted
+Superseded by ADR 0034 for its navigation and page structure: the top-level pages, the Source Set's tabs and the
+Library folders page. Its one list pattern, icon-first status, bulk-first plans and use of Leptos stand.
 
 ## Context
 

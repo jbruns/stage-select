@@ -1,5 +1,5 @@
 /* Stage Select v2.0: one blue family in both themes, legible working views. Each semantic colour is
-   light-dark(light, dark); the style guide lists the measured contrast of every pairing. */
+   light-dark(light, dark); the contrast of every pairing is checked by the tests in crates/ui/src/parts/theme.rs. */
 :root {
   color-scheme: light dark;
 
@@ -38,7 +38,7 @@
   --color-action-fill-hover: light-dark(#1238a8, #2452d6);
   --color-on-action: var(--stage-select-white);
 
-  /* Interaction states: each has its own look (style guide, "Interaction states"). */
+  /* Interaction states: each has its own look (docs/agents/ui.md, "Theme and colour"). */
   --color-hover: light-dark(#e9eef8, var(--stage-select-deck-raised));
   --color-checked: light-dark(#dce6ff, #1b2f78);
   --color-cursor: light-dark(var(--stage-select-deep-cobalt), var(--stage-select-sky));

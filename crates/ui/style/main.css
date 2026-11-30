@@ -3,7 +3,7 @@
    theme toggle's choice, as the root's data-theme, overrides it. `parts::theme`'s test checks that text and the
    status tones meet 4.5:1 on every list surface, and a primary button's label on its fill, in both themes.
 
-   Each interaction state has its own look (the style guide's "Interaction states"), so a row can be in several at
+   Each interaction state has its own look, so a row can be in several at
    once: hover is the --color-hover surface, checked the --color-checked wash and its checkbox, the keyboard cursor
    four corner brackets, open an edge on the leading side and a bolder name, and current (the screen, the tab, a
    pressed filter) an edge along the bottom. */
