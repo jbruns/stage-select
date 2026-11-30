@@ -14,7 +14,7 @@ use stage_select_api::Job;
 use stage_select_api::additions::NewAddition;
 use stage_select_api::build::{
     ApprovePlan, BlockerKind, BuildDetail, BuildSummary, FolderCheck, FolderLeftover, KeptFile,
-    LibraryFolder, Plan, PlanChoices, PlanCleanup, PlanContent, RETENTION, RemovalKind,
+    LibraryFolder, Plan, PlanChoices, PlanCleanup, PlanContent, RETENTION,
 };
 
 use crate::api;
@@ -461,6 +461,9 @@ impl ItemRow {
     }
 }
 
+/// The label of a row's reason, which a file left in place leads its detail with.
+const WHY: &str = "Why";
+
 /// A build plan's rows: its returns, items and removals.
 fn plan_rows(content: &PlanContent, chooser: Option<Choosing<ConflictChoice>>) -> Vec<ItemRow> {
     let items = content.items.iter().map(|i| {
@@ -471,7 +474,7 @@ fn plan_rows(content: &PlanContent, chooser: Option<Choosing<ConflictChoice>>) -
             chooser,
             current,
             ..ItemRow::new(&i.target, &i.game, proposed)
-                .fact("Why", i.reason.clone())
+                .fact(WHY, i.reason.clone())
                 .fact("Instead", i.available.as_deref().map(available_line))
                 .fact(
                     "Set aside first",
@@ -508,14 +511,10 @@ fn plan_rows(content: &PlanContent, chooser: Option<Choosing<ConflictChoice>>) -
         }
     });
     let removals = content.removals.iter().map(|r| {
-        let to = match r.kind {
-            RemovalKind::Keep => "kept files",
-            RemovalKind::Forget => "forgotten",
-            RemovalKind::Leave => "left as it is",
-        };
+        let to = build_model::removal_destination(content, r);
         ItemRow {
             built: Built::Removal(r.target.clone()),
-            ..ItemRow::new(&r.target, &r.game, to).fact("Why", r.reason.clone())
+            ..ItemRow::new(&r.target, &r.game, to).fact(WHY, r.reason.clone())
         }
     });
     with_kinds(content, returns.chain(items).chain(removals))
@@ -642,9 +641,22 @@ impl ListRow for ItemRow {
     }
 }
 
-/// Why and how: the item's kind, what it is now and becomes, what else is known of it, and your choice.
+/// Why and how: the item's kind, what it is now and becomes, what else is known of it, and your choice. A file the
+/// plan leaves in place leads with why.
 fn item_view(row: ItemRow) -> AnyView {
     let look = row.kind.look();
+    let (lead, facts): (Vec<_>, Vec<_>) = row
+        .facts
+        .iter()
+        .partition(|(label, _)| row.kind == BuildKind::Leave && *label == WHY);
+    let fact = |(label, text): &&(&'static str, String)| {
+        view! {
+            <dt>{*label}</dt>
+            <dd>{text.clone()}</dd>
+        }
+    };
+    let lead = lead.iter().map(fact).collect_view();
+    let facts = facts.iter().map(fact).collect_view();
     let choice = (!row.offers.is_empty()).then(|| {
         view! { <dt>"Choice"</dt> <dd>{row.choice()}</dd> }
     });
@@ -653,6 +665,7 @@ fn item_view(row: ItemRow) -> AnyView {
     });
     view! {
         <dl class="facts">
+            {lead}
             <dt>"Kind"</dt>
             <dd>{look.label} " — " {look.hint}</dd>
             <dt>"Now"</dt>
@@ -663,14 +676,7 @@ fn item_view(row: ItemRow) -> AnyView {
             <dd>
                 <code class="path">{row.proposed.clone()}</code>
             </dd>
-            {row
-                .facts
-                .iter()
-                .map(|(label, text)| view! {
-                    <dt>{*label}</dt>
-                    <dd>{text.clone()}</dd>
-                })
-                .collect_view()}
+            {facts}
             {choice}
             {done}
         </dl>

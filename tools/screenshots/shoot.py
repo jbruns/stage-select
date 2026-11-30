@@ -45,7 +45,10 @@ target/screenshots/.work/<label>/:
 - a folder deletion: play/atari-2600-old, built, then given a file Stage Select didn't write, with a plan to delete
   the folder waiting for approval.
 
-It doesn't seed curation, cue packs, RomM, notifications, a stale library folder, a
+- two disc DATs from Redump, each game a track and its cue sheet: Test - Disc Console, with a cue pack imported, and
+  Test - CD Player, with none, so the DATs screen's Cue packs tab lists it as needing one.
+
+It doesn't seed curation, RomM, notifications, a stale library folder, a
 DAT fetch, kept files from an approved repair, or a running or interrupted job. The activity-running
 screen shows a running job all the same: the page itself hands the newest job's state and progress to its live
 stream, and the Service never sees it. A step the Service
@@ -142,6 +145,7 @@ SCREENS = {
     "unregistered": "/settings/unregistered",
     "about": "/settings/about",
     "row-states": "/dats",
+    "dats-cue-packs": "/dats?tab=cue-packs",
     "messages": "/source-sets/{findings_set}?tab=repair",
     "root-register": "/settings/roots",
     "root-edit": "/settings/roots",
@@ -432,6 +436,42 @@ def dat_xml(system, version):
     return ("\n".join(out) + "\n").encode()
 
 
+# Two disc DATs, as Redump writes them, each game a track and its cue sheet: one with a cue pack imported for it, and
+# one without, which the DATs screen's Cue packs tab lists as needing one.
+DISC_DATS = {
+    "Test - Disc Console": ["Lunar Signal (Europe)", "Night Harbour (USA)"],
+    "Test - CD Player": ["Glass Orbit (Japan)"],
+}
+
+
+def disc_dat_xml(system):
+    out = ['<?xml version="1.0"?>', "<datafile>", "  <header>", f"    <name>{system}</name>",
+           "    <version>2026-01-01 00-00-00</version>", "    <homepage>redump.org</homepage>",
+           "    <url>http://redump.org/</url>", "  </header>"]
+    for game in DISC_DATS[system]:
+        out.append(f'  <game name="{game}">')
+        for rom in (f"{game}.bin", f"{game}.cue"):
+            p = payload(rom)
+            out.append(
+                f'    <rom name="{rom}" size="{len(p)}" crc="{zlib.crc32(p):08x}" md5="{hashlib.md5(p).hexdigest()}"'
+                f' sha1="{hashlib.sha1(p).hexdigest()}"/>'
+            )
+        out.append("  </game>")
+    out.append("</datafile>")
+    return ("\n".join(out) + "\n").encode()
+
+
+def cue_pack(system):
+    """A cue pack of `system`'s cue sheets, as bytes."""
+    import io
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for game in DISC_DATS[system]:
+            info = zipfile.ZipInfo(f"{game}.cue", date_time=(2026, 1, 1, 0, 0, 0))
+            z.writestr(info, payload(f"{game}.cue"))
+    return buf.getvalue()
+
+
 def write_zip(path, name, content):
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -493,6 +533,15 @@ class Api:
         ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
         return self.call("POST", "/dat-revisions", raw=body, content_type=f"multipart/form-data; boundary={boundary}")
 
+    def upload_cue_pack(self, dat, file, content):
+        boundary = "stage-select-screenshots"
+        body = (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="dat"\r\n\r\n{dat}\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{file}"\r\n'
+            "Content-Type: application/zip\r\n\r\n"
+        ).encode() + content + f"\r\n--{boundary}--\r\n".encode()
+        return self.call("POST", "/cue-packs", raw=body, content_type=f"multipart/form-data; boundary={boundary}")
+
     def follow(self, job):
         """Waits for the job to end, and returns it."""
         job_id = job["id"] if isinstance(job, dict) else job
@@ -536,6 +585,11 @@ def seed(api, data):
         # PC Engine is registered read-only, so the roots show a source set Stage Select may not change.
         step(f"source set {system}", lambda s=system: api.post("/source-sets", {
             "root": "sets", "path": s, "dat": f"No-Intro/{s}", "repairs_may_change": s != PC_ENGINE}))
+
+    for system in DISC_DATS:
+        step(f"DAT {system}", lambda s=system: api.upload_dat(f"{s} (2026-01-01).dat", disc_dat_xml(s)))
+    step("cue pack", lambda: api.upload_cue_pack(
+        "Redump/Test - Disc Console", "Test - Disc Console (cues).zip", cue_pack("Test - Disc Console")))
 
     def audit(system, evidence=None):
         body = {"source_set": system}

@@ -958,8 +958,14 @@ pub struct PlanSummary {
     pub unresolved: u64,
     /// Files kept aside: replacements, conflicts you chose to keep aside, and removals.
     pub keep: u64,
-    /// Built files no longer selected, whether kept aside, forgotten or left.
+    /// Built files no longer selected that the plan removes from the folder, each kept aside.
     pub remove: u64,
+    /// Built files no longer selected that are gone already, whose records the plan drops.
+    #[serde(default)]
+    pub forget: u64,
+    /// Built files no longer selected that the plan leaves as they are, each with its reason.
+    #[serde(default)]
+    pub leave: u64,
     /// A cleanup's entries acknowledged.
     pub acknowledge: u64,
     /// A cleanup's kept files put back.
@@ -1043,12 +1049,16 @@ impl PlanContent {
         }
         s.returned = self.returns.iter().map(|r| r.games.len() as u64).sum();
         s.return_needs = self.returns.iter().map(|r| r.needs).sum();
-        s.remove = self.removals.len() as u64;
-        s.keep += self
-            .removals
-            .iter()
-            .filter(|r| r.kind == RemovalKind::Keep)
-            .count() as u64;
+        for removal in &self.removals {
+            match removal.kind {
+                RemovalKind::Keep => {
+                    s.remove += 1;
+                    s.keep += 1;
+                }
+                RemovalKind::Forget => s.forget += 1,
+                RemovalKind::Leave => s.leave += 1,
+            }
+        }
         if let Some(cleanup) = &self.cleanup {
             for entry in &cleanup.entries {
                 match entry.action {

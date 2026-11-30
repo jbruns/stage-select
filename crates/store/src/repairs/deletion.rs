@@ -2,7 +2,7 @@
 //! is moved, by one rename that never replaces anything, into the private folder kept files are deleted from, and
 //! deleted there only once it is found to be the file that was kept. Anything else moved there is moved back.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use rustix::fs::FileType;
@@ -13,11 +13,11 @@ use stage_select_api::repair::{
 };
 
 use super::{MarkerRule, open_repairable, repair_active};
-use crate::additions::{additions_kept_reserved, set_of_system, source_kept_reserved};
+use crate::additions::{additions_kept_reservations, set_of_system, source_kept_reservations};
 use crate::folder_dir::{FolderDir, Identity, ctime_ns, file_stat};
 use crate::kept::{
-    DELETING, Scope, Unlinked, open_area_deleting, open_retention, reads_as_reviewed, review_kept,
-    unlink_verified,
+    DELETING, Generations, Proof, Scope, Unlinked, open_area_deleting, open_retention,
+    reads_as_reviewed, review_kept, unlink_verified,
 };
 use crate::plans::{json, to_json};
 use crate::sets::set_by_name;
@@ -106,12 +106,12 @@ impl Owner {
         Ok(c.query_row(sql, [set], |r| r.get(0)).optional()?)
     }
 
-    /// Why kept file `id` cannot be deleted now, or `None`.
-    fn reserved(self, c: &Connection, id: i64) -> Result<Option<String>> {
+    /// Why each kept file that cannot be deleted now cannot, by its id.
+    fn reservations(self, c: &Connection) -> Result<HashMap<i64, String>> {
         match self {
-            Owner::Source => source_kept_reserved(c, id),
-            Owner::Additions => additions_kept_reserved(c, id),
-            Owner::Ingest => Ok(None),
+            Owner::Source => source_kept_reservations(c),
+            Owner::Additions => additions_kept_reservations(c),
+            Owner::Ingest => Ok(HashMap::new()),
         }
     }
 
@@ -232,6 +232,12 @@ fn deletion_by_id(c: &Connection, owner: Owner, id: i64) -> Result<SourceKeptDel
     })
 }
 
+/// Whether each of `files` is among `kept`, as it was recorded.
+fn all_still_kept(kept: &[SourceKeptFile], files: &[SourceKeptFile]) -> bool {
+    let by_id: HashMap<i64, &SourceKeptFile> = kept.iter().map(|k| (k.id, k)).collect();
+    files.iter().all(|f| by_id.get(&f.id) == Some(&f))
+}
+
 fn digest(content: &SourceKeptDeletionContent) -> String {
     let bytes = serde_json::to_vec(content).expect("a deletion always serializes");
     stage_select_engine::sha256_hex(&bytes)
@@ -257,30 +263,30 @@ fn is_kept(dir: &FolderDir, name: &str, file: &SourceKeptFile) -> Result<bool> {
     }))
 }
 
-/// Kept file `file` as read now through `held`, opened on it: whether it is still the file kept, has ctime `ctime`
-/// and, read while it holds still, hashes as it did when you reviewed its deletion ([`reads_as_reviewed`]). What it
-/// reads is counted to the tally beside `held`.
+/// Kept file `file` as seen now through `held`, opened on it: whether it is still the file kept, has ctime `ctime`
+/// and, by [`Proof::Hash`], hashes as `reviewed` says ([`reads_as_reviewed`]). What it reads is counted to the tally
+/// beside `held`.
 fn reads_as(
     held: (&std::fs::File, &Tally),
     file: &SourceKeptFile,
-    reviewed: Option<&KeptFileReviewed>,
+    proof: (Proof, Option<&KeptFileReviewed>),
     ctime: Option<i128>,
 ) -> Result<bool> {
     reads_as_reviewed(
         held,
         Identity::from(file.identity),
         &file.file,
-        reviewed,
+        proof,
         ctime,
     )
 }
 
-/// Reads kept file `file` of Source Set folder `dir` through a descriptor, for you to review its deletion. `Err`
-/// says why it cannot be: it is no longer the file that was kept, or cannot be read.
+/// Kept file `file` of the folder whose generations are `generations`, as `fstat` shows it through a descriptor, for
+/// you to review its deletion ([`review_kept`]): nothing of it is read. `Err` says why it cannot be deleted: it is no
+/// longer the file that was kept, or cannot be opened.
 fn review(
-    store: &Store,
     owner: Owner,
-    dir: &FolderDir,
+    generations: &mut Generations,
     file: &SourceKeptFile,
 ) -> Result<std::result::Result<KeptFileReviewed, String>> {
     let kept = &file.kept_name;
@@ -290,14 +296,8 @@ fn review(
             "{kept} was found in place of the file kept, so it is never deleted"
         )));
     }
-    let generation = match open_retention(
-        store,
-        owner.scope(file.source_set),
-        dir,
-        file.generation,
-        false,
-    )? {
-        Ok(Some(retention)) => retention.generation,
+    let generation = match generations.get(file.generation)? {
+        Ok(Some((_, generation))) => generation,
         Ok(None) => {
             return Ok(Err(format!(
                 "the kept files folder holding {kept} is missing"
@@ -305,20 +305,13 @@ fn review(
         }
         Err(why) => return Ok(Err(why)),
     };
-    let read = review_kept(
-        &generation,
+    review_kept(
+        generation,
         file.id,
         kept,
-        Identity::from(file.identity),
-        &file.file,
-    )?;
-    Ok(read.and_then(|read| {
-        if owner == Owner::Additions && file.sha256.as_deref() != Some(read.sha256.as_str()) {
-            Err(format!("{kept} is no longer the file that was kept"))
-        } else {
-            Ok(read)
-        }
-    }))
+        (Identity::from(file.identity), &file.file),
+        file.sha256.as_deref(),
+    )
 }
 
 const CHANGED: &str = "it changed since you reviewed its deletion";
@@ -481,10 +474,12 @@ impl Store {
             let files: Vec<SourceKeptFile> = if request.all {
                 kept
             } else {
+                let mut by_id: HashMap<i64, SourceKeptFile> =
+                    kept.into_iter().map(|k| (k.id, k)).collect();
                 let mut files = Vec::new();
                 for id in request.ids.iter().collect::<BTreeSet<_>>() {
-                    match kept.iter().find(|k| k.id == *id) {
-                        Some(k) => files.push(k.clone()),
+                    match by_id.remove(id) {
+                        Some(k) => files.push(k),
                         None => {
                             return Err(Error::Refused(format!(
                                 "{} {name} has no kept file {id}",
@@ -495,23 +490,25 @@ impl Store {
                 }
                 files
             };
+            let reserved = owner.reservations(c)?;
             let mut free = Vec::new();
             for file in files {
-                match owner.reserved(c, file.id)? {
+                match reserved.get(&file.id) {
                     None => free.push(file),
                     Some(_) if request.all => {}
-                    Some(why) => return Err(Error::Conflict(why)),
+                    Some(why) => return Err(Error::Conflict(why.clone())),
                 }
             }
             Ok(free)
         })?;
         let dir = self.open_owner(owner, set)?.map_err(Error::Refused)?;
+        let mut generations = Generations::new(self, owner.scope(set), &dir);
         let (mut files, mut reviewed) = (Vec::new(), Vec::new());
         for file in picked {
-            match review(self, owner, &dir, &file)? {
-                Ok(read) => {
+            match review(owner, &mut generations, &file)? {
+                Ok(seen) => {
                     files.push(file);
-                    reviewed.push(read);
+                    reviewed.push(seen);
                 }
                 Err(_) if request.all => {}
                 Err(why) => return Err(Error::Refused(why)),
@@ -523,8 +520,7 @@ impl Store {
             ));
         }
         self.write(|tx| {
-            let now_kept = kept_of(tx, owner, set, "kept")?;
-            if files.iter().any(|f| !now_kept.contains(f)) {
+            if !all_still_kept(&kept_of(tx, owner, set, "kept")?, &files) {
                 return Err(Error::Conflict(
                     "the kept files changed while the deletion was planned; plan it again".into(),
                 ));
@@ -578,17 +574,11 @@ impl Store {
             if let Some(busy) = owner.busy(tx, set)? {
                 return Err(Error::Conflict(busy));
             }
-            for file in &content.files {
-                if let Some(why) = owner.reserved(tx, file.id)? {
-                    return Err(Error::Conflict(why));
-                }
+            let reserved = owner.reservations(tx)?;
+            if let Some(why) = content.files.iter().find_map(|f| reserved.get(&f.id)) {
+                return Err(Error::Conflict(why.clone()));
             }
-            let now_kept = kept_of(tx, owner, set, "kept")?;
-            if content
-                .files
-                .iter()
-                .any(|f| !now_kept.iter().any(|k| k == f))
-            {
+            if !all_still_kept(&kept_of(tx, owner, set, "kept")?, &content.files) {
                 return Err(Error::Conflict(format!(
                     "the kept files changed since you reviewed deletion {id}; plan it again"
                 )));
@@ -676,25 +666,27 @@ impl Store {
             }
             Err(why) => return unfinished(why),
         };
+        let states: HashMap<i64, String> = self.read(|c| {
+            let mut stmt =
+                c.prepare(&owner.sql("SELECT id, state FROM {kept} WHERE deletion_id = ?1"))?;
+            let rows = stmt.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })?;
+        let reviewed: HashMap<i64, &KeptFileReviewed> =
+            plan.content.reviewed.iter().map(|r| (r.id, r)).collect();
+        // A deletion you approved runs for no Job: no Job's meter counts what it reads.
+        let tally = self.outside_jobs();
+        let mut generations = Generations::new(self, owner.scope(set), &dir);
         let mut outcomes = Vec::new();
         for file in &plan.content.files {
-            let state: String = self.read(|c| {
-                Ok(c.query_row(
-                    &owner.sql("SELECT state FROM {kept} WHERE id = ?1"),
-                    [file.id],
-                    |r| r.get(0),
-                )?)
-            })?;
-            let done = match state.as_str() {
+            let done = match states.get(&file.id).map_or("kept", String::as_str) {
                 "deleting" => {
-                    let reviewed = plan.content.reviewed.iter().find(|r| r.id == file.id);
-                    // A deletion you approved runs for no Job: no Job's meter counts what it reads.
+                    let generation = generations.get(file.generation)?.map(|g| g.map(|(_, g)| g));
                     self.delete_kept_of(
                         owner,
-                        (&dir, &Tally::default()),
-                        &deleting,
+                        (generation, &deleting, &tally),
                         file,
-                        reviewed,
+                        (Proof::Stamps, reviewed.get(&file.id).copied()),
                     )?
                 }
                 "deleted" => outcome(file, true, None),
@@ -736,7 +728,8 @@ impl Store {
                 kept_from_row,
             )?)
         })?;
-        let deleting = match open_area_deleting(self, Scope::Source(file.source_set), dir, true)? {
+        let scope = Scope::Source(file.source_set);
+        let deleting = match open_area_deleting(self, scope, dir, true)? {
             Ok(Some(deleting)) => deleting,
             Ok(None) => {
                 return Err(Error::Io(
@@ -745,7 +738,21 @@ impl Store {
             }
             Err(why) => return Err(Error::Io(why)),
         };
-        self.delete_kept_of(Owner::Source, (dir, tally), &deleting, &file, Some(read))
+        let generation = open_retention(self, scope, dir, file.generation, false)?
+            .map(|found| found.map(|r| r.generation));
+        self.delete_kept_of(
+            Owner::Source,
+            (
+                generation
+                    .as_ref()
+                    .map(Option::as_ref)
+                    .map_err(Clone::clone),
+                &deleting,
+                tally,
+            ),
+            &file,
+            (Proof::Hash, Some(read)),
+        )
     }
 
     fn set_slot_ctime(
@@ -795,30 +802,30 @@ impl Store {
         })
     }
 
-    /// Deletes kept file `file`, recorded as being deleted, from wherever a stop left it: its kept entry or its slot
-    /// in the private folder kept files are deleted from. What it reads is counted to `tally`.
+    /// Deletes kept file `file`, recorded as being deleted, from wherever a stop left it: its kept entry in
+    /// `generation`, its generation's folder, or its slot in `deleting`, the private folder kept files are deleted
+    /// from. Moved from its kept entry, it is deleted only while `proof` shows, through the descriptor held across the
+    /// move, that it is unchanged; found in its slot, as a stop left it, only once it hashes as `reviewed` through a
+    /// fresh descriptor. What it reads is counted to `tally`.
     fn delete_kept_of(
         &self,
         owner: Owner,
-        (dir, tally): (&FolderDir, &Tally),
-        deleting: &FolderDir,
+        (generation, deleting, tally): (
+            std::result::Result<Option<&FolderDir>, String>,
+            &FolderDir,
+            &Tally,
+        ),
         file: &SourceKeptFile,
-        reviewed: Option<&KeptFileReviewed>,
+        (proof, reviewed): (Proof, Option<&KeptFileReviewed>),
     ) -> Result<KeptDeletionOutcome> {
         let io = |e: std::io::Error| Error::Io(e.to_string());
         let slot = slot(owner, file);
-        let generation = match open_retention(
-            self,
-            owner.scope(file.source_set),
-            dir,
-            file.generation,
-            false,
-        )? {
-            Ok(found) => found.map(|r| r.generation),
+        let generation = match generation {
+            Ok(found) => found,
             Err(why) => return Ok(outcome(file, false, Some(why))),
         };
         // A stop may have left a rename unsynced: nothing is decided or recorded until both folders are synced.
-        if let Some(generation) = &generation {
+        if let Some(generation) = generation {
             generation.sync().map_err(io)?;
         }
         deleting.sync().map_err(io)?;
@@ -826,7 +833,7 @@ impl Store {
         let in_slot = deleting.stat(&slot).map_err(io)?.is_some();
         let mut held = None;
         if !in_slot {
-            let Some(generation) = &generation else {
+            let Some(generation) = generation else {
                 self.settle_source_kept(
                     owner,
                     file,
@@ -852,7 +859,12 @@ impl Store {
             // Read as reviewed before the rename, which moves its ctime, and held through it.
             let read = match generation.open_file(&file.kept_name) {
                 Ok(read)
-                    if reads_as((&read, tally), file, reviewed, reviewed.map(|r| r.ctime_ns))? =>
+                    if reads_as(
+                        (&read, tally),
+                        file,
+                        (proof, reviewed),
+                        reviewed.map(|r| r.ctime_ns),
+                    )? =>
                 {
                     read
                 }
@@ -879,11 +891,14 @@ impl Store {
             deleting.sync().map_err(io)?;
         }
         let kept = is_kept(deleting, &slot, file)?;
-        let held = match held {
-            Some(held) => Some(held),
-            None if kept => deleting.open_file(&slot).ok(),
-            None => None,
+        // A descriptor opened now, not the one held across the move, proves nothing by its stamps alone.
+        let (held, proof) = match held {
+            Some(held) => (Some(held), proof),
+            None if kept => (deleting.open_file(&slot).ok(), Proof::Hash),
+            None => (None, Proof::Hash),
         };
+        // Nothing to hash against: unproven, not changed.
+        let unproven = proof == Proof::Hash && reviewed.and_then(|r| r.sha256.as_ref()).is_none();
         let unlinked = match &held {
             Some(held) if kept => unlink_verified(
                 deleting,
@@ -891,7 +906,7 @@ impl Store {
                 (held, tally),
                 Identity::from(file.identity),
                 &file.file,
-                reviewed,
+                (proof, reviewed),
                 self.slot_ctime(owner, file)?,
             )?,
             _ => Unlinked::NotTheFile,
@@ -910,7 +925,7 @@ impl Store {
             Unlinked::NotTheFile | Unlinked::Changed => {}
         }
         // Not the file that was kept, or changed since you reviewed it: put back, never deleted.
-        let back = match &generation {
+        let back = match generation {
             Some(generation) => deleting
                 .rename_new(&slot, generation, &file.kept_name)
                 .and_then(|()| generation.sync())
@@ -919,7 +934,11 @@ impl Store {
         };
         match back {
             Ok(()) => {
-                let why = if kept {
+                let why = if kept && unproven {
+                    "the service stopped while deleting it, and no SHA-256 recorded when it was kept can show it is \
+                     unchanged, so it was moved back and left kept; plan its deletion again"
+                        .into()
+                } else if kept {
                     format!("{CHANGED}, so it was moved back and left kept")
                 } else {
                     "what was moved to be deleted was not the file that was kept, so it was moved back".into()

@@ -293,7 +293,7 @@ pub fn deleting_all() -> PlanKeptDeletion {
     }
 }
 
-/// One kept file a deletion covers: as it was kept, as it was read when the deletion was planned, and what became
+/// One kept file a deletion covers: as it was kept, as the deletion was planned with it, and what became
 /// of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletionRow {
@@ -302,7 +302,7 @@ pub struct DeletionRow {
     pub kept_name: String,
     pub generation: u64,
     pub size: u64,
-    /// What it read as when the deletion was planned: it is deleted only while it still does.
+    /// The SHA-256 recorded when it was kept, as the deletion was planned with it.
     pub reviewed: Option<String>,
     pub kind: KeptDeletionKind,
     /// Why it was left, or how it went.
@@ -461,7 +461,7 @@ fn deletion_rows(
                 reviewed: reviewed
                     .iter()
                     .find(|r| r.id == id)
-                    .map(|r| r.sha256.clone()),
+                    .and_then(|r| r.sha256.clone()),
                 kind,
                 detail: ended.and_then(|o| o.detail.clone()),
             }
@@ -741,7 +741,7 @@ mod tests {
                 reviewed: vec![KeptFileReviewed {
                     id: 1,
                     ctime_ns: 3,
-                    sha256: "cd".into(),
+                    sha256: Some("cd".into()),
                 }],
             },
             approval: approved.then(|| Approval {

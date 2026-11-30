@@ -610,6 +610,8 @@ pub(super) fn sha256_of(mut file: &File, tally: &Tally) -> io::Result<(String, u
         if n == 0 {
             break;
         }
+        #[cfg(feature = "test-seams")]
+        crate::count_payload_read(n);
         hasher.update(&buf[..n]);
         size += n as u64;
     }

@@ -799,7 +799,8 @@ fn a_deselected_group_is_removed_by_keeping_its_file_aside() {
         })
         .collect();
     assert_eq!(removals, expected);
-    assert_eq!(plan.summary.remove, built.len() as u64);
+    assert_eq!(plan.summary.remove, built.len() as u64 - 1);
+    assert_eq!(plan.summary.forget, 1);
     assert_eq!(plan.summary.keep, built.len() as u64 - 1);
     assert!(plan.content.items.iter().all(|i| i.keep.is_none()));
 
@@ -1675,7 +1676,8 @@ fn rewrite_keeping_stamp(path: &Path) -> Vec<u8> {
 }
 
 #[test]
-fn the_deletion_digest_binds_each_kept_files_ctime_and_sha256_read_when_it_was_planned() {
+fn the_deletion_digest_binds_each_kept_files_ctime_seen_when_it_was_planned_and_the_sha256_it_was_kept_with()
+ {
     let env = Env::new();
     let (folder, plan) = built_then_deselected(&env);
     assert_eq!(env.build(&plan).state, JobState::Succeeded);
@@ -1684,7 +1686,8 @@ fn the_deletion_digest_binds_each_kept_files_ctime_and_sha256_read_when_it_was_p
     assert_eq!(content.reviewed.len(), content.files.len());
     for (file, reviewed) in content.files.iter().zip(&content.reviewed) {
         assert_eq!(reviewed.id, file.id);
-        assert_eq!(Some(&reviewed.sha256), file.sha256.as_ref());
+        assert_eq!(reviewed.sha256, file.sha256);
+        assert!(reviewed.sha256.is_some());
         assert!(reviewed.ctime_ns > 0);
     }
     let digest = |content: &stage_select_api::build::KeptDeletionContent| -> String {
@@ -1699,8 +1702,77 @@ fn the_deletion_digest_binds_each_kept_files_ctime_and_sha256_read_when_it_was_p
     moved.reviewed[0].ctime_ns += 1;
     assert_ne!(digest(&moved), deletion.digest);
     let mut rehashed = content.clone();
-    rehashed.reviewed[0].sha256 = "0".repeat(64);
+    rehashed.reviewed[0].sha256 = Some("0".repeat(64));
     assert_ne!(digest(&rehashed), deletion.digest);
+}
+
+#[test]
+fn planning_and_approving_a_kept_deletion_read_no_kept_file_and_plan_in_as_many_queries_for_any_number()
+ {
+    let env = Env::new();
+    env.audit();
+    let all = everything(&env.sha256);
+    let folder = env.folder("atari2600");
+    assert_eq!(
+        env.build(&env.plan(&folder, env.record(&all))).state,
+        JobState::Succeeded
+    );
+    // Each Build deselects one more Game, so its file is kept in a generation of its own: planning must not query
+    // once per generation.
+    let mut groups = all.groups.clone();
+    for title in ["Combat (USA)", "Breakout (USA)", "Yars (USA)"] {
+        groups.retain(|g| g.kept[0].title != title);
+        let fewer = env.record(&selection(&env.sha256, groups.clone()));
+        assert_eq!(
+            env.build(&env.plan(&folder, fewer)).state,
+            JobState::Succeeded
+        );
+    }
+    let kept = env.store.kept_files(folder.id).unwrap();
+    let generations: BTreeSet<u64> = kept.iter().map(|k| k.generation).collect();
+    assert!(generations.len() >= 3, "{kept:#?}");
+    let plan = |ids: Vec<i64>| {
+        let before = stage_select_store::statements_run();
+        let deletion = env
+            .store
+            .plan_kept_deletion(folder.id, &PlanKeptDeletion { ids, all: false })
+            .unwrap();
+        (deletion, stage_select_store::statements_run() - before)
+    };
+    env.store.meter_outside_jobs(Some(-401));
+    let hashed = stage_select_store::payload_read();
+
+    let (_, one) = plan(vec![kept[0].id]);
+    let (deletion, every) = plan(kept.iter().map(|k| k.id).collect());
+    assert_eq!(
+        one,
+        every,
+        "statements to plan one kept file, and all {}",
+        kept.len()
+    );
+    let done = env
+        .store
+        .approve_kept_deletion(
+            deletion.id,
+            deletion.content.folder,
+            &deletion.digest,
+            "Operator",
+        )
+        .unwrap();
+
+    assert!(
+        done.outcomes.iter().all(|o| o.deleted),
+        "{:#?}",
+        done.outcomes
+    );
+    assert!(env.store.kept_files(folder.id).unwrap().is_empty());
+    let read = env.store.meter().so_far(-401).unwrap().counted;
+    assert_eq!((read.read, read.files_read), (0, 0), "{read:?}");
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        0,
+        "bytes of kept files read to plan and approve"
+    );
 }
 
 #[test]

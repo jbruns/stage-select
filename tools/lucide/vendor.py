@@ -51,6 +51,7 @@ ICONS = [
     "circle-x",
     "circle-pause",
     "circle-minus",
+    "hand",
     # Toolbars, overlays and the theme toggle.
     "plus",
     "trash-2",

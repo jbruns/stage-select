@@ -290,10 +290,14 @@ pub fn item_kinds(item: &PlanItem) -> (BuildKind, Option<BuildKind>) {
     )
 }
 
-/// The kind a removal's row counts under, and what else it does: one that keeps the file also counts as set aside.
+/// The kind a removal's row counts under, and what else it does: only one that keeps the file aside removes it, and
+/// it also counts as set aside, as the plan's summary counts it.
 pub fn removal_kinds(removal: &PlanRemoval) -> (BuildKind, Option<BuildKind>) {
-    let kept = removal.kind == RemovalKind::Keep;
-    (BuildKind::Remove, kept.then_some(BuildKind::SetAside))
+    match removal.kind {
+        RemovalKind::Keep => (BuildKind::Remove, Some(BuildKind::SetAside)),
+        RemovalKind::Forget => (BuildKind::Forget, None),
+        RemovalKind::Leave => (BuildKind::Leave, None),
+    }
 }
 
 /// The kind a cleanup's entry counts under, by what it does with it.
@@ -341,6 +345,25 @@ pub fn plan_kinds(content: &PlanContent) -> Vec<(BuildKind, Option<BuildKind>)> 
     entries.chain(restores).chain(repacks).collect()
 }
 
+/// Where a build plan's removal takes its file, for its row's Change cell. A file set aside only to be deleted, as a
+/// game you removed to delete or a folder you delete, is deleted, not kept.
+pub fn removal_destination(content: &PlanContent, removal: &PlanRemoval) -> &'static str {
+    let choices = &content.choices;
+    // As the plan finds it: the game itself, or one of its discs, when the file is its release's.
+    let deleted = choices.delete_folder
+        || choices.remove.iter().any(|r| {
+            r.action == RemoveAction::Delete
+                && (r.game == removal.game
+                    || stage_select_api::storage::release_of(&r.game) == removal.game)
+        });
+    match removal.kind {
+        RemovalKind::Keep if deleted => "deleted",
+        RemovalKind::Keep => "kept files",
+        RemovalKind::Forget => "forgotten",
+        RemovalKind::Leave => "not removed",
+    }
+}
+
 /// What a plan does to its rows of `kind`, for its summary line.
 fn does(kind: BuildKind) -> Does {
     match kind {
@@ -355,6 +378,8 @@ fn does(kind: BuildKind) -> Does {
         BuildKind::Unresolved => Does::new("waits on", "unresolved group", "unresolved groups"),
         BuildKind::Blocked => Does::new("can't build", "blocked game", "blocked games"),
         BuildKind::Remove => Does::new("removes", "file", "files"),
+        BuildKind::Forget => Does::new("forgets", "file already gone", "files already gone"),
+        BuildKind::Leave => Does::new("doesn't remove", "file", "files"),
         BuildKind::SetAside => Does::new("sets aside", "file", "files"),
         BuildKind::Acknowledge => Does::new("acknowledges", "entry", "entries"),
         BuildKind::Restore => Does::new("puts back", "kept file", "kept files"),
@@ -1520,12 +1545,119 @@ mod tests {
         assert_eq!(summary.keep, 2);
         assert_eq!(summary_of(&plan, BuildKind::SetAside), 2);
         assert_eq!(summary_of(&plan, BuildKind::Repack), 1);
-        assert_eq!(summary_of(&plan, BuildKind::Remove), 2);
+        assert_eq!(summary_of(&plan, BuildKind::Remove), 1);
+        assert_eq!(summary_of(&plan, BuildKind::Forget), 1);
         assert_eq!(
             plan_kinds(&plan).len(),
             4,
             "one row each, counted twice where it sets a file aside"
         );
+    }
+
+    fn removal(target: &str, kind: RemovalKind, reason: &str) -> PlanRemoval {
+        PlanRemoval {
+            target: target.into(),
+            game: target.trim_end_matches(".zip").into(),
+            kind,
+            reason: reason.into(),
+            keep: None,
+            converts_to: None,
+        }
+    }
+
+    #[test]
+    fn a_plans_removals_count_apart_as_set_aside_forgotten_and_left() {
+        let plan = content(
+            Vec::new(),
+            vec![
+                removal("Combat.zip", RemovalKind::Keep, "no longer selected"),
+                removal("Outlaw.zip", RemovalKind::Forget, "it is gone already"),
+                removal(
+                    "Air.zip",
+                    RemovalKind::Leave,
+                    "it changed since it was built",
+                ),
+                removal(
+                    "Pong.zip",
+                    RemovalKind::Leave,
+                    "placed here as its only copy",
+                ),
+            ],
+        );
+        let summary = plan.summary();
+
+        assert_eq!(
+            (summary.remove, summary.keep, summary.forget, summary.leave),
+            (1, 1, 1, 2),
+            "only the file set aside is removed"
+        );
+        assert_eq!(summary_of(&plan, BuildKind::Remove), 1);
+        assert_eq!(summary_of(&plan, BuildKind::SetAside), 1);
+        assert_eq!(summary_of(&plan, BuildKind::Forget), 1);
+        assert_eq!(summary_of(&plan, BuildKind::Leave), 2);
+        assert_eq!(
+            plan_line(&plan),
+            "Removes 1 file, forgets 1 file already gone, doesn't remove 2 files"
+        );
+    }
+
+    #[test]
+    fn a_file_removed_to_delete_goes_nowhere_but_deleted() {
+        let mut plan = content(
+            Vec::new(),
+            vec![
+                removal("Combat.zip", RemovalKind::Keep, "you removed Combat"),
+                removal("Pong.zip", RemovalKind::Keep, "no longer selected"),
+                removal("Outlaw.zip", RemovalKind::Forget, "it is gone already"),
+                removal("Air.zip", RemovalKind::Leave, "its only copy is gone"),
+            ],
+        );
+        plan.choices.remove = vec![GameRemoval {
+            game: "Combat".into(),
+            action: RemoveAction::Delete,
+        }];
+        let destinations = |plan: &PlanContent| {
+            plan.removals
+                .iter()
+                .map(|r| removal_destination(plan, r))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            destinations(&plan),
+            ["deleted", "kept files", "forgotten", "not removed"]
+        );
+        plan.choices = PlanChoices {
+            remove_all: true,
+            delete_folder: true,
+            ..PlanChoices::default()
+        };
+        assert_eq!(destinations(&plan)[..2], ["deleted", "deleted"]);
+    }
+
+    #[test]
+    fn a_plan_that_only_leaves_files_counts_no_removal() {
+        let plan = content(
+            Vec::new(),
+            vec![
+                removal(
+                    "Air.zip",
+                    RemovalKind::Leave,
+                    "placed here as its only copy",
+                ),
+                removal(
+                    "Pong.zip",
+                    RemovalKind::Leave,
+                    "placed here as its only copy",
+                ),
+            ],
+        );
+        let summary = plan.summary();
+
+        assert_eq!((summary.remove, summary.keep, summary.leave), (0, 0, 2));
+        assert_eq!(summary_of(&plan, BuildKind::Remove), 0);
+        assert_eq!(summary_of(&plan, BuildKind::SetAside), 0);
+        assert_eq!(plan_line(&plan), "Doesn't remove 2 files");
     }
 
     #[test]

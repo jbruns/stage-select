@@ -616,6 +616,45 @@ fn the_api_uploads_a_cue_pack_for_a_dat_and_lists_it() {
 }
 
 #[test]
+fn the_api_removes_a_cue_pack_and_answers_404_for_one_it_doesnt_have() {
+    let env = Env::new();
+    let service = env.start();
+    let client = Client::new(&service);
+    client.upload("Test - System.dat", &env.dat());
+    let pack = env.tmp.path().join("cues.zip");
+    write_zip(
+        &pack,
+        &[("Pong (USA).cue", b"FILE \"Pong (USA).bin\" BINARY\n")],
+    );
+    let bytes = std::fs::read(&pack).unwrap();
+    let (_, body) = client.upload_form(
+        "/cue-packs",
+        &[("dat", "No-Intro/Test - System")],
+        "Test - System (cues).zip",
+        &bytes,
+    );
+    let imported: stage_select_api::CuePackImport = serde_json::from_value(body).unwrap();
+    let sha = imported.pack.sha256.clone();
+    let auth = client.auth.clone().unwrap();
+    let remove = || {
+        agent()
+            .delete(format!("{}/cue-packs/{sha}", client.base))
+            .header(&auth.0, &auth.1)
+            .call()
+            .unwrap()
+    };
+
+    let mut response = remove();
+
+    assert_eq!(response.status(), 200);
+    let removed: stage_select_api::RemovedCuePack = response.body_mut().read_json().unwrap();
+    assert_eq!((removed.pack, removed.kept), (imported.pack, 0));
+    let packs: Vec<stage_select_api::CuePackRecord> = client.json("/cue-packs");
+    assert!(packs.is_empty());
+    assert_eq!(remove().status(), 404);
+}
+
+#[test]
 fn the_api_uploads_a_support_file_and_lists_it() {
     let env = Env::new();
     let service = env.start();
