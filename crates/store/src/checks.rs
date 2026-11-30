@@ -513,6 +513,7 @@ pub(super) fn scan(
 
     let mut consumed = HashSet::new();
     for (target, built) in input.built {
+        let placed = input.placed.iter().find(|p| p.path == *target);
         let mut file = CheckedFile {
             target: target.clone(),
             game: built.game.clone(),
@@ -520,7 +521,7 @@ pub(super) fn scan(
             hashed: false,
             torrentzip: built.torrentzip || built.loose || built.chd,
             selected: selected.contains_key(&target.to_lowercase()),
-            placed: input.placed.iter().any(|p| p.path == *target),
+            placed: placed.is_some(),
             detail: None,
         };
         let found = by_lower.get(&target.to_lowercase()).copied();
@@ -567,17 +568,10 @@ pub(super) fn scan(
             Some(st) if built.unchanged(&Seen::of(&st)) => {}
             // A file both built and placed is trusted as its placement records it, by its whole stamp, below; here, by
             // its size and modification time alone, as a placement by rename records no SHA-256 of it to tell a
-            // refreshed file from a repacked one.
-            // Proven by its placement's whole stamp, its own is brought up to date with it.
-            Some(st)
-                if input.placed.iter().any(|p| p.path == *target)
-                    && file_stat(&st) == built.file =>
-            {
-                if input
-                    .placed
-                    .iter()
-                    .any(|p| p.path == *target && crate::placements::unchanged(p, &st))
-                {
+            // refreshed file from a repacked one. Its placement's whole stamp unchanged, its built record is stamped
+            // as the file is now too.
+            Some(st) if file_stat(&st) == built.file && placed.is_some() => {
+                if placed.is_some_and(|p| crate::placements::unchanged(p, &st)) {
                     out.updates.push(restamped(target, built, &st));
                 }
             }
@@ -669,7 +663,7 @@ pub(super) fn scan(
         }
         // A file both built and placed is its Game's only copy too: trusted unread only while it is the same file,
         // unchanged, by its device, inode and change time as well.
-        if let (Some(placed), Some(st)) = (input.placed.iter().find(|p| p.path == *target), st)
+        if let (Some(placed), Some(st)) = (placed, st)
             && FolderDir::kind(&st) == FileType::RegularFile
             && !crate::placements::unchanged(placed, &st)
             && !matches!(file.outcome, FileOutcome::Missing | FileOutcome::Unreadable)
@@ -686,12 +680,15 @@ pub(super) fn scan(
                     file.detail = Some(e);
                 }
                 Ok((Ok(()), p)) => {
+                    // Proven, its built record is stamped as it is now too: unless the check above found it changed
+                    // and recorded it, or found it a conflict, or it no longer holds the SHA-256 its build recorded.
+                    if file.outcome == FileOutcome::Unchanged
+                        && built.sha256.as_deref().is_none_or(|s| s == p.sha256)
+                    {
+                        out.updates.push(restamped(target, built, &st));
+                    }
                     if file.outcome == FileOutcome::Unchanged {
                         file.outcome = FileOutcome::Refreshed;
-                    }
-                    // Proven, its built record is stamped as it is now too, unless the check above already did.
-                    if !built.unchanged(&Seen::of(&st)) && !out.updates.iter().any(|u| u.target == *target) {
-                        out.updates.push(restamped(target, built, &st));
                     }
                     out.placed_updates.push(PlacedUpdate {
                         was: placed.clone(),

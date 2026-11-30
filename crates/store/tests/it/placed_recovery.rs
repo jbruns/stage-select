@@ -959,7 +959,7 @@ fn stamp_on_disk(at: &Path) -> (Option<i64>, Option<i64>, Option<i64>) {
     (
         Some(m.dev() as i64),
         Some(m.ino() as i64),
-        Some(m.ctime() * 1_000_000_000 + m.ctime_nsec()),
+        Some(ctime_ns(at) as i64),
     )
 }
 
@@ -993,8 +993,14 @@ fn a_built_and_placed_file_recorded_with_no_built_stamp_has_it_filled_in_by_a_ch
     .unwrap();
     drop(db);
 
-    env.check();
-    env.check();
-
+    let check = env.check();
+    assert_eq!(
+        checked(&check, "Pong (USA).zip").outcome,
+        FileOutcome::Unchanged
+    );
     assert_eq!(built_stamp(&env), stamp_on_disk(&at));
+    // Stamped, it is trusted unread by its built record alone.
+    let again = env.check();
+    let file = checked(&again, "Pong (USA).zip");
+    assert_eq!((file.outcome, file.hashed), (FileOutcome::Unchanged, false));
 }
