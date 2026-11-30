@@ -48,8 +48,8 @@ impl Content {
 
 /// What the store recorded of a Library Folder that a Recreate looks for there.
 struct Recorded {
-    /// Each built file, by name, with its device, inode and size.
-    built: Vec<(String, Option<Identity>, u64)>,
+    /// Each built file, by name, with its device and inode.
+    built: Vec<(String, Option<Identity>)>,
     /// Each kept file still kept, by id, with where it is kept and its identity.
     kept: Vec<(i64, String, Identity)>,
     /// Each Placed Game's file, by Source Set name, Game and path, with its identity.
@@ -61,7 +61,7 @@ struct Recorded {
 
 fn recorded(c: &Connection, folder: i64) -> Result<Recorded> {
     let mut stmt = c.prepare(
-        "SELECT target, dev, ino, size FROM built_files WHERE folder_id = ?1 ORDER BY target",
+        "SELECT target, dev, ino FROM built_files WHERE folder_id = ?1 ORDER BY target",
     )?;
     let built = stmt
         .query_map([folder], |r| {
@@ -70,7 +70,6 @@ fn recorded(c: &Connection, folder: i64) -> Result<Recorded> {
             Ok((
                 r.get::<_, String>(0)?,
                 dev.zip(ino).map(|(dev, ino)| Identity::from_sql(dev, ino)),
-                r.get::<_, i64>(3)? as u64,
             ))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -116,7 +115,7 @@ fn recorded(c: &Connection, folder: i64) -> Result<Recorded> {
         .collect::<Result<Vec<_>, _>>()?;
     let devices = built
         .iter()
-        .filter_map(|(_, id, _)| id.map(|id| id.dev))
+        .filter_map(|(_, id)| id.map(|id| id.dev))
         .chain(kept.iter().map(|(_, _, id)| id.dev))
         .chain(placed.iter().map(|(.., id)| id.dev))
         .collect();
@@ -129,19 +128,11 @@ fn recorded(c: &Connection, folder: i64) -> Result<Recorded> {
     })
 }
 
-/// Whether `dir`, the folder if it is there, holds `name` as the file of identity `id`; for a file recorded with no
-/// identity, one of `size`.
-fn there(dir: Option<&FolderDir>, name: &str, id: Option<Identity>, size: Option<u64>) -> bool {
-    let Some(dir) = dir else {
-        return false;
-    };
-    match dir.stat(name) {
-        Ok(Some(st)) => match id {
-            Some(id) => Identity::of(&st) == id,
-            None => size == Some(st.st_size as u64),
-        },
-        _ => false,
-    }
+/// Whether `name` is gone from `dir`, the folder if it is there: nothing is at its path. A file that is there but
+/// isn't as recorded, as one put back or one on a share mounted again, is not gone, nor is one whose `lstat` fails:
+/// the store keeps its record, for the folder's check to say what changed.
+fn missing(dir: Option<&FolderDir>, name: &str) -> bool {
+    dir.is_none_or(|dir| matches!(dir.stat(name), Ok(None)))
 }
 
 /// How many of the Placed Games whose files are `placed` lost a file in their folder, `dir`: every one when the folder
@@ -152,13 +143,7 @@ pub(crate) fn lost_in(
 ) -> u64 {
     placed
         .iter()
-        .filter(|p| {
-            let id = Identity {
-                dev: p.dev,
-                ino: p.ino,
-            };
-            !there(dir, &p.path, Some(id), None)
-        })
+        .filter(|p| missing(dir, &p.path))
         .map(|p| p.game.as_str())
         .collect::<BTreeSet<_>>()
         .len() as u64
@@ -380,22 +365,22 @@ impl Store {
         let built_files = recorded
             .built
             .iter()
-            .filter(|(name, id, size)| !there(folder_dir, name, *id, Some(*size)))
+            .filter(|(name, ..)| missing(folder_dir, name))
             .map(|(name, ..)| name.clone())
             .collect();
         let kept_files = recorded
             .kept
             .iter()
-            .filter(|(_, at, id)| !there(folder_dir, at, Some(*id), None))
+            .filter(|(_, at, _)| missing(folder_dir, at))
             .map(|(id, ..)| *id)
             .collect();
         let mut games: BTreeMap<(String, String), Vec<AbandonedFile>> = BTreeMap::new();
-        for (set, game, path, id) in &recorded.placed {
+        for (set, game, path, _) in &recorded.placed {
             games
                 .entry((set.clone(), game.clone()))
                 .or_default()
                 .push(AbandonedFile {
-                    there: there(folder_dir, path, Some(*id), None),
+                    there: !missing(folder_dir, path),
                     path: path.clone(),
                 });
         }

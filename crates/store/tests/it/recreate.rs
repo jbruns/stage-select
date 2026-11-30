@@ -608,3 +608,47 @@ fn a_build_stopped_once_it_staged_a_file_leaves_no_staging_behind_a_recreated_fo
     assert!(next.approvable(), "{:?}", next.content.blockers);
     assert_eq!(env.build(&next).state, JobState::Succeeded);
 }
+
+/// Pong and Combat, in the Source Set as TorrentZip, built into the folder as copies. Returns the Selection.
+fn built_as_copies(env: &Env) -> i64 {
+    for (game, rom) in [(PONG, "pong"), (COMBAT, "combat")] {
+        write_torrentzip(
+            &env.set().join(format!("{game}.zip")),
+            &[(&format!("{game}.a26"), rom.as_bytes())],
+        );
+    }
+    env.audit(AuditEvidence::Full);
+    let selection = env.select(&[PONG, COMBAT]);
+    let plan = env.plan(&env.folder, selection);
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    selection
+}
+
+#[test]
+fn a_built_file_put_back_after_the_plan_was_made_is_not_forgotten_and_the_plan_is_refused() {
+    let env = Env::with(&games());
+    built_as_copies(&env);
+    let zip = env.library().join(format!("{PONG}.zip"));
+    let bytes = std::fs::read(&zip).unwrap();
+    std::fs::remove_file(&zip).unwrap();
+    std::fs::remove_file(env.library().join(".stage-select/marker")).unwrap();
+    let recreation = plan_recreation(&env);
+    assert_eq!(recreation.built_files, [format!("{PONG}.zip")]);
+
+    // Put back, byte for byte, as a new file renamed into place.
+    let tmp = env.library().join("pong.tmp");
+    std::fs::write(&tmp, &bytes).unwrap();
+    std::fs::rename(&tmp, &zip).unwrap();
+    let refused = approve(&env, &recreation, &[]).unwrap_err();
+    assert!(refused.to_string().contains("changed since the plan"), "{refused}");
+    assert!(
+        env.store
+            .built_files(env.folder.id)
+            .unwrap()
+            .iter()
+            .any(|f| f.target == format!("{PONG}.zip")),
+        "its record stays, for the folder's check to say what changed"
+    );
+    let again = plan_recreation(&env);
+    assert!(again.built_files.is_empty(), "{again:?}");
+}
