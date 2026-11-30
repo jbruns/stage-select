@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use stage_select_api::build::{
-    GameRemoval, LibraryFolder, Plan, PlanBuild, PlanKeptDeletion, RemoveAction, RemoveGames,
-    RemovedGame, RestoreGames,
+    GameRemoval, LibraryFolder, Plan, PlanBuild, RemoveAction, RemoveGames, RemovedGame,
+    RestoreGames,
 };
 
 use stage_select_api::storage::release_of;
@@ -304,8 +304,8 @@ impl Store {
         Ok(unfinished)
     }
 
-    /// Approves deleting the files plan `plan`'s Build `build` kept aside of the games it removed to delete, by
-    /// `actor`.
+    /// Deletes the files plan `plan`'s Build `build` kept aside of the games it removed to delete, as `actor` approved
+    /// with the plan, each by the stamp the Build recorded as it set it aside.
     fn delete_kept_removals(&self, plan: &Plan, build: i64, actor: &str) -> Result<()> {
         let content = &plan.content;
         let deleted: Vec<&str> = content
@@ -329,18 +329,19 @@ impl Store {
             })
             .map(|r| r.target.as_str())
             .collect();
-        let ids: Vec<i64> = self
+        let kept: BTreeSet<i64> = self
             .kept_files(content.folder)?
             .into_iter()
             .filter(|k| k.build == build && !k.directory && names.contains(&k.name.as_str()))
             .map(|k| k.id)
             .collect();
-        if ids.is_empty() {
+        // Each is deleted by the stamp its Build recorded as it set it aside, which nothing has read since.
+        let mut stamps = self.read(|c| crate::kept::kept_stamps(c, build))?;
+        stamps.retain(|id, _| kept.contains(id));
+        if stamps.is_empty() {
             return Ok(());
         }
-        let deletion =
-            self.plan_kept_deletion(content.folder, &PlanKeptDeletion { ids, all: false })?;
-        self.approve_kept_deletion(deletion.id, content.folder, &deletion.digest, actor)?;
+        self.delete_kept_as_approved(content.folder, &stamps, actor)?;
         Ok(())
     }
 
