@@ -192,7 +192,7 @@ impl PathTemplate {
     }
 
     /// The path this template proposes for a DAT, checked to be a valid relative path and returned with `/`
-    /// separators. Whether it stays inside its Root once symlinks are followed is checked at registration.
+    /// separators. Registration checks that no part of it below its Root is a symlink.
     pub fn render(&self, values: &TokenValues) -> Result<String, TemplateError> {
         let mut path = String::new();
         for part in &self.parts {

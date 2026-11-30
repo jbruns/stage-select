@@ -1256,7 +1256,7 @@ impl Store {
     /// Source Sets shows, in one read.
     pub fn source_set_summaries(&self) -> Result<Vec<SourceSetSummary>> {
         let sets = self.source_sets()?;
-        self.read(|c| {
+        let mut summaries: Vec<SourceSetSummary> = self.read(|c| {
             let mut folders = crate::folders::bound_folders(c, None)?;
             sets.into_iter()
                 .map(|set| {
@@ -1264,19 +1264,26 @@ impl Store {
                     set_summary(c, set, bound)
                 })
                 .collect()
-        })
+        })?;
+        let roots = self.roots();
+        for summary in &mut summaries {
+            summary.folder_problem = folder_problem(&roots, &summary.set);
+        }
+        Ok(summaries)
     }
 
     /// The Source Set `name`'s row of [`Store::source_set_summaries`], read in one transaction.
     pub fn source_set_summary(&self, name: &str) -> Result<SourceSetSummary> {
-        self.read(|conn| {
+        let mut summary = self.read(|conn| {
             let tx = conn.unchecked_transaction()?;
             let set = crate::sets::set_by_name(&tx, name)?.record;
             let bound = crate::folders::bound_folders(&tx, Some(name))?
                 .remove(name)
                 .unwrap_or_default();
             set_summary(&tx, set, bound)
-        })
+        })?;
+        summary.folder_problem = folder_problem(&self.roots(), &summary.set);
+        Ok(summary)
     }
 
     /// The summary of the finished Audit `audit_id`, pruned or not.
@@ -1500,8 +1507,22 @@ fn set_summary(
         outside_coverage: None,
         covered_entries: None,
         coverage_unavailable: false,
+        folder_problem: None,
         library_folders,
     })
+}
+
+/// Why `set`'s folder can't be used now, in the words its Audit is refused with: a part of its path below its Root is
+/// a symlink, or the folder is gone. `None` when it resolves.
+fn folder_problem(
+    roots: &crate::roots::Roots,
+    set: &stage_select_api::SourceSetRecord,
+) -> Option<String> {
+    match resolve(roots, &set.root, &set.path) {
+        Ok(_) => None,
+        Err(Error::Refused(why)) => Some(why),
+        Err(e) => Some(e.to_string()),
+    }
 }
 
 fn check_full(c: &Connection, audit_id: i64) -> Result<()> {

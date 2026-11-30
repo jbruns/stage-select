@@ -1094,6 +1094,18 @@ pub(super) fn store_check(
     Ok(check)
 }
 
+/// Why Library Folder `rel` in the Root `root` can't be used, in the words its registration is refused with: a part of
+/// its path below the Root is a symlink. `None` otherwise, as when it can't be opened for another reason, which fails
+/// the check instead.
+fn symlinked(roots: &crate::roots::Roots, root: &str, rel: &str) -> Option<String> {
+    let beneath =
+        crate::beneath::resolve_beneath(roots.root(root)?, rel, "a library folder's path").ok()?;
+    match beneath.no_symlink() {
+        Err(Error::Refused(why)) => Some(why),
+        _ => None,
+    }
+}
+
 /// The latest check of Library Folder `folder`.
 pub(super) fn latest_check(c: &Connection, folder: i64) -> Result<Option<FolderCheck>> {
     Ok(c.query_row(
@@ -1163,8 +1175,9 @@ impl Store {
     }
 
     /// Runs the Running Check Job `id`: checks its folder against the store's record, calling `progress` as entries
-    /// are checked, and stores what it found. Nothing in the folder is changed. A folder that cannot be opened fails
-    /// the Job. Returns the Job as it ends.
+    /// are checked, and stores what it found. Nothing in the folder is changed. A folder whose path passes through a
+    /// symlink is not opened: the stored check says so. Any other folder that cannot be opened fails the Job. Returns
+    /// the Job as it ends.
     pub fn run_check_job(
         &self,
         id: i64,
@@ -1251,6 +1264,23 @@ impl Store {
                 revision,
             })
         })?;
+        let mut check = FolderCheck {
+            folder,
+            summary: CheckSummary::default(),
+            generation: inputs.folder.generation,
+            selection: inputs.selection,
+            dat_revision: Some(inputs.revision.0.clone()),
+            files: Vec::new(),
+            drift: Vec::new(),
+            acknowledged: Vec::new(),
+        };
+        if let Some(problem) = symlinked(roots, &inputs.folder.root, &inputs.folder.path) {
+            check.summary.folder_problem = Some(problem);
+            return self.write(|tx| {
+                store_check(tx, folder, Some(job), None, check)?;
+                finish_running(tx, &self.meter, job, JobState::Succeeded, None)
+            });
+        }
         let dir = open_folder(roots, &inputs.folder.root, &inputs.folder.path)
             .map_err(|e| Error::Refused(format!("the library folder cannot be opened: {e}")))?;
         let entries =
@@ -1271,16 +1301,6 @@ impl Store {
         let sbi = match inputs.storage.sbi {
             true => self.latest_sbi_pack(&inputs.folder.system)?,
             false => None,
-        };
-        let mut check = FolderCheck {
-            folder,
-            summary: CheckSummary::default(),
-            generation: inputs.folder.generation,
-            selection: inputs.selection,
-            dat_revision: Some(inputs.revision.0.clone()),
-            files: Vec::new(),
-            drift: Vec::new(),
-            acknowledged: Vec::new(),
         };
         let problem = marker_problem(
             &dir,

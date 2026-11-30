@@ -33,6 +33,15 @@ pub fn facts(folder: &LibraryFolder) -> LibraryFacts {
     folder.facts()
 }
 
+/// Why the folder can't be used, as its latest check found, for its detail pane and its page; `None` when it can.
+pub fn folder_problem_line(folder: &LibraryFolder) -> Option<String> {
+    folder
+        .check
+        .as_ref()
+        .and_then(|c| c.folder_problem.as_ref())
+        .map(|why| format!("Its folder can't be used: {why}."))
+}
+
 /// Whether `job` is a build that finished: the one message READY may stand beside. A build you cancelled, or one that
 /// failed or was interrupted, didn't finish, and a check isn't a build.
 pub fn build_finished(job: &Job) -> bool {
@@ -526,6 +535,7 @@ mod tests {
             at: at.into(),
             job: None,
             marker: None,
+            folder_problem: None,
             unchanged: 1,
             refreshed: 0,
             repacked: 0,
@@ -536,6 +546,29 @@ mod tests {
             drift: 0,
             acknowledged: 0,
         }
+    }
+
+    #[test]
+    fn a_folder_whose_latest_check_found_it_unusable_needs_a_look_built_or_not() {
+        let problem =
+            "a: a in root play is a symlink, and no part of a path inside a root may be a symlink";
+        let unusable = |folder: LibraryFolder| LibraryFolder {
+            check: Some(CheckSummary {
+                folder_problem: Some(problem.into()),
+                ..checked("2026-01-01T00:00:00Z", 0)
+            }),
+            ..folder
+        };
+        // Checked before its build, too: nothing has read the folder since.
+        for folder in [folder(), built("2026-01-03T00:00:00Z")] {
+            let folder = unusable(folder);
+            assert_eq!(status(&folder), LibraryStatus::FolderUnusable);
+            assert_eq!(
+                folder_problem_line(&folder).as_deref(),
+                Some(format!("Its folder can't be used: {problem}.").as_str())
+            );
+        }
+        assert_eq!(folder_problem_line(&folder()), None);
     }
 
     #[test]

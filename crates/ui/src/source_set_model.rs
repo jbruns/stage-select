@@ -155,7 +155,16 @@ pub fn facts(summary: &SourceSetSummary, running: bool) -> SourceSetFacts {
         stale: !summary.set.stale.is_empty(),
         claims,
         audited: latest.is_some(),
+        folder_problem: summary.folder_problem.is_some(),
     }
+}
+
+/// Why the source set's folder can't be used, for its detail pane and its page; `None` when it can.
+pub fn folder_problem_line(summary: &SourceSetSummary) -> Option<String> {
+    summary
+        .folder_problem
+        .as_ref()
+        .map(|why| format!("Its folder can't be used: {why}."))
 }
 
 /// Whether some of `audit`'s entries rest on Claim Evidence: those it counts, or, once it's pruned and they can't be
@@ -839,8 +848,29 @@ mod tests {
             outside_coverage: None,
             covered_entries: None,
             coverage_unavailable: false,
+            folder_problem: None,
             library_folders: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_source_set_whose_folder_cant_be_used_needs_a_look_audited_or_not() {
+        let problem = "GB: GB in root sets is a symlink, and no part of a path inside a root may be a symlink";
+        for latest in [None, Some(audit(1, "t", "b", 0))] {
+            let set = SourceSetSummary {
+                folder_problem: Some(problem.into()),
+                ..summary(latest, None)
+            };
+            assert_eq!(
+                SourceSetStatus::of(facts(&set, false)),
+                SourceSetStatus::FolderUnusable
+            );
+            assert_eq!(
+                folder_problem_line(&set).as_deref(),
+                Some(format!("Its folder can't be used: {problem}.").as_str())
+            );
+        }
+        assert_eq!(folder_problem_line(&summary(None, None)), None);
     }
 
     fn open(approved: bool) -> OpenRepair {
@@ -1376,6 +1406,10 @@ mod tests {
             (LibraryFolderStatus::Stale, LibraryStatus::Stale),
             (LibraryFolderStatus::Current, LibraryStatus::Current),
             (LibraryFolderStatus::Running, LibraryStatus::Running),
+            (
+                LibraryFolderStatus::FolderUnusable,
+                LibraryStatus::FolderUnusable,
+            ),
         ] {
             let mut folder = bound(4, "gb", None);
             folder.status = given;

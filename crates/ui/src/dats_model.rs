@@ -1,4 +1,4 @@
-//! The DATs screen's pure parts: its tabs, and the Cue packs tab's rows, what removing a cue pack does and what it
+//! The DATs screen's pure parts: its tabs (Revisions, Cue packs and Fetching), and the Cue packs tab's rows, what removing a cue pack does and what it
 //! did.
 
 use stage_select_api::{CuePackOrigin, CuePackRecord, Dat, RemovedCuePack};
@@ -9,15 +9,16 @@ use crate::parts::tabs::tab_link;
 /// The URL key that narrows the Cue packs tab to one DAT, as `<provider>/<name>`.
 pub const DAT: &str = "dat";
 
-/// A tab of the DATs screen. A new tab, such as Fetching, goes in [`DatsTab::ALL`] with its key and label.
+/// A tab of the DATs screen. A new tab goes in [`DatsTab::ALL`] with its key and label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatsTab {
     Revisions,
     CuePacks,
+    Fetching,
 }
 
 impl DatsTab {
-    pub const ALL: [DatsTab; 2] = [DatsTab::Revisions, DatsTab::CuePacks];
+    pub const ALL: [DatsTab; 3] = [DatsTab::Revisions, DatsTab::CuePacks, DatsTab::Fetching];
 
     /// The tab the URL's `tab` names; Revisions for none, or for one it doesn't know.
     pub fn parse(tab: Option<&str>) -> Self {
@@ -32,6 +33,7 @@ impl DatsTab {
         match self {
             DatsTab::Revisions => None,
             DatsTab::CuePacks => Some("cue-packs"),
+            DatsTab::Fetching => Some("fetching"),
         }
     }
 
@@ -39,6 +41,7 @@ impl DatsTab {
         match self {
             DatsTab::Revisions => "Revisions",
             DatsTab::CuePacks => "Cue packs",
+            DatsTab::Fetching => "Fetching",
         }
     }
 }
@@ -48,6 +51,11 @@ impl DatsTab {
 pub fn cue_packs_href(dat: Option<&str>) -> String {
     let state: Vec<(&str, &str)> = dat.map(|d| (DAT, d)).into_iter().collect();
     tab_link("/dats", DatsTab::CuePacks.key(), &state)
+}
+
+/// The Fetching tab: where fetching stands, per provider and system, and where you fetch now.
+pub fn fetching_href() -> String {
+    tab_link("/dats", DatsTab::Fetching.key(), &[])
 }
 
 /// A row of the Cue packs tab: a cue pack, or a DAT whose newest revision lists cue sheets that no cue pack whose file is
@@ -393,6 +401,12 @@ mod tests {
             cue_packs_href(Some(PCE)),
             "/dats?tab=cue-packs&dat=Redump%2FNEC%20-%20PC%20Engine%20CD"
         );
+    }
+
+    #[test]
+    fn the_fetching_tab_has_its_own_link() {
+        assert_eq!(DatsTab::parse(Some("fetching")), DatsTab::Fetching);
+        assert_eq!(fetching_href(), "/dats?tab=fetching");
     }
 
     #[test]

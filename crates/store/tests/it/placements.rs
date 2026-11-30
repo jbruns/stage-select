@@ -838,6 +838,86 @@ fn a_repair_renames_a_placed_game_where_it_is_placed() {
     );
 }
 
+/// Pong, placed under a name that isn't its own, and Combat once placed under Pong's name, its file since gone:
+/// the Repair that renames Pong into place.
+fn pong_renamed_onto_combats_vanished_placement() -> (Env, RepairPlan) {
+    let env = Env::new();
+    write_torrentzip(
+        &env.library().join("pong.zip"),
+        &[("Pong (USA).a26", b"pong")],
+    );
+    env.store
+        .record_placement(SET, "Pong (USA)", env.folder.id, &["pong.zip"])
+        .unwrap();
+    write_torrentzip(
+        &env.library().join("Pong (USA).zip"),
+        &[("Combat (USA).a26", b"combat")],
+    );
+    env.store
+        .record_placement(SET, "Combat (USA)", env.folder.id, &["Pong (USA).zip"])
+        .unwrap();
+    std::fs::remove_file(env.library().join("Pong (USA).zip")).unwrap();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+    let to = placed_path(env.folder.id, "Pong (USA).zip");
+    assert!(
+        plan.content
+            .steps
+            .iter()
+            .any(|s| matches!(&s.step, RepairStep::Rename { to: t, .. } if *t == to)),
+        "{:#?}",
+        plan.content.steps
+    );
+    (env, plan)
+}
+
+/// Pong renamed into place and placed there, Combat's vanished file no longer placed, and nothing left to repair.
+fn assert_pong_placed_alone(env: &Env) {
+    assert!(env.library().join("Pong (USA).zip").is_file());
+    assert!(!env.library().join("pong.zip").exists());
+    let placed: Vec<(String, String)> = env
+        .store
+        .placed_files(SET)
+        .unwrap()
+        .into_iter()
+        .map(|p| (p.game, p.path))
+        .collect();
+    assert_eq!(
+        placed,
+        [("Pong (USA)".to_owned(), "Pong (USA).zip".to_owned())],
+        "combat's vanished file is no longer placed, and pong's follows its rename"
+    );
+}
+
+#[test]
+fn a_repair_renames_a_placed_game_onto_a_name_another_placed_games_vanished_file_still_records() {
+    let (env, plan) = pong_renamed_onto_combats_vanished_placement();
+
+    env.repair(&plan);
+
+    assert_pong_placed_alone(&env);
+}
+
+#[test]
+fn a_repair_stopped_after_renaming_onto_a_vanished_placement_finishes_when_recovered() {
+    let (env, plan) = pong_renamed_onto_combats_vanished_placement();
+    repair_stopped(&env, &plan, |fault| {
+        if matches!(fault, Fault::RepairMoved(_)) {
+            panic!("stopped just after the rename");
+        }
+    });
+
+    let (_, ended) = restart(&env);
+
+    assert!(
+        ended.iter().all(|j| j.state == JobState::Succeeded),
+        "{ended:?}"
+    );
+    let done = env.store.repair_plan(plan.id).unwrap();
+    assert!(done.finished_at.is_some(), "{done:#?}");
+    assert_pong_placed_alone(&env);
+}
+
 #[test]
 fn a_repair_sets_a_placed_file_aside_into_the_source_sets_kept_files() {
     let env = Env::new();
@@ -1462,6 +1542,28 @@ fn an_audit_never_follows_its_library_folder_itself_replaced_by_a_symbolic_link(
             report.entries
         );
         assert_ne!(Env::statuses(&report)["Pong (USA)"], GameStatus::Complete);
+    }
+}
+
+#[test]
+fn an_audit_is_refused_while_the_library_folder_holding_its_placed_games_is_gone() {
+    let env = Env::new();
+    env.place("Pong (USA)", &[("Pong (USA).a26", b"pong")]);
+    env.audit(AuditEvidence::Full);
+    // As an unmounted share would leave it: the folder gone, its Root still there.
+    std::fs::remove_dir_all(env.library()).unwrap();
+
+    for evidence in [AuditEvidence::Incremental, AuditEvidence::Full] {
+        let refused = env.store.audit_source_set(SET, None, evidence).map(|_| ());
+        let Err(Error::Refused(why)) = refused else {
+            panic!("not refused: {refused:?}");
+        };
+        assert!(
+            why.starts_with(
+                "library folder atari in root play holds placed games of this source set and can't be read: "
+            ),
+            "{why}"
+        );
     }
 }
 

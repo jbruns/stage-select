@@ -8,7 +8,7 @@
 
 use leptos::prelude::*;
 use leptos_router::components::A;
-use stage_select_api::build::{BuildDetail, ItemKind, ItemState};
+use stage_select_api::build::{BuildDetail, ItemKind, ItemState, RemovalKind};
 use stage_select_api::{Job, JobKind, JobState};
 
 use super::icon::Glyph;
@@ -148,8 +148,9 @@ pub struct Tally {
 }
 
 /// A Build's tally from its items: written of every file it set out to write or remove, and the removals it made.
-/// Placing deletes Source Set originals and returning deletes placed files, and no item records those, so a Build
-/// that places or returns claims nothing about removal.
+/// A removal that only forgets the record of a file gone already removes nothing, so it isn't counted. Placing
+/// deletes Source Set originals and returning deletes placed files, and no item records those, so a Build that
+/// places or returns claims nothing about removal.
 pub fn tally(detail: &BuildDetail) -> Tally {
     let b = &detail.build;
     let disposes = b.planned.place > 0 || b.planned.returned > 0;
@@ -157,7 +158,11 @@ pub fn tally(detail: &BuildDetail) -> Tally {
         detail
             .items
             .iter()
-            .filter(|i| i.kind == ItemKind::Remove && i.state == ItemState::Applied)
+            .filter(|i| {
+                i.kind == ItemKind::Remove
+                    && i.state == ItemState::Applied
+                    && i.removal != Some(RemovalKind::Forget)
+            })
             .count()
     });
     Tally {
@@ -813,6 +818,7 @@ mod tests {
             kind,
             state,
             error: None,
+            removal: None,
         };
         let summary = BuildSummary {
             id: 3,
@@ -853,6 +859,19 @@ mod tests {
                 removed: Some(1)
             },
             "a file still being put in place counts toward the whole"
+        );
+        detail.items.push(BuildItem {
+            removal: Some(RemovalKind::Forget),
+            ..item(ItemKind::Remove, ItemState::Applied)
+        });
+        detail.items.push(BuildItem {
+            removal: Some(RemovalKind::Keep),
+            ..item(ItemKind::Remove, ItemState::Applied)
+        });
+        assert_eq!(
+            tally(&detail).removed,
+            Some(2),
+            "a removal that only forgets the record of a file gone already removes nothing"
         );
         detail.build.planned.place = 1;
         assert_eq!(

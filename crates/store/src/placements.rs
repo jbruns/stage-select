@@ -12,10 +12,11 @@ use stage_select_api::storage::is_reserved_name;
 use stage_select_engine::FileStamp;
 use stage_select_engine::meter::Tally;
 
+use crate::beneath::resolve_beneath;
 use crate::builds::sha256_of;
 use crate::folder_dir::{FolderDir, Identity, ctime_ns, file_stat};
 use crate::folders::{folder_by_id, open_folder};
-use crate::sets::{Resolved, resolve, set_by_id, set_by_name};
+use crate::sets::{Resolved, set_by_id, set_by_name};
 use crate::{Error, Result, Store, now};
 
 /// The Library Folder holding Source Set `set`'s Placed Games: the one it names, while that is registered and bound
@@ -536,6 +537,34 @@ fn drop_unplaced(tx: &Transaction, set: i64, game: &str) -> Result<()> {
     Ok(())
 }
 
+/// The Library Folder `rel` in the Root `root`, holding Placed Games. A folder through a symlink is left for the walk
+/// that opens it, never following one, to report its files Unreadable. One that is otherwise not there, as when its
+/// share is unmounted, refuses the Audit, so that its Placed Games never read Missing for it.
+fn placed_folder(roots: &crate::roots::Roots, root: &str, rel: &str) -> Result<Resolved> {
+    let root_config = roots
+        .root(root)
+        .ok_or_else(|| Error::Refused(format!("no root named {root} is registered")))?;
+    let beneath = resolve_beneath(root_config, rel, "a library folder's path")?;
+    if beneath.no_symlink().is_ok() {
+        beneath.existing_dir().map_err(|e| {
+            let why = match e {
+                Error::Refused(why) => why,
+                e => e.to_string(),
+            };
+            Error::Refused(format!(
+                "library folder {} in root {root} holds placed games of this source set and can't be read: {why}",
+                beneath.rel
+            ))
+        })?;
+    }
+    Ok(Resolved {
+        root: root.to_owned(),
+        path: beneath.configured(),
+        rel: beneath.rel,
+        canonical_root: beneath.canonical_root,
+    })
+}
+
 impl Store {
     /// The Library Folders holding Source Set `set`'s Placed Games, each with its folder resolved in its Root and the
     /// paths of the Placed Games' files in it.
@@ -548,7 +577,7 @@ impl Store {
                 Some((folder, _, paths)) if *folder == file.library_folder => paths.push(file.path),
                 _ => {
                     let row = self.read(|c| folder_by_id(c, file.library_folder))?;
-                    let resolved = resolve(roots, &row.root, &row.path)?;
+                    let resolved = placed_folder(roots, &row.root, &row.path)?;
                     folders.push((file.library_folder, resolved, vec![file.path]));
                 }
             }

@@ -21,6 +21,7 @@ use crate::api;
 use crate::app::{Loading, navigator};
 use crate::build_model::build_state_label;
 use crate::coverage_model::{label, outside_line, regions_line};
+use crate::dats_model::fetching_href;
 use crate::events::use_live;
 use crate::kept_model::KeptPlace;
 use crate::library_model::live_status;
@@ -45,15 +46,15 @@ use crate::placement_model::{
 use crate::screens::additions::{AdditionsList, SetView};
 use crate::screens::audit::{AuditCounts, EntriesPanel, FollowAudit, GamesPanel, load};
 use crate::screens::coverage::{self, ByRegion, CoverageDrawer, UNAVAILABLE};
-use crate::screens::fetching::{FETCHING_SETTING, FETCHING_STATUS};
+use crate::screens::fetching::FETCHING_SETTING;
 use crate::screens::kept::KeptFiles;
 use crate::screens::library_folders::live_jobs;
 use crate::screens::lifecycle::{LifecycleSection, Paths, PlanAction, UnregisterAction};
 use crate::screens::permissions::{PermissionsTab, Place};
 use crate::screens::repair::{RepairDesk, RepairTab};
 use crate::screens::source_sets::{
-    Proposal, ProposalStatus, RepairNow, new_library_href, preview_href, repair_plan_href,
-    stale_lines, start_audit, start_check, tab_href,
+    Proposal, ProposalStatus, RepairNow, folder_notice, new_library_href, preview_href,
+    repair_plan_href, stale_lines, start_audit, start_check, tab_href,
 };
 use crate::source_set_model::{
     self as model, ExportScope, Happened, MAY_CHANGE, MAY_CHANGE_NOTE, MissingExport, Moment,
@@ -350,6 +351,7 @@ fn SetPage(set: SourceSetRecord) -> impl IntoView {
                         revisions
                         outside=summary.outside_coverage.clone()
                         unavailable=summary.coverage_unavailable
+                        folder_problem=model::folder_problem_line(&summary)
                         present=present_games(&summary)
                         editing
                         follows
@@ -417,6 +419,8 @@ fn Overview(
     revisions: Vec<stage_select_api::DatRevisionRecord>,
     outside: Option<OutsideCoverage>,
     unavailable: bool,
+    /// Why its folder can't be used, when it can't.
+    folder_problem: Option<String>,
     present: Option<u64>,
     editing: RwSignal<bool>,
     follows: Memo<bool>,
@@ -481,6 +485,7 @@ fn Overview(
         ),
     };
     view! {
+        {folder_notice(folder_problem)}
         {stale_lines(&set)}
         {counts}
         <SingleCopy name=set.name.clone() present />
@@ -507,7 +512,7 @@ fn Overview(
                 <dd>{set.dat.clone()}</dd>
                 <dt>"Fetching its DAT"</dt>
                 <dd>
-                    <A href=FETCHING_STATUS>"Where it stands"</A>
+                    <A href=fetching_href()>"Where it stands"</A>
                     " · "
                     <A href=FETCHING_SETTING>"Turn it on or off"</A>
                 </dd>
