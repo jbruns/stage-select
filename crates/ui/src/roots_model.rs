@@ -98,8 +98,8 @@ pub fn ceilings_line(row: &RootRow) -> String {
             v.map_or_else(|| "default".to_string(), |v| format!("{v}{unit} (yours)"))
         };
         return format!(
-            "Payload readers: {}. Reading: {}. Writing: {}. A default follows your host setting, the calibration or \
-             the CPU count.",
+            "Payload readers: {}. Reading: {}. Writing: {}. Payload readers default to your host setting, the \
+             calibration or the CPU count, and reading to the calibration, if one measured it.",
             own(root.readers, ""),
             own(root.read_mib_per_s, " MiB/s"),
             // Only ever yours: writes are never measured.
@@ -401,8 +401,8 @@ mod tests {
         };
         assert_eq!(
             ceilings_line(&row),
-            "Payload readers: 4 (yours). Reading: default. Writing: 90 MiB/s (yours). A default follows your host \
-             setting, the calibration or the CPU count."
+            "Payload readers: 4 (yours). Reading: default. Writing: 90 MiB/s (yours). Payload readers default to \
+             your host setting, the calibration or the CPU count, and reading to the calibration, if one measured it."
         );
     }
 

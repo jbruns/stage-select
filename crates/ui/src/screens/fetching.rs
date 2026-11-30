@@ -209,35 +209,63 @@ fn fetch_actions(
     }
 }
 
-/// Fetching from a provider now, by its key, and a count that each fetch's answer bumps. It lives with the DATs page,
-/// so a fetch's pending status and problem outlive a change of tab. `changed` is the DATs page's count of changes to
-/// what the other tabs list: a fetch that brings anything bumps it, as a newer revision or pack changes them.
+/// Fetching from a provider now, by its key, and where fetching stands. It lives with the DATs page, so a fetch's
+/// pending status and problem outlive a change of tab, and a fetch that brings anything bumps `changed`, the DATs
+/// page's count of changes to what its other tabs list, whichever tab is open.
 #[derive(Clone, Copy)]
 pub struct Fetching {
     pub fetch: Action<String, Result<FetchStatus, String>>,
-    pub fetched: RwSignal<u32>,
-    pub changed: RwSignal<u32>,
+    pub status: LocalResource<Result<FetchStatus, String>>,
 }
 
 impl Fetching {
     pub fn new(changed: RwSignal<u32>) -> Self {
+        let live = use_live();
+        // Bumped by each fetch's answer and by each poll.
         let fetched = RwSignal::new(0u32);
         let fetch = Action::new_local(move |provider: &String| {
             let path = format!("/fetch/{provider}");
             async move {
                 let now: Result<FetchStatus, String> = api::post(&path, &()).await;
                 fetched.update(|n| *n += 1);
-                if now.is_ok() {
-                    changed.update(|n| *n += 1);
-                }
                 now
             }
         });
-        Fetching {
-            fetch,
-            fetched,
-            changed,
-        }
+        let status = LocalResource::new(move || {
+            live.settled.track();
+            fetched.track();
+            api::get::<FetchStatus>("/fetch")
+        });
+        // A fetch by hand, one the schedule ran, or one that finished after its POST returned, shows up as a newer
+        // success: the other tabs reload what it brought.
+        let successes = StoredValue::new(None::<Vec<i64>>);
+        Effect::new(move |_| {
+            let Some(Ok(now)) = status.get() else {
+                return;
+            };
+            let now = succeeded(&now);
+            let before = successes.get_value();
+            successes.set_value(Some(now.clone()));
+            if before.is_some_and(|before| before != now) {
+                changed.update(|n| *n += 1);
+            }
+        });
+        // The event stream carries jobs only, so a fetch that the schedule starts, or one still running after its
+        // POST returned, shows up by polling.
+        Effect::new(move |_| {
+            let after = status
+                .get()
+                .and_then(Result::ok)
+                .as_ref()
+                .and_then(refresh_after);
+            if let Some(after) = after
+                && let Ok(handle) =
+                    set_timeout_with_handle(move || fetched.update(|n| *n += 1), after)
+            {
+                on_cleanup(move || handle.clear());
+            }
+        });
+        Fetching { fetch, status }
     }
 }
 
@@ -245,45 +273,7 @@ impl Fetching {
 /// list, and a way to fetch from each provider now.
 #[component]
 pub fn FetchingTab(fetching: Fetching) -> impl IntoView {
-    let live = use_live();
-    let Fetching {
-        fetch,
-        fetched,
-        changed,
-    } = fetching;
-    let status = LocalResource::new(move || {
-        live.settled.track();
-        fetched.track();
-        api::get::<FetchStatus>("/fetch")
-    });
-    // A fetch the schedule ran, or one that finished after its POST returned, shows up here as a newer success: the
-    // other tabs reload what it brought.
-    let successes = StoredValue::new(None::<Vec<i64>>);
-    Effect::new(move |_| {
-        let Some(Ok(now)) = status.get() else {
-            return;
-        };
-        let now = succeeded(&now);
-        let before = successes.get_value();
-        successes.set_value(Some(now.clone()));
-        if before.is_some_and(|before| before != now) {
-            changed.update(|n| *n += 1);
-        }
-    });
-    // The event stream carries jobs only, so a fetch that the schedule starts, or one still running after its POST
-    // returned, shows up by polling.
-    Effect::new(move |_| {
-        let after = status
-            .get()
-            .and_then(Result::ok)
-            .as_ref()
-            .and_then(refresh_after);
-        if let Some(after) = after
-            && let Ok(handle) = set_timeout_with_handle(move || fetched.update(|n| *n += 1), after)
-        {
-            on_cleanup(move || handle.clear());
-        }
-    });
+    let Fetching { fetch, status } = fetching;
     let rows = last_good_rows(move || status.get().map(|s| s.map(|s| fetch_rows(&s))));
     let (only, show_only) = use_status_filter::<FetchState>("state");
     let counts = Signal::derive(move || rows.with(|r| kind_counts(r.iter().map(FetchRow::state))));
