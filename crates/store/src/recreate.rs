@@ -1,12 +1,15 @@
 //! Recreating a Library Folder whose folder or marker is gone (#400): a plan the Operator approves by its digest,
 //! confirming each Placed Game it abandons, carried out before the approval answers. It creates the folder and the
-//! folders above it that are missing, forgets what the store recorded of the folder's files and Kept Files that are no
-//! longer there and gives up the recovery of a Build left unrecovered, abandons each Placed Game whose only copy was
-//! lost there, and writes a new marker last. The registration, its Removed Games and its Selection Profile stay, and
-//! the next Build writes the folder again.
+//! folders above it that are missing, forgets what the store recorded of the folder's files and Kept Files that are
+//! gone from their paths, abandons each Placed Game whose only copy was lost there, and writes a new marker last. A
+//! file there that isn't as recorded is not forgotten: the folder's check says what changed. With the marker back, it
+//! recovers each Build left unrecovered, and gives one up only when nothing of it is left to settle. The registration,
+//! its Removed Games and its Selection Profile stay, and the next Build writes the folder again. While a deletion of
+//! its Kept Files is unfinished, it writes the marker alone, for that deletion's recovery to settle it.
 //!
 //! It refuses while the Root is missing, and where the folder would be made on another device than the one the store
-//! recorded its files on: both are how a share that isn't mounted looks, and a folder made there would hide it.
+//! recorded its files on, unless a folder between the Root and it, the Root included, is a mount point: both are how
+//! a share that isn't mounted looks, and a folder made there would hide it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -288,8 +291,8 @@ fn finish(c: &Connection, id: i64, outcome: &str) -> Result<()> {
     Ok(())
 }
 
-/// Why nothing may change Library Folder `folder` now: a Job for it, or an approved deletion, move or kept-file
-/// deletion of it that isn't finished.
+/// Why nothing may change Library Folder `folder` now: a Job for it, or an approved deletion or move of it that isn't
+/// finished. An unfinished kept-file deletion, which [`deleting`] names, leaves its marker alone to be recreated.
 fn busy(c: &Connection, folder: i64) -> Result<Option<String>> {
     let job: Option<i64> = c
         .query_row(
@@ -309,9 +312,6 @@ fn busy(c: &Connection, folder: i64) -> Result<Option<String>> {
     let unfinished: Option<String> = c
         .query_row(
             "SELECT 'its move to ' || to_path || ' is not finished' FROM library_folder_moves
-             WHERE folder_id = ?1 AND approved_at IS NOT NULL AND finished_at IS NULL
-             UNION ALL
-             SELECT 'deletion ' || id || ' of its kept files is not finished' FROM kept_deletions
              WHERE folder_id = ?1 AND approved_at IS NOT NULL AND finished_at IS NULL",
             [folder],
             |r| r.get(0),
@@ -320,11 +320,23 @@ fn busy(c: &Connection, folder: i64) -> Result<Option<String>> {
     Ok(unfinished)
 }
 
+/// Why an approved deletion of Library Folder `folder`'s kept files isn't finished, if one isn't: its recovery needs
+/// the folder's marker, so a Recreate then writes the marker and changes nothing else.
+fn deleting(c: &Connection, folder: i64) -> Result<Option<String>> {
+    Ok(c.query_row(
+        "SELECT 'deletion ' || id || ' of its kept files is not finished' FROM kept_deletions
+         WHERE folder_id = ?1 AND approved_at IS NOT NULL AND finished_at IS NULL",
+        [folder],
+        |r| r.get(0),
+    )
+    .optional()?)
+}
+
 impl Store {
     /// What recreating Library Folder `folder` would do now, or why it can't be recreated.
     fn recreation_content(&self, folder: i64) -> Result<Content> {
         let roots = &*self.roots();
-        let (row, recorded) = self.read(|c| {
+        let (row, mut recorded, deleting) = self.read(|c| {
             let row = folder_by_id(c, folder)?;
             row.check_registered()?;
             if let Some(why) = busy(c, folder)? {
@@ -332,7 +344,7 @@ impl Store {
                     "play library folder {folder} can't be recreated now: {why}"
                 )));
             }
-            Ok((row, recorded(c, folder)?))
+            Ok((row, recorded(c, folder)?, deleting(c, folder)?))
         })?;
         let root = roots.root(&row.root).ok_or_else(|| {
             Error::Refused(format!(
@@ -418,6 +430,19 @@ impl Store {
                 dir.path().display()
             )));
         }
+        if let Some(why) = deleting {
+            if gone == RecreateGone::Folder {
+                return Err(Error::Conflict(format!(
+                    "play library folder {folder} can't be recreated now: {why}"
+                )));
+            }
+            // Its marker alone is written back, for the deletion's recovery to settle it: nothing recorded is
+            // forgotten, and no Build given up.
+            recorded.built.clear();
+            recorded.kept.clear();
+            recorded.placed.clear();
+            recorded.builds.clear();
+        }
         // What is still there, as it was recorded, is kept; only a folder that is there is looked in.
         let folder_dir = creates.is_empty().then_some(&dir);
         let clears = match folder_dir {
@@ -472,8 +497,9 @@ impl Store {
     }
 
     /// Plans recreating Library Folder `folder`, whose folder or marker is gone. Nothing is changed until you approve
-    /// it; it is refused while the folder and its marker are there, while its Root is missing, and where the folder
-    /// would be made on another device than its files were on.
+    /// it; it is refused while the folder and its marker are there, while its Root is missing, where the folder would
+    /// be made on another device than its files were on with no mount point on the way, and while a marker temp file
+    /// a Build didn't leave is there.
     pub fn plan_library_folder_recreation(&self, folder: i64) -> Result<Recreation> {
         let content = self.recreation_content(folder)?;
         self.write(|tx| insert(tx, &content))
@@ -676,6 +702,8 @@ impl Store {
         let _ = dir.sync();
         self.write(|tx| finish(tx, id, "recreated"))?;
         self.settle_builds(&dir, &content)?;
+        // A deletion of its kept files left unfinished for want of the marker is settled now that it is back.
+        self.recover_kept_deletions_of(Some(content.folder))?;
         self.library_folder_recreation(id)
     }
 

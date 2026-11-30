@@ -1589,6 +1589,60 @@ fn crash_deletion(env: &Env, deletion: &stage_select_api::build::KeptDeletion, f
 }
 
 #[test]
+fn a_folder_whose_marker_went_while_a_kept_file_deletion_was_unfinished_gets_its_marker_back_alone_and_the_deletion_settles()
+ {
+    let env = Env::new();
+    let (folder, plan) = built_then_deselected(&env);
+    let dir = env.play().join("atari2600");
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    let kept = env.store.kept_files(folder.id).unwrap();
+    let built = env.store.built_files(folder.id).unwrap();
+    let deletion = plan_delete_all(&env, &folder);
+    crash_deletion(&env, &deletion, Fault::BeforeDeleteMove(kept[0].id));
+    std::fs::remove_file(dir.join(".stage-select/marker")).unwrap();
+    let (env, _) = env.restart();
+    let pending = env.store.kept_deletion(deletion.id).unwrap();
+    assert!(pending.finished_at.is_none(), "{pending:?}");
+
+    // Recreate restores the marker and changes no record.
+    let recreation = env
+        .store
+        .plan_library_folder_recreation(folder.id)
+        .unwrap();
+    assert!(
+        recreation.built_files.is_empty()
+            && recreation.kept_files.is_empty()
+            && recreation.builds.is_empty()
+            && recreation.abandons.is_empty(),
+        "{recreation:?}"
+    );
+    let done = env
+        .store
+        .approve_library_folder_recreation(
+            recreation.id,
+            &stage_select_api::lifecycle::ApproveRecreation {
+                digest: recreation.digest.clone(),
+                abandon: vec![],
+            },
+            "Operator",
+        )
+        .unwrap();
+    assert_eq!(done.outcome.as_deref(), Some("recreated"), "{done:?}");
+    assert!(dir.join(".stage-select/marker").is_file());
+    assert_eq!(env.store.built_files(folder.id).unwrap(), built);
+
+    // Then the deletion is settled.
+    let (env, _) = env.restart();
+    let done = env.store.kept_deletion(deletion.id).unwrap();
+    assert!(
+        done.finished_at.is_some() && done.recovery_error.is_none(),
+        "{done:?}"
+    );
+    let again = env.plan(&folder, plan.content.selection);
+    assert!(again.approvable(), "{:?}", again.content.blockers);
+}
+
+#[test]
 fn a_kept_file_swapped_just_before_it_is_deleted_is_moved_back_and_never_deleted() {
     let env = Env::new();
     let (folder, plan) = built_then_deselected(&env);
