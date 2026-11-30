@@ -2511,6 +2511,33 @@ impl Store {
                         );
                     }
                 }
+                // A Conversion's original that is to be deleted is set aside only once every file converted from it
+                // verifies, so that one that does not leaves it where it is. A Keep a stop left moving finishes.
+                let converted = r.plan.content.steps.iter().find_map(|s| match &s.step {
+                    RepairStep::Delete {
+                        keep,
+                        build,
+                        publish,
+                        also,
+                        ..
+                    } if *keep == step.seq && step.state == "pending" => {
+                        Some((*build, *publish, also))
+                    }
+                    _ => None,
+                });
+                if let Some((build, publish, also)) = converted {
+                    for &(build, publish) in std::iter::once(&(build, publish)).chain(also) {
+                        if let Err(why) = self.converted_verified(r, build, publish)? {
+                            return self.step_failed(
+                                step,
+                                "skipped",
+                                format!(
+                                    "{path} was left as it is, since its converted file did not verify: {why}"
+                                ),
+                            );
+                        }
+                    }
+                }
                 self.run_keep(r, step, path, kept_name, reason, &seen_of(seen))
             }
             RepairStep::Rename {

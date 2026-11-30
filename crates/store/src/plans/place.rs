@@ -115,7 +115,7 @@ pub(super) fn place(
     // Each release's items, in plan order: the files the Source Set holds, then those written fresh.
     let mut releases: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, item) in items.iter().enumerate() {
-        if item.addition.is_none() {
+        if item.addition_of().is_none() {
             releases.entry(release_of(&item.game)).or_default().push(i);
         }
     }
@@ -354,7 +354,7 @@ fn placement(
     sources: &mut Sources,
     item: &PlanItem,
 ) -> Result<Found, Option<&'static str>> {
-    if item.keep.is_some() || item.converts.is_some() {
+    if item.keep.is_some() || !item.converts.is_empty() {
         return Err(Some(REPLACING));
     }
     let built = match item.kind {
