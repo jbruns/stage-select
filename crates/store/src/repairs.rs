@@ -1034,6 +1034,17 @@ impl Repairing<'_> {
     }
 }
 
+/// Where a Source Set's Placed Games are ([`Store::placed_as_reported`]).
+#[derive(Default)]
+struct PlacedGames {
+    /// Each Placed Game the Audit found a file of where it is placed, by its name: its Library Folder and folder there.
+    games: HashMap<String, planning::Located>,
+    /// The Game each placed file is of, by its path in the Audit.
+    files: HashMap<String, String>,
+    /// The placed files that are CHDs, by their paths in the Audit.
+    chds: HashSet<String>,
+}
+
 impl Store {
     /// Proposes a repair of Source Set `name` from its latest Audit and the assessed items of Ingest Folders, with
     /// the choices `request` makes in place of the defaults. Refused unless the Source Set's Root lets a repair write
@@ -1071,24 +1082,8 @@ impl Store {
         let report = self.report(audit.id)?;
         let dat = Dat::read(&self.blob_path(&report.dat_revision.sha256))
             .map_err(|e| Error::Io(e.to_string()))?;
-        // Where each Placed Game is, while the Audit found a file of it there, as a plan places it.
         let reported: HashSet<&str> = report.entries.iter().map(|e| e.path.as_str()).collect();
-        let mut placed = HashMap::new();
-        let mut placed_files = HashMap::new();
-        let mut placed_chds = HashSet::new();
-        for file in self.read(|c| crate::placements::placed_files_of(c, set.id))? {
-            let at = placed_path(file.library_folder, &file.path);
-            if file.chd {
-                placed_chds.insert(at.clone());
-            }
-            if reported.contains(at.as_str()) {
-                placed.entry(file.game.clone()).or_insert_with(|| {
-                    let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
-                    Some((file.library_folder, dir.to_owned()))
-                });
-            }
-            placed_files.insert(at, file.game);
-        }
+        let placed = self.placed_as_reported(set.id, &reported)?;
         let storage =
             self.read(|c| crate::storage::policy(c, StorageScope::SourceSets, &record.dat))?;
         let cues = self.cue_sheets(&record.dat)?;
@@ -1104,15 +1099,37 @@ impl Store {
                 &record.dat,
                 &cue_packs,
                 &ingest_folders,
-                &placed,
+                &placed.games,
             ),
             storage,
             cues: &cues,
             candidates: &candidates,
             covers: &|game| covering.covers(game),
-            placed_files: &placed_files,
-            placed_chds: &placed_chds,
+            placed_files: &placed.files,
+            placed_chds: &placed.chds,
         }))
+    }
+
+    /// Where Source Set `set`'s Placed Games are, as a plan reads them: each one's Library Folder and folder there,
+    /// while the Audit, which reported the paths `reported`, found a file of it there; one whose every file is gone is
+    /// filled, or written, in the Source Set's folder, as any missing Game is. With the Game each placed file is of, by
+    /// its path in the Audit, and which of them are CHDs.
+    fn placed_as_reported(&self, set: i64, reported: &HashSet<&str>) -> Result<PlacedGames> {
+        let mut placed = PlacedGames::default();
+        for file in self.read(|c| crate::placements::placed_files_of(c, set))? {
+            let at = placed_path(file.library_folder, &file.path);
+            if file.chd {
+                placed.chds.insert(at.clone());
+            }
+            if reported.contains(at.as_str()) {
+                placed.games.entry(file.game.clone()).or_insert_with(|| {
+                    let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+                    Some((file.library_folder, dir.to_owned()))
+                });
+            }
+            placed.files.insert(at, file.game);
+        }
+        Ok(placed)
     }
 
     /// Where a ROM no file of a Source Set of DAT `dat` holds is looked for: every Ingest Folder, by its Root's name,
@@ -1241,30 +1258,21 @@ impl Store {
         })?;
         let candidates =
             self.read(|c| fill_candidates(c, &record.name, &report.dat_revision.sha256))?;
-        // Where each Placed Game is, while the Audit found a file of it there: one whose every file is gone is
-        // filled, or written, in the Source Set's folder, as any missing Game is. Each placed file is a source for
-        // its own Game only.
-        let mut placed = HashMap::new();
-        let mut placed_files = HashMap::new();
-        let mut placed_chds = HashSet::new();
+        // Where each Placed Game is ([`Store::placed_as_reported`]). Each placed file is a source for its own Game
+        // only.
+        let PlacedGames {
+            games: placed,
+            files: placed_files,
+            chds: placed_chds,
+        } = self.placed_as_reported(set.id, &reported)?;
+        // Each Library Folder holding a placed file the Audit found, opened to read it.
         let mut placed_dirs = BTreeMap::new();
-        for file in self.read(|c| crate::placements::placed_files_of(c, set.id))? {
-            let at = placed_path(file.library_folder, &file.path);
-            placed_files.insert(at.clone(), file.game.clone());
-            if file.chd {
-                placed_chds.insert(at.clone());
-            }
-            if !reported.contains(at.as_str()) {
-                continue;
-            }
-            placed.entry(file.game.clone()).or_insert_with(|| {
-                let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
-                Some((file.library_folder, dir.to_owned()))
-            });
-            if let std::collections::btree_map::Entry::Vacant(at) =
-                placed_dirs.entry(file.library_folder)
-            {
-                let row = self.read(|c| folder_by_id(c, file.library_folder))?;
+        let folders = (placed_files.keys())
+            .filter(|at| reported.contains(at.as_str()))
+            .filter_map(|at| split_placed(at).map(|(folder, _)| folder));
+        for folder in folders {
+            if let std::collections::btree_map::Entry::Vacant(at) = placed_dirs.entry(folder) {
+                let row = self.read(|c| folder_by_id(c, folder))?;
                 if let Ok(opened) = open_folder(roots, &row.root, &row.path) {
                     at.insert(opened);
                 }

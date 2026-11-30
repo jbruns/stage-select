@@ -1770,6 +1770,26 @@ fn roms_of(dat: &Dat, game: usize) -> Vec<ExpectedRom> {
         .collect()
 }
 
+/// Whether `e` makes the file it is in one of Game `game`'s, whose ROMs are `roms` and whose files `is_target` names:
+/// it holds a ROM of the Game, Matched or Misnamed, or is named for one and Mismatched, or it is unreadable under the
+/// name of a file or ROM of the Game.
+fn attributes(
+    e: &Entry,
+    game: &str,
+    is_target: &dyn Fn(&str) -> bool,
+    roms: &[ExpectedRom],
+) -> bool {
+    match e.finding {
+        Finding::Matched | Finding::Misnamed => e.roms.iter().any(|r| r.game == game),
+        Finding::Mismatched => e.named_rom.as_ref().is_some_and(|r| r.game == game),
+        Finding::Unreadable => {
+            let name = base_name(&e.path);
+            is_target(name) || roms.iter().any(|r| r.name == name)
+        }
+        _ => false,
+    }
+}
+
 fn game_item(game: &str, target: &str, kind: RepairKind, summary: String) -> RepairItem {
     RepairItem {
         key: format!("game:{game}"),
@@ -2901,19 +2921,9 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             .filter(|(path, _)| scopes.file(path) == scope)
             .filter(|(path, entries)| {
                 is_target(path)
-                    || entries.iter().any(|e| match e.finding {
-                        Finding::Matched | Finding::Misnamed => {
-                            e.roms.iter().any(|r| r.game == *game)
-                        }
-                        Finding::Mismatched => {
-                            e.named_rom.as_ref().is_some_and(|r| r.game == *game)
-                        }
-                        Finding::Unreadable => {
-                            let name = base_name(&e.path);
-                            is_target(name) || roms.iter().any(|r| r.name == name)
-                        }
-                        _ => false,
-                    })
+                    || entries
+                        .iter()
+                        .any(|e| attributes(e, game, &is_target, roms))
             })
             .map(|(path, _)| *path)
             .filter(|path| {

@@ -12,8 +12,8 @@ use stage_select_api::{Finding, GameStatus, Report, report};
 use stage_select_engine::dat::{Dat, Rom};
 
 use super::{
-    CueSheet, LayoutIndex, Located, OneRom, RomKey, Scopes, base_name, fills_disks, is_cue,
-    name_is_zip, placements_of, wanted_roms,
+    CueSheet, LayoutIndex, Located, OneRom, RomKey, Scopes, attributes, base_name, fills_disks,
+    is_cue, name_is_zip, placements_of, wanted_roms,
 };
 use crate::ingest::FillCandidate;
 
@@ -241,8 +241,14 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
         l.placed,
     );
     let layout_index = LayoutIndex::of(l.dat, s.storage, l.placed);
+    // Every file holding a Conflicting Entry, which a plan leaves as it is unless you choose otherwise, and reads no
+    // copy from.
+    let conflicted: HashSet<&str> = (s.report.entries.iter())
+        .filter(|e| e.finding == Finding::Conflicting)
+        .map(|e| e.path.as_str())
+        .collect();
     // Every file the Audit found holding each ROM, as a plan finds them, and every copy a Game's item may read: a
-    // Matched or Misnamed Entry's.
+    // Matched or Misnamed Entry's, in a file holding no Conflicting Entry.
     let mut found_in: HashMap<RomKey, BTreeSet<&str>> = HashMap::new();
     let mut copies_of: HashMap<OneRom, Vec<&str>> = HashMap::new();
     for entry in &s.report.entries {
@@ -257,7 +263,7 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
                 .entry((rom.game.clone(), rom.name.clone()))
                 .or_default()
                 .insert(&entry.path);
-            if entry.finding != Finding::Conflicting {
+            if entry.finding != Finding::Conflicting && !conflicted.contains(entry.path.as_str()) {
                 copies_of
                     .entry(layout_index.one_rom((&rom.game, &rom.name)))
                     .or_default()
@@ -265,11 +271,6 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
             }
         }
     }
-    // Every file holding a Conflicting Entry, which a plan leaves as it is unless you choose otherwise.
-    let conflicted: HashSet<&str> = (s.report.entries.iter())
-        .filter(|e| e.finding == Finding::Conflicting)
-        .map(|e| e.path.as_str())
-        .collect();
     let (wanted, owners) = wanted_roms(
         l.dat,
         &layout_index,
@@ -279,6 +280,20 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
         s.cues,
     );
     let placements = placements_of(l.dat, s.storage, &layout_index, &wanted);
+    // Under a Set Layout, the Game each file a repair puts a Game in is, by its path: another Game's is never this
+    // one's file.
+    let target_of: HashMap<String, usize> = (placements.iter().enumerate())
+        .filter_map(|(g, p)| Some((g, p.as_ref()?)))
+        .flat_map(|(g, (placed, _))| placed.files().into_iter().map(move |f| (f, g)))
+        .collect();
+    let others_target = |path: &str, g: usize| {
+        layout_index.has_layout() && target_of.get(path).is_some_and(|t| *t != g)
+    };
+    // Every file holding an Entry the Audit couldn't read.
+    let unreadable: HashSet<&str> = (s.report.entries.iter())
+        .filter(|e| e.finding == Finding::Unreadable)
+        .map(|e| e.path.as_str())
+        .collect();
     // A release placed as CHDs is released by a repair, or left placed, and never filled.
     let chd_releases: HashSet<String> = (s.placed_chds.iter())
         .filter_map(|path| s.placed_files.get(path))
@@ -347,27 +362,21 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
         // in its scope, and from an item holding it whole when it is stored whole: a plan gives it a reason only when
         // it has a file, or is placed, and no item holds it whole.
         let unfilled = (0..roms.len()).any(unsourced) && !(0..roms.len()).any(ingested);
-        if unfilled {
-            let attributable: Vec<&str> = (s.report.entries.iter())
+        if !unfilled {
+            // An unreadable file where a ROM held elsewhere goes is in the way: only an Ingest Folder item replaces it.
+            let blocked = (targets.iter().enumerate()).any(|(n, t)| {
+                unreadable.contains(t.as_str()) && !(folder && unsourced(n)) && !ingested(n)
+            });
+            if blocked {
+                continue;
+            }
+        } else {
+            let is_target = |path: &str| targets.iter().any(|t| t == path);
+            let attributable: BTreeSet<&str> = (s.report.entries.iter())
                 .filter(|e| scopes.file(&e.path) == scope)
-                .filter(|e| {
-                    targets.contains(&e.path)
-                        || match e.finding {
-                            Finding::Matched | Finding::Misnamed => {
-                                e.roms.iter().any(|r| r.game == *game)
-                            }
-                            Finding::Mismatched => {
-                                e.named_rom.as_ref().is_some_and(|r| r.game == *game)
-                            }
-                            Finding::Unreadable => {
-                                let name = base_name(&e.path);
-                                targets.iter().any(|t| t == name)
-                                    || roms.iter().any(|r| r.name == name)
-                            }
-                            _ => false,
-                        }
-                })
+                .filter(|e| is_target(&e.path) || attributes(e, game, &is_target, roms))
                 .map(|e| e.path.as_str())
+                .filter(|path| !others_target(path, index))
                 .collect();
             if attributable.iter().any(|p| conflicted.contains(p)) {
                 continue;

@@ -5502,6 +5502,53 @@ fn a_summary_flags_a_game_whose_cue_sheet_no_imported_cue_pack_holds() {
 }
 
 #[test]
+fn a_game_whose_rom_only_a_file_holding_a_conflicting_entry_holds_is_left_with_a_note_not_a_reason()
+{
+    let env = Env::with(
+        "No-Intro",
+        &[
+            (
+                "Trio (USA)",
+                vec![
+                    rom("Trio (USA) (1).bin", b"one"),
+                    rom("Trio (USA) (2).bin", b"two"),
+                    rom("Trio (USA) (3).bin", b"three"),
+                ],
+            ),
+            ("Pong (USA)", vec![rom("Pong (USA).a26", b"pong")]),
+            ("Combat (USA)", vec![rom("Combat (USA).a26", b"combat")]),
+        ],
+    );
+    write_zip(
+        &env.set().join("Trio (USA).zip"),
+        &[("Trio (USA) (1).bin", b"one")],
+    );
+    // Pong's ZIP holds Trio's second ROM, and a member named as Combat's ROM that holds Pong's: a conflicting entry,
+    // left as it is by default, so no repair reads a copy from it.
+    write_zip(
+        &env.set().join("Pong (USA).zip"),
+        &[
+            ("Pong (USA).a26", b"pong"),
+            ("Trio (USA) (2).bin", b"two"),
+            ("Combat (USA).a26", b"pong"),
+        ],
+    );
+    env.audit(AuditEvidence::Full);
+    assert_eq!(status_of(&env, "Trio (USA)"), GameStatus::Incomplete);
+
+    let plan = plan_agreeing(&env);
+
+    // Left as it is while you leave that entry, with a note saying so: no reason, in the plan or the summary.
+    assert_eq!(plan.content.left_incomplete, []);
+    assert!(
+        (plan.content.notes.iter())
+            .any(|n| n.starts_with("Trio (USA) is left as it is: Pong (USA).zip is in the way")),
+        "{:?}",
+        plan.content.notes
+    );
+}
+
+#[test]
 fn a_summary_reads_no_file_of_the_source_set() {
     let env = Env::with("Redump", &disc_games());
     let quest = disc_of("Quest (USA)");

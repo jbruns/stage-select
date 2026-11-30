@@ -419,7 +419,7 @@ fn Unfillable(name: String) -> impl IntoView {
         async move { api::get::<Vec<LeftIncomplete>>(&url).await }
     });
     move || match games.get() {
-        None => ().into_any(),
+        None => view! { <Loading what="the games no repair can fill" /> }.into_any(),
         Some(Err(message)) => view! { <Problem message /> }.into_any(),
         Some(Ok(games)) if games.is_empty() => ().into_any(),
         Some(Ok(games)) => {
@@ -428,10 +428,14 @@ fn Unfillable(name: String) -> impl IntoView {
                 <div class="summary-strip">
                     <h2 class="strip-label">"Repairs"</h2>
                     <ul class="counts" aria-label="Games no repair can fill">
-                        <StatusCount status=GameStatus::Incomplete what=UNFILLABLE>{count}</StatusCount>
+                        <StatusCount status=GameStatus::Incomplete what=UNFILLABLE_LABEL>{count}</StatusCount>
                     </ul>
                 </div>
-                <LeftIncompleteGames games title=UNFILLABLE />
+                <LeftIncompleteGames
+                    games
+                    title=UNFILLABLE_LABEL
+                    empty="Every game your latest audit found incomplete can be filled."
+                />
             }
             .into_any()
         }
@@ -439,7 +443,7 @@ fn Unfillable(name: String) -> impl IntoView {
 }
 
 /// What the overview calls the games no repair can fill.
-const UNFILLABLE: &str = "No repair can fill";
+const UNFILLABLE_LABEL: &str = "No repair can fill";
 
 /// The overview: why the source set stands as it does, the latest audit's games and findings, each count opening
 /// the list it counts, and where its games are kept under single copy. Its coverage, its facts, the export of what's
