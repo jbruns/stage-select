@@ -1024,6 +1024,7 @@ stage-select ingest holds|unregister <ingest root>
 stage-select library remove <library folder id> <game>... [--action send-back|set-aside|delete]
 stage-select library restore <library folder id> <game>...
 stage-select library delete <library folder id>
+stage-select library recreate <library folder id>
 stage-select root holds <root>
 stage-select profile retire|restore <selection profile>
 stage-select unregistered list
@@ -1040,7 +1041,12 @@ history (its audits, selections, builds and jobs) by the id `list` prints, and `
 `library remove` plans removing games from a library folder, set aside unless you choose another action, for you to
 review and approve in the workbench; `library restore` restores them, so the folder's next build puts them back. See
 "Library folders and builds". `library delete` plans deleting a library folder, for you to review and approve in the
-workbench, and lists anything it would leave in the folder; see "Unregistering".
+workbench, and lists anything it would leave in the folder; see "Unregistering". `library recreate` plans
+recreating a library folder whose folder or marker you deleted, for you to review and approve on its Overview in the
+workbench: it lists the folders it creates and each placed game whose only copy was lost there, which recreating the
+folder gives up. To keep such a game, add it to an ingest folder and plan a repair first. Planning is refused while
+the folder's root is missing, or when the folder would be made on another disk than its files were on, as when its
+share isn't mounted.
 
 ## Service
 
@@ -2231,6 +2237,7 @@ What these versions promise you:
 | `GET /api/v1/source-set-summaries`                 | each source set with its latest audit (with `claimed`, its entries on claim evidence) and its open repair, if any: what the list of source sets shows. With a coverage, the latest audit's `games` counts only the games it covers, `outside_coverage` (`{"games", "unknown_region"}`) counts the rest by game status and how many of them have the region `Unknown`, and `covered_entries` (`{"findings", "claimed"}`) counts the entries its status ranks on, those of covered games and of no game, while `latest.findings` and `latest.claimed` still count every entry; `coverage_unavailable` is `true` when the coverage couldn't be applied, and its counts are then whole; `library_folders` lists each registered library folder bound to it, by root and path, as `{"id", "root", "path", "profile", "status", "placed"?}`: `status` is the folder's status as the library folders list shows it, one of `running`, `folder_unusable`, `plan_open`, `drift`, `incomplete`, `stale`, `current` and `never_built`, and `placed` how many of the source set's games are placed there under single copy, absent when none |
 | `GET /api/v1/source-sets/{name}`                   | one source set                                               |
 | `GET /api/v1/source-sets/{name}/history`           | its audits, latest first                                     |
+| `GET /api/v1/source-sets/{name}/unfillable`        | the games of its latest audit that a repair planned now would leave incomplete, because nothing you have holds a ROM each lacks, each as a repair plan's `left_incomplete` gives it, with no `item`: worked out as you ask, from what that audit found, your cue packs and the assessed items of your ingest folders, reading no file of the source set; empty before its first audit, while that audit is pruned or was against another DAT, or while it found no game incomplete |
 | `GET /api/v1/source-sets/{name}/fixdat`            | a fixdat of what its latest audit found missing; `?scope=coverage` lists only the games in its coverage, the default when it has one, and `?scope=dat` every game of the DAT, the default otherwise; `?selection=<id>` limits it to the games that selection kept instead; `400` for both a scope and a selection, or `scope=coverage` without a coverage |
 | `GET /api/v1/source-sets/{name}/have-miss.csv`     | a have/miss CSV of its latest audit, every game of the DAT whatever its coverage; `?selection=<id>` as for the fixdat |
 | `GET /api/v1/source-sets/{name}/ingests`           | approved ingest plans that changed it, newest first: DAT imports that queued an audit of it, and additions to its DAT's additions set |
@@ -2704,7 +2711,12 @@ Its screens:
   or an incremental (the default) or full audit. With a coverage, the game statuses are headed **In your coverage**,
   and a line under them counts what is **Outside your coverage**: the games you have, those incomplete and those
   with an unknown region, which you keep and none of which counts as missing. When the clone lists aren't there, it
-  says your coverage couldn't be applied and the counts are the whole DAT's. **By region**, under the counts, opens a
+  says your coverage couldn't be applied and the counts are the whole DAT's. When the latest audit found games
+  incomplete that no repair can fill, because nothing in your source set, your ingest folders or, for a `.cue` sheet,
+  the cue packs you imported for its DAT holds what they lack, a **Repairs** strip counts them as **No repair can fill**,
+  and a list of them follows: open one to see the ROMs it lacks, where Stage Select looked and what would fill it, as a
+  repair plan says. It counts your source set's files as the latest audit found them, and your ingest folders and cue
+  packs as they are now. **By region**, under the counts, opens a
   table of the latest audit's games by region and game status, each region outside your coverage marked so, with a
   row of every game once; a game in several regions counts in each. It lists the regions in your coverage, and **All
   regions** shows the rest. The download chooses **Missing in your coverage** (the default with a coverage), **The

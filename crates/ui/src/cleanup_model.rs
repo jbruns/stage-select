@@ -23,6 +23,7 @@ pub enum CleanupChoice {
     AddAddition,
     Repack,
     PutBack,
+    Forget,
 }
 
 impl CleanupChoice {
@@ -35,6 +36,7 @@ impl CleanupChoice {
             CleanupChoice::AddAddition => "Add as addition",
             CleanupChoice::Repack => "Repack",
             CleanupChoice::PutBack => "Put back",
+            CleanupChoice::Forget => "Forget it",
         }
     }
 
@@ -53,7 +55,10 @@ impl CleanupChoice {
             CleanupChoice::Adopt => Some(CleanupAction::Adopt),
             CleanupChoice::Acknowledge => Some(CleanupAction::Acknowledge),
             CleanupChoice::AddAddition => Some(CleanupAction::AddAddition),
-            CleanupChoice::Leave | CleanupChoice::Repack | CleanupChoice::PutBack => None,
+            CleanupChoice::Leave
+            | CleanupChoice::Repack
+            | CleanupChoice::PutBack
+            | CleanupChoice::Forget => None,
         }
     }
 }
@@ -67,6 +72,8 @@ pub enum Candidate {
     Repack(String),
     /// A kept file, by id.
     Kept(i64),
+    /// A built file missing from the folder, by name, whose record a cleanup can forget.
+    Missing(String),
 }
 
 /// What the folder holds that a cleanup can change, as found when you planned: the latest check's drift and built
@@ -95,8 +102,8 @@ pub struct CleanupItem {
 }
 
 /// Every candidate of `cleanup`, with `found`: the entries it lists, then the built files to repack, then the kept
-/// files, each with the choice the plan gives it. With no cleanup planned yet, every entry `found` and every candidate
-/// is left as it is.
+/// files, then the built files missing from the folder, each with the choice the plan gives it. With no cleanup
+/// planned yet, every entry `found` and every candidate is left as it is.
 pub fn items(cleanup: Option<&Cleanup>, found: &Found) -> Vec<CleanupItem> {
     type Listed<'a> = (
         &'a str,
@@ -224,7 +231,47 @@ pub fn items(cleanup: Option<&Cleanup>, found: &Found) -> Vec<CleanupItem> {
             detail: None,
         }
     });
-    entries.chain(repacks).chain(kept).collect()
+    let forgets_planned = cleanup.map_or(&[][..], |c| &c.forgets);
+    let mut missing: Vec<(String, String, bool)> = found
+        .files
+        .iter()
+        .filter(|f| f.outcome == FileOutcome::Missing)
+        .map(|f| (f.target.clone(), f.game.clone(), f.placed))
+        .collect();
+    for target in forgets_planned {
+        if !missing.iter().any(|(t, _, _)| t == target) {
+            missing.push((target.clone(), String::new(), false));
+        }
+    }
+    let missing = missing.into_iter().map(|(target, game, placed)| {
+        let planned = if forgets_planned.contains(&target) {
+            CleanupChoice::Forget
+        } else {
+            CleanupChoice::Leave
+        };
+        // A placed game's only copy is never forgotten here: a repair fill gets it back, or recreating the folder
+        // gives it up.
+        let offers = match placed {
+            true => vec![CleanupChoice::Leave],
+            false => vec![CleanupChoice::Leave, CleanupChoice::Forget],
+        };
+        CleanupItem {
+            key: format!("missing:{target}"),
+            candidate: Candidate::Missing(target.clone()),
+            kind: CleanupKind::Missing,
+            name: target,
+            game,
+            offers,
+            planned,
+            target: None,
+            detail: placed.then(|| {
+                "It is a placed game's only copy, so a cleanup can't forget it: add the game to an ingest folder and \
+                 plan a repair, or recreate the folder to give it up."
+                    .to_string()
+            }),
+        }
+    });
+    entries.chain(repacks).chain(kept).chain(missing).collect()
 }
 
 /// The cleanup to plan again: each of `items` as you `picks`ed it, and what each entry you add as an addition is
@@ -254,6 +301,9 @@ pub fn request(
                 request.repack.push(target.clone())
             }
             (Candidate::Kept(id), CleanupChoice::PutBack) => request.restore.push(*id),
+            (Candidate::Missing(target), CleanupChoice::Forget) => {
+                request.forget.push(target.clone())
+            }
             _ => {}
         }
     }
@@ -269,6 +319,7 @@ pub fn plan_line(items: &[CleanupItem]) -> String {
         CleanupChoice::AddAddition => Some(Does::new("adds", "addition", "additions")),
         CleanupChoice::Repack => Some(Does::new("repacks", "file", "files")),
         CleanupChoice::PutBack => Some(Does::new("puts back", "kept file", "kept files")),
+        CleanupChoice::Forget => Some(Does::new("forgets", "missing file", "missing files")),
         CleanupChoice::Leave => None,
     };
     plan_model::plan_line(
@@ -293,6 +344,7 @@ fn action(item: &CleanupItem) -> Option<(ItemKind, &str)> {
         (Candidate::Kept(_), CleanupChoice::PutBack) => {
             item.target.as_deref().map(|t| (ItemKind::Restore, t))
         }
+        (Candidate::Missing(target), CleanupChoice::Forget) => Some((ItemKind::Remove, target)),
         _ => None,
     }
 }
@@ -442,8 +494,43 @@ mod tests {
                     Leave,
                     vec![Leave, PutBack]
                 ),
+                // A built file the check found missing, whose record a cleanup can forget.
+                (
+                    "missing:Gone.zip".to_string(),
+                    CleanupKind::Missing,
+                    Leave,
+                    vec![Leave, Forget]
+                ),
             ]
         );
+    }
+
+    #[test]
+    fn a_missing_built_file_is_forgotten_unless_it_is_a_placed_games_only_copy() {
+        let (cleanup, mut found) = planned();
+        let mut picks = Picks::default();
+        picks.pick("missing:Gone.zip", CleanupChoice::Forget);
+        let listed = items(Some(&cleanup), &found);
+        let asked = request(&listed, &picks, &BTreeMap::new());
+        assert_eq!(asked.forget, ["Gone.zip"]);
+
+        // Planned, it is shown forgotten and counted.
+        let forgetting = Cleanup {
+            forgets: vec!["Gone.zip".to_string()],
+            entries: Vec::new(),
+            restores: Vec::new(),
+            ..cleanup.clone()
+        };
+        let planned = items(Some(&forgetting), &found);
+        assert_eq!(planned.last().unwrap().planned, CleanupChoice::Forget);
+        assert_eq!(plan_line(&planned), "Forgets 1 missing file");
+
+        // A placed game's only copy is left to a repair fill or to recreating the folder.
+        found.files[2].placed = true;
+        let placed = items(Some(&cleanup), &found);
+        let gone = placed.last().unwrap();
+        assert_eq!(gone.offers, [CleanupChoice::Leave]);
+        assert!(gone.detail.as_deref().unwrap().contains("plan a repair"));
     }
 
     #[test]
@@ -480,6 +567,7 @@ mod tests {
                 ]),
                 restore: Vec::new(),
                 repack: vec!["Outlaw.zip".to_string()],
+                forget: Vec::new(),
                 additions: BTreeMap::from([("notes.txt".to_string(), addition)]),
             }
         );
@@ -558,6 +646,7 @@ mod tests {
                 done,
                 Some((ItemOutcome::Failed, Some(refused.to_string()))),
                 None,
+                None,
             ]
         );
 
@@ -575,6 +664,7 @@ mod tests {
                 Some(ItemOutcome::Uncertain),
                 Some(ItemOutcome::Done),
                 Some(ItemOutcome::Uncertain),
+                None,
                 None,
             ]
         );
@@ -599,6 +689,7 @@ mod tests {
                 Some(ItemOutcome::Uncertain),
                 Some(ItemOutcome::Uncertain),
                 None,
+                None,
             ]
         );
 
@@ -609,7 +700,7 @@ mod tests {
         );
         assert_eq!(
             outcomes(&running).iter().map(unsure).collect::<Vec<_>>(),
-            [Some(ItemOutcome::Done), None, None, None, None, None]
+            [Some(ItemOutcome::Done), None, None, None, None, None, None]
         );
     }
 
@@ -634,6 +725,7 @@ mod tests {
                 ("repack:Outlaw.zip", Leave, vec![Leave, Repack]),
                 ("kept:7", Leave, vec![Leave, PutBack]),
                 ("kept:8", Leave, vec![Leave, PutBack]),
+                ("missing:Gone.zip", Leave, vec![Leave, Forget]),
             ]
         );
         assert_eq!(draft[0].game, "Pong");

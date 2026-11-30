@@ -994,6 +994,11 @@ fn a_merged_parent_whose_clone_lacks_its_own_rom_gives_the_reason_to_the_clone()
     assert_eq!(status.get("blasterj"), Some(&GameStatus::Incomplete));
 
     let plan = env.plan();
+    // The source set's summary says the same before you plan, naming no item.
+    assert_eq!(
+        &env.store.unfillable_games("mame").unwrap(),
+        &plan.content.left_incomplete
+    );
 
     let left = &plan.content.left_incomplete;
     assert_eq!(

@@ -4348,26 +4348,100 @@ fn an_original_whose_converted_file_does_not_verify_is_kept() {
 
 #[test]
 fn an_original_whose_converted_file_does_not_verify_before_it_is_set_aside_stays_in_place() {
+    for delete_originals in [true, false] {
+        let env = Env::new();
+        set_source_policy(&env, StorageFormat::TorrentZip, delete_originals);
+        env.put("Pong (USA).a26", b"pong");
+        env.audit(AuditEvidence::Full);
+        let plan = env.plan();
+        assert_eq!(
+            plan.content
+                .steps
+                .iter()
+                .any(|s| matches!(s.step, RepairStep::Delete { .. })),
+            delete_originals
+        );
+        let publish = step_seq(&plan, |s| matches!(s, RepairStep::Publish { .. }));
+        let target = env.set().join("Pong (USA).zip");
+        env.store.hook_faults(Some(std::sync::Arc::new(move |at| {
+            if at == Fault::RepairStepDone(publish) {
+                write_file(&target, b"not a zip");
+            }
+        })));
+
+        let approved = env
+            .store
+            .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+            .unwrap();
+        env.run_repair_job(&approved);
+
+        // Every converted file is verified before the original is set aside, so the original stays where it is.
+        assert_converted_unverified_left_in_place(&env, plan.id);
+    }
+}
+
+#[test]
+fn a_conversion_stopped_once_its_new_file_is_in_place_leaves_the_original_if_that_file_changed() {
+    for delete_originals in [true, false] {
+        let env = Env::new();
+        set_source_policy(&env, StorageFormat::TorrentZip, delete_originals);
+        env.put("Pong (USA).a26", b"pong");
+        env.audit(AuditEvidence::Full);
+        let plan = env.plan();
+        let publish = step_seq(&plan, |s| matches!(s, RepairStep::Publish { .. }));
+        let approved = env
+            .store
+            .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+            .unwrap();
+        env.store.inject_fault(Some(Fault::RepairStepDone(publish)));
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            env.run_repair_job(&approved)
+        }));
+        assert!(ran.is_err(), "{ran:?}");
+        env.store.inject_fault(None);
+        write_file(&env.set().join("Pong (USA).zip"), b"not a zip");
+
+        let recovered = env.store.recover_jobs(WORKERS).unwrap();
+        let requeued = recovered.first().and_then(|r| r.requeued.clone()).unwrap();
+        assert_eq!(requeued.repair, Some(plan.id));
+        env.run_repair_job(&env.store.repair_plan(plan.id).unwrap());
+
+        assert_converted_unverified_left_in_place(&env, plan.id);
+    }
+}
+
+#[test]
+fn with_delete_originals_off_an_original_is_kept_once_its_converted_file_verifies_read_once() {
     let env = Env::new();
-    set_source_policy(&env, StorageFormat::TorrentZip, true);
+    set_source_policy(&env, StorageFormat::TorrentZip, false);
     env.put("Pong (USA).a26", b"pong");
     env.audit(AuditEvidence::Full);
     let plan = env.plan();
-    let publish = step_seq(&plan, |s| matches!(s, RepairStep::Publish { .. }));
-    let target = env.set().join("Pong (USA).zip");
-    env.store.hook_faults(Some(std::sync::Arc::new(move |at| {
-        if at == Fault::RepairStepDone(publish) {
-            write_file(&target, b"not a zip");
-        }
-    })));
+    let sets = env.store.meter().root("sets");
+    let hashed = stage_select_store::payload_read();
+    let done = env.approve(&plan);
 
-    let approved = env
-        .store
-        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
-        .unwrap();
-    env.run_repair_job(&approved);
+    // The original is read once, as the new ZIP is written from it. The new ZIP is checked once, reading its
+    // member's 6 deflated bytes, and hashed whole once, to stamp it; then the descriptor that wrote it, held through
+    // its publish, proves it before the original is set aside, with nothing read again.
+    let sets = env.store.meter().root("sets") - sets;
+    let zip = std::fs::metadata(env.set().join("Pong (USA).zip"))
+        .unwrap()
+        .len();
+    assert_eq!(sets.read, zip + b"pong".len() as u64 + 6);
+    assert_eq!(stage_select_store::payload_read() - hashed, sets.read);
+    assert!(
+        env.listing()
+            .contains(&".stage-select/retained/1/Pong (USA).a26.kept".to_string()),
+        "{:?}",
+        env.listing()
+    );
+    assert!(item_outcome(&done, "game:Pong (USA)").done, "{done:#?}");
+}
 
-    // Every converted file is verified before the original is set aside, so the original stays where it is.
+/// The original Pong stayed where it was, nothing was kept aside, and its outcome says its converted file did not
+/// verify, as it is no longer the file written.
+fn assert_converted_unverified_left_in_place(env: &Env, plan: i64) {
     assert_eq!(
         std::fs::read(env.set().join("Pong (USA).a26")).ok(),
         Some(b"pong".to_vec()),
@@ -4375,12 +4449,8 @@ fn an_original_whose_converted_file_does_not_verify_before_it_is_set_aside_stays
         env.listing()
     );
     assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
-    let done = env.store.repair_plan(plan.id).unwrap();
-    let pong = done
-        .outcomes
-        .iter()
-        .find(|o| o.item == "game:Pong (USA)")
-        .unwrap();
+    let done = env.store.repair_plan(plan).unwrap();
+    let pong = item_outcome(&done, "game:Pong (USA)");
     assert_eq!(
         pong.error.as_deref(),
         Some(
@@ -5463,6 +5533,109 @@ fn notes_name_quest(plan: &RepairPlan) -> bool {
     plan.content.notes.iter().any(|n| n.contains("Quest (USA)"))
 }
 
+/// The Games the source set's summary says no repair can fill, which are those a plan proposed now leaves Incomplete:
+/// asserts they agree, and returns the plan.
+fn plan_agreeing(env: &Env) -> RepairPlan {
+    let summary = env.store.unfillable_games("Alpha").unwrap();
+    let plan = env.plan();
+    let left: Vec<LeftIncomplete> = (plan.content.left_incomplete.iter())
+        .map(|l| LeftIncomplete {
+            item: None,
+            ..l.clone()
+        })
+        .collect();
+    assert_eq!(summary, left, "the summary and the plan disagree");
+    plan
+}
+
+#[test]
+fn a_summary_flags_a_game_whose_cue_sheet_no_imported_cue_pack_holds() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+    import_cue_pack(
+        &env,
+        &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
+    );
+
+    let unfillable = env.store.unfillable_games("Alpha").unwrap();
+
+    assert_eq!(
+        unfillable,
+        [quest_left_incomplete(
+            &[("Quest (USA).cue", Fill::NotInCuePacks)],
+            &["Test - System (cues).zip"]
+        )]
+    );
+    plan_agreeing(&env);
+}
+
+#[test]
+fn a_game_whose_rom_only_a_file_holding_a_conflicting_entry_holds_is_left_with_a_note_not_a_reason()
+{
+    let env = Env::with(
+        "No-Intro",
+        &[
+            (
+                "Trio (USA)",
+                vec![
+                    rom("Trio (USA) (1).bin", b"one"),
+                    rom("Trio (USA) (2).bin", b"two"),
+                    rom("Trio (USA) (3).bin", b"three"),
+                ],
+            ),
+            ("Pong (USA)", vec![rom("Pong (USA).a26", b"pong")]),
+            ("Combat (USA)", vec![rom("Combat (USA).a26", b"combat")]),
+        ],
+    );
+    write_zip(
+        &env.set().join("Trio (USA).zip"),
+        &[("Trio (USA) (1).bin", b"one")],
+    );
+    // Pong's ZIP holds Trio's second ROM, and a member named as Combat's ROM that holds Pong's: a conflicting entry,
+    // left as it is by default, so no repair reads a copy from it.
+    write_zip(
+        &env.set().join("Pong (USA).zip"),
+        &[
+            ("Pong (USA).a26", b"pong"),
+            ("Trio (USA) (2).bin", b"two"),
+            ("Combat (USA).a26", b"pong"),
+        ],
+    );
+    env.audit(AuditEvidence::Full);
+    assert_eq!(status_of(&env, "Trio (USA)"), GameStatus::Incomplete);
+
+    let plan = plan_agreeing(&env);
+
+    // Left as it is while you leave that entry, with a note saying so: no reason, in the plan or the summary.
+    assert_eq!(plan.content.left_incomplete, []);
+    assert!(
+        (plan.content.notes.iter())
+            .any(|n| n.starts_with("Trio (USA) is left as it is: Pong (USA).zip is in the way")),
+        "{:?}",
+        plan.content.notes
+    );
+}
+
+#[test]
+fn a_summary_reads_no_file_of_the_source_set() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+    // Gone since the audit: the summary tells what the audit found.
+    std::fs::remove_dir_all(env.set().join("Quest (USA)")).unwrap();
+
+    assert_eq!(
+        env.store.unfillable_games("Alpha").unwrap(),
+        [quest_left_incomplete(
+            &[("Quest (USA).cue", Fill::ImportCuePack)],
+            &[]
+        )]
+    );
+}
+
 #[test]
 fn a_game_lacking_its_cue_sheet_with_no_cue_pack_imported_says_to_import_one_for_its_dat() {
     let env = Env::with("Redump", &disc_games());
@@ -5470,7 +5643,7 @@ fn a_game_lacking_its_cue_sheet_with_no_cue_pack_imported_says_to_import_one_for
     write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
     env.audit(AuditEvidence::Full);
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
     assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
     assert_eq!(
         plan.content.left_incomplete,
@@ -5493,7 +5666,7 @@ fn a_game_lacking_a_cue_sheet_no_imported_cue_pack_holds_names_the_packs_looked_
         &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
     );
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
     assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
     assert_eq!(
         plan.content.left_incomplete,
@@ -5520,7 +5693,7 @@ fn a_zipped_game_lacking_a_sheet_no_cue_pack_holds_says_to_add_the_whole_game() 
         &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
     );
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
 
     assert_eq!(
         plan.content.left_incomplete,
@@ -5541,7 +5714,7 @@ fn a_game_lacking_a_track_says_an_ingest_folder_item_would_fill_it() {
     write_loose_folder(&env.set(), "Quest (USA)", &quest[..3]);
     env.audit(AuditEvidence::Full);
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
     assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
     assert_eq!(
         plan.content.left_incomplete,
@@ -5571,7 +5744,7 @@ fn a_misnamed_game_lacking_its_cue_sheet_is_left_whole_and_says_what_it_lacks() 
     env.audit(AuditEvidence::Full);
     assert_eq!(status_of(&env, "Quest (USA)"), GameStatus::Incomplete);
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
     assert!(
         plan.content
             .items
@@ -6162,7 +6335,7 @@ fn tracks_arriving_one_by_one_are_moved_into_the_loose_folder_and_the_plan_says_
         )]
     );
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
     let fill = item(&plan, "game:Quest (USA)");
     assert_eq!(fill.kind, RepairKind::Fill, "{fill:?}");
     assert!(

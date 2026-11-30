@@ -135,6 +135,7 @@ pub fn router(state: AppState, auth: Arc<Auth>, ui: Option<&std::path::Path>) ->
         .route("/source-set-summaries", get(source_set_summaries))
         .route("/source-sets/{name}", get(source_set))
         .route("/source-sets/{name}/history", get(history))
+        .route("/source-sets/{name}/unfillable", get(unfillable))
         .route("/source-sets/{name}/fixdat", get(fixdat))
         .route("/source-sets/{name}/have-miss.csv", get(have_miss))
         .route("/source-sets/{name}/follow", put(set_follow))
@@ -1737,8 +1738,10 @@ async fn placements(
 }
 
 fn placements_of(store: &Store, name: &str) -> Result<Placements, Error> {
+    let placed = store.placed_files(name)?;
+    let lost = store.lost_placements(&placed)?;
     let mut games: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-    for file in store.placed_files(name)? {
+    for file in placed {
         games
             .entry(file.library_folder)
             .or_default()
@@ -1751,6 +1754,7 @@ fn placements_of(store: &Store, name: &str) -> Result<Placements, Error> {
             .map(|(library_folder, games)| PlacedIn {
                 library_folder,
                 games: games.len() as u64,
+                lost: lost.get(&library_folder).copied().unwrap_or(0),
             })
             .collect(),
         review_flags: store.review_flags(name)?,
@@ -1948,6 +1952,17 @@ async fn history(
     let Path(name) = name?;
     Ok(Json(
         blocking(&state, move |store| store.history(&name)).await?,
+    ))
+}
+
+/// The Games of a Source Set that no repair can fill now, worked out from its latest Audit as it is asked for (#408).
+async fn unfillable(
+    State(state): State<AppState>,
+    name: Result<Path<String>, PathRejection>,
+) -> ApiResult<Json<Vec<stage_select_api::repair::LeftIncomplete>>> {
+    let Path(name) = name?;
+    Ok(Json(
+        blocking(&state, move |store| store.unfillable_games(&name)).await?,
     ))
 }
 

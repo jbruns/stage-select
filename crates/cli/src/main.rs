@@ -403,6 +403,11 @@ enum LibraryCommand {
     /// removed unless files Stage Select didn't write are left in it, and then it is unregistered. Nothing changes
     /// until you approve the plan in the workbench.
     Delete { id: i64 },
+    /// Plan recreating a play library folder whose folder or marker is gone: it creates the folder, forgets what Stage
+    /// Select recorded of the files and kept files no longer there, gives up each placed game whose only copy was lost
+    /// there, and writes a new marker. Nothing changes until you approve the plan in the workbench, confirming each
+    /// game it gives up; the next build writes the folder again.
+    Recreate { id: i64 },
     /// Restore games you removed from a play library folder: the next build puts them back.
     Restore {
         id: i64,
@@ -1410,6 +1415,27 @@ fn run(cli: Cli) -> Result<(), String> {
                 for left in &deletion.left {
                     println!("left\t{}\t{}", left.name, left.why);
                 }
+            }
+            Ok(())
+        }
+        Command::Library {
+            command: LibraryCommand::Recreate { id },
+        } => {
+            let plan = open_store(store)?
+                .plan_library_folder_recreation(id)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "planned recreating the folder as recreation {}; review and approve it in the workbench",
+                plan.id
+            );
+            for folder in &plan.creates {
+                println!("creates\t{folder}");
+            }
+            for game in &plan.abandons {
+                println!(
+                    "gives up\t{}\tits only copy was lost in the folder",
+                    game.game
+                );
             }
             Ok(())
         }

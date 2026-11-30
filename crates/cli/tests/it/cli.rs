@@ -1114,6 +1114,15 @@ fn library_remove_restore_and_delete_say_why_they_are_refused() {
     assert!(why.contains("Pong (USA) isn't removed"), "{why}");
     let why = refused(&["library", "delete", &folder]);
     assert!(why.contains("nothing to delete"), "{why}");
+    let why = refused(&["library", "recreate", &folder]);
+    assert!(why.contains("nothing to recreate"), "{why}");
+    std::fs::remove_dir_all(play.join("atari")).unwrap();
+    let planned = run_ok(ts().args(["library", "recreate", &folder]));
+    assert!(
+        planned.contains("planned recreating the folder as recreation 1")
+            && planned.contains("creates\tatari"),
+        "{planned}"
+    );
     let why = refused(&[
         "library",
         "remove",

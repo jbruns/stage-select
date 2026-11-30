@@ -2266,7 +2266,7 @@ fn an_upgraded_store_whose_builds_audit_kept_its_content_from_before_placing_rea
     // As 0.14.0 left it: the Audit's Entries name the placed files, its content SHA-256 the files as it found them.
     db(&env)
         .execute_batch(&format!(
-            "UPDATE audits SET content_sha256 = '{before}'; DROP TABLE dat_cue_sheets; ALTER TABLE dat_revisions DROP COLUMN cue_sheets; ALTER TABLE build_items DROP COLUMN removal; ALTER TABLE built_files DROP COLUMN dev; ALTER TABLE built_files DROP COLUMN ino; ALTER TABLE built_files DROP COLUMN ctime_ns; PRAGMA user_version = 10;"
+            "UPDATE audits SET content_sha256 = '{before}'; DROP TABLE dat_cue_sheets; ALTER TABLE dat_revisions DROP COLUMN cue_sheets; ALTER TABLE build_items DROP COLUMN removal; ALTER TABLE built_files DROP COLUMN dev; ALTER TABLE built_files DROP COLUMN ino; ALTER TABLE built_files DROP COLUMN ctime_ns; DROP TABLE library_folder_recreations; PRAGMA user_version = 10;"
         ))
         .unwrap();
     let (env, blocked) = env.restart();
@@ -2502,8 +2502,12 @@ fn a_game_copied_across_filesystems_reads_its_original_once_and_its_copy_once() 
         PlaceHow::Copy
     );
 
+    // Copied through this process, as on every platform but Linux, where the kernel may copy it unseen.
+    stage_select_store::pretend_kernel_copy(Some(stage_select_store::PretendKernel::Refusing));
     let hashed = stage_select_store::payload_read();
     let job = env.build(&plan);
+    let read = stage_select_store::payload_read() - hashed;
+    stage_select_store::pretend_kernel_copy(None);
 
     assert_eq!(job.state, JobState::Succeeded, "{job:?}");
     assert_eq!(
@@ -2511,8 +2515,5 @@ fn a_game_copied_across_filesystems_reads_its_original_once_and_its_copy_once() 
         (Vec::<String>::new(), vec!["Pong (USA).zip".into()])
     );
     // The original read once as it is copied, and the copy read back once: nothing read again to delete it.
-    assert_eq!(
-        stage_select_store::payload_read() - hashed,
-        2 * bytes.len() as u64
-    );
+    assert_eq!(read, 2 * bytes.len() as u64);
 }

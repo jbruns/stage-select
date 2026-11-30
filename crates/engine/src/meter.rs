@@ -63,14 +63,16 @@ pub fn read_on_this_thread() -> u64 {
 }
 
 /// What a `copy_file_range` does on a thread that pretends one: copies each chunk as asked, or with each byte
-/// altered, as a kernel copy that gets it wrong would (the block cloning of OpenZFS 2.2.0 and 2.2.1, for one). Only
-/// with the `test-seams` feature.
+/// altered, as a kernel copy that gets it wrong would (the block cloning of OpenZFS 2.2.0 and 2.2.1, for one), or
+/// refuses it, as every kernel but Linux's does, so that the copy passes through this process. Only with the
+/// `test-seams` feature.
 #[cfg(feature = "test-seams")]
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PretendKernel {
     Faithful,
     Altering,
+    Refusing,
 }
 
 #[cfg(feature = "test-seams")]
@@ -94,6 +96,9 @@ fn pretended(
     mut to: &File,
     chunk: usize,
 ) -> io::Result<InKernel> {
+    if how == PretendKernel::Refusing {
+        return Ok(InKernel::Refused);
+    }
     let mut buf = vec![0; chunk];
     let n = from.read(&mut buf)?;
     if how == PretendKernel::Altering {

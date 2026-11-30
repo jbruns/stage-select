@@ -7,8 +7,8 @@ use stage_select_api::additions::NewAddition;
 use stage_select_api::build::{ExpectedRom, invalid_name, kept_name};
 use stage_select_api::planning::PlanStep;
 use stage_select_api::repair::{
-    Fill, LackedRom, LeftIncomplete, PlannedStep, RepairChoice, RepairItem, RepairKind, RepairRom,
-    RepairStep, SeenFile,
+    LeftIncomplete, PlannedStep, RepairChoice, RepairItem, RepairKind, RepairRom, RepairStep,
+    SeenFile,
 };
 use stage_select_api::storage::{
     MAME_STAYS_ZIP, MULTI_ROM_STAYS_ZIP, Placement, RELEASE_STAYS_ZIP, Storage, StorageFormat,
@@ -26,6 +26,11 @@ use crate::ingest::FillCandidate;
 use crate::kept::name_key;
 use crate::plan_meter::PlanMeter;
 use crate::{Error, Result};
+
+mod left;
+
+pub(super) use left::{Looked, Stored, unfillable};
+use left::{add_left, disk_reasons, holds_disk, left_incomplete, missing_disks};
 
 pub(super) struct Inputs<'a> {
     pub report: &'a Report,
@@ -117,15 +122,25 @@ struct Scopes<'a> {
 impl<'a> Scopes<'a> {
     /// The scope of every file the Audit found or the walk sees now, and of the Games `i` places.
     fn of(i: &Inputs<'a>) -> Self {
-        let scope = |path: &'a str| match i.placed_files.get(path) {
+        let paths = (i.files.keys().map(String::as_str))
+            .chain(i.report.entries.iter().map(|e| e.path.as_str()));
+        Scopes::new(paths, i.placed_files, i.placed)
+    }
+
+    /// The scope of each of `paths`, and of each Game `placed` places, by the Placed Game each of `placed_files` is a
+    /// file of.
+    fn new(
+        paths: impl IntoIterator<Item = &'a str>,
+        placed_files: &'a HashMap<String, String>,
+        placed: &'a HashMap<String, Located>,
+    ) -> Self {
+        let scope = |path: &'a str| match placed_files.get(path) {
             Some(game) => Scope::Placed(game.as_str()),
             None => Scope::of_unplaced(path),
         };
-        let paths = (i.files.keys().map(String::as_str))
-            .chain(i.report.entries.iter().map(|e| e.path.as_str()));
         Scopes {
-            files: paths.map(|path| (path, scope(path))).collect(),
-            placed: i.placed,
+            files: paths.into_iter().map(|path| (path, scope(path))).collect(),
+            placed,
         }
     }
 
@@ -940,22 +955,23 @@ pub(crate) fn is_cue(name: &str) -> bool {
 /// of a release is stored alike, whatever the policy: when one can't be stored as it says, as when one disc has more
 /// ROMs than a loose file holds, every disc stays TorrentZip.
 fn placements_of(
-    i: &Inputs,
+    dat: &Dat,
+    storage: Storage,
     layout_index: &LayoutIndex,
     wanted: &[Vec<ExpectedRom>],
 ) -> Vec<Option<(Placement, Option<&'static str>)>> {
-    let storage = i.storage.of_dat(i.dat.format);
-    let mut placed: Vec<Option<(Placement, Option<&'static str>)>> = (0..i.dat.games.len())
+    let storage = storage.of_dat(dat.format);
+    let mut placed: Vec<Option<(Placement, Option<&'static str>)>> = (0..dat.games.len())
         .map(|index| {
             let roms = &wanted[index];
             let listed = layout_index.listed(index);
             let written: Vec<&str> = roms.iter().map(|r| r.name.as_str()).collect();
             (!roms.is_empty())
-                .then(|| placement_writing(storage, &i.dat.games[index], &listed, &written))
+                .then(|| placement_writing(storage, &dat.games[index], &listed, &written))
         })
         .collect();
     let mut formats: BTreeMap<String, HashSet<StorageFormat>> = BTreeMap::new();
-    for (p, game) in placed.iter().zip(&i.dat.games) {
+    for (p, game) in placed.iter().zip(&dat.games) {
         if let Some((placed, _)) = p {
             formats
                 .entry(release_of(game))
@@ -963,7 +979,7 @@ fn placements_of(
                 .insert(placed.format());
         }
     }
-    for (p, game) in placed.iter_mut().zip(&i.dat.games) {
+    for (p, game) in placed.iter_mut().zip(&dat.games) {
         if let Some((placed, _)) = p
             && placed.format() != StorageFormat::TorrentZip
             && formats[&release_of(game)].len() > 1
@@ -1067,7 +1083,7 @@ fn release_split_by_unrepaired(
     proposed: &[Proposed],
     released: &BTreeMap<String, Vec<(String, Released)>>,
 ) -> Option<(usize, String)> {
-    let placements = placements_of(i, layout_index, wanted);
+    let placements = placements_of(i.dat, i.storage, layout_index, wanted);
     let repaired: HashMap<&str, usize> = proposed
         .iter()
         .enumerate()
@@ -1217,12 +1233,13 @@ fn leave_alike(
 /// Whether the placed CHD at `path` is healthy: every Entry of it Matched on Payload Evidence, and its Game Complete
 /// on them.
 fn healthy_chd(i: &Inputs, path: &str) -> bool {
-    let mut entries = i
-        .report
-        .entries
-        .iter()
-        .filter(|e| e.path == path)
-        .peekable();
+    healthy_placed_chd(i.report, i.placed_files, path)
+}
+
+/// Whether the placed CHD at `path` is healthy as `report` found it ([`healthy_chd`]), the Game each placed file is of
+/// by its path being `placed_files`.
+fn healthy_placed_chd(report: &Report, placed_files: &HashMap<String, String>, path: &str) -> bool {
+    let mut entries = report.entries.iter().filter(|e| e.path == path).peekable();
     entries.peek().is_some()
         && entries.all(|e| {
             e.finding == Finding::Matched
@@ -1230,8 +1247,8 @@ fn healthy_chd(i: &Inputs, path: &str) -> bool {
                     .as_ref()
                     .is_some_and(|ev| ev.level == EvidenceLevel::Payload)
         })
-        && i.placed_files.get(path).is_some_and(|game| {
-            i.report.games.iter().any(|g| {
+        && placed_files.get(path).is_some_and(|game| {
+            report.games.iter().any(|g| {
                 g.name == *game
                     && g.status == stage_select_api::GameStatus::Complete
                     && g.claimed_roms.is_empty()
@@ -1277,29 +1294,14 @@ fn releases(
             };
             freed.push((game, path, how));
         }
-        let unsettled = freed.iter().any(|(_, _, how)| how.is_none());
-        // A disc of the release placed no longer, and missing from the Source Set, was set aside by a repair that
-        // stopped short of the rest of it: the release is released again, whole.
-        let parted = i.dat.games.iter().any(|g| {
-            release_of(g) == release
-                && !chds.iter().any(|(game, _)| game == g)
-                && !i.placed_files.values().any(|placed| placed == g)
-                && i.report
-                    .games
-                    .iter()
-                    .any(|s| s.name == *g && s.status == stage_select_api::GameStatus::Missing)
-        });
-        let damaged = parted
-            || freed
-                .iter()
-                .any(|(_, _, how)| matches!(how, Some(Freed::Damaged | Freed::Gone)));
-        // A release every CHD of which is gone is released only for what is laid out beside them: its records are
-        // dropped as the last of that is set aside. With nothing beside them, each disc is filled as any Placed Game
-        // with no file left is.
-        let present = freed
-            .iter()
-            .any(|(_, _, how)| matches!(how, Some(Freed::Damaged | Freed::Healthy)));
-        if unsettled || !damaged || !(present || i.beside.contains_key(&release)) {
+        let how: Vec<Option<Freed>> = freed.iter().map(|(_, _, how)| *how).collect();
+        let found = Release {
+            release: &release,
+            discs: &chds,
+            how: &how,
+            beside: i.beside.contains_key(&release),
+        };
+        if !found.released(i.dat, i.report, i.placed_files) {
             continue;
         }
         let several = i
@@ -1333,6 +1335,44 @@ fn releases(
         released.insert(release, discs);
     }
     released
+}
+
+/// A placed release as a repair finds it, for whether it releases it ([`releases`]).
+struct Release<'a> {
+    release: &'a str,
+    /// Each placed CHD of it, by its Game and path.
+    discs: &'a [(String, String)],
+    /// What becomes of each of them once released, in the same order: `None` for one the Audit didn't read as it is
+    /// now.
+    how: &'a [Option<Freed>],
+    /// Whether a file is laid out beside its CHDs.
+    beside: bool,
+}
+
+impl Release<'_> {
+    /// Whether a repair releases it: every CHD of it read as it is now, and one damaged or gone, or a disc of it set
+    /// aside before, and a CHD of it there or a file beside them. `report` is the Audit, and `placed_files` the Game
+    /// each placed file is of, by its path in it.
+    fn released(&self, dat: &Dat, report: &Report, placed_files: &HashMap<String, String>) -> bool {
+        let unsettled = self.how.iter().any(Option::is_none);
+        // A disc of the release placed no longer, and missing from the Source Set, was set aside by a repair that
+        // stopped short of the rest of it: the release is released again, whole.
+        let parted = dat.games.iter().any(|g| {
+            release_of(g) == self.release
+                && !self.discs.iter().any(|(game, _)| game == g)
+                && !placed_files.values().any(|placed| placed == g)
+                && (report.games.iter())
+                    .any(|s| s.name == *g && s.status == stage_select_api::GameStatus::Missing)
+        });
+        let damaged = parted
+            || (self.how.iter()).any(|how| matches!(how, Some(Freed::Damaged | Freed::Gone)));
+        // A release every CHD of which is gone is released only for what is laid out beside them: its records are
+        // dropped as the last of that is set aside. With nothing beside them, each disc is filled as any Placed Game
+        // with no file left is.
+        let present =
+            (self.how.iter()).any(|how| matches!(how, Some(Freed::Damaged | Freed::Healthy)));
+        !unsettled && damaged && (present || self.beside)
+    }
 }
 
 /// What releasing disc `game` of a placed release, as `r` says, means for the Operator.
@@ -1412,8 +1452,10 @@ fn fills_disks(dat: &Dat, c: &FillCandidate) -> bool {
 /// furthest of its ancestors that lists it, its parent or its BIOS, under that one's name for it. A file there that
 /// holds nothing of it, such as a delta or an older CHD, is kept aside for it; one the Audit didn't read as it is now
 /// leaves it as it is. Returns each Game a missing Disk no item holds leaves Incomplete, with what would fill it.
+#[allow(clippy::too_many_arguments)]
 fn disk_fills<'p>(
     i: &Inputs,
+    looked: &Looked,
     usable: &BTreeMap<&'p str, Usable>,
     left_conflicts: &BTreeSet<&str>,
     used: &mut BTreeSet<i64>,
@@ -1422,46 +1464,13 @@ fn disk_fills<'p>(
     notes: &mut Vec<String>,
 ) -> Vec<LeftIncomplete> {
     let mut left = Vec::new();
-    let missing: HashSet<(&str, &str)> = i
-        .report
-        .games
-        .iter()
-        .flat_map(|g| g.missing_roms.iter().map(|r| (g.name.as_str(), r.as_str())))
-        .collect();
-    // Each Disk's file, by its path in the Source Set, with every missing Disk it would be, in DAT order.
-    let mut targets: BTreeMap<String, Vec<&Rom>> = BTreeMap::new();
-    let mut order: Vec<String> = Vec::new();
-    for rom in i.dat.roms.iter().filter(|r| r.disk && r.needed()) {
-        let game = &i.dat.games[rom.game];
-        if !missing.contains(&(game.as_str(), rom.name.as_str())) || !(i.covers)(game) {
-            continue;
-        }
-        let target = i.dat.disk_home(rom);
-        if !targets.contains_key(&target) {
-            order.push(target.clone());
-        }
-        targets.entry(target).or_default().push(rom);
-    }
-    for target in order {
-        let disks = &targets[&target];
-        let Some(candidate) = i.candidates.iter().position(|c| {
-            !used.contains(&c.item.id)
-                && disks.iter().any(|d| {
-                    c.matched.game == i.dat.games[d.game]
-                        && c.matched.roms.iter().any(|m| m.rom == d.name)
-                })
-        }) else {
+    for (target, disks) in missing_disks(i.report, i.dat, i.covers) {
+        let disks = &disks;
+        let Some(candidate) = (i.candidates.iter())
+            .position(|c| !used.contains(&c.item.id) && holds_disk(i.dat, c, disks))
+        else {
             // Nothing holds it: each Game it leaves Incomplete says so, and what would fill it.
-            for d in disks {
-                let game = &i.dat.games[d.game];
-                if reported_incomplete(i, game).is_some() {
-                    let lacks = vec![LackedRom {
-                        name: d.name.clone(),
-                        fill: Fill::IngestDisk,
-                    }];
-                    add_left(&mut left, [reason(i, game, lacks, false, false, None)]);
-                }
-            }
+            add_left(&mut left, disk_reasons(looked, disks));
             continue;
         };
         let c = &i.candidates[candidate];
@@ -1536,27 +1545,29 @@ fn disk_fills<'p>(
 /// own, a merged clone, has none. A Disk is never one: it stays a CHD of its own in its family's folder (ADR 0026),
 /// filled there by [`disk_fills`].
 fn wanted_roms(
-    i: &Inputs,
+    dat: &Dat,
     layout_index: &LayoutIndex,
     scopes: &Scopes,
     found_in: &HashMap<RomKey, BTreeSet<&str>>,
+    candidates: &[FillCandidate],
+    cues: &[CueSheet],
 ) -> (Vec<Vec<ExpectedRom>>, Vec<Vec<usize>>) {
-    let mut wanted = vec![Vec::new(); i.dat.games.len()];
-    let mut owners = vec![Vec::new(); i.dat.games.len()];
+    let mut wanted = vec![Vec::new(); dat.games.len()];
+    let mut owners = vec![Vec::new(); dat.games.len()];
     for (index, laid) in layout_index.laid.roms.iter().enumerate() {
         // A file holds a ROM for this Game only where a copy there survives for its scope ([`Scope::survives_for`]).
-        let scope = scopes.game(&i.dat.games[index]);
-        for &r in laid.iter().flatten().filter(|&&r| !i.dat.roms[r].disk) {
-            let rom = &i.dat.roms[r];
-            let expected = i.dat.expected(rom);
-            let game = &i.dat.games[rom.game];
+        let scope = scopes.game(&dat.games[index]);
+        for &r in laid.iter().flatten().filter(|&&r| !dat.roms[r].disk) {
+            let rom = &dat.roms[r];
+            let expected = dat.expected(rom);
+            let game = &dat.games[rom.game];
             let held = || {
                 (found_in.get(&(game.clone(), rom.name.clone())))
                     .is_some_and(|by| by.iter().any(|p| scopes.file(p).survives_for(scope)))
-                    || i.candidates.iter().any(|c| {
+                    || candidates.iter().any(|c| {
                         c.matched.game == *game && c.matched.roms.iter().any(|m| m.rom == rom.name)
                     })
-                    || i.cues.iter().any(|c| c.is(&expected))
+                    || cues.iter().any(|c| c.is(&expected))
             };
             if rom.needed() || held() {
                 wanted[index].push(expected);
@@ -1783,106 +1794,23 @@ fn roms_of(dat: &Dat, game: usize) -> Vec<ExpectedRom> {
         .collect()
 }
 
-/// Game `game` as the Audit found it, when Incomplete: only such a Game is given a reason it is left so, and only for
-/// a ROM the Audit found missing. A Complete one lacks nothing it needs, whatever optional ROM it lacks, and a Missing
-/// one has no file at all.
-fn reported_incomplete<'r>(
-    i: &Inputs<'r>,
+/// Whether `e` makes the file it is in one of Game `game`'s, whose ROMs are `roms` and whose files `is_target` names:
+/// it holds a ROM of the Game, Matched or Misnamed, or is named for one and Mismatched, or it is unreadable under the
+/// name of a file or ROM of the Game.
+fn attributes(
+    e: &Entry,
     game: &str,
-) -> Option<&'r stage_select_api::report::Game> {
-    (i.report.games.iter())
-        .find(|g| g.name == game && g.status == stage_select_api::GameStatus::Incomplete)
-}
-
-/// A Game left Incomplete lacking `lacks`, which no source holds, with where Stage Select looked.
-fn reason(
-    i: &Inputs,
-    game: &str,
-    lacks: Vec<LackedRom>,
-    placed: bool,
-    whole: bool,
-    item: Option<String>,
-) -> LeftIncomplete {
-    LeftIncomplete {
-        game: game.to_owned(),
-        dat: i.dat_name.to_owned(),
-        lacks,
-        placed,
-        ingest_folders: i.ingest_folders.to_vec(),
-        cue_packs: i.cue_packs.to_vec(),
-        whole,
-        item,
-    }
-}
-
-/// The Games left Incomplete as Game `index` is planned, lacking the ROMs `lacked` of its container, each by its index
-/// in `owners` (the ROMs it holds, [`wanted_roms`]), which no source holds, with what would fill each: a cue pack for
-/// a `.cue` sheet, a file of the Source Set for a merged clone's ROM, an Ingest Folder item for any other ROM. Each ROM is the reason of the Game whose ROM it is, the Game
-/// itself or, in a merged parent's ZIP, its clone, and only when that Game needs it, as one not optional and dumped,
-/// and the Audit found that Game Incomplete. A Dependency's ROM, which a non-merged ZIP holds too, is the Dependency's
-/// own to fill. `placed` when Game `index` is a Placed Game, read only where it is placed; `whole` when it is stored
-/// as an Ingest Folder item fills it only whole; `item` is the plan's item that fills what it can of it.
-#[allow(clippy::too_many_arguments)]
-fn left_incomplete(
-    i: &Inputs,
-    layout_index: &LayoutIndex,
-    index: usize,
-    owners: &[usize],
-    lacked: impl IntoIterator<Item = usize>,
-    placed: bool,
-    whole: bool,
-    item: Option<String>,
-) -> Vec<LeftIncomplete> {
-    // A clone's ROM in its parent's merged ZIP comes from a file of the Source Set: no ingest item fills a clone there.
-    let fill = |name: &str, clone: bool| match (is_cue(name), i.cue_packs.is_empty()) {
-        (false, _) if clone => Fill::SourceSetFile,
-        (false, _) => Fill::IngestItem,
-        (true, true) => Fill::ImportCuePack,
-        (true, false) => Fill::NotInCuePacks,
-    };
-    let mut by_game: BTreeMap<usize, Vec<LackedRom>> = BTreeMap::new();
-    for n in lacked {
-        let rom = &i.dat.roms[owners[n]];
-        let owner = rom.game;
-        if !rom.needed() || (owner != index && layout_index.family(owner) != index) {
-            continue;
+    is_target: &dyn Fn(&str) -> bool,
+    roms: &[ExpectedRom],
+) -> bool {
+    match e.finding {
+        Finding::Matched | Finding::Misnamed => e.roms.iter().any(|r| r.game == game),
+        Finding::Mismatched => e.named_rom.as_ref().is_some_and(|r| r.game == game),
+        Finding::Unreadable => {
+            let name = base_name(&e.path);
+            is_target(name) || roms.iter().any(|r| r.name == name)
         }
-        let missing = reported_incomplete(i, &i.dat.games[owner])
-            .is_some_and(|g| g.missing_roms.contains(&rom.name));
-        if missing {
-            by_game.entry(owner).or_default().push(LackedRom {
-                name: rom.name.clone(),
-                fill: fill(&rom.name, owner != index),
-            });
-        }
-    }
-    by_game
-        .into_iter()
-        .map(|(g, lacks)| {
-            let game = &i.dat.games[g];
-            match g == index {
-                true => reason(i, game, lacks, placed, whole, item.clone()),
-                false => {
-                    let placed = i.placed.get(game).is_some_and(|p| p.is_some());
-                    reason(i, game, lacks, placed, whole, None)
-                }
-            }
-        })
-        .collect()
-}
-
-/// Adds `found` to the Games left Incomplete `into`, in one reason per Game.
-fn add_left(into: &mut Vec<LeftIncomplete>, found: impl IntoIterator<Item = LeftIncomplete>) {
-    for l in found {
-        match into.iter_mut().find(|o| o.game == l.game) {
-            Some(o) => {
-                o.lacks.extend(l.lacks);
-                o.placed |= l.placed;
-                o.whole |= l.whole;
-                o.item = o.item.take().or(l.item);
-            }
-            None => into.push(l),
-        }
+        _ => false,
     }
 }
 
@@ -1981,6 +1909,14 @@ fn read_from(i: &Inputs, p: &Proposed) -> (Vec<String>, Vec<String>) {
 pub(super) fn plan(i: &Inputs) -> Result<Planned> {
     let mut notes = Vec::new();
     let mut incomplete = Vec::new();
+    let looked = Looked::new(
+        i.report,
+        i.dat,
+        i.dat_name,
+        i.cue_packs,
+        i.ingest_folders,
+        i.placed,
+    );
     let scopes = Scopes::of(i);
     let mut by_path: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
     for entry in &i.report.entries {
@@ -2207,6 +2143,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
     // The Games left Incomplete by a Disk nothing holds, told after any ROM each lacks.
     let disk_left = disk_fills(
         i,
+        &looked,
         &usable,
         &left_conflicts,
         &mut used_candidates,
@@ -2225,8 +2162,15 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             i.dat.games[game]
         ));
     }
-    let (wanted, owners) = wanted_roms(i, &layout_index, &scopes, &found_in);
-    let placements = placements_of(i, &layout_index, &wanted);
+    let (wanted, owners) = wanted_roms(
+        i.dat,
+        &layout_index,
+        &scopes,
+        &found_in,
+        i.candidates,
+        i.cues,
+    );
+    let placements = placements_of(i.dat, i.storage, &layout_index, &wanted);
     // The Game each file a repair puts a Game in is, by its path: under a Set Layout, a file another Game is put in is
     // never kept aside as a copy this Game was written from, as that Game's own item rewrites it or leaves it.
     let target_of: HashMap<String, usize> = placements
@@ -2787,7 +2731,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                     add_left(
                         &mut incomplete,
                         left_incomplete(
-                            i,
+                            &looked,
                             &layout_index,
                             index,
                             &owners[index],
@@ -3001,19 +2945,9 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             .filter(|(path, _)| scopes.file(path) == scope)
             .filter(|(path, entries)| {
                 is_target(path)
-                    || entries.iter().any(|e| match e.finding {
-                        Finding::Matched | Finding::Misnamed => {
-                            e.roms.iter().any(|r| r.game == *game)
-                        }
-                        Finding::Mismatched => {
-                            e.named_rom.as_ref().is_some_and(|r| r.game == *game)
-                        }
-                        Finding::Unreadable => {
-                            let name = base_name(&e.path);
-                            is_target(name) || roms.iter().any(|r| r.name == name)
-                        }
-                        _ => false,
-                    })
+                    || entries
+                        .iter()
+                        .any(|e| attributes(e, game, &is_target, roms))
             })
             .map(|(path, _)| *path)
             .filter(|path| {
@@ -3040,7 +2974,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             let whole = folder.is_none();
             let placed = location.is_some();
             left_incomplete(
-                i,
+                &looked,
                 &layout_index,
                 index,
                 &owners[index],

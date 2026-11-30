@@ -1022,6 +1022,14 @@ fn the_api_uploads_a_dat_registers_a_source_set_and_audits_it_end_to_end() {
     assert_eq!(summaries[0].set.name, set.name);
     assert_eq!(summaries[0].latest.as_ref(), Some(&summary));
     assert_eq!(summaries[0].repair, None);
+    // Every game it found is whole or missing, so none is one no repair can fill.
+    let unfillable: Vec<stage_select_api::repair::LeftIncomplete> =
+        client.json("/source-sets/Test%20-%20System/unfillable");
+    assert_eq!(unfillable, []);
+    assert_eq!(
+        status_of(client.get("/source-sets/Nothing/unfillable").call()),
+        404
+    );
 
     let report: Report = client.json(&format!("/audits/{audit_id}/report"));
     assert_eq!(report.schema, stage_select_api::SCHEMA);
@@ -3378,6 +3386,45 @@ mod selections {
         assert_eq!(listed[0]["library_folders"], profile["library_folders"]);
     }
 
+    /// Recreating a library folder: planned with 201, refused with 400 while its marker is there, read back, and
+    /// approved with the digest you reviewed, a stale digest answering 409.
+    #[test]
+    fn the_api_recreates_a_deleted_library_folder_only_through_an_approved_plan() {
+        let env = Env::new();
+        let play = env.tmp.path().join("roots/play");
+        env.register(&[RootSpec::new("play", &play).library()]);
+        let service = stage_select_server::spawn(env.settings()).unwrap();
+        let client = Client::new(&service);
+        client.upload("Test - System (20260101).dat", &dat(&env, "20260101", true));
+        client.add_set();
+        save(&client, json!({}));
+        let (status, folder) = send(
+            client.post("/libraries"),
+            json!({"root": "play", "path": "gba", "source_set": SET, "profile": "Everyday"}),
+        );
+        assert_eq!(status, 201, "{folder}");
+        let plans = format!("/libraries/{}/recreations", folder["id"]);
+        let (status, body) = send(client.post(&plans), json!({}));
+        assert_eq!(status, 400, "its marker is there: {body}");
+
+        std::fs::remove_dir_all(play.join("gba")).unwrap();
+        let (status, plan) = send(client.post(&plans), json!({}));
+        assert_eq!(status, 201, "{plan}");
+        assert_eq!(plan["gone"], "folder");
+        assert_eq!(plan["creates"], json!(["gba"]));
+        let at = format!("/library-recreations/{}", plan["id"]);
+        assert_eq!(client.json::<Value>(&at), plan);
+        assert!(!play.join("gba").exists(), "planning changes nothing");
+
+        let approval = format!("{at}/approval");
+        let (status, body) = send(client.post(&approval), json!({"digest": "stale"}));
+        assert_eq!(status, 409, "{body}");
+        let (status, done) = send(client.post(&approval), json!({"digest": plan["digest"]}));
+        assert_eq!(status, 200, "{done}");
+        assert_eq!(done["outcome"], "recreated");
+        assert!(play.join("gba/.stage-select/marker").is_file());
+    }
+
     /// A Service whose RomM, a stub whose scan task answers `status`, maps the library folder play/gba, and the
     /// succeeded build job that changed it, whose scan is then followed at `timing`; and its events, from before the
     /// build.
@@ -4095,6 +4142,7 @@ mod selections {
         assert_eq!(
             placed.placed,
             [PlacedIn {
+                lost: 0,
                 library_folder: a.id,
                 games: plan.summary.place,
             }],

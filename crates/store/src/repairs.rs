@@ -23,8 +23,8 @@ use stage_select_api::ingest::FolderEntry;
 use stage_select_api::lifecycle::RegistrationKind;
 use stage_select_api::planning::PlanStep;
 use stage_select_api::repair::{
-    KeptFileReviewed, PlanRepair, PlannedStep, RepairChoice, RepairOutcome, RepairPlan,
-    RepairPlanContent, RepairRom, RepairStep, SeenFile, SourceSetMarker,
+    KeptFileReviewed, LeftIncomplete, PlanRepair, PlannedStep, RepairChoice, RepairKind,
+    RepairOutcome, RepairPlan, RepairPlanContent, RepairRom, RepairStep, SeenFile, SourceSetMarker,
 };
 use stage_select_api::storage::{StorageScope, placed_path, release_of, split_placed};
 use stage_select_api::{AuditEvidence, Job, JobKind, JobState, OpenRepair, Workers};
@@ -226,14 +226,29 @@ fn walk_with_placed(
             std::collections::btree_map::Entry::Occupied(found) => found.into_mut(),
             std::collections::btree_map::Entry::Vacant(at) => {
                 let row = store.read(|c| folder_by_id(c, file.library_folder))?;
-                let opened = open_folder(roots, &row.root, &row.path).map_err(|e| {
-                    Error::Refused(format!(
-                        "play library folder {}/{}, which holds placed games of the source set, can't be opened: {e}",
-                        row.root, row.path
-                    ))
-                })?;
+                let opened = match open_folder(roots, &row.root, &row.path) {
+                    Ok(opened) => Some(opened),
+                    // A folder deleted holds none of its files.
+                    Err(_)
+                        if store.read(|c| {
+                            crate::recreate::deleted(c, roots, file.library_folder)
+                        })? =>
+                    {
+                        None
+                    }
+                    Err(e) => {
+                        return Err(Error::Refused(format!(
+                            "play library folder {}/{}, which holds placed games of the source set, can't be \
+                             opened: {e}",
+                            row.root, row.path
+                        )));
+                    }
+                };
                 at.insert(opened)
             }
+        };
+        let Some(folder) = folder else {
+            continue;
         };
         let Some(st) = folder.stat(&file.path).map_err(io_err)? else {
             continue;
@@ -887,8 +902,11 @@ struct Held {
     proven_by: HashMap<String, Vec<u32>>,
     /// The original each Delete step deletes, by the Delete step.
     original_of: HashMap<u32, String>,
-    /// The last Delete step each Build step's file proves, by the Build step.
+    /// The last Delete or Keep step each Build step's file proves, by the Build step.
     last_proof: HashMap<u32, u32>,
+    /// Each Keep step that sets a Conversion's original aside once its new files are in place, with the Build and
+    /// Publish steps of every file converted from it, each to verify in place before it is set aside.
+    converted: HashMap<u32, Vec<(u32, u32)>>,
 }
 
 /// An original a Delete step deletes, as its Conversion holds it.
@@ -912,25 +930,76 @@ struct HeldStaged {
 }
 
 impl Held {
-    /// Nothing held yet, for the Delete steps of `plan`.
+    /// Nothing held yet, for the Delete steps of `plan` and the Keep steps that set a Conversion's original aside.
     fn of(plan: &RepairPlan) -> Held {
         let mut held = Held::default();
-        for (seq, s) in plan.content.steps.iter().enumerate() {
+        let steps = &plan.content.steps;
+        // The items that rewrite a Game's file into a new one: Conversions, and TorrentZips whose members alone are
+        // renamed, which are disposed of like a Conversion's originals.
+        let converted_items: HashSet<&str> = (plan.content.items.iter())
+            .filter(|i| matches!(i.kind, RepairKind::Convert | RepairKind::Rename))
+            .map(|i| i.key.as_str())
+            .collect();
+        let mut deleted: HashSet<u32> = HashSet::new();
+        for (seq, s) in steps.iter().enumerate() {
             if let RepairStep::Delete {
-                path, build, also, ..
+                path,
+                build,
+                keep,
+                publish,
+                also,
             } = &s.step
             {
-                let builds: Vec<u32> = std::iter::once(*build)
-                    .chain(also.iter().map(|(b, _)| *b))
+                let pairs: Vec<(u32, u32)> = std::iter::once((*build, *publish))
+                    .chain(also.iter().copied())
                     .collect();
-                for b in &builds {
-                    held.last_proof.insert(*b, seq as u32);
-                }
-                held.proven_by.insert(path.clone(), builds);
+                held.proves(seq as u32, &pairs);
+                held.proven_by
+                    .insert(path.clone(), pairs.iter().map(|(b, _)| *b).collect());
                 held.original_of.insert(seq as u32, path.clone());
+                // Set aside once its new files are in place, it waits for them to verify; an original in the way of a
+                // new file is kept aside before that file is put in place, so it can't.
+                if *publish < *keep {
+                    held.converted.insert(*keep, pairs);
+                }
+                deleted.insert(*keep);
             }
         }
+        // With no Delete step, as with Delete Originals After Conversion off, a Conversion's original is set aside once each
+        // file its Keep step waits for is in place: its own item's Publish steps, each with its Build step.
+        for (seq, s) in steps.iter().enumerate() {
+            let seq = seq as u32;
+            let RepairStep::Keep { needs, .. } = &s.step else {
+                continue;
+            };
+            if deleted.contains(&seq) || !converted_items.contains(s.item.as_str()) {
+                continue;
+            }
+            let pairs: Vec<(u32, u32)> = (needs.iter())
+                .filter(|&&n| n < seq)
+                .filter_map(|&n| match steps.get(n as usize) {
+                    Some(PlannedStep {
+                        item,
+                        step: RepairStep::Publish { build, .. },
+                    }) if *item == s.item => Some((*build, n)),
+                    _ => None,
+                })
+                .collect();
+            if pairs.is_empty() {
+                continue;
+            }
+            held.proves(seq, &pairs);
+            held.converted.insert(seq, pairs);
+        }
         held
+    }
+
+    /// Records that step `seq` proves the file of each Build step of `pairs`, held until the last step that does.
+    fn proves(&mut self, seq: u32, pairs: &[(u32, u32)]) {
+        for (build, _) in pairs {
+            let last = self.last_proof.entry(*build).or_insert(seq);
+            *last = (*last).max(seq);
+        }
     }
 }
 
@@ -966,8 +1035,8 @@ impl Repairing<'_> {
         }
     }
 
-    /// Drops what Delete step `delete` held that no later Delete step needs.
-    fn release(&self, delete: u32) {
+    /// Drops what Delete or Keep step `seq` held that no later step needs.
+    fn release(&self, seq: u32) {
         let mut held = self.held.borrow_mut();
         let Held {
             staged,
@@ -976,8 +1045,8 @@ impl Repairing<'_> {
             last_proof,
             ..
         } = &mut *held;
-        staged.retain(|build, _| last_proof.get(build).is_some_and(|last| *last > delete));
-        if let Some(path) = original_of.get(&delete) {
+        staged.retain(|build, _| last_proof.get(build).is_some_and(|last| *last > seq));
+        if let Some(path) = original_of.get(&seq) {
             originals.remove(path);
         }
     }
@@ -1039,12 +1108,143 @@ impl Repairing<'_> {
     }
 }
 
+/// Where a Source Set's Placed Games are ([`Store::placed_as_reported`]).
+#[derive(Default)]
+struct PlacedGames {
+    /// Each Placed Game the Audit found a file of where it is placed, by its name: its Library Folder and folder there.
+    games: HashMap<String, planning::Located>,
+    /// The Game each placed file is of, by its path in the Audit.
+    files: HashMap<String, String>,
+    /// The placed files that are CHDs, by their paths in the Audit.
+    chds: HashSet<String>,
+}
+
 impl Store {
     /// Proposes a repair of Source Set `name` from its latest Audit and the assessed items of Ingest Folders, with
     /// the choices `request` makes in place of the defaults. Refused unless the Source Set's Root lets a repair write
     /// to it. Changes nothing in the Source Set.
     pub fn plan_repair(&self, name: &str, request: &PlanRepair) -> Result<RepairPlan> {
         self.plan_repair_metered(name, request, &PlanMeter::default())
+    }
+
+    /// The Games of Source Set `name` that a repair planned now would leave Incomplete, because nothing it reads holds
+    /// a ROM each lacks, with each one's reason, as [`RepairPlan`]'s `left_incomplete` gives them (#389). Worked out
+    /// as it is asked for, from the latest Audit as it was stored, the cue packs and the assessed Ingest Folder items:
+    /// no file of the Source Set is read or walked. None before its first Audit, while its latest Audit is pruned or
+    /// was against another DAT than the one it is bound to, or while that Audit found no Game Incomplete.
+    pub fn unfillable_games(&self, name: &str) -> Result<Vec<LeftIncomplete>> {
+        let set = self.read(|c| set_by_name(c, name))?;
+        let record = &set.record;
+        let Some(audit) = self.history(name)?.into_iter().next() else {
+            return Ok(Vec::new());
+        };
+        let incomplete = audit.games.get(&stage_select_api::GameStatus::Incomplete);
+        if audit.pruned || incomplete.is_none_or(|n| *n == 0) {
+            return Ok(Vec::new());
+        }
+        let bound: bool = self.read(|c| {
+            Ok(c.query_row(
+                "SELECT r.dat_id = ?2 FROM audits a JOIN dat_revisions r ON r.id = a.dat_revision_id
+                 WHERE a.id = ?1",
+                params![audit.id, set.dat_id],
+                |r| r.get(0),
+            )?)
+        })?;
+        if !bound {
+            return Ok(Vec::new());
+        }
+        let report = self.report(audit.id)?;
+        let dat = Dat::read(&self.blob_path(&report.dat_revision.sha256))
+            .map_err(|e| Error::Io(e.to_string()))?;
+        let reported: HashSet<&str> = report.entries.iter().map(|e| e.path.as_str()).collect();
+        let placed = self.placed_as_reported(set.id, &reported)?;
+        let storage =
+            self.read(|c| crate::storage::policy(c, StorageScope::SourceSets, &record.dat))?;
+        let cues = self.cue_sheets(&record.dat)?;
+        let (ingest_folders, cue_packs) = self.looked_in(&record.dat)?;
+        let candidates =
+            self.read(|c| fill_candidates(c, &record.name, &report.dat_revision.sha256))?;
+        let covering = self.covering(record)?;
+        // Whether a release every CHD of which is gone is released turns on whether what is beside them is there.
+        let beside: HashSet<String> = (self.laid_beside_now(&self.roots(), set.id)?)
+            .into_keys()
+            .collect();
+        Ok(planning::unfillable(&planning::Stored {
+            report: &report,
+            looked: planning::Looked::new(
+                &report,
+                &dat,
+                &record.dat,
+                &cue_packs,
+                &ingest_folders,
+                &placed.games,
+            ),
+            storage,
+            cues: &cues,
+            candidates: &candidates,
+            covers: &|game| covering.covers(game),
+            placed_files: &placed.files,
+            placed_chds: &placed.chds,
+            beside: &beside,
+        }))
+    }
+
+    /// The files a build laid out beside each of Source Set `set`'s placed releases' CHDs, such as its `.m3u`, by
+    /// release: each that is there now, by its path in an Audit, as seen now.
+    fn laid_beside_now(
+        &self,
+        roots: &crate::roots::Roots,
+        set: i64,
+    ) -> Result<BTreeMap<String, Vec<(String, Seen)>>> {
+        let mut beside: BTreeMap<String, Vec<(String, Seen)>> = BTreeMap::new();
+        for (folder, path, release) in self.read(|c| crate::placements::laid_beside(c, set))? {
+            let row = self.read(|c| folder_by_id(c, folder))?;
+            let Ok(opened) = open_folder(roots, &row.root, &row.path) else {
+                continue;
+            };
+            if let Some(st) = opened.stat(&path).map_err(io_err)?
+                && FolderDir::kind(&st) == FileType::RegularFile
+            {
+                beside
+                    .entry(release)
+                    .or_default()
+                    .push((placed_path(folder, &path), Seen::of(&st)));
+            }
+        }
+        Ok(beside)
+    }
+
+    /// Where Source Set `set`'s Placed Games are, as a plan reads them: each one's Library Folder and folder there,
+    /// while the Audit, which reported the paths `reported`, found a file of it there; one whose every file is gone is
+    /// filled, or written, in the Source Set's folder, as any missing Game is. With the Game each placed file is of, by
+    /// its path in the Audit, and which of them are CHDs.
+    fn placed_as_reported(&self, set: i64, reported: &HashSet<&str>) -> Result<PlacedGames> {
+        let mut placed = PlacedGames::default();
+        for file in self.read(|c| crate::placements::placed_files_of(c, set))? {
+            let at = placed_path(file.library_folder, &file.path);
+            if file.chd {
+                placed.chds.insert(at.clone());
+            }
+            if reported.contains(at.as_str()) {
+                placed.games.entry(file.game.clone()).or_insert_with(|| {
+                    let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+                    Some((file.library_folder, dir.to_owned()))
+                });
+            }
+            placed.files.insert(at, file.game);
+        }
+        Ok(placed)
+    }
+
+    /// Where a ROM no file of a Source Set of DAT `dat` holds is looked for: every Ingest Folder, by its Root's name,
+    /// and every cue pack of the DAT whose file is kept, by its file name.
+    fn looked_in(&self, dat: &str) -> Result<(Vec<String>, Vec<String>)> {
+        let ingest_folders: Vec<String> = self.roots().ingest().map(|r| r.name.clone()).collect();
+        let cue_packs: Vec<String> = (self.cue_packs()?.into_iter())
+            .filter(|p| p.dat == dat && p.blob_present)
+            .map(|p| p.file)
+            .collect();
+        Ok((ingest_folders, cue_packs))
     }
 
     /// [`Store::plan_repair`], counting in `meter` how far it has got: the files walked, then the DAT's Games
@@ -1162,51 +1362,28 @@ impl Store {
         })?;
         let candidates =
             self.read(|c| fill_candidates(c, &record.name, &report.dat_revision.sha256))?;
-        // Where each Placed Game is, while the Audit found a file of it there: one whose every file is gone is
-        // filled, or written, in the Source Set's folder, as any missing Game is. Each placed file is a source for
-        // its own Game only.
-        let mut placed = HashMap::new();
-        let mut placed_files = HashMap::new();
-        let mut placed_chds = HashSet::new();
+        // Where each Placed Game is ([`Store::placed_as_reported`]). Each placed file is a source for its own Game
+        // only.
+        let PlacedGames {
+            games: placed,
+            files: placed_files,
+            chds: placed_chds,
+        } = self.placed_as_reported(set.id, &reported)?;
+        // Each Library Folder holding a placed file the Audit found, opened to read it.
         let mut placed_dirs = BTreeMap::new();
-        for file in self.read(|c| crate::placements::placed_files_of(c, set.id))? {
-            let at = placed_path(file.library_folder, &file.path);
-            placed_files.insert(at.clone(), file.game.clone());
-            if file.chd {
-                placed_chds.insert(at.clone());
-            }
-            if !reported.contains(at.as_str()) {
-                continue;
-            }
-            placed.entry(file.game.clone()).or_insert_with(|| {
-                let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
-                Some((file.library_folder, dir.to_owned()))
-            });
-            if let std::collections::btree_map::Entry::Vacant(at) =
-                placed_dirs.entry(file.library_folder)
-            {
-                let row = self.read(|c| folder_by_id(c, file.library_folder))?;
+        let folders = (placed_files.keys())
+            .filter(|at| reported.contains(at.as_str()))
+            .filter_map(|at| split_placed(at).map(|(folder, _)| folder));
+        for folder in folders {
+            if let std::collections::btree_map::Entry::Vacant(at) = placed_dirs.entry(folder) {
+                let row = self.read(|c| folder_by_id(c, folder))?;
                 if let Ok(opened) = open_folder(roots, &row.root, &row.path) {
                     at.insert(opened);
                 }
             }
         }
         // The files laid out beside each placed release's CHDs, as seen now, which go with it when it is released.
-        let mut beside: BTreeMap<String, Vec<(String, Seen)>> = BTreeMap::new();
-        for (folder, path, release) in self.read(|c| crate::placements::laid_beside(c, set.id))? {
-            let row = self.read(|c| folder_by_id(c, folder))?;
-            let Ok(opened) = open_folder(roots, &row.root, &row.path) else {
-                continue;
-            };
-            if let Some(st) = opened.stat(&path).map_err(io_err)?
-                && FolderDir::kind(&st) == FileType::RegularFile
-            {
-                beside
-                    .entry(release)
-                    .or_default()
-                    .push((placed_path(folder, &path), Seen::of(&st)));
-            }
-        }
+        let beside = self.laid_beside_now(roots, set.id)?;
         let torrentzip = |path: &str| -> bool {
             let (dir, path) = match split_placed(path) {
                 None => (&dir, path),
@@ -1229,13 +1406,7 @@ impl Store {
         let storage =
             self.read(|c| crate::storage::policy(c, StorageScope::SourceSets, &record.dat))?;
         let cues = self.cue_sheets(&record.dat)?;
-        // Where a ROM no source holds was looked for: every Ingest Folder, and every cue pack of the DAT whose file
-        // is kept.
-        let ingest_folders: Vec<String> = self.roots().ingest().map(|r| r.name.clone()).collect();
-        let cue_packs: Vec<String> = (self.cue_packs()?.into_iter())
-            .filter(|p| p.dat == record.dat && p.blob_present)
-            .map(|p| p.file)
-            .collect();
+        let (ingest_folders, cue_packs) = self.looked_in(&record.dat)?;
         let covering = self.covering(record)?;
         let planned = planning::plan(&planning::Inputs {
             report: &report,
@@ -2659,87 +2830,10 @@ impl Store {
                 sources,
                 loose,
             } => self.run_build(r, step, (target, roms, sources, *loose), droppable),
-            RepairStep::Keep {
-                path,
-                kept_name,
-                reason,
-                seen,
-                needs,
-                ..
-            } => {
-                for need in needs {
-                    let needed = self.other_step(r.plan.id, *need)?;
-                    if needed.state != "done" {
-                        let why = match &needed.step {
-                            // A placed CHD is released only with every file laid out beside it.
-                            RepairStep::Keep { path: beside, .. } => format!(
-                                "{path} was left as it is, since {beside} could not be set aside with it"
-                            ),
-                            // A file of another item, written with a copy of what this one holds.
-                            RepairStep::Build { target, .. }
-                            | RepairStep::Publish { target, .. }
-                            | RepairStep::Fill { target, .. }
-                            | RepairStep::Rename { to: target, .. }
-                                if needed.item != step.item =>
-                            {
-                                format!(
-                                    "{path} was left as it is, since {target}, which would hold a copy of \
-                                     what it holds, was not written"
-                                )
-                            }
-                            _ => format!(
-                                "{path} was left as it is, since its game's new file was not written"
-                            ),
-                        };
-                        return self.step_failed(
-                            step,
-                            "skipped",
-                            format!("{why}: {}", needed.error.unwrap_or_default()),
-                        );
-                    }
-                }
-                // A Conversion's original that is to be deleted is set aside only once every file converted from it
-                // verifies, so that one that does not leaves it where it is. A Keep a stop left moving finishes.
-                let converted = r.plan.content.steps.iter().find_map(|s| match &s.step {
-                    RepairStep::Delete {
-                        keep,
-                        build,
-                        publish,
-                        also,
-                        ..
-                    } if *keep == step.seq && *publish < step.seq && step.state == "pending" => {
-                        Some((*build, *publish, also))
-                    }
-                    _ => None,
-                });
-                if let Some((build, publish, also)) = converted {
-                    for &(build, publish) in std::iter::once(&(build, publish)).chain(also) {
-                        if let Err(why) = self.converted_verified(r, build, publish)? {
-                            return self.step_failed(
-                                step,
-                                "skipped",
-                                format!(
-                                    "{path} was left as it is, since its converted file did not verify: {why}"
-                                ),
-                            );
-                        }
-                    }
-                }
-                // The file at a Rename's target is set aside only once the file renamed there still reads as
-                // the plan found it, so that one changed since leaves both where they are: before a Keep starts, and
-                // again when a stop left it moving with the file still in place.
-                let unmoved = step.state == "pending"
-                    || (step.state == "moving" && still_seen(r, path, &seen_of(seen))?);
-                if unmoved && let Some(why) = self.rename_onto_changed(r, path)? {
-                    return self.step_failed(
-                        step,
-                        "skipped",
-                        format!(
-                            "{path} was left as it is, as the file to be renamed in its place can't be: {why}"
-                        ),
-                    );
-                }
-                self.run_keep(r, step, path, kept_name, reason, &seen_of(seen))
+            RepairStep::Keep { .. } => {
+                let ran = self.run_keep_step(r, step);
+                r.release(step.seq);
+                ran
             }
             RepairStep::Rename {
                 from,
@@ -2762,6 +2856,88 @@ impl Store {
                 ran
             }
         }
+    }
+
+    /// Runs Keep step `step` once every step it waits for is done, and, for a Conversion's original, once every file
+    /// converted from it verifies in place.
+    fn run_keep_step(&self, r: &Repairing, step: &StepRow) -> Ran {
+        let RepairStep::Keep {
+            path,
+            kept_name,
+            reason,
+            seen,
+            needs,
+            ..
+        } = &step.step
+        else {
+            unreachable!("a keep step");
+        };
+        for need in needs {
+            let needed = self.other_step(r.plan.id, *need)?;
+            if needed.state != "done" {
+                let why = match &needed.step {
+                    // A placed CHD is released only with every file laid out beside it.
+                    RepairStep::Keep { path: beside, .. } => format!(
+                        "{path} was left as it is, since {beside} could not be set aside with it"
+                    ),
+                    // A file of another item, written with a copy of what this one holds.
+                    RepairStep::Build { target, .. }
+                    | RepairStep::Publish { target, .. }
+                    | RepairStep::Fill { target, .. }
+                    | RepairStep::Rename { to: target, .. }
+                        if needed.item != step.item =>
+                    {
+                        format!(
+                            "{path} was left as it is, since {target}, which would hold a copy of \
+                                 what it holds, was not written"
+                        )
+                    }
+                    _ => format!(
+                        "{path} was left as it is, since its game's new file was not written"
+                    ),
+                };
+                return self.step_failed(
+                    step,
+                    "skipped",
+                    format!("{why}: {}", needed.error.unwrap_or_default()),
+                );
+            }
+        }
+        // A Conversion's original is set aside only once every file converted from it verifies, whether it is
+        // to be deleted or not, and after a stop as before one, so that one that does not leaves it where it
+        // is. A Keep a stop left moving finishes.
+        let converted = match step.state.as_str() {
+            "pending" => r.held.borrow().converted.get(&step.seq).cloned(),
+            _ => None,
+        };
+        if let Some(pairs) = converted {
+            for (build, publish) in pairs {
+                if let Err(why) = self.converted_verified(r, build, publish)? {
+                    return self.step_failed(
+                            step,
+                            "skipped",
+                            format!(
+                                "{path} was left as it is, since its converted file did not verify: {why}"
+                            ),
+                        );
+                }
+            }
+        }
+        // The file at a Rename's target is set aside only once the file renamed there still reads as
+        // the plan found it, so that one changed since leaves both where they are: before a Keep starts, and
+        // again when a stop left it moving with the file still in place.
+        let unmoved = step.state == "pending"
+            || (step.state == "moving" && still_seen(r, path, &seen_of(seen))?);
+        if unmoved && let Some(why) = self.rename_onto_changed(r, path)? {
+            return self.step_failed(
+                    step,
+                    "skipped",
+                    format!(
+                        "{path} was left as it is, as the file to be renamed in its place can't be: {why}"
+                    ),
+                );
+        }
+        self.run_keep(r, step, path, kept_name, reason, &seen_of(seen))
     }
 
     /// Writes a Build step's file under a staged name recorded first, from its sources while each is still the file
@@ -4543,7 +4719,8 @@ impl Store {
     /// The files of the Placed Game step `step`'s item makes whole that are gone from where they were placed, by
     /// Library Folder and path: forgotten as the step ends ([`Store::done_unplacing`]), since the Game is in the Source
     /// Set's folder again, or each file it is completed with where it is placed is recorded anew. A file still there,
-    /// or in a Library Folder that can't be read now, stays placed.
+    /// or in a Library Folder that can't be read now, stays placed; one of a folder that was deleted
+    /// ([`crate::recreate::deleted`]) is gone.
     fn vanished(&self, r: &Repairing, step: &StepRow) -> Result<Vec<(i64, String)>> {
         let roots = &*self.roots();
         let Some(game) = r.game_of(step) else {
@@ -4555,6 +4732,9 @@ impl Store {
         for file in placed.into_iter().filter(|f| f.game == game) {
             let row = self.read(|c| folder_by_id(c, file.library_folder))?;
             let Ok(dir) = open_folder(roots, &row.root, &row.path) else {
+                if self.read(|c| crate::recreate::deleted(c, roots, file.library_folder))? {
+                    gone.push((file.library_folder, file.path));
+                }
                 continue;
             };
             if dir.stat(&file.path).map_err(io_err)?.is_none() {
@@ -5200,9 +5380,11 @@ impl Store {
         ) else {
             return Ok(Err("it has no stamp recorded as it was written".into()));
         };
-        let file = match parent_of(&r.dir, target)
-            .and_then(|(parent, name)| parent.as_ref().unwrap_or(&r.dir).open_file(name))
-        {
+        // A Placed Game's new file is read in the Library Folder holding it.
+        let file = match r.locate(target).and_then(|(base, rel)| {
+            parent_of(base, rel)
+                .and_then(|(parent, name)| parent.as_ref().unwrap_or(base).open_file(name))
+        }) {
             Ok(file) => file,
             Err(e) => return Ok(Err(format!("{target} could not be read: {e}"))),
         };

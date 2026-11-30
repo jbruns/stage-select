@@ -979,6 +979,46 @@ impl Status for KeptDeletionKind {
     }
 }
 
+/// What recreating a library folder does with each thing it lists: gives up a placed game, which leads, forgets a
+/// record, or creates a folder or the marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RecreateKind {
+    GiveUp,
+    Forget,
+    Create,
+}
+
+impl Status for RecreateKind {
+    const ALL: &'static [Self] = &[
+        RecreateKind::GiveUp,
+        RecreateKind::Forget,
+        RecreateKind::Create,
+    ];
+
+    fn look(self) -> Look {
+        match self {
+            RecreateKind::GiveUp => look(
+                Glyph::CircleOff,
+                Tone::Failed,
+                "Give up",
+                "Gives up a placed game whose only copy Stage Select knew of was lost in the folder; you confirm each.",
+            ),
+            RecreateKind::Forget => look(
+                Glyph::FileX,
+                Tone::Neutral,
+                "Forget",
+                "Drops the record of a file, a kept file or a stopped build that is gone from the folder.",
+            ),
+            RecreateKind::Create => look(
+                Glyph::CirclePlus,
+                Tone::Active,
+                "Create",
+                "Creates a missing folder, or writes the folder's new marker.",
+            ),
+        }
+    }
+}
+
 /// Where an Ingest Folder item stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IngestStatus {
@@ -1996,6 +2036,7 @@ pub enum CleanupKind {
     Directory,
     Repack,
     Kept,
+    Missing,
 }
 
 /// Who can give a file that differs from your permission policy that policy, in a source set's or library folder's
@@ -2050,6 +2091,7 @@ impl Status for CleanupKind {
         CleanupKind::Directory,
         CleanupKind::Repack,
         CleanupKind::Kept,
+        CleanupKind::Missing,
     ];
 
     fn look(self) -> Look {
@@ -2101,6 +2143,12 @@ impl Status for CleanupKind {
                 Tone::Neutral,
                 "Kept file",
                 "A file a build set aside, which you can put back.",
+            ),
+            CleanupKind::Missing => look(
+                Glyph::FileExclamationPoint,
+                Tone::Review,
+                "Missing",
+                "A build wrote it here, and it's gone: forgetting it lets the next build write it again.",
             ),
         }
     }
@@ -2267,6 +2315,7 @@ pub(crate) mod tests {
             ("ingest items", vocabulary::<IngestStatus>()),
             ("ingest plan kinds", vocabulary::<IngestPlanKind>()),
             ("kept file deletions", vocabulary::<KeptDeletionKind>()),
+            ("recreate plan kinds", vocabulary::<RecreateKind>()),
             ("jobs", vocabulary::<JobState>()),
             ("RomM scans", vocabulary::<RommScanOutcome>()),
             ("RomM additions", vocabulary::<RommAdditionsOutcome>()),

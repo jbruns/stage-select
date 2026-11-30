@@ -1894,3 +1894,103 @@ fn a_release_split_by_a_chd_put_back_after_its_repair_was_approved_is_written_no
     let next = env.repair_plan(&[]);
     assert!(plans_nothing_for_saga(&next), "{:#?}", next.content);
 }
+
+/// The games the source set's summary says no repair can fill, which are those a plan proposed now leaves Incomplete:
+/// asserts they agree, and returns what the plan leaves.
+fn left_agreeing(env: &Env) -> Vec<stage_select_api::repair::LeftIncomplete> {
+    let summary = env.store.unfillable_games(SET).unwrap();
+    let plan = env.repair_plan(&[]);
+    let left: Vec<_> = (plan.content.left_incomplete.iter())
+        .map(|l| stage_select_api::repair::LeftIncomplete {
+            item: None,
+            ..l.clone()
+        })
+        .collect();
+    assert_eq!(summary, left, "the summary and the plan disagree");
+    left
+}
+
+/// Writes disc 2 of Saga into the source set's folder as its data track alone, without its cue sheet.
+fn saga_disc_2_without_its_cue(env: &Env) {
+    let track: Vec<RomSpec> = saga(2)
+        .into_iter()
+        .filter(|r| r.name.ends_with(".bin"))
+        .collect();
+    write_loose_folder(
+        &env.tmp.path().join("roots/sets").join(SET),
+        SAGA[1],
+        &track,
+    );
+}
+
+/// A release one disc of which is placed as a healthy CHD isn't released, so another disc of it the source set holds
+/// part of is left Incomplete lacking the rest, in the summary as in a plan.
+#[test]
+fn a_disc_of_a_healthy_placed_release_held_in_part_is_left_incomplete_in_the_summary() {
+    let Some(chdman) = chdman() else { return };
+    let mut env = Env::new(Some(&chdman));
+    placing_chds(&mut env, &chdman);
+    let (folder, selection) = env.folder(&SAGA[..1]);
+    let job = env.build(&env.plan(&folder, selection));
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", states(&env, &job));
+    let set = env.tmp.path().join("roots/sets").join(SET);
+    std::fs::remove_file(set.join(SAGA[1]).join(format!("{}.cue", SAGA[1]))).unwrap();
+    env.audit(stage_select_engine::AuditEvidence::Full);
+    assert_eq!(env.status(SAGA[1]), GameStatus::Incomplete);
+
+    let left = left_agreeing(&env);
+
+    assert_eq!(
+        left.iter().map(|l| l.game.as_str()).collect::<Vec<_>>(),
+        [SAGA[1]],
+        "{left:#?}"
+    );
+}
+
+/// A release every CHD of which is gone, with nothing laid out beside them left, isn't released: each disc is filled
+/// as any placed game with no file left is, so one the source set holds part of is left Incomplete lacking the rest,
+/// in the summary as in a plan.
+#[test]
+fn a_disc_of_a_release_whose_every_file_is_gone_held_in_part_is_left_incomplete_in_the_summary() {
+    let Some(chdman) = chdman() else { return };
+    let mut env = Env::new(Some(&chdman));
+    placing_chds(&mut env, &chdman);
+    let (folder, selection) = env.folder(&SAGA);
+    let job = env.build(&env.plan(&folder, selection));
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", states(&env, &job));
+    for chd in SAGA_CHDS {
+        std::fs::remove_file(env.dir().join(chd)).unwrap();
+    }
+    std::fs::remove_file(env.dir().join("Saga (USA).m3u/Saga (USA).m3u")).unwrap();
+    saga_disc_2_without_its_cue(&env);
+    env.audit(stage_select_engine::AuditEvidence::Full);
+    assert_eq!(env.status(SAGA[1]), GameStatus::Incomplete);
+
+    let left = left_agreeing(&env);
+
+    assert_eq!(
+        left.iter().map(|l| l.game.as_str()).collect::<Vec<_>>(),
+        [SAGA[1]],
+        "{left:#?}"
+    );
+}
+
+/// A release every CHD of which is gone, with its .m3u still beside them, is released whole: no disc of it is left
+/// Incomplete, in the summary as in a plan.
+#[test]
+fn a_disc_of_a_release_whose_every_chd_is_gone_beside_its_m3u_is_released_not_left_incomplete() {
+    let Some(chdman) = chdman() else { return };
+    let mut env = Env::new(Some(&chdman));
+    placing_chds(&mut env, &chdman);
+    let (folder, selection) = env.folder(&SAGA);
+    let job = env.build(&env.plan(&folder, selection));
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", states(&env, &job));
+    for chd in SAGA_CHDS {
+        std::fs::remove_file(env.dir().join(chd)).unwrap();
+    }
+    saga_disc_2_without_its_cue(&env);
+    env.audit(stage_select_engine::AuditEvidence::Full);
+    assert_eq!(env.status(SAGA[1]), GameStatus::Incomplete);
+
+    assert_eq!(left_agreeing(&env), []);
+}

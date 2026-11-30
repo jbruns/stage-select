@@ -1262,6 +1262,7 @@ mod tests {
             built_for: None,
             disk_folders: Vec::new(),
             removed: Vec::new(),
+            gone: None,
         }
     }
 
