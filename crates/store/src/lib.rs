@@ -242,6 +242,18 @@ pub fn payload_read() -> u64 {
     stage_select_engine::meter::read_on_this_thread()
 }
 
+/// Makes every copy on this thread that the kernel would make itself copy as `how` says, on any platform, or, with
+/// `None`, as the kernel does. Only with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn pretend_kernel_copy(how: Option<stage_select_engine::meter::PretendKernel>) {
+    stage_select_engine::meter::pretend_kernel_copy(how);
+}
+
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub use stage_select_engine::meter::PretendKernel;
+
 /// What a test runs at each [`Fault`] point.
 #[doc(hidden)]
 pub type FaultHook = std::sync::Arc<dyn Fn(Fault) + Send + Sync>;

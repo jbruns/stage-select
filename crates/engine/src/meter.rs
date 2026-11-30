@@ -62,6 +62,47 @@ pub fn read_on_this_thread() -> u64 {
     READ.with(Cell::get)
 }
 
+/// What a `copy_file_range` does on a thread that pretends one: copies each chunk as asked, or with each byte
+/// altered, as a kernel copy that gets it wrong would (the block cloning of OpenZFS 2.2.0 and 2.2.1, for one). Only
+/// with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PretendKernel {
+    Faithful,
+    Altering,
+}
+
+#[cfg(feature = "test-seams")]
+thread_local! {
+    static KERNEL: Cell<Option<PretendKernel>> = const { Cell::new(None) };
+}
+
+/// Makes every [`copy_chunked_seen`] on this thread copy in the kernel as `how` says, on any platform, or, with
+/// `None`, as the kernel does. Only with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn pretend_kernel_copy(how: Option<PretendKernel>) {
+    KERNEL.with(|kernel| kernel.set(how));
+}
+
+/// One pretended `copy_file_range` of up to `chunk` bytes, from and to each file's offset.
+#[cfg(feature = "test-seams")]
+fn pretended(
+    how: PretendKernel,
+    mut from: &File,
+    mut to: &File,
+    chunk: usize,
+) -> io::Result<InKernel> {
+    let mut buf = vec![0; chunk];
+    let n = from.read(&mut buf)?;
+    if how == PretendKernel::Altering {
+        buf[..n].iter_mut().for_each(|b| *b ^= 0x5a);
+    }
+    to.write_all(&buf[..n])?;
+    Ok(InKernel::Copied(n))
+}
+
 /// Counts `n` bytes read on this thread to [`read_on_this_thread`].
 #[inline]
 fn seen_read(n: u64) {
@@ -1191,6 +1232,16 @@ pub fn copy_chunked_seen(
     dst: &Tally,
     seen: &mut dyn FnMut(&[u8]),
 ) -> io::Result<(u64, bool)> {
+    #[cfg(feature = "test-seams")]
+    if let Some(how) = KERNEL.with(Cell::get) {
+        return copy_seen_with(
+            (from, src),
+            (to, dst),
+            COPY_CHUNK,
+            &mut |from, to, chunk| pretended(how, from, to, chunk),
+            Some(seen),
+        );
+    }
     copy_seen_with(
         (from, src),
         (to, dst),

@@ -3404,3 +3404,55 @@ fn a_repair_copying_a_placed_file_aside_across_filesystems_reads_it_once_and_its
     // Read once as it is copied, and its copy read back once: nothing read again to delete it.
     assert_eq!(stage_select_store::payload_read() - hashed, 2 * size);
 }
+
+#[test]
+fn a_placed_file_the_kernel_copied_wrong_stays_placed() {
+    let env = Env::new();
+    env.store.copy_across_filesystems(true);
+    env.place("Combat (USA)", &[("junk.bin", b"junk")]);
+    let original = env.library().join("Combat (USA).zip");
+    let bytes = std::fs::read(&original).unwrap();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+
+    // Copied in the kernel, wrong, as by the block cloning of OpenZFS 2.2.0 and 2.2.1: its copy then reads back
+    // as what the kernel wrote, not as the original.
+    stage_select_store::pretend_kernel_copy(Some(stage_select_store::PretendKernel::Altering));
+    env.repair(&plan);
+    stage_select_store::pretend_kernel_copy(None);
+
+    assert_eq!(
+        std::fs::read(&original).unwrap(),
+        bytes,
+        "the original stays where it was placed"
+    );
+    assert_eq!(env.store.placed_files(SET).unwrap().len(), 1);
+    assert!(
+        Env::files_under(&env.library().join(".stage-select/retained/.deleting")).is_empty(),
+        "nothing is left to be deleted"
+    );
+}
+
+#[test]
+fn a_repair_copying_a_placed_file_aside_in_the_kernel_reads_it_once_and_its_copy_once() {
+    let env = Env::new();
+    env.store.copy_across_filesystems(true);
+    env.place("Combat (USA)", &[("junk.bin", b"junk")]);
+    let size = std::fs::metadata(env.library().join("Combat (USA).zip"))
+        .unwrap()
+        .len();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+
+    stage_select_store::pretend_kernel_copy(Some(stage_select_store::PretendKernel::Faithful));
+    let hashed = stage_select_store::payload_read();
+    env.repair(&plan);
+    let read = stage_select_store::payload_read() - hashed;
+    stage_select_store::pretend_kernel_copy(None);
+
+    assert!(!env.library().join("Combat (USA).zip").exists());
+    assert_eq!(env.store.source_kept_files(SET).unwrap().len(), 1);
+    // The kernel's copy counts as a read of the original, which this process never sees: the original is then read
+    // once to hash it, and its copy read back once. Nothing is read again to delete it.
+    assert_eq!(read, 3 * size);
+}

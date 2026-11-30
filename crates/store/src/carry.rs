@@ -235,6 +235,13 @@ pub(crate) fn copy(
             Err(e) => return Ok(Err(format!("{} could not be copied: {e}", o.label))),
         };
         out.sync_all().map_err(io_err)?;
+        let original = match (all, o.sha256) {
+            (true, _) => Some(hex(&hasher.finalize())),
+            // Copied in the kernel, past this process, with nothing it must read as: read once, through the
+            // descriptor it was copied from, so that a copy the kernel got wrong is never taken for it.
+            (false, None) => Some(sha256_of(&src, o.tally).map_err(io_err)?.0),
+            (false, Some(_)) => None,
+        };
         if !same_stamp(&rustix::fs::fstat(&src).map_err(|e| io_err(e.into()))?, &st) {
             return Ok(Err(format!("{} changed while it was copied", o.label)));
         }
@@ -247,10 +254,8 @@ pub(crate) fn copy(
                 o.label
             )));
         }
-        let sha = match all {
-            true => hex(&hasher.finalize()),
-            false => copied.clone(),
-        };
+        // Copied in the kernel, a file Stage Select wrote reads as its copy read back, which must be what it wrote.
+        let sha = original.unwrap_or_else(|| copied.clone());
         if o.sha256.is_some_and(|want| want != sha) {
             return Ok(Err(format!(
                 "{} no longer reads as the file Stage Select wrote",
