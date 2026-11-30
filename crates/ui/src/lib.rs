@@ -2,7 +2,7 @@
 //! Change Plans, Builds and Jobs over the `/api/v1` JSON API (ADR 0005).
 //!
 //! `activity_model`, `arcade_model`, `coverage_model`, `fetch_model`, `model`, `selection_model`, `build_model`, `library_model`, `repair_model`, `source_set_model`, `summary_model`,
-//! `registration`, `settings_model`, `welcome_model`, `kept_model` and `jobs` are pure, as is the logic of `parts`, and tested on the host; the rest renders in the
+//! `registration`, `settings_model`, `welcome_model`, `kept_model`, `recreate_model` and `jobs` are pure, as is the logic of `parts`, and tested on the host; the rest renders in the
 //! browser.
 
 pub mod activity_model;
@@ -24,6 +24,7 @@ pub mod model;
 pub mod parts;
 pub mod permissions_model;
 pub mod placement_model;
+pub mod recreate_model;
 pub mod registration;
 pub mod repair_model;
 pub mod roots_model;

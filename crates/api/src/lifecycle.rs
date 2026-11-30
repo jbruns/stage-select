@@ -126,6 +126,80 @@ pub struct FolderMove {
     pub outcome: Option<String>,
 }
 
+/// What of a Library Folder a Recreate finds gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecreateGone {
+    /// The folder itself is not there.
+    Folder,
+    /// The folder is there, without its marker.
+    Marker,
+}
+
+/// A Placed Game that a Recreate abandons: its only copy Stage Select knew of was lost in the folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbandonedGame {
+    pub source_set: String,
+    pub game: String,
+    /// Its files placed in the folder, by path relative to it, and whether each is still there.
+    pub files: Vec<AbandonedFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbandonedFile {
+    pub path: String,
+    pub there: bool,
+}
+
+/// A plan to recreate a Library Folder whose folder or marker is gone, which you approve by its digest after
+/// confirming each Placed Game it abandons. Approving it creates the folder and the folders above it that are
+/// missing, forgets what the store recorded of the folder's files and kept files that are gone from their paths,
+/// abandons each Placed Game whose only copy was lost there, writes a new marker, and then recovers each Build left
+/// unrecovered, giving one up only when nothing it left is still in the folder. The registration, its removed games
+/// and its selection profile stay; the next Build writes the folder again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Recreation {
+    pub id: i64,
+    pub folder: i64,
+    pub root: String,
+    pub path: String,
+    pub gone: RecreateGone,
+    /// The folders it creates, relative to the Root, outermost first; none when only the marker is gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub creates: Vec<String>,
+    /// The built files it forgets, by name in the folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub built_files: Vec<String>,
+    /// The kept files it forgets, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_files: Vec<i64>,
+    /// The Builds left unrecovered that it recovers once the marker is back, or gives up, by id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builds: Vec<i64>,
+    /// The Placed Games it abandons; you confirm each when you approve it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abandons: Vec<AbandonedGame>,
+    pub digest: String,
+    pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    /// How it ended: `recreated` or `failed: …`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+}
+
+/// Approving a Recreate: the digest you reviewed and each Placed Game you confirm it abandons, by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproveRecreation {
+    pub digest: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abandon: Vec<String>,
+}
+
 /// A plan to set a whole Additions Set aside: every addition still in it is retired into kept files, then the set
 /// is Unregistered. It is not stored; approving it checks its digest against the set as it is then.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

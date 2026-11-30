@@ -1024,6 +1024,7 @@ stage-select ingest holds|unregister <ingest root>
 stage-select library remove <library folder id> <game>... [--action send-back|set-aside|delete]
 stage-select library restore <library folder id> <game>...
 stage-select library delete <library folder id>
+stage-select library recreate <library folder id>
 stage-select root holds <root>
 stage-select profile retire|restore <selection profile>
 stage-select unregistered list
@@ -1040,7 +1041,12 @@ history (its audits, selections, builds and jobs) by the id `list` prints, and `
 `library remove` plans removing games from a library folder, set aside unless you choose another action, for you to
 review and approve in the workbench; `library restore` restores them, so the folder's next build puts them back. See
 "Library folders and builds". `library delete` plans deleting a library folder, for you to review and approve in the
-workbench, and lists anything it would leave in the folder; see "Unregistering".
+workbench, and lists anything it would leave in the folder; see "Unregistering". `library recreate` plans
+recreating a library folder whose folder or marker you deleted, for you to review and approve on its Overview in the
+workbench: it lists the folders it creates and each placed game whose only copy was lost there, which recreating the
+folder gives up. To keep such a game, add it to an ingest folder and plan a repair first. Planning is refused while
+the folder's root is missing, or when the folder would be made on another disk than its files were on, as when its
+share isn't mounted.
 
 ## Service
 

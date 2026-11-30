@@ -226,14 +226,29 @@ fn walk_with_placed(
             std::collections::btree_map::Entry::Occupied(found) => found.into_mut(),
             std::collections::btree_map::Entry::Vacant(at) => {
                 let row = store.read(|c| folder_by_id(c, file.library_folder))?;
-                let opened = open_folder(roots, &row.root, &row.path).map_err(|e| {
-                    Error::Refused(format!(
-                        "play library folder {}/{}, which holds placed games of the source set, can't be opened: {e}",
-                        row.root, row.path
-                    ))
-                })?;
+                let opened = match open_folder(roots, &row.root, &row.path) {
+                    Ok(opened) => Some(opened),
+                    // A folder deleted holds none of its files.
+                    Err(_)
+                        if store.read(|c| {
+                            crate::recreate::deleted(c, roots, file.library_folder)
+                        })? =>
+                    {
+                        None
+                    }
+                    Err(e) => {
+                        return Err(Error::Refused(format!(
+                            "play library folder {}/{}, which holds placed games of the source set, can't be \
+                             opened: {e}",
+                            row.root, row.path
+                        )));
+                    }
+                };
                 at.insert(opened)
             }
+        };
+        let Some(folder) = folder else {
+            continue;
         };
         let Some(st) = folder.stat(&file.path).map_err(io_err)? else {
             continue;
@@ -4537,7 +4552,8 @@ impl Store {
     /// The files of the Placed Game step `step`'s item makes whole that are gone from where they were placed, by
     /// Library Folder and path: forgotten as the step ends ([`Store::done_unplacing`]), since the Game is in the Source
     /// Set's folder again, or each file it is completed with where it is placed is recorded anew. A file still there,
-    /// or in a Library Folder that can't be read now, stays placed.
+    /// or in a Library Folder that can't be read now, stays placed; one of a folder that was deleted
+    /// ([`crate::recreate::deleted`]) is gone.
     fn vanished(&self, r: &Repairing, step: &StepRow) -> Result<Vec<(i64, String)>> {
         let roots = &*self.roots();
         let Some(game) = r.game_of(step) else {
@@ -4549,6 +4565,9 @@ impl Store {
         for file in placed.into_iter().filter(|f| f.game == game) {
             let row = self.read(|c| folder_by_id(c, file.library_folder))?;
             let Ok(dir) = open_folder(roots, &row.root, &row.path) else {
+                if self.read(|c| crate::recreate::deleted(c, roots, file.library_folder))? {
+                    gone.push((file.library_folder, file.path));
+                }
                 continue;
             };
             if dir.stat(&file.path).map_err(io_err)?.is_none() {

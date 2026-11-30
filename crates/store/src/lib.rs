@@ -32,6 +32,7 @@ mod placements;
 pub mod plan_meter;
 mod plans;
 mod profiles;
+mod recreate;
 mod removed;
 mod repairs;
 pub mod romm;
@@ -218,6 +219,15 @@ pub fn pretend_owner(path: &Path, owner: Option<(u32, u32)>) -> std::io::Result<
 #[doc(hidden)]
 pub fn pretend_mount(path: &Path, on: bool) {
     folder_dir::pretend_mount(path, on);
+}
+
+/// Makes the folder at `path`, and each below it, read as on device `dev` while it is given, as a filesystem mounted
+/// there again with a new device number reads: only where a Recreate looks for a mount point. Only with the
+/// `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn pretend_device(path: &Path, dev: Option<u64>) {
+    folder_dir::pretend_device(path, dev);
 }
 
 #[cfg(feature = "test-seams")]
