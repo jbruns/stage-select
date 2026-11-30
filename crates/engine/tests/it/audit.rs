@@ -1108,7 +1108,8 @@ fn an_audit_counts_every_payload_byte_it_reads_for_its_job_its_root_and_in_total
     meter
         .start(8, stage_select_engine::ONE_WORKER_EACH)
         .tally(None)
-        .read(5);
+        .read(5)
+        .unwrap();
     let options = stage_select_engine::Options {
         file: "test.dat".into(),
         confine: None,

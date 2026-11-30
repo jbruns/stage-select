@@ -339,7 +339,7 @@ impl Read for Hashing<'_> {
             let new = &buf[(self.hashed - self.pos) as usize..n];
             self.sha256.update(new);
             if self.once {
-                self.tally.read(new.len());
+                self.tally.read(new.len())?;
             }
             self.hashed = end;
         }
@@ -1620,6 +1620,31 @@ mod tests {
         assert!(verify_stamped(&zip, &wrong, &library).is_err());
         let fewer = [roms[1].clone()];
         assert!(verify_stamped(&zip, &fewer, &library).is_err());
+    }
+
+    #[test]
+    fn a_cancelled_job_stops_verifying_a_zip_under_a_read_cap_at_its_first_read() {
+        let track: Vec<u8> = (0..1u32 << 20).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let zip = torrentzip_at(&[("Quest (USA).bin", &track)], 9);
+        let len = bytes_of(&zip).len() as u64;
+        let (meter, caps) = crate::meter::tests::capped(Some(1 << 40), None);
+        let job = meter.start(
+            1,
+            crate::Workers {
+                readers: 1,
+                hashers: 1,
+            },
+        );
+        let library = job.tally(Some("library"));
+        let _interruptible = crate::meter::Interruptible::new();
+        meter.cancel(1);
+
+        let stamped = verify_stamped(&zip, &[expected("Quest (USA).bin", &track)], &library);
+
+        assert_eq!(stamped, Err("you cancelled the job".into()));
+        let read = meter.root("library").read;
+        assert!(read < len / 4, "it stops at its first read, not after {read} of {len} bytes");
+        assert!(caps.read.untouched(), "nothing more is reserved once cancelled");
     }
 
     #[test]
