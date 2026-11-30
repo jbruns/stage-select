@@ -1605,10 +1605,7 @@ fn a_folder_whose_marker_went_while_a_kept_file_deletion_was_unfinished_gets_its
     assert!(pending.finished_at.is_none(), "{pending:?}");
 
     // Recreate restores the marker and changes no record.
-    let recreation = env
-        .store
-        .plan_library_folder_recreation(folder.id)
-        .unwrap();
+    let recreation = env.store.plan_library_folder_recreation(folder.id).unwrap();
     assert!(
         recreation.built_files.is_empty()
             && recreation.kept_files.is_empty()

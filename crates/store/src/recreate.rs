@@ -71,9 +71,8 @@ struct Recorded {
 }
 
 fn recorded(c: &Connection, folder: i64) -> Result<Recorded> {
-    let mut stmt = c.prepare(
-        "SELECT target, dev, ino FROM built_files WHERE folder_id = ?1 ORDER BY target",
-    )?;
+    let mut stmt =
+        c.prepare("SELECT target, dev, ino FROM built_files WHERE folder_id = ?1 ORDER BY target")?;
     let built = stmt
         .query_map([folder], |r| {
             let dev: Option<i64> = r.get(1)?;

@@ -556,9 +556,14 @@ fn a_build_stopped_once_it_moved_a_games_only_copy_is_recovered_not_given_up_whe
  {
     let env = Env::with(&games());
     let plan = pong_placed_by_rename(&env);
-    env.build_until(&plan, |f| matches!(f, stage_select_store::Fault::PlaceMoved(_)));
+    env.build_until(&plan, |f| {
+        matches!(f, stage_select_store::Fault::PlaceMoved(_))
+    });
     let moved = env.library().join(format!("{PONG}.zip"));
-    assert!(moved.is_file(), "the only copy is in the folder, its placement not recorded");
+    assert!(
+        moved.is_file(),
+        "the only copy is in the folder, its placement not recorded"
+    );
     std::fs::remove_file(env.library().join(".stage-select/marker")).unwrap();
     let (env, blocked) = env.restart();
     assert_eq!(blocked.len(), 1, "recovery needs the marker: {blocked:?}");
@@ -640,7 +645,10 @@ fn a_built_file_put_back_after_the_plan_was_made_is_not_forgotten_and_the_plan_i
     std::fs::write(&tmp, &bytes).unwrap();
     std::fs::rename(&tmp, &zip).unwrap();
     let refused = approve(&env, &recreation, &[]).unwrap_err();
-    assert!(refused.to_string().contains("changed since the plan"), "{refused}");
+    assert!(
+        refused.to_string().contains("changed since the plan"),
+        "{refused}"
+    );
     assert!(
         env.store
             .built_files(env.folder.id)
@@ -654,7 +662,8 @@ fn a_built_file_put_back_after_the_plan_was_made_is_not_forgotten_and_the_plan_i
 }
 
 #[test]
-fn a_folder_whose_share_was_mounted_again_on_a_new_device_is_recreated_keeping_the_files_still_there() {
+fn a_folder_whose_share_was_mounted_again_on_a_new_device_is_recreated_keeping_the_files_still_there()
+ {
     use std::os::unix::fs::MetadataExt;
     let env = Env::with(&games());
     built_as_copies(&env);
@@ -698,7 +707,11 @@ fn a_leftover_marker_new_that_is_no_marker_is_removed_and_the_folder_recreated()
     built_as_copies(&env);
     std::fs::remove_file(env.library().join(format!("{PONG}.zip"))).unwrap();
     std::fs::remove_file(env.library().join(".stage-select/marker")).unwrap();
-    std::fs::write(env.library().join(".stage-select/marker.new"), b"{\"half\":").unwrap();
+    std::fs::write(
+        env.library().join(".stage-select/marker.new"),
+        b"{\"half\":",
+    )
+    .unwrap();
 
     let recreation = plan_recreation(&env);
     assert_eq!(recreation.built_files, [format!("{PONG}.zip")]);
@@ -721,7 +734,8 @@ fn a_leftover_marker_new_that_is_no_marker_is_removed_and_the_folder_recreated()
 }
 
 #[test]
-fn a_leftover_marker_new_that_is_a_marker_stage_select_didnt_write_is_refused_before_anything_changes() {
+fn a_leftover_marker_new_that_is_a_marker_stage_select_didnt_write_is_refused_before_anything_changes()
+ {
     let env = Env::with(&games());
     built_as_copies(&env);
     std::fs::remove_file(env.library().join(format!("{PONG}.zip"))).unwrap();
