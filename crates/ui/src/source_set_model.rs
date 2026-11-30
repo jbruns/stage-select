@@ -7,12 +7,16 @@ use stage_select_api::repair::{RepairPlan, RepairStep};
 use stage_select_api::roots::VoidedPlan;
 use stage_select_api::selection::ARCADE_COVERAGE_REFUSAL;
 use stage_select_api::{
-    AuditEvidence, AuditSummary, Dat, DatChange, DatFormat, Finding, FollowedRevision, JobKind,
-    JobState, OpenRepair, SourceSetStale, SourceSetSummary, StatWalk,
+    AuditEvidence, AuditSummary, Dat, DatChange, DatFormat, Finding, FollowedRevision, Job,
+    JobKind, JobState, OpenRepair, SourceSetStale, SourceSetSummary, StatWalk,
 };
 
+use crate::library_model;
 use crate::model::needs_review_from_counts;
-use crate::parts::status::{PlanState, SourceSetFacts, SourceSetStatus, StaleCause, by_attention};
+use crate::parts::status::{
+    LibraryStatus, PlanState, SourceSetFacts, SourceSetStatus, StaleCause, by_attention,
+};
+use crate::parts::tabs::tab_link;
 use crate::roots_model::voided_lines;
 
 /// The switch that lets Stage Select change a Source Set's folder, as registering and its overview label it.
@@ -625,12 +629,77 @@ pub fn selection_option(selection: &stage_select_api::SelectionRecord) -> String
     )
 }
 
+/// A library folder bound to a source set, as the source sets list's detail pane shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderLine {
+    /// Its live status, as the Library folders list shows it.
+    pub status: LibraryStatus,
+    /// Its root and path.
+    pub location: String,
+    /// Its page.
+    pub href: String,
+    /// The selection profile it builds.
+    pub profile: String,
+    /// The source set's placed games it holds, when it holds any.
+    pub placed: Option<PlacedLink>,
+}
+
+/// How many of a source set's placed games a library folder holds, linking to its files with the only copies first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedLink {
+    /// "holds N placed games".
+    pub text: String,
+    pub href: String,
+}
+
+/// Each library folder bound to the source set, by root and path, with its live status: `jobs` are the live
+/// book's, so a folder a job was just started for shows as running before it is fetched again.
+pub fn folder_lines(summary: &SourceSetSummary, jobs: &[Job]) -> Vec<FolderLine> {
+    summary
+        .library_folders
+        .iter()
+        .map(|bound| {
+            let href = format!("/libraries/{}", bound.id);
+            FolderLine {
+                status: library_model::with_live_jobs(bound.id, bound.status.into(), jobs),
+                location: format!("{}: {}", bound.root, bound.path),
+                placed: bound.placed.map(|n| {
+                    let games = if n == 1 { "game" } else { "games" };
+                    PlacedLink {
+                        text: format!("holds {n} placed {games}"),
+                        href: tab_link(&href, None, &[("sort", "copies")]),
+                    }
+                }),
+                href,
+                profile: bound.profile.clone(),
+            }
+        })
+        .collect()
+}
+
+/// The source set's library folders cell: how many, or "None".
+pub fn folders_label(summary: &SourceSetSummary) -> String {
+    match summary.library_folders.len() {
+        0 => "None".to_string(),
+        n => n.to_string(),
+    }
+}
+
+/// The source sets list's order by library folders: fewest first, then by name.
+pub fn compare_folders(a: &SourceSetSummary, b: &SourceSetSummary) -> std::cmp::Ordering {
+    a.library_folders
+        .len()
+        .cmp(&b.library_folders.len())
+        .then_with(|| a.set.name.cmp(&b.set.name))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
     use stage_select_api::{Finding, SourceSetRecord};
 
+    use stage_select_api::build::LibraryFolderStatus;
     use stage_select_api::roots::VoidedPlanKind;
 
     use super::*;
@@ -780,6 +849,7 @@ mod tests {
             covered_entries: None,
             coverage_unavailable: false,
             folder_problem: None,
+            library_folders: Vec::new(),
         }
     }
 
@@ -1235,5 +1305,133 @@ mod tests {
         assert_eq!(no_coverage([DatFormat::Logiqx]), None);
         assert_eq!(no_coverage([DatFormat::SoftwareList]), None);
         assert_eq!(no_coverage([]), None);
+    }
+
+    fn bound(id: i64, path: &str, placed: Option<u64>) -> stage_select_api::BoundFolder {
+        stage_select_api::BoundFolder {
+            id,
+            root: "play".into(),
+            path: path.into(),
+            profile: "Everyday".into(),
+            status: LibraryFolderStatus::NeverBuilt,
+            placed,
+        }
+    }
+
+    fn with_folders(name: &str, folders: Vec<stage_select_api::BoundFolder>) -> SourceSetSummary {
+        let mut s = named(name, 0);
+        s.library_folders = folders;
+        s
+    }
+
+    #[test]
+    fn a_source_set_with_no_library_folder_shows_none_and_has_no_folder_lines() {
+        let none = with_folders("GB", Vec::new());
+        assert_eq!(folders_label(&none), "None");
+        assert_eq!(folder_lines(&none, &[]), []);
+    }
+
+    #[test]
+    fn the_folders_cell_counts_them() {
+        let one = with_folders("GB", vec![bound(1, "gb", None)]);
+        let two = with_folders("GB", vec![bound(1, "a", None), bound(2, "b", None)]);
+        assert_eq!(folders_label(&one), "1");
+        assert_eq!(folders_label(&two), "2");
+    }
+
+    #[test]
+    fn sorting_by_folders_puts_the_source_sets_nothing_builds_from_first_then_by_name() {
+        let mut sets = [
+            with_folders("NES", vec![bound(1, "a", None), bound(2, "b", None)]),
+            with_folders("SNES", Vec::new()),
+            with_folders("GB", vec![bound(3, "c", None)]),
+            with_folders("Atari", Vec::new()),
+        ];
+        sets.sort_by(compare_folders);
+        let names: Vec<&str> = sets.iter().map(|s| s.set.name.as_str()).collect();
+        assert_eq!(names, ["Atari", "SNES", "GB", "NES"]);
+    }
+
+    #[test]
+    fn each_folder_line_has_its_status_place_profile_and_link() {
+        let set = with_folders("GB", vec![bound(4, "gb", None)]);
+        assert_eq!(
+            folder_lines(&set, &[]),
+            [FolderLine {
+                status: LibraryStatus::NeverBuilt,
+                location: "play: gb".into(),
+                href: "/libraries/4".into(),
+                profile: "Everyday".into(),
+                placed: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn the_folder_holding_placed_games_says_how_many_and_links_to_its_placed_files() {
+        let set = with_folders(
+            "GB",
+            vec![
+                bound(4, "a", Some(12)),
+                bound(5, "b", Some(1)),
+                bound(6, "c", None),
+            ],
+        );
+        let placed: Vec<_> = folder_lines(&set, &[])
+            .into_iter()
+            .map(|l| l.placed)
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                Some(PlacedLink {
+                    text: "holds 12 placed games".into(),
+                    href: "/libraries/4?sort=copies".into(),
+                }),
+                Some(PlacedLink {
+                    text: "holds 1 placed game".into(),
+                    href: "/libraries/5?sort=copies".into(),
+                }),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_line_shows_the_status_the_service_gave_it_in_the_library_folders_vocabulary() {
+        for (given, shown) in [
+            (LibraryFolderStatus::PlanOpen, LibraryStatus::PlanOpen),
+            (LibraryFolderStatus::Drift, LibraryStatus::Drift),
+            (LibraryFolderStatus::Incomplete, LibraryStatus::Incomplete),
+            (LibraryFolderStatus::Stale, LibraryStatus::Stale),
+            (LibraryFolderStatus::Current, LibraryStatus::Current),
+            (LibraryFolderStatus::Running, LibraryStatus::Running),
+            (
+                LibraryFolderStatus::FolderUnusable,
+                LibraryStatus::FolderUnusable,
+            ),
+        ] {
+            let mut folder = bound(4, "gb", None);
+            folder.status = given;
+            let set = with_folders("GB", vec![folder]);
+            assert_eq!(folder_lines(&set, &[])[0].status, shown, "{given:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_line_shows_a_job_just_started_for_the_folder_as_running() {
+        let set = with_folders("GB", vec![bound(4, "gb", None)]);
+        let mut job = job_of("build", "GB", "queued");
+        job.library_folder = Some(4);
+        assert_eq!(
+            folder_lines(&set, &[job.clone()])[0].status,
+            LibraryStatus::Running
+        );
+        job.library_folder = Some(5);
+        assert_eq!(
+            folder_lines(&set, &[job])[0].status,
+            LibraryStatus::NeverBuilt,
+            "another folder's job"
+        );
     }
 }

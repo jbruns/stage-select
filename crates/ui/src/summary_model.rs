@@ -272,6 +272,7 @@ mod tests {
             covered_entries: None,
             coverage_unavailable: false,
             folder_problem: None,
+            library_folders: Vec::new(),
         }
     }
 

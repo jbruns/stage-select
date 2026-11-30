@@ -9,8 +9,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use stage_select_api::DatFormat;
 use stage_select_api::build::{
     AddLibraryFolder, BuildState, BuildSummary, ChangeLibraryFolder, FileOutcome, Incomplete,
-    IncompleteItem, IncompleteReason, LibraryFolder, MARKER, Marker, PlanContent, STATE, Stale,
-    UnfinishedBuild,
+    IncompleteItem, IncompleteReason, LibraryFolder, LibraryFolderFacts, MARKER, Marker,
+    PlanContent, STATE, Stale, UnfinishedBuild,
 };
 use stage_select_api::discs;
 use stage_select_api::paths::{PathTemplate, TokenValues};
@@ -23,7 +23,7 @@ use super::dats::split_dat;
 use super::folder_dir::{FolderDir, Identity, parent_made};
 use super::plans::json;
 use super::profiles::active_profile_id;
-use super::selections::{read_selection, record_by_id};
+use super::selections::{disc_groups, record_by_id};
 use super::sets::{coverage_from_row, resolve, same_coverage, set_by_id, set_by_name};
 use super::{Error, Result, Store, io_error, now};
 use rustix::fs::FileType;
@@ -95,6 +95,161 @@ fn folder_from_row(r: &Row) -> rusqlite::Result<FolderRow> {
         latest_plan: r.get(14)?,
         unregistered_at: r.get(15)?,
     })
+}
+
+/// The registered Library Folders bound to each registered Source Set, or only to the one named `only`, by the Source
+/// Set's name, each set's by Root and path: in one query, with each folder's status worked out by [`status_facts`]
+/// and how many of the Source Set's Placed Games it holds.
+pub(super) fn bound_folders(
+    c: &Connection,
+    only: Option<&str>,
+) -> Result<std::collections::HashMap<String, Vec<stage_select_api::BoundFolder>>> {
+    let rows = c
+        .prepare_cached(
+            "SELECT f.id, f.root, f.path, s.id, s.name, s.dat_id, p.id, p.name, f.generation, f.current_build_id,
+                    f.created_at,
+                    (SELECT max(j.id) FROM jobs j
+                     WHERE j.library_folder_id = f.id AND j.kind IN ('build', 'check')
+                       AND j.state IN ('queued', 'running')),
+                    (SELECT max(pl.id) FROM plans pl WHERE pl.folder_id = f.id),
+                    (SELECT count(*) FROM placed_games g WHERE g.folder_id = f.id AND g.source_set_id = s.id)
+             FROM library_folders f
+             JOIN source_sets s ON s.id = f.source_set_id
+             JOIN profiles p ON p.id = f.profile_id
+             WHERE f.unregistered_at IS NULL AND s.unregistered_at IS NULL AND (?1 IS NULL OR s.name = ?1)
+             ORDER BY s.name, f.root, f.path",
+        )?
+        .query_map([only], |r| {
+            let row = FolderRow {
+                id: r.get(0)?,
+                root: r.get(1)?,
+                path: r.get(2)?,
+                source_set_id: r.get(3)?,
+                source_set: r.get(4)?,
+                dat_id: r.get(5)?,
+                // Neither the status nor the entry reads these.
+                system: String::new(),
+                files: 0,
+                profile_id: r.get(6)?,
+                profile: r.get(7)?,
+                generation: r.get::<_, i64>(8)? as u64,
+                current_build: r.get(9)?,
+                created_at: r.get(10)?,
+                active_job: r.get(11)?,
+                latest_plan: r.get(12)?,
+                unregistered_at: None,
+            };
+            Ok((row, r.get::<_, i64>(13)?))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut out: std::collections::HashMap<String, Vec<stage_select_api::BoundFolder>> =
+        std::collections::HashMap::new();
+    for (row, placed) in rows {
+        let status = status_facts(c, &row)?.status();
+        out.entry(row.source_set.clone())
+            .or_default()
+            .push(stage_select_api::BoundFolder {
+                id: row.id,
+                root: row.root,
+                path: row.path,
+                profile: row.profile,
+                status,
+                placed: (placed > 0).then_some(placed as u64),
+            });
+    }
+    Ok(out)
+}
+
+/// What is true of the folder, enough for its status to be what [`LibraryFolder::status`] of its [`record`] says,
+/// worked out without reading its plans' items or its checks' files. Each fact is read only when no fact of higher
+/// precedence settles the status, so only the status of what it returns is meaningful, not each fact.
+///
+/// Incomplete leaves out what the latest check found at the Selection's targets, which [`incomplete`] adds: such a
+/// check, at the folder's generation, was made after the Build advanced the generation and so after it began, while no
+/// other Job ran on the folder, and every finding it counts makes the folder Drift, which ranks higher.
+pub(super) fn status_facts(c: &Connection, row: &FolderRow) -> Result<LibraryFolderFacts> {
+    let mut facts = LibraryFolderFacts {
+        running: row.active_job.is_some(),
+        ..LibraryFolderFacts::default()
+    };
+    if facts.running {
+        return Ok(facts);
+    }
+    let latest = latest_summary(c, row.id)?;
+    facts.folder_problem = latest
+        .as_ref()
+        .is_some_and(|check| check.folder_problem.is_some());
+    facts.plan_open = !facts.folder_problem && plan_open(c, row)?;
+    if facts.folder_problem || facts.plan_open {
+        return Ok(facts);
+    }
+    let unfinished = unfinished_build(c, row.id)?;
+    facts.built = row.current_build.is_some() || unfinished;
+    let Some(build) = row.current_build else {
+        facts.incomplete = unfinished;
+        return Ok(facts);
+    };
+    let built_at: String = c.query_row(
+        "SELECT COALESCE(finished_at, started_at) FROM builds WHERE id = ?1",
+        [build],
+        |r| r.get(0),
+    )?;
+    facts.drift = latest.is_some_and(|check| check.drifted_from(&built_at));
+    if facts.drift {
+        return Ok(facts);
+    }
+    facts.incomplete = unfinished
+        || c.query_row(
+            "SELECT EXISTS (SELECT 1 FROM build_incomplete WHERE build_id = ?1 AND reason <> 'no_source')",
+            [build],
+            |r| r.get(0),
+        )?
+        || missing_disc(c, build)?;
+    if facts.incomplete {
+        return Ok(facts);
+    }
+    facts.stale = !stale(c, row)?.is_empty();
+    Ok(facts)
+}
+
+/// Whether Build `build`'s full Selection leaves out a disc of a Multi-disc Game it keeps, as [`incomplete`] records
+/// one: unless the Build already records the disc's Game.
+fn missing_disc(c: &Connection, build: i64) -> Result<bool> {
+    let selection: i64 = c.query_row(
+        "SELECT selection_id FROM builds WHERE id = ?1",
+        [build],
+        |r| r.get(0),
+    )?;
+    if record_by_id(c, selection)?.pruned {
+        return Ok(false);
+    }
+    let mut recorded = c.prepare_cached(
+        "SELECT EXISTS (SELECT 1 FROM build_incomplete WHERE build_id = ?1 AND game = ?2)",
+    )?;
+    for group in disc_groups(c, selection)? {
+        for title in discs::missing(&group)
+            .into_values()
+            .filter_map(|t| t.into_iter().next())
+        {
+            if !recorded.query_row(params![build, title], |r| r.get::<_, bool>(0))? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the folder's latest Build stopped before it finished, with no Build succeeded since: whether
+/// [`unfinished`] finds one.
+fn unfinished_build(c: &Connection, folder: i64) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM builds b
+                        WHERE b.folder_id = ?1 AND b.state IN ('failed', 'interrupted')
+                          AND NOT EXISTS (SELECT 1 FROM builds s WHERE s.folder_id = ?1 AND s.id > b.id
+                                            AND s.state = 'succeeded' AND s.kind = 'build'))",
+        [folder],
+        |r| r.get(0),
+    )?)
 }
 
 pub(super) fn folder_by_id(c: &Connection, id: i64) -> Result<FolderRow> {
@@ -530,7 +685,7 @@ pub(super) fn incomplete(c: &Connection, row: &FolderRow) -> Result<Incomplete> 
         }
     }
     if !record_by_id(c, selection)?.pruned {
-        for group in read_selection(c, selection)?.groups {
+        for group in disc_groups(c, selection)? {
             for (number, titles) in discs::missing(&group) {
                 let Some(title) = titles.first() else {
                     continue;

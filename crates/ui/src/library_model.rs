@@ -1,24 +1,17 @@
 //! What the Library Folder screens decide without rendering: a folder's status, the selection a new plan builds,
 //! the page's tabs, and the words for why a folder is stale.
 
-use stage_select_api::build::{BuiltFile, IncompleteCounts, LibraryFolder, RemoveAction, Stale};
+use stage_select_api::build::{BuiltFile, LibraryFolder, RemoveAction, Stale};
 use stage_select_api::selection::ARCADE_COVERAGE_REFUSAL;
 use stage_select_api::storage::release_of;
 use stage_select_api::{Job, JobKind, JobState, SelectionRecord, SourceSetSystem};
 
 use crate::coverage_model::label_in_sentence;
-use crate::model::earlier;
 use crate::parts::status::{LibraryFacts, LibraryStatus, Placement, PlanState, by_attention};
 
 /// Whether the folder's latest check, made since its current build, found it differs from that build.
 pub fn drifted(folder: &LibraryFolder) -> bool {
-    let (Some(check), Some(build)) = (&folder.check, &folder.build) else {
-        return false;
-    };
-    let built = build.finished_at.as_deref().unwrap_or(&build.started_at);
-    !earlier(&check.at, built)
-        && (check.marker.is_some()
-            || check.repacked + check.conflict + check.missing + check.unreadable + check.drift > 0)
+    folder.drifted()
 }
 
 /// Where the folder's plan is, for its Plan tab's icon: being made while you wait (`planning`), carried out by a build
@@ -37,24 +30,7 @@ pub fn plan_state(planning: bool, building: bool, open: bool) -> Option<PlanStat
 
 /// What is true of the folder.
 pub fn facts(folder: &LibraryFolder) -> LibraryFacts {
-    LibraryFacts {
-        running: folder.active_job.is_some(),
-        plan_open: folder.plan_open,
-        drift: drifted(folder),
-        incomplete: folder
-            .incomplete
-            .as_ref()
-            .is_some_and(IncompleteCounts::makes_incomplete)
-            || folder.unfinished.is_some(),
-        stale: !folder.stale.is_empty(),
-        // A first build that failed or was interrupted wrote some files: the folder is incomplete, not never built.
-        built: folder.build.is_some() || folder.unfinished.is_some(),
-        // Whenever it was checked: nothing has read the folder since.
-        folder_problem: folder
-            .check
-            .as_ref()
-            .is_some_and(|c| c.folder_problem.is_some()),
-    }
+    folder.facts()
 }
 
 /// Why the folder can't be used, as its latest check found, for its detail pane and its page; `None` when it can.
@@ -82,13 +58,20 @@ pub fn status(folder: &LibraryFolder) -> LibraryStatus {
 /// The folder's row status, Running too while any of `jobs` not yet ended works on it: the live job book knows of a
 /// job started anywhere before the folder is fetched again.
 pub fn live_status(folder: &LibraryFolder, jobs: &[Job]) -> LibraryStatus {
+    with_live_jobs(folder.id, folder.status().into(), jobs)
+}
+
+/// The status `status` the Service gave folder `id`, Running instead while any of `jobs` not yet ended works on it.
+/// The Library Folders list and the Source Sets list's folder lines both go through it.
+pub fn with_live_jobs(id: i64, status: LibraryStatus, jobs: &[Job]) -> LibraryStatus {
     let working = jobs
         .iter()
-        .any(|j| j.library_folder == Some(folder.id) && !j.state.is_final());
-    LibraryStatus::of(LibraryFacts {
-        running: working || folder.active_job.is_some(),
-        ..facts(folder)
-    })
+        .any(|j| j.library_folder == Some(id) && !j.state.is_final());
+    if working {
+        LibraryStatus::Running
+    } else {
+        status
+    }
 }
 
 /// Where the folder is: its root and its path in it.
@@ -486,6 +469,7 @@ pub fn removal_result(action: RemoveAction, chosen: &ChosenGames) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stage_select_api::build::IncompleteCounts;
     use stage_select_api::build::{
         BuildState, BuildSummary, CheckSummary, PlanSummary, Stale, UnfinishedBuild,
     };

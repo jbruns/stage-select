@@ -96,6 +96,106 @@ pub struct LibraryFolder {
     pub removed: Vec<RemovedGame>,
 }
 
+impl LibraryFolder {
+    /// Whether its latest check, made since its current build, found it differs from that build.
+    pub fn drifted(&self) -> bool {
+        let (Some(check), Some(build)) = (&self.check, &self.build) else {
+            return false;
+        };
+        check.drifted_from(build.finished_at.as_deref().unwrap_or(&build.started_at))
+    }
+
+    /// What is true of it, from which its [`LibraryFolderStatus`] follows. Its `running` is the Job the store knows
+    /// of; a client that follows Jobs live may know of one sooner.
+    pub fn facts(&self) -> LibraryFolderFacts {
+        LibraryFolderFacts {
+            running: self.active_job.is_some(),
+            plan_open: self.plan_open,
+            drift: self.drifted(),
+            incomplete: self
+                .incomplete
+                .as_ref()
+                .is_some_and(IncompleteCounts::makes_incomplete)
+                || self.unfinished.is_some(),
+            stale: !self.stale.is_empty(),
+            // A first Build that failed or was interrupted wrote some files: the folder is Incomplete, not never
+            // built.
+            built: self.build.is_some() || self.unfinished.is_some(),
+            // Whenever it was checked: nothing has read the folder since.
+            folder_problem: self
+                .check
+                .as_ref()
+                .is_some_and(|c| c.folder_problem.is_some()),
+        }
+    }
+
+    /// Its status, as the Library Folders list shows it.
+    pub fn status(&self) -> LibraryFolderStatus {
+        self.facts().status()
+    }
+}
+
+/// A Library Folder's status, highest precedence first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryFolderStatus {
+    /// A Build or check is queued or running for it.
+    Running,
+    /// Its latest check found its folder can't be used: a part of its path below its Root is a symlink.
+    FolderUnusable,
+    /// A Build plan waits on approval.
+    PlanOpen,
+    /// Its latest check, made since its current Build, found its files differ from that Build.
+    Drift,
+    /// Its current Build lacks Games its Selection chose, or its latest Build stopped before it finished.
+    Incomplete,
+    /// Its Source Set, Coverage or Selection Profile changed since its current Build.
+    Stale,
+    Current,
+    NeverBuilt,
+}
+
+/// What is true of a Library Folder, from which its [`LibraryFolderStatus`] follows: the one rule the Service and
+/// the workbench share.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LibraryFolderFacts {
+    /// A Job is queued or running for it.
+    pub running: bool,
+    /// A Build plan is proposed and not yet approved.
+    pub plan_open: bool,
+    pub drift: bool,
+    pub incomplete: bool,
+    pub stale: bool,
+    pub built: bool,
+    /// Its latest check found its folder can't be used: a part of its path is a symlink.
+    pub folder_problem: bool,
+}
+
+impl LibraryFolderFacts {
+    /// The status of highest precedence that applies. Drift, Incomplete and Stale apply only to a folder built;
+    /// Folder unusable applies built or not.
+    pub fn status(self) -> LibraryFolderStatus {
+        use LibraryFolderStatus as S;
+        if self.running {
+            S::Running
+        } else if self.folder_problem {
+            S::FolderUnusable
+        } else if self.plan_open {
+            S::PlanOpen
+        } else if !self.built {
+            S::NeverBuilt
+        } else if self.drift {
+            S::Drift
+        } else if self.incomplete {
+            S::Incomplete
+        } else if self.stale {
+            S::Stale
+        } else {
+            S::Current
+        }
+    }
+}
+
 /// One thing that changed since a Library Folder's current Build: its Source Set, its Source Set's Coverage, or its
 /// Selection Profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,11 +576,53 @@ pub struct PlanRemoval {
     /// The file kept aside, for a removal that keeps one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<KeepAside>,
-    /// For the original of a conversion that stopped before it was disposed of: its game's file, in place already
-    /// in the format the storage policy says. With delete originals after conversion on, the original is deleted
-    /// once that file verifies.
+    /// For the original of a conversion that stopped before it was disposed of: the first of its game's files, all
+    /// in place already in the format the storage policy says. With delete originals after conversion on, the
+    /// original is deleted once every one of them verifies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub converts_to: Option<String>,
+    /// For a file built from an Addition: its id, so that it is told apart from a DAT Game's file of the same name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addition_id: Option<i64>,
+}
+
+/// A list, or, as plans before it was a list held it, one value or none. Read without buffering, which would lose the
+/// nanosecond times a value holds.
+fn one_or_many<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+    struct OneOrMany<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for OneOrMany<T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a list, one value, or null")
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Vec<T>, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Vec<T>, E> {
+            Ok(Vec::new())
+        }
+
+        fn visit_some<D: serde::Deserializer<'de>>(self, d: D) -> Result<Vec<T>, D::Error> {
+            d.deserialize_any(self)
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Vec<T>, A::Error> {
+            Vec::deserialize(SeqAccessDeserializer::new(seq))
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Vec<T>, A::Error> {
+            Ok(vec![T::deserialize(MapAccessDeserializer::new(map))?])
+        }
+    }
+    deserializer.deserialize_any(OneOrMany(std::marker::PhantomData))
 }
 
 /// A file's size and modification time, as a plan saw it.
@@ -569,13 +711,24 @@ pub struct PlanItem {
     /// chose to keep aside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<KeepAside>,
-    /// The game's file built in the other format, under its other name, that this one converts: kept aside once
-    /// this one is in place, and, when the storage policy says so, deleted once this one is verified.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub converts: Option<KeepAside>,
+    /// The game's files built in the other format, under their other names, that the game's new files convert,
+    /// listed on the first of the game's files the plan writes: the game's ROMs as those files hold them are exactly
+    /// its ROMs as the new files will, however many files hold them on either side. Each is read once, before any new
+    /// file of the game is written, kept aside once every new file of the game is in place, and, when the storage
+    /// policy says so, deleted once every one of them is verified. A plan from before held at most one, as an object.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "one_or_many"
+    )]
+    pub converts: Vec<KeepAside>,
     /// For an Addition: which, read from its Additions Set. Its `game` is the addition's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addition: Option<PlanAddition>,
+    /// For an Addition, whatever becomes of it: its id, so that its files are told apart from a DAT Game's of the
+    /// same name. A plan from before set it only through [`addition`](Self::addition).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addition_id: Option<i64>,
     /// For a file a disc layout adds to the Game's own, which the DAT does not list: what it holds. Its `roms` are
     /// empty, and it is written loose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -600,6 +753,13 @@ pub struct PlanItem {
     /// for, which the Operator may choose for the group in the Selection. The Selection itself never depends on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub available: Option<String>,
+}
+
+impl PlanItem {
+    /// The Addition it is of, by id, when it is one, whatever its kind.
+    pub fn addition_of(&self) -> Option<i64> {
+        self.addition_id.or(self.addition.as_ref().map(|a| a.id))
+    }
 }
 
 /// How a Game is placed.
@@ -1471,6 +1631,16 @@ pub struct CheckSummary {
     pub acknowledged: u64,
 }
 
+impl CheckSummary {
+    /// Whether this check, made no earlier than `built` (the current Build's end, or its start when it has none),
+    /// found the folder differs from that Build. A check made before the Build says nothing of it.
+    pub fn drifted_from(&self, built: &str) -> bool {
+        !crate::earlier(&self.at, built)
+            && (self.marker.is_some()
+                || self.repacked + self.conflict + self.missing + self.unreadable + self.drift > 0)
+    }
+}
+
 /// A read-only check of a Library Folder against the store's record of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderCheck {
@@ -1813,6 +1983,25 @@ fn reserved_device(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_items_converts_reads_one_original_or_a_list_of_them() {
+        let keep = r#"{"reason":"replacement","name":"A.zip","file":{"size":1,"mtime_ns":1764000000123456789},"identity":{"dev":3,"ino":4}}"#;
+        let item = |converts: &str| {
+            let json = format!(
+                r#"{{"group":"g","game":"A","target":"A.bin","kind":"repack","roms":[]{converts}}}"#
+            );
+            serde_json::from_str::<PlanItem>(&json).unwrap().converts
+        };
+        assert!(item("").is_empty());
+        assert!(item(r#","converts":null"#).is_empty());
+        let one = item(&format!(r#","converts":{keep}"#));
+        assert_eq!(
+            one.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+            ["A.zip"]
+        );
+        assert_eq!(item(&format!(r#","converts":[{keep},{keep}]"#)).len(), 2);
+    }
 
     #[test]
     fn a_kept_name_never_ends_in_an_es_de_system_extension() {

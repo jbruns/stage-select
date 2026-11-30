@@ -1225,8 +1225,9 @@ mod tests {
             adoptable: false,
             loose: false,
             chd: false,
-            converts: None,
+            converts: Vec::new(),
             addition: None,
+            addition_id: None,
             generated: None,
             place: None,
             changes_source_set: false,
@@ -1529,6 +1530,7 @@ mod tests {
             reason: String::new(),
             keep: None,
             converts_to: None,
+            addition_id: None,
         };
         let plan = content(
             vec![
@@ -1562,6 +1564,7 @@ mod tests {
             reason: reason.into(),
             keep: None,
             converts_to: None,
+            addition_id: None,
         }
     }
 
@@ -1996,6 +1999,7 @@ mod tests {
             reason: String::new(),
             keep: Some(kept),
             converts_to: None,
+            addition_id: None,
         }];
         plan.folder_deletion = Some(serde_json::from_value(serde_json::json!({
             "kept": [{

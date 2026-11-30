@@ -426,6 +426,10 @@ fn a_library_folder_that_became_a_symlink_is_reported_by_its_check_naming_the_sy
         .clone()
         .unwrap();
     assert_eq!(listed.folder_problem, why);
+    let unusable = stage_select_api::build::LibraryFolderStatus::FolderUnusable;
+    assert_eq!(env.store.library_folders().unwrap()[0].status(), unusable);
+    let bound = env.store.source_set_summary(SET).unwrap().library_folders;
+    assert_eq!(bound[0].status, unusable, "{bound:?}");
     assert_eq!(
         std::fs::read_dir(env.play().join("real")).unwrap().count(),
         0

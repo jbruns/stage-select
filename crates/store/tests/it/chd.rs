@@ -801,7 +801,7 @@ fn a_chd_damaged_once_in_place_never_lets_its_original_be_deleted() {
             plan.content
                 .items
                 .iter()
-                .any(|i| i.chd && i.converts.is_some()),
+                .any(|i| i.chd && !i.converts.is_empty()),
             "{:?}",
             plan.content.items
         );
@@ -810,7 +810,7 @@ fn a_chd_damaged_once_in_place_never_lets_its_original_be_deleted() {
         let path = cd.clone();
         let ended = env.build_hooked(&plan, move |fault| {
             if damaged
-                && matches!(fault, stage_select_store::Fault::ConversionKept(_))
+                && matches!(fault, stage_select_store::Fault::AfterPublish(_))
                 && path.exists()
             {
                 let mut perms = std::fs::metadata(&path).unwrap().permissions();
@@ -844,7 +844,13 @@ fn a_chd_damaged_once_in_place_never_lets_its_original_be_deleted() {
             assert!(env.kept(&folder).is_empty(), "{:?}", env.kept(&folder));
             continue;
         }
-        assert_eq!(env.kept(&folder), ["Orbit (USA).zip"], "{damage:?}");
+        // It is verified before its original goes anywhere, so the original stays where it is.
+        assert!(
+            env.kept(&folder).is_empty(),
+            "{damage:?}: {:?}",
+            env.kept(&folder)
+        );
+        assert!(env.dir().join("Orbit (USA).zip").is_file(), "{damage:?}");
         let build = env.store.build_of_job(ended.id).unwrap().unwrap();
         let detail = env.store.build(build.id).unwrap();
         let said: Vec<_> = detail
@@ -853,8 +859,9 @@ fn a_chd_damaged_once_in_place_never_lets_its_original_be_deleted() {
             .filter_map(|i| i.error.as_deref())
             .collect();
         assert!(
-            said.iter().any(|e| e.contains("stays in the kept files")
-                && e.contains("not the file that was checked")),
+            said.iter()
+                .any(|e| e.starts_with("Orbit (USA).zip stays as it is")
+                    && e.contains("not the file that was checked")),
             "{damage:?}: {said:?}"
         );
     }
@@ -911,7 +918,7 @@ fn saga_converting_over(env: &Env, foreign: bool) -> (LibraryFolder, i64, Plan) 
         .content
         .items
         .iter()
-        .filter(|i| i.chd && i.converts.is_some())
+        .filter(|i| i.chd && !i.converts.is_empty())
         .count();
     assert_eq!(converting, 2, "{:?}", plan.content.items);
     let keeping = plan
