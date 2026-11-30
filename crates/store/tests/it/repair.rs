@@ -3533,51 +3533,66 @@ fn a_misnamed_loose_file_is_renamed_into_place_with_nothing_written_or_kept() {
 
 #[test]
 fn a_misnamed_loose_file_changed_while_its_rename_is_queued_leaves_the_file_at_its_name_in_place() {
-    let env = Env::new();
-    set_source_policy(&env, StorageFormat::Loose, false);
-    env.put("Pong (Europe).a26", b"pong");
-    env.put("Pong (USA).a26", b"not pong");
-    env.audit(AuditEvidence::Full);
-    let plan = env.plan();
-    let steps: Vec<&RepairStep> = plan.content.steps.iter().map(|s| &s.step).collect();
-    assert!(
-        steps
-            .iter()
-            .any(|s| matches!(s, RepairStep::Keep { path, .. } if path == "Pong (USA).a26"))
-            && steps
-                .iter()
-                .any(|s| matches!(s, RepairStep::Rename { from, to, .. }
-                if from == "Pong (Europe).a26" && to == "Pong (USA).a26")),
-        "{steps:#?}"
-    );
-    let approved = env
-        .store
-        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
-        .unwrap();
+    // Before the keep of the file at the name starts, and when a stop left it moving with that file still there.
+    for stopped in [false, true] {
+        let env = Env::new();
+        set_source_policy(&env, StorageFormat::Loose, false);
+        env.put("Pong (Europe).a26", b"pong");
+        env.put("Pong (USA).a26", b"not pong");
+        env.audit(AuditEvidence::Full);
+        let plan = env.plan();
+        let keep = plan.content.steps.iter().position(
+            |s| matches!(&s.step, RepairStep::Keep { path, .. } if path == "Pong (USA).a26"),
+        );
+        assert!(
+            keep.is_some()
+                && plan
+                    .content
+                    .steps
+                    .iter()
+                    .any(|s| matches!(&s.step, RepairStep::Rename { from, to, .. }
+                    if from == "Pong (Europe).a26" && to == "Pong (USA).a26")),
+            "{:#?}",
+            plan.content.steps
+        );
+        let approved = env
+            .store
+            .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+            .unwrap();
+        if stopped {
+            let db =
+                rusqlite::Connection::open(env.store.dir().join("stage-select.sqlite")).unwrap();
+            db.execute(
+                "UPDATE repair_steps SET state = 'moving' WHERE plan_id = ?1 AND seq = ?2",
+                rusqlite::params![plan.id, keep.unwrap() as i64],
+            )
+            .unwrap();
+        }
 
-    // While the repair is queued, the file to be renamed changes.
-    env.put("Pong (Europe).a26", b"pong, changed");
-    env.run_repair_job(&approved);
+        // While the repair is queued, the file to be renamed changes.
+        env.put("Pong (Europe).a26", b"pong, changed");
+        env.run_repair_job(&approved);
 
-    assert_eq!(
-        std::fs::read(env.set().join("Pong (USA).a26")).unwrap(),
-        b"not pong",
-        "the file at the name is never set aside for a rename that cannot happen"
-    );
-    assert_eq!(
-        std::fs::read(env.set().join("Pong (Europe).a26")).unwrap(),
-        b"pong, changed"
-    );
-    assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
-    let done = env.store.repair_plan(plan.id).unwrap();
-    assert!(
-        done.outcomes.iter().any(|o| !o.done
-            && o.error
-                .as_deref()
-                .is_some_and(|e| e.contains("Pong (Europe).a26 changed since the plan was made"))),
-        "{:#?}",
-        done.outcomes
-    );
+        assert_eq!(
+            std::fs::read(env.set().join("Pong (USA).a26")).unwrap(),
+            b"not pong",
+            "stopped: {stopped}: the file at the name is never set aside for a rename that cannot happen"
+        );
+        assert_eq!(
+            std::fs::read(env.set().join("Pong (Europe).a26")).unwrap(),
+            b"pong, changed"
+        );
+        assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
+        let done = env.store.repair_plan(plan.id).unwrap();
+        assert!(
+            done.outcomes.iter().any(|o| !o.done
+                && o.detail.iter().any(|d| d.contains(
+                    "Pong (Europe).a26 changed since the plan was made; it was left as it is"
+                ))),
+            "{:#?}",
+            done.outcomes
+        );
+    }
 }
 
 #[test]

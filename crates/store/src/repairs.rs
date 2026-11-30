@@ -466,8 +466,8 @@ fn checks_as(
     }
 }
 
-/// Why Rename source `from`, `name` in `dir` and `in_place` as the plan saw it or not, can't be renamed: it changed
-/// since the plan was made, or no longer reads as exactly `roms`. None when it can.
+/// Why Rename source `from`, which is `name` in `dir`, can't be renamed: it is not the file the plan saw (`in_place`
+/// false), or no longer reads as exactly `roms`. None when it can be.
 fn source_changed(
     (dir, name): (&FolderDir, &str),
     in_place: bool,
@@ -476,16 +476,23 @@ fn source_changed(
     tally: &Tally,
 ) -> Result<Option<String>> {
     if !in_place {
-        return Ok(Some(format!(
-            "{from} changed since the plan was made; it was left as it is"
-        )));
+        return Ok(Some(format!("{from} changed since the plan was made")));
     }
     Ok(holds_exactly(dir, name, seen, roms, loose, tally)
         .map_err(io_err)?
         .err()
-        .map(|why| {
-            format!("{from} no longer reads as the audit found it: {why}; it was left as it is")
-        }))
+        .map(|why| format!("{from} no longer reads as the audit found it: {why}")))
+}
+
+/// Whether `path` of the repair `r` is still, without following a symlink, the file `seen`.
+fn still_seen(r: &Repairing, path: &str, seen: &Seen) -> Result<bool> {
+    let Ok((base, rel)) = r.locate(path) else {
+        return Ok(false);
+    };
+    let Ok((parent, name)) = parent_of(base, rel) else {
+        return Ok(false);
+    };
+    is_seen(parent.as_ref().unwrap_or(base), name, seen).map_err(io_err)
 }
 
 /// Whether `name` in `dir` is, without following a symlink, the regular file `id`.
@@ -2561,14 +2568,17 @@ impl Store {
                     }
                 }
                 // The file at a Rename's target is set aside only once the file renamed there still reads as
-                // the plan found it, so that one changed since leaves both where they are.
-                if step.state == "pending"
-                    && let Some(why) = self.rename_onto_changed(r, path)?
-                {
+                // the plan found it, so that one changed since leaves both where they are: before a Keep starts, and
+                // again when a stop left it moving with the file still in place.
+                let unmoved = step.state == "pending"
+                    || (step.state == "moving" && still_seen(r, path, &seen_of(seen))?);
+                if unmoved && let Some(why) = self.rename_onto_changed(r, path)? {
                     return self.step_failed(
                         step,
                         "skipped",
-                        format!("{path} was left as it is, since {why}"),
+                        format!(
+                            "{path} was left as it is, as the file to be renamed in its place can't be: {why}"
+                        ),
                     );
                 }
                 self.run_keep(r, step, path, kept_name, reason, &seen_of(seen))
@@ -3855,7 +3865,7 @@ impl Store {
                 (seen, roms, loose),
                 r.tally(from),
             )? {
-                return self.step_failed(step, "failed", why);
+                return self.step_failed(step, "failed", format!("{why}; it was left as it is"));
             }
             self.step_state(step, "moving")?;
             _pin = parent.pin(name, seen.identity);
@@ -3965,7 +3975,7 @@ impl Store {
                 .locate(from)
                 .and_then(|(base, rel)| Ok((base, parent_of(base, rel)?)))
             {
-                Err(e) => Some(format!("{e}; it was left as it is")),
+                Err(e) => Some(e.to_string()),
                 Ok((base, (parent, name))) => {
                     let parent = parent.as_ref().unwrap_or(base);
                     let in_place = is_seen(parent, name, &seen).map_err(io_err)?;
@@ -3979,7 +3989,7 @@ impl Store {
                 }
             };
             if let Some(why) = why {
-                self.fail_step(&s, "failed", why.clone())?;
+                self.fail_step(&s, "failed", format!("{why}; it was left as it is"))?;
                 return Ok(Some(why));
             }
         }
