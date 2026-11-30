@@ -461,7 +461,7 @@ pub fn fills_cell(left: &LeftIncomplete) -> String {
         (false, true) => Some("Another pack"),
         (false, false) => None,
     };
-    match (cue, has(Fill::IngestItem)) {
+    match (cue, has(Fill::IngestItem) || has(Fill::IngestDisk)) {
         (Some(cue), true) => format!("{cue}, ingest"),
         (Some(cue), false) => cue.to_owned(),
         (None, _) => "Ingest item".to_owned(),
@@ -1227,6 +1227,7 @@ mod tests {
             placed: false,
             ingest_folders: Vec::new(),
             cue_packs: Vec::new(),
+            whole: false,
             item: None,
         }
     }
@@ -1251,6 +1252,11 @@ mod tests {
         assert_eq!(fills_cell(&left("a", &[ImportCuePack])), "Cue pack");
         assert_eq!(fills_cell(&left("a", &[NotInCuePacks])), "Another pack");
         assert_eq!(fills_cell(&left("a", &[IngestItem])), "Ingest item");
+        assert_eq!(fills_cell(&left("a", &[IngestDisk])), "Ingest item");
+        assert_eq!(
+            fills_cell(&left("a", &[NotInCuePacks, IngestDisk])),
+            "Another pack, ingest"
+        );
         assert_eq!(
             fills_cell(&left("a", &[IngestItem, ImportCuePack, IngestItem])),
             "Cue pack, ingest"

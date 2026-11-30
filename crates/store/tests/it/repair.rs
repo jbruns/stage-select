@@ -4863,6 +4863,7 @@ fn quest_left_incomplete(lacks: &[(&str, Fill)], cue_packs: &[&str]) -> LeftInco
         placed: false,
         ingest_folders: vec!["in".into()],
         cue_packs: cue_packs.iter().map(|p| p.to_string()).collect(),
+        whole: false,
         item: None,
     }
 }
@@ -4910,6 +4911,36 @@ fn a_game_lacking_a_cue_sheet_no_imported_cue_pack_holds_names_the_packs_looked_
             &[("Quest (USA).cue", Fill::NotInCuePacks)],
             &["Test - System (cues).zip"]
         )]
+    );
+}
+
+#[test]
+fn a_zipped_game_lacking_a_sheet_no_cue_pack_holds_says_to_add_the_whole_game() {
+    let env = Env::with("Redump", &disc_games());
+    set_disc_policy(&env, StorageFormat::TorrentZip, false);
+    let quest = disc_of("Quest (USA)");
+    let tracks: Vec<(&str, &[u8])> = quest[1..]
+        .iter()
+        .map(|r| (r.name, r.payload.as_slice()))
+        .collect();
+    write_zip(&env.set().join("Quest (USA).zip"), &tracks);
+    env.audit(AuditEvidence::Full);
+    import_cue_pack(
+        &env,
+        &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
+    );
+
+    let plan = env.plan();
+
+    assert_eq!(
+        plan.content.left_incomplete,
+        [LeftIncomplete {
+            whole: true,
+            ..quest_left_incomplete(
+                &[("Quest (USA).cue", Fill::NotInCuePacks)],
+                &["Test - System (cues).zip"]
+            )
+        }]
     );
 }
 
@@ -5531,6 +5562,15 @@ fn tracks_arriving_one_by_one_are_moved_into_the_loose_folder_and_the_plan_says_
     write_loose_folder(&env.set(), "Quest (USA)", &quest[..2]);
     env.audit(AuditEvidence::Full);
     env.ingest("track 2.bin", |p| write_file(p, &quest[2].payload));
+    // Chosen to be left, its item writes nothing, so the reason names no item.
+    let left = env.plan_with(&[("game:Quest (USA)", RepairChoice::Leave)]);
+    assert_eq!(
+        left.content.left_incomplete,
+        [quest_left_incomplete(
+            &[(quest[3].name, Fill::IngestItem)],
+            &[]
+        )]
+    );
 
     let plan = env.plan();
     let fill = item(&plan, "game:Quest (USA)");

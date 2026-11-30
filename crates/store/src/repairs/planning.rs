@@ -1411,7 +1411,7 @@ fn fills_disks(dat: &Dat, c: &FillCandidate) -> bool {
 /// proved when it was assessed (ADR 0026): moved as it is into a family's folder, `<parent>/<disk>.chd`, that of the
 /// furthest of its ancestors that lists it, its parent or its BIOS, under that one's name for it. A file there that
 /// holds nothing of it, such as a delta or an older CHD, is kept aside for it; one the Audit didn't read as it is now
-/// leaves it as it is.
+/// leaves it as it is. Returns each Game a missing Disk no item holds leaves Incomplete, with what would fill it.
 fn disk_fills<'p>(
     i: &Inputs,
     usable: &BTreeMap<&'p str, Usable>,
@@ -1420,7 +1420,8 @@ fn disk_fills<'p>(
     referenced: &mut BTreeSet<&'p str>,
     proposed: &mut Vec<Proposed>,
     notes: &mut Vec<String>,
-) {
+) -> Vec<LeftIncomplete> {
+    let mut left = Vec::new();
     let missing: HashSet<(&str, &str)> = i
         .report
         .games
@@ -1450,6 +1451,17 @@ fn disk_fills<'p>(
                         && c.matched.roms.iter().any(|m| m.rom == d.name)
                 })
         }) else {
+            // Nothing holds it: each Game it leaves Incomplete says so, and what would fill it.
+            for d in disks {
+                let game = &i.dat.games[d.game];
+                if reported_incomplete(i, game) {
+                    let lacks = vec![LackedRom {
+                        name: d.name.clone(),
+                        fill: Fill::IngestDisk,
+                    }];
+                    add_left(&mut left, [reason(i, game, lacks, false, false, None)]);
+                }
+            }
             continue;
         };
         let c = &i.candidates[candidate];
@@ -1514,6 +1526,7 @@ fn disk_fills<'p>(
             release: None,
         });
     }
+    left
 }
 
 /// The ROMs each Game's ZIP or folder holds once repaired, by the Game's index, as the Set Layout lays them out (ADR
@@ -1770,34 +1783,96 @@ fn roms_of(dat: &Dat, game: usize) -> Vec<ExpectedRom> {
         .collect()
 }
 
-/// Game `game`, left Incomplete lacking the ROMs `lacks`, which no source holds, with what would fill each: a cue pack
-/// for a `.cue` sheet, an Ingest Folder item for any other ROM. `placed` when it is a Placed Game, read only where it
-/// is placed; `item` is the plan's item that fills what it can of it.
-fn left_incomplete(
+/// Whether the Audit found Game `game` Incomplete: only such a Game is given a reason it is left so. A Complete one
+/// lacks nothing it needs, whatever optional ROM it lacks, and a Missing one has no file at all.
+fn reported_incomplete(i: &Inputs, game: &str) -> bool {
+    (i.report.games.iter())
+        .any(|g| g.name == game && g.status == stage_select_api::GameStatus::Incomplete)
+}
+
+/// A Game left Incomplete lacking `lacks`, which no source holds, with where Stage Select looked.
+fn reason(
     i: &Inputs,
     game: &str,
-    lacks: &[&str],
+    lacks: Vec<LackedRom>,
     placed: bool,
+    whole: bool,
     item: Option<String>,
 ) -> LeftIncomplete {
+    LeftIncomplete {
+        game: game.to_owned(),
+        dat: i.dat_name.to_owned(),
+        lacks,
+        placed,
+        ingest_folders: i.ingest_folders.to_vec(),
+        cue_packs: i.cue_packs.to_vec(),
+        whole,
+        item,
+    }
+}
+
+/// The Games left Incomplete as Game `index` is planned, lacking the ROMs `lacked` of its container, each by its index
+/// in `owners` (the ROMs it holds, [`wanted_roms`]), which no source holds, with what would fill each: a cue pack for
+/// a `.cue` sheet, an Ingest Folder item for any other ROM. Each ROM is the reason of the Game whose ROM it is, the Game
+/// itself or, in a merged parent's ZIP, its clone, and only when that Game needs it, as one not optional and dumped,
+/// and the Audit found that Game Incomplete. A Dependency's ROM, which a non-merged ZIP holds too, is the Dependency's
+/// own to fill. `placed` when Game `index` is a Placed Game, read only where it is placed; `whole` when it is stored
+/// as an Ingest Folder item fills it only whole; `item` is the plan's item that fills what it can of it.
+#[allow(clippy::too_many_arguments)]
+fn left_incomplete(
+    i: &Inputs,
+    layout_index: &LayoutIndex,
+    index: usize,
+    owners: &[usize],
+    lacked: impl IntoIterator<Item = usize>,
+    placed: bool,
+    whole: bool,
+    item: Option<String>,
+) -> Vec<LeftIncomplete> {
     let fill = |name: &str| match (is_cue(name), i.cue_packs.is_empty()) {
         (false, _) => Fill::IngestItem,
         (true, true) => Fill::ImportCuePack,
         (true, false) => Fill::NotInCuePacks,
     };
-    LeftIncomplete {
-        game: game.to_owned(),
-        dat: i.dat_name.to_owned(),
-        lacks: (lacks.iter())
-            .map(|&name| LackedRom {
-                name: name.to_owned(),
-                fill: fill(name),
-            })
-            .collect(),
-        placed,
-        ingest_folders: i.ingest_folders.to_vec(),
-        cue_packs: i.cue_packs.to_vec(),
-        item,
+    let mut by_game: BTreeMap<usize, Vec<LackedRom>> = BTreeMap::new();
+    for n in lacked {
+        let rom = &i.dat.roms[owners[n]];
+        let owner = rom.game;
+        if !rom.needed() || (owner != index && layout_index.family(owner) != index) {
+            continue;
+        }
+        by_game.entry(owner).or_default().push(LackedRom {
+            name: rom.name.clone(),
+            fill: fill(&rom.name),
+        });
+    }
+    (by_game.into_iter())
+        .filter(|(g, _)| reported_incomplete(i, &i.dat.games[*g]))
+        .map(|(g, lacks)| {
+            let game = &i.dat.games[g];
+            match g == index {
+                true => reason(i, game, lacks, placed, whole, item.clone()),
+                false => {
+                    let placed = i.placed.get(game).is_some_and(|p| p.is_some());
+                    reason(i, game, lacks, placed, whole, None)
+                }
+            }
+        })
+        .collect()
+}
+
+/// Adds `found` to the Games left Incomplete `into`, in one reason per Game.
+fn add_left(into: &mut Vec<LeftIncomplete>, found: impl IntoIterator<Item = LeftIncomplete>) {
+    for l in found {
+        match into.iter_mut().find(|o| o.game == l.game) {
+            Some(o) => {
+                o.lacks.extend(l.lacks);
+                o.placed |= l.placed;
+                o.whole |= l.whole;
+                o.item = o.item.take().or(l.item);
+            }
+            None => into.push(l),
+        }
     }
 }
 
@@ -2119,7 +2194,8 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             })
             .then_some(*path)
     }));
-    disk_fills(
+    // The Games left Incomplete by a Disk nothing holds, told after any ROM each lacks.
+    let disk_left = disk_fills(
         i,
         &usable,
         &left_conflicts,
@@ -2677,13 +2753,21 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                         "{summary}; {} still missing: no file of the source set, cue pack or ingest folder holds it",
                         missing.join(", ")
                     );
-                    incomplete.push(left_incomplete(
-                        i,
-                        game,
-                        &missing,
-                        location.is_some(),
-                        Some(item.key.clone()),
-                    ));
+                    let lacked =
+                        (0..roms.len()).filter(|&n| !exact_loose(&targets[n], n) && unsourced(n));
+                    add_left(
+                        &mut incomplete,
+                        left_incomplete(
+                            i,
+                            &layout_index,
+                            index,
+                            &owners[index],
+                            lacked,
+                            location.is_some(),
+                            false,
+                            Some(item.key.clone()),
+                        ),
+                    );
                 }
                 used_candidates.extend(fills.iter().map(|c| c.item.id));
                 proposed.push(Proposed {
@@ -2898,14 +2982,25 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             }
             continue;
         }
-        // The ROMs nothing holds, which leave the Game Incomplete.
-        let lacks: Vec<&str> = (0..roms.len())
-            .filter(|&n| unsourced(n))
-            .map(|n| roms[n].name.as_str())
-            .collect();
+        // The Games left Incomplete by the ROMs nothing holds.
+        let left = || {
+            let lacked = (0..roms.len()).filter(|&n| unsourced(n));
+            let whole = folder.is_none();
+            let placed = location.is_some();
+            left_incomplete(
+                i,
+                &layout_index,
+                index,
+                &owners[index],
+                lacked,
+                placed,
+                whole,
+                None,
+            )
+        };
         if folder.is_some() {
             if !attributable.is_empty() || !occupants.is_empty() {
-                incomplete.push(left_incomplete(i, game, &lacks, location.is_some(), None));
+                add_left(&mut incomplete, left());
             }
             continue;
         }
@@ -2961,7 +3056,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                     item = c.item.name,
                 ));
             } else if location.is_some() || !attributable.is_empty() || !occupants.is_empty() {
-                incomplete.push(left_incomplete(i, game, &lacks, location.is_some(), None));
+                add_left(&mut incomplete, left());
             }
             continue;
         };
@@ -3561,6 +3656,14 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
         return Err(Error::Refused(format!(
             "{item} would set a file aside before the copy it relies on is written; plan again"
         )));
+    }
+    add_left(&mut incomplete, disk_left);
+    // A Game's item is named only when, as chosen, it writes something of the Game.
+    for l in &mut incomplete {
+        l.item = l
+            .item
+            .take()
+            .filter(|key| steps.iter().any(|s| s.item == *key));
     }
     let releasing = proposed
         .iter()

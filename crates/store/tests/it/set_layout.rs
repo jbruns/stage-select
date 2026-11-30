@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use stage_select_api::build::AddLibraryFolder;
 use stage_select_api::repair::{
-    Fill, PlanRepair, RepairChoice, RepairKind, RepairPlan, RepairStep,
+    Fill, LackedRom, PlanRepair, RepairChoice, RepairKind, RepairPlan, RepairStep,
 };
 use stage_select_api::selection::SelectionProfile;
 use stage_select_api::storage::{SetLayout, StorageFormat, SystemStorage, split_placed};
@@ -981,6 +981,37 @@ fn listxml_optional() -> String {
 }
 
 #[test]
+fn a_merged_parent_whose_clone_lacks_its_own_rom_gives_the_reason_to_the_clone() {
+    let env = Env::new();
+    env.zip("acmebios.zip", &["bios.u1"]);
+    env.zip("acmesnd.zip", &["snd.u2"]);
+    // The merged ZIP holds the parent whole, and with it the graphics the clone shares, but not the clone's program.
+    env.zip("blaster.zip", &["gfx.u4", "prog.u3"]);
+    env.layout(SetLayout::Merged);
+    let report = env.audit();
+    let status = statuses(&report);
+    assert_eq!(status.get("blaster"), Some(&GameStatus::Complete));
+    assert_eq!(status.get("blasterj"), Some(&GameStatus::Incomplete));
+
+    let plan = env.plan();
+
+    let left = &plan.content.left_incomplete;
+    assert_eq!(
+        left.iter().map(|l| l.game.as_str()).collect::<Vec<_>>(),
+        ["blasterj"],
+        "{left:#?}"
+    );
+    assert_eq!(
+        left[0].lacks,
+        [LackedRom {
+            name: "progj.u3".into(),
+            fill: Fill::IngestItem
+        }]
+    );
+    assert!(left[0].whole && left[0].item.is_none(), "{left:#?}");
+}
+
+#[test]
 fn a_placed_clone_without_an_optional_rom_its_parent_holds_stays_placed_in_any_layout() {
     for layout in SetLayout::ALL {
         a_placed_clone_without_an_optional_rom_its_parent_holds_stays_placed_under(layout);
@@ -1017,16 +1048,9 @@ fn a_placed_clone_without_an_optional_rom_its_parent_holds_stays_placed_under(la
             || !i.path.as_deref().unwrap_or_default().contains("blasterb")),
         "{layout:?}: {items:#?}"
     );
+    // The clone is Complete without its optional ROM, so the plan gives it no reason to be left incomplete.
     let left = &plan.content.left_incomplete;
-    assert!(
-        left.iter().any(|l| l.game == "blasterb"
-            && l.placed
-            && l.lacks
-                .iter()
-                .map(|r| (r.name.as_str(), r.fill))
-                .eq([("extra.u6", Fill::IngestItem)])),
-        "{layout:?}: {left:#?}"
-    );
+    assert!(left.is_empty(), "{layout:?}: {left:#?}");
     if items.iter().any(|i| i.chosen != RepairChoice::Leave) {
         env.approve(&plan);
     }

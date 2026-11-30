@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use crate::common::*;
 use stage_select_api::ingest::{ItemState, Need, Proposal};
-use stage_select_api::repair::{PlanRepair, RepairChoice, RepairKind, RepairPlan};
+use stage_select_api::repair::{Fill, LackedRom, PlanRepair, RepairChoice, RepairKind, RepairPlan};
 use stage_select_api::roots::{RootKind, RootSpec};
 use stage_select_api::storage::{SetLayout, StoragePolicy, SystemStorage};
 use stage_select_api::{AuditEvidence, EvidenceLevel, Finding, GameStatus, JobState, Reuse};
@@ -567,6 +567,38 @@ fn a_family_repacked_into_any_set_layout_leaves_its_disk_in_its_parents_folder()
             );
         }
     }
+}
+
+#[test]
+fn a_game_whose_disk_no_ingest_folder_holds_is_left_incomplete_naming_the_disk() {
+    // No CHD is made or read, so chdman need not be there.
+    let scratch = tempfile::tempdir().unwrap();
+    let rom = format!(
+        r#"    <rom name="prog.u1" size="7" crc="{:08x}"/>"#,
+        crc32fast::hash(b"program")
+    );
+    let sha1 = "0123456789abcdef0123456789abcdef01234567";
+    let env = Env::new(
+        scratch.path().join("no-chdman"),
+        &[("blaster", "", format!("{rom}\n{}", disk("blaster", sha1)))],
+    );
+    write_zip(&env.set().join("blaster.zip"), &[("prog.u1", b"program")]);
+    let report = env.audit(AuditEvidence::Full);
+    assert_eq!(status(&report, "blaster"), GameStatus::Incomplete);
+
+    let plan = env.plan();
+
+    let left = &plan.content.left_incomplete;
+    assert_eq!(left.len(), 1, "{left:#?}");
+    assert_eq!(left[0].game, "blaster");
+    assert_eq!(
+        left[0].lacks,
+        [LackedRom {
+            name: "blaster.chd".into(),
+            fill: Fill::IngestDisk
+        }]
+    );
+    assert_eq!(left[0].ingest_folders, ["in"]);
 }
 
 #[test]

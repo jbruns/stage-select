@@ -320,7 +320,12 @@ pub struct LeftIncomplete {
     /// Every cue pack of the DAT looked in, by its file name, as imported.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cue_packs: Vec<String>,
-    /// The plan's item that fills what it can of the Game, by its key, when one does.
+    /// Whether the Game is stored so that an Ingest Folder item fills it only when it holds the Game whole, as a ZIP
+    /// is: then a `.cue` sheet no cue pack holds comes in an item holding the whole Game. A loose folder takes a ROM
+    /// at a time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+    /// The plan's item that fills what it can of the Game, by its key, when one does and its steps write something.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
 }
@@ -342,14 +347,20 @@ pub enum Fill {
     ImportCuePack,
     /// A `.cue` sheet that no cue pack imported for the DAT holds: another cue pack, or an Ingest Folder item.
     NotInCuePacks,
+    /// A MAME Disk (ADR 0026): its CHD, in a folder named for the Game, added to an Ingest Folder.
+    IngestDisk,
 }
 
 impl Fill {
     /// Whether a cue pack would fill it.
     pub fn is_cue(self) -> bool {
-        self != Fill::IngestItem
+        matches!(self, Fill::ImportCuePack | Fill::NotInCuePacks)
     }
 }
+
+/// How an item added to an Ingest Folder reaches a plan: a plan reads only the items a scan assessed.
+const SCAN: &str =
+    "choose Scan now on that ingest folder, or let its scheduled scan run, then plan again";
 
 impl LeftIncomplete {
     /// Whether a cue pack would fill some ROM it lacks: a `.cue` sheet.
@@ -402,13 +413,23 @@ impl LeftIncomplete {
     pub fn fill_line(&self, fill: Fill) -> String {
         match fill {
             Fill::IngestItem => format!(
-                "Add an item holding {} to an ingest folder, then plan again.",
+                "Add an item holding {} to an ingest folder, {SCAN}.",
+                self.game
+            ),
+            Fill::IngestDisk => format!(
+                "Add a folder named {} holding its CHD to an ingest folder, {SCAN}.",
                 self.game
             ),
             Fill::ImportCuePack => format!("Import a cue pack for {}, then plan again.", self.dat),
+            // A whole Game's item fills a ZIP; a loose folder takes the sheet alone.
+            Fill::NotInCuePacks if self.whole => format!(
+                "The cue packs you imported for {} don't hold this sheet: import one that does, then plan again. \
+                 Or add an item holding the whole of {}, its sheet included, to an ingest folder, {SCAN}.",
+                self.dat, self.game
+            ),
             Fill::NotInCuePacks => format!(
-                "The cue packs you imported for {} don't hold this sheet: import one that does, or add an item \
-                 holding it to an ingest folder, then plan again.",
+                "The cue packs you imported for {} don't hold this sheet: import one that does, then plan again. \
+                 Or add an item holding the sheet to an ingest folder, {SCAN}.",
                 self.dat
             ),
         }
@@ -567,6 +588,7 @@ mod tests {
             placed: false,
             ingest_folders: ingest.iter().map(|s| s.to_string()).collect(),
             cue_packs: packs.iter().map(|s| s.to_string()).collect(),
+            whole: false,
             item: None,
         }
     }
@@ -591,7 +613,46 @@ mod tests {
         );
         assert_eq!(
             q.fill_line(Fill::IngestItem),
-            "Add an item holding Quest (USA) to an ingest folder, then plan again."
+            "Add an item holding Quest (USA) to an ingest folder, choose Scan now on that ingest folder, or let \
+             its scheduled scan run, then plan again."
+        );
+    }
+
+    #[test]
+    fn a_sheet_no_cue_pack_holds_comes_alone_for_a_loose_folder_and_with_the_whole_game_for_a_zip()
+    {
+        let loose = quest(
+            &[("Quest (USA).cue", Fill::NotInCuePacks)],
+            &["in"],
+            &["a.zip"],
+        );
+        assert_eq!(
+            loose.fill_line(Fill::NotInCuePacks),
+            "The cue packs you imported for Redump/Test - System don't hold this sheet: import one that does, then \
+             plan again. Or add an item holding the sheet to an ingest folder, choose Scan now on that ingest \
+             folder, or let its scheduled scan run, then plan again."
+        );
+        let zip = LeftIncomplete {
+            whole: true,
+            ..loose
+        };
+        assert_eq!(
+            zip.fill_line(Fill::NotInCuePacks),
+            "The cue packs you imported for Redump/Test - System don't hold this sheet: import one that does, then \
+             plan again. Or add an item holding the whole of Quest (USA), its sheet included, to an ingest folder, \
+             choose Scan now on that ingest folder, or let its scheduled scan run, then plan again."
+        );
+    }
+
+    #[test]
+    fn a_disk_no_ingest_folder_holds_is_filled_by_its_chd_in_a_folder_named_for_the_game() {
+        let mut q = quest(&[("quest.chd", Fill::IngestDisk)], &["in"], &[]);
+        q.game = "blaster".into();
+        assert!(!q.lacks_cue());
+        assert_eq!(
+            q.fill_line(Fill::IngestDisk),
+            "Add a folder named blaster holding its CHD to an ingest folder, choose Scan now on that ingest folder, \
+             or let its scheduled scan run, then plan again."
         );
     }
 
@@ -632,5 +693,6 @@ mod tests {
         let json = serde_json::to_value(&q).unwrap();
         assert_eq!(json["lacks"][0]["fill"], "import_cue_pack");
         assert!(json.get("placed").is_none() && json.get("item").is_none());
+        assert!(json.get("whole").is_none());
     }
 }
