@@ -575,10 +575,24 @@ fn a_chd_build_lays_each_disc_out_as_one_file_with_an_m3u_listing_its_chds() {
     let play = env.store.meter().root("play");
     env.built(&folder, selection);
 
-    // Each CHD is copied from what chdman made, hashed as it is copied, and never read back from the folder.
+    // Each CHD is copied from what chdman made and read back from the folder once, to hash what was copied: that and
+    // the m3u are all that is read back.
     let play = env.store.meter().root("play") - play;
     let m3u = std::fs::metadata(env.dir().join(M3U)).unwrap().len();
-    assert_eq!(play.read, m3u, "only the m3u is read back: {play:?}");
+    let chds: u64 = [
+        "Atlas (USA).chd",
+        "Orbit (USA).chd",
+        "Saga (USA).m3u/Saga (USA) (Disc 1).chd",
+        "Saga (USA).m3u/Saga (USA) (Disc 2).chd",
+    ]
+    .iter()
+    .map(|chd| std::fs::metadata(env.dir().join(chd)).unwrap().len())
+    .sum();
+    assert_eq!(
+        play.read,
+        chds + m3u,
+        "each CHD and the m3u are read back once: {play:?}"
+    );
     assert_eq!(
         env.files(),
         [

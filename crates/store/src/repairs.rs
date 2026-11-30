@@ -468,8 +468,9 @@ fn checks_as(
 
 /// Why Rename source `from`, which is `name` in `dir`, can't be renamed: it is not the file the plan saw (`in_place`
 /// false), or no longer reads as exactly `roms`. None when it can be. The plan saw it exactly as its Audit read it,
-/// change time included, so that read stands for it while a descriptor opened on it now finds it still exactly that.
-/// Only a rename a stop cut short, `resumed`, reads it again (ADR 0024).
+/// change time included, so that read stands for its payloads while a descriptor opened on it now finds it still
+/// exactly that; a TorrentZip's headers are checked again, as the plan read only its directory. Only a rename a stop
+/// cut short, `resumed`, reads it all again (ADR 0024).
 fn source_changed(
     (dir, name): (&FolderDir, &str),
     (in_place, resumed): (bool, bool),
@@ -483,9 +484,18 @@ fn source_changed(
     if !resumed {
         let file = dir.open_file(name).map_err(io_err)?;
         let st = rustix::fs::fstat(&file).map_err(|e| io_err(e.into()))?;
-        return Ok(
-            (Seen::of(&st) != *seen).then(|| format!("{from} changed since the plan was made"))
-        );
+        if Seen::of(&st) != *seen {
+            return Ok(Some(format!("{from} changed since the plan was made")));
+        }
+        // The plan checked a TorrentZip's central directory alone; its local headers are checked here, without
+        // reading a payload, so a ZIP that is not TorrentZip is never renamed into place as one.
+        if !loose
+            && let Err(e) =
+                stage_select_engine::torrentzip::validate(&mut io::BufReader::new(&file))
+        {
+            return Ok(Some(format!("{from} is not valid TorrentZip: {e}")));
+        }
+        return Ok(None);
     }
     Ok(holds_exactly(dir, name, seen, roms, loose, tally)
         .map_err(io_err)?

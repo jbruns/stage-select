@@ -450,15 +450,12 @@ fn stage_chd(
     file.set_modified(built_at)
         .and_then(|()| file.sync_all())
         .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
-    // Held since it was written, it holds the bytes hashed as they were copied, while it is still that size: it is
-    // not read back for them.
-    let (sha256, size) = (copied, written);
+    // The copy is read back and hashed: a copy that came out other than the CHD checked, as across a network mount, is
+    // never published.
+    let (sha256, size) = sha256_of(file, &work.to)
+        .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
     let again = chd::header(file).map_err(Failure::Item)?;
-    let now = file
-        .metadata()
-        .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?
-        .len();
-    if now != size || again != header {
+    if sha256 != copied || size != written || again != header {
         return Err(Failure::Item(format!(
             "{} is not the CHD that was checked",
             staged.display()

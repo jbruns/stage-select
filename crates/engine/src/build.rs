@@ -728,7 +728,8 @@ pub(crate) fn hash_loose(file: &File, rom: &ExpectedRom, tally: &Tally) -> io::R
 }
 
 /// The name of the one member of the ZIP `file`, from its directory alone, opened within the default bounds: no payload
-/// is read. `None` when it is not a ZIP; why not, when it is one that holds other than one file, or can't be opened.
+/// is read. Directory entries are not members, as a probe skips them. `None` when it is not a ZIP; why not, when it is
+/// one that holds other than one file, or can't be opened.
 pub fn sole_member(file: &File) -> Result<Option<String>, String> {
     let reader = || {
         let mut at = file;
@@ -746,9 +747,13 @@ pub fn sole_member(file: &File) -> Result<Option<String>, String> {
         .map(|name| name.map(|name| name.into_owned()))
         .collect::<Result<Vec<String>, _>>()
         .map_err(|e| e.to_string())?;
-    match names.as_slice() {
-        [only] if !only.ends_with('/') => Ok(Some(only.clone())),
-        _ => Err(format!("it holds {} members, not one", names.len())),
+    let files: Vec<&String> = names
+        .iter()
+        .filter(|name| !name.ends_with(['/', '\\']))
+        .collect();
+    match files.as_slice() {
+        [only] => Ok(Some((*only).clone())),
+        _ => Err(format!("it holds {} files, not one", files.len())),
     }
 }
 

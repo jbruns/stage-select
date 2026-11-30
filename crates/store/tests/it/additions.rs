@@ -712,6 +712,45 @@ fn drift_in_a_library_folder_is_kept_aside_by_a_cleanup_and_added_from_the_kept_
 }
 
 #[test]
+fn a_drift_zip_holding_one_rom_and_a_directory_entry_is_added_from_its_kept_file() {
+    use std::io::Write;
+    let env = Env::new();
+    env.audit();
+    let selection = env.record(&pong(&env.sha256));
+    let folder = env.folder();
+    env.build(&env.store.plan_build(folder.id, selection).unwrap());
+    let dir = env.play().join("atari");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(dir.join("Extra.zip")).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    zip.add_directory("extras/", options).unwrap();
+    zip.start_file("Extra.a26", options).unwrap();
+    zip.write_all(b"extra").unwrap();
+    zip.finish().unwrap();
+    let job = env.store.enqueue_check(folder.id, "Operator").unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    env.store.run_check_job(job.id, None).unwrap();
+
+    let plan = env
+        .store
+        .plan_cleanup(
+            folder.id,
+            &PlanCleanup {
+                entries: BTreeMap::from([("Extra.zip".to_owned(), CleanupAction::AddAddition)]),
+                additions: BTreeMap::from([("Extra.zip".to_owned(), new("Extra"))]),
+                ..PlanCleanup::default()
+            },
+        )
+        .unwrap();
+    assert!(plan.approvable(), "{:?}", plan.content.blockers);
+    env.build_only(&plan);
+    env.settle();
+
+    let a = env.only_addition();
+    assert_eq!(a.state, AdditionState::Active, "{a:#?}");
+    assert!(!dir.join("Extra.zip").exists());
+}
+
+#[test]
 fn a_build_reads_the_additions_set_only_once_the_profile_opts_in_for_the_system() {
     let env = Env::new();
     env.audit();
