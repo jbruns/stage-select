@@ -445,13 +445,14 @@ fn read_back(
 
 /// What a rename moved to `name` in `dir` is, told by `pin`, the descriptor held across the rename on the file the plan
 /// read as `sha256` and saw as `seen`, which it still was just before the rename (ADR 0024): the file planned, as it now
-/// is, while `name` is that file and the descriptor shows it with the plan's size and modification time and no other
-/// link. `None` when it can't tell, and reading it back must.
+/// is, while `name` is that file and the descriptor shows it with the plan's size and modification time, no other
+/// link, and `ctime`, the change time read through it just after the rename. `None` when it can't tell, and reading it
+/// back must.
 fn pinned_back(
     (dir, name): (&FolderDir, &str),
     pin: &std::fs::File,
     seen: &Seen,
-    sha256: &str,
+    (sha256, ctime): (&str, i128),
 ) -> io::Result<Option<Moving>> {
     let now = rustix::fs::fstat(pin)?;
     let at = dir.stat(name)?;
@@ -459,6 +460,7 @@ fn pinned_back(
         FolderDir::kind(&at) == FileType::RegularFile && Identity::of(&at) == seen.identity
     });
     Ok((moved
+        && ctime_ns(&now) == ctime
         && Identity::of(&now) == seen.identity
         && file_stat(&now) == seen.file
         && now.st_nlink == 1)
@@ -478,11 +480,7 @@ fn proven_aside(
     seen: &Seen,
     (copied, ctime): (&str, i128),
 ) -> io::Result<Option<Moving>> {
-    let now = rustix::fs::fstat(held)?;
-    Ok((ctime_ns(&now) == ctime)
-        .then(|| pinned_back((deleting, slot), held, seen, copied))
-        .transpose()?
-        .flatten())
+    pinned_back((deleting, slot), held, seen, (copied, ctime))
 }
 
 fn io(e: io::Error) -> Error {
@@ -935,6 +933,8 @@ impl Store {
         }
         let mut _pin = None;
         let mut steady = false;
+        // The change time read through the descriptor held across the rename, just after it.
+        let mut renamed = None;
         match dest.stat(dest_name).map_err(io)? {
             None => {
                 if !is_seen(src, &m.name, &m.seen).map_err(io)? {
@@ -956,7 +956,12 @@ impl Store {
                         .is_ok_and(|st| st.st_nlink == 1 && Seen::of(&st) == m.seen)
                 });
                 match src.rename_new(&m.name, dest, dest_name) {
-                    Ok(()) => {}
+                    Ok(()) => {
+                        renamed = _pin
+                            .as_ref()
+                            .and_then(|pin| rustix::fs::fstat(pin).ok())
+                            .map(|st| ctime_ns(&st));
+                    }
                     Err(e)
                         if e.kind() == ErrorKind::CrossesDevices
                             && matches!(m.dest, Destination::Kept { .. }) =>
@@ -1013,9 +1018,9 @@ impl Store {
         }
         dest.sync().map_err(io)?;
         src.sync().map_err(io)?;
-        let pinned = match (&_pin, &m.sha256) {
-            (Some(pin), Some(sha256)) if steady => {
-                pinned_back((dest, dest_name), pin, &m.seen, sha256).map_err(io)?
+        let pinned = match (&_pin, &m.sha256, renamed) {
+            (Some(pin), Some(sha256), Some(ctime)) if steady => {
+                pinned_back((dest, dest_name), pin, &m.seen, (sha256, ctime)).map_err(io)?
             }
             _ => None,
         };
@@ -1794,7 +1799,6 @@ impl Store {
     ) -> Result<std::result::Result<(String, Option<rustix::fs::Stat>), String>> {
         let held = |file: &std::fs::File| rustix::fs::fstat(file).map_err(|e| io(e.into()));
         let st = held(file)?;
-        let steady = back.is_some_and(|back| Seen::of(&back) == Seen::of(&st));
         let staged = Identity::of(&st);
         let stamp = file_stat(&st);
         self.write(|tx| {
@@ -1804,6 +1808,10 @@ impl Store {
             )?;
             Ok(())
         })?;
+        // Unchanged since it was read back, just before the rename: its stat just after it is then the stamp it reads
+        // as recorded by, through the descriptor held across it.
+        let before = held(file)?;
+        let steady = back.is_some_and(|back| Seen::of(&back) == Seen::of(&before));
         if let Err(e) = dest.rename_new(staged_name, dest, dest_name) {
             let why = format!(
                 "{e}; the copy was left at {staged_name} and {} as it is",
@@ -1813,15 +1821,20 @@ impl Store {
                 .fail_move(m.id, why)
                 .map(|r| r.map(|_| (String::new(), None)));
         }
+        let renamed = held(file)?;
         dest.sync_holding(staged_name)
             .and_then(|()| dest.sync_holding(dest_name))
             .map_err(io)?;
         self.fault_point(Fault::IngestRenamed);
-        if is_file(dest, dest_name, staged, Some(&stamp)).map_err(io)? {
+        if file_stat(&renamed) == stamp
+            && is_file(dest, dest_name, staged, Some(&stamp)).map_err(io)?
+        {
             let st = held(file)?;
-            if file_stat(&st) == stamp {
-                self.published(m.id, &sha, Some(ctime_ns(&st)))?;
-                return Ok(Ok((sha, steady.then_some(st))));
+            if Seen::of(&st) == Seen::of(&renamed) {
+                self.published(m.id, &sha, Some(ctime_ns(&renamed)))?;
+                let read_back =
+                    back.filter(|back| steady && file_stat(back) == file_stat(&renamed));
+                return Ok(Ok((sha, read_back.map(|_| renamed))));
             }
         }
         let why = format!(
@@ -3208,6 +3221,62 @@ mod tests {
                 .iter()
                 .any(|p| p == "in/.stage-select/retained/1/pong.a26.kept"),
             "{:?}",
+            env.listing()
+        );
+    }
+
+    #[test]
+    fn a_file_rewritten_just_after_it_was_renamed_into_place_is_not_taken_as_the_file_planned() {
+        let env = env();
+        env.put("pong.a26", b"pong");
+        let mv = env.mv("pong.a26", atari("Pong (USA).a26"), None);
+        let moved = env.tmp.path().join("lib/Atari/Pong (USA).a26");
+        // Only its ctime tells: written through a descriptor, its size kept and its mtime set back.
+        env.store
+            .hook_faults(Some(std::sync::Arc::new(move |fault: Fault| {
+                if fault == Fault::IngestMoved {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    rewrite_in_place(&moved, b"PONG");
+                }
+            })));
+
+        let _ = env.store.move_out(mv).unwrap();
+        env.store.hook_faults(None);
+
+        let (state, error, _) = last_move(&env);
+        assert_eq!(state, "failed", "{error:?}");
+        assert_eq!(env.listing(), ["in/pong.a26"]);
+    }
+
+    #[test]
+    fn an_original_is_not_deleted_against_a_copy_rewritten_just_after_it_was_put_in_place() {
+        let env = env();
+        env.put("pong.a26", b"pong");
+        let mut mv = env.mv("pong.a26", atari("Pong (USA).a26"), None);
+        mv.exact = Some(rom_of("Pong (USA).a26", b"pong"));
+        FORCE_COPY.with(|f| f.set(true));
+        let published = env.tmp.path().join("lib/Atari/Pong (USA).a26");
+        // Only its ctime tells: written through a descriptor, its size kept and its mtime set back.
+        env.store
+            .hook_faults(Some(std::sync::Arc::new(move |fault: Fault| {
+                if fault == Fault::IngestRenamed {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    rewrite_in_place(&published, b"PONG");
+                }
+            })));
+
+        let moved = env.store.move_out(mv);
+        env.store.hook_faults(None);
+        FORCE_COPY.with(|f| f.set(false));
+
+        let _ = moved.unwrap();
+        let library = std::fs::read(env.tmp.path().join("lib/Atari/Pong (USA).a26")).unwrap();
+        let kept = env.listing().iter().any(|p| {
+            p.starts_with("in/") && p.ends_with("pong.a26") || p.ends_with("pong.a26.kept")
+        });
+        assert!(
+            kept || library == b"pong",
+            "the only copy of pong was deleted: {:?}",
             env.listing()
         );
     }
