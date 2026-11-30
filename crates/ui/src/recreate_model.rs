@@ -62,7 +62,8 @@ pub fn rows(plan: &Recreation) -> Vec<RecreateRow> {
             kind: RecreateKind::Forget,
             name: format!("Build #{build}"),
             game: None,
-            detail: "It stopped before it finished, and what it left can't be cleaned up in a folder that is gone."
+            detail: "It stopped before it finished. Once the marker is back, what it left is cleaned up. If that \
+                     can't finish, the build is given up only when nothing it left is still in the folder."
                 .into(),
         });
     }

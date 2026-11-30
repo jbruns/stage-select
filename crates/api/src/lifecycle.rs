@@ -153,9 +153,10 @@ pub struct AbandonedFile {
 
 /// A plan to recreate a Library Folder whose folder or marker is gone, which you approve by its digest after
 /// confirming each Placed Game it abandons. Approving it creates the folder and the folders above it that are
-/// missing, forgets what the store recorded of the folder's files and kept files that are no longer there and of a
-/// Build left unrecovered, abandons each Placed Game whose only copy was lost there, and writes a new marker. The
-/// registration, its removed games and its selection profile stay; the next Build writes the folder again.
+/// missing, forgets what the store recorded of the folder's files and kept files that are gone from their paths,
+/// abandons each Placed Game whose only copy was lost there, writes a new marker, and then recovers each Build left
+/// unrecovered, giving one up only when nothing it left is still in the folder. The registration, its removed games
+/// and its selection profile stay; the next Build writes the folder again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recreation {
     pub id: i64,
@@ -172,7 +173,7 @@ pub struct Recreation {
     /// The kept files it forgets, by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept_files: Vec<i64>,
-    /// The Builds whose folder recovery it gives up, by id.
+    /// The Builds left unrecovered that it recovers once the marker is back, or gives up, by id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub builds: Vec<i64>,
     /// The Placed Games it abandons; you confirm each when you approve it.
