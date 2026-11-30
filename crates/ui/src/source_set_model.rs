@@ -650,11 +650,10 @@ pub fn folder_lines(summary: &SourceSetSummary, jobs: &[Job]) -> Vec<FolderLine>
         .library_folders
         .iter()
         .map(|bound| {
-            let folder = &bound.folder;
-            let href = format!("/libraries/{}", folder.id);
+            let href = format!("/libraries/{}", bound.id);
             FolderLine {
-                status: library_model::live_status(folder, jobs),
-                location: library_model::location(folder),
+                status: library_model::with_live_jobs(bound.id, bound.status.into(), jobs),
+                location: format!("{}: {}", bound.root, bound.path),
                 placed: bound.placed.map(|n| {
                     let games = if n == 1 { "game" } else { "games" };
                     PlacedLink {
@@ -663,7 +662,7 @@ pub fn folder_lines(summary: &SourceSetSummary, jobs: &[Job]) -> Vec<FolderLine>
                     }
                 }),
                 href,
-                profile: folder.profile.clone(),
+                profile: bound.profile.clone(),
             }
         })
         .collect()
@@ -691,6 +690,7 @@ mod tests {
 
     use stage_select_api::{Finding, SourceSetRecord};
 
+    use stage_select_api::build::LibraryFolderStatus;
     use stage_select_api::roots::VoidedPlanKind;
 
     use super::*;
@@ -1278,12 +1278,14 @@ mod tests {
     }
 
     fn bound(id: i64, path: &str, placed: Option<u64>) -> stage_select_api::BoundFolder {
-        serde_json::from_value(serde_json::json!({
-            "id": id, "root": "play", "path": path, "system": "No-Intro/Nintendo - Game Boy", "source_set": "GB",
-            "profile": "Everyday", "generation": 0, "created_at": "t", "writable": true, "build": null, "files": 0,
-            "active_job": null, "latest_plan": null, "plan_open": false, "placed": placed,
-        }))
-        .unwrap()
+        stage_select_api::BoundFolder {
+            id,
+            root: "play".into(),
+            path: path.into(),
+            profile: "Everyday".into(),
+            status: LibraryFolderStatus::NeverBuilt,
+            placed,
+        }
     }
 
     fn with_folders(name: &str, folders: Vec<stage_select_api::BoundFolder>) -> SourceSetSummary {
@@ -1363,6 +1365,23 @@ mod tests {
                 None,
             ]
         );
+    }
+
+    #[test]
+    fn a_folder_line_shows_the_status_the_service_gave_it_in_the_library_folders_vocabulary() {
+        for (given, shown) in [
+            (LibraryFolderStatus::PlanOpen, LibraryStatus::PlanOpen),
+            (LibraryFolderStatus::Drift, LibraryStatus::Drift),
+            (LibraryFolderStatus::Incomplete, LibraryStatus::Incomplete),
+            (LibraryFolderStatus::Stale, LibraryStatus::Stale),
+            (LibraryFolderStatus::Current, LibraryStatus::Current),
+            (LibraryFolderStatus::Running, LibraryStatus::Running),
+        ] {
+            let mut folder = bound(4, "gb", None);
+            folder.status = given;
+            let set = with_folders("GB", vec![folder]);
+            assert_eq!(folder_lines(&set, &[])[0].status, shown, "{given:?}");
+        }
     }
 
     #[test]

@@ -661,8 +661,11 @@ async fn summaries() -> Result<Vec<SourceSetSummary>, String> {
 pub fn SourceSets() -> impl IntoView {
     let live = use_live();
     let refresh = RwSignal::new(0u64);
+    // A write without a job changes a folder's status too, such as a build plan made.
+    let writes = api::writes();
     let loaded = LocalResource::new(move || {
         live.settled.track();
+        writes.track();
         refresh.track();
         summaries()
     });

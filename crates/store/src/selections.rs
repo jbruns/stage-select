@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
+use stage_select_api::discs;
 use stage_select_api::selection::{
     CloneGame, CoverageDrift, Dependency, GroupChoice, KeptGame, LeftOutGame, Outcome, ReleaseRow,
     Rule, Selection, SelectionGroup, SelectionPins, SelectionProfile, SelectionSummary,
@@ -290,9 +291,52 @@ pub(super) fn read_selection(c: &Connection, id: i64) -> Result<Selection> {
                 ))
             },
         )?;
-    let mut stmt = c.prepare(
-        "SELECT name, unresolved, drift, choice FROM selection_groups WHERE selection_id = ?1 ORDER BY seq",
-    )?;
+    let groups = read_groups(c, id, false)?;
+    Ok(Selection {
+        pins,
+        dat_sha256,
+        system,
+        system_settings,
+        summary,
+        coverage_drift,
+        groups,
+        stale_choices,
+    })
+}
+
+/// The SQL condition on the group named by `column` that holds the groups of Selection `?1` with a kept title that
+/// may be a disc, as [`discs::disc`] reads one: one naming any disc tag [`discs::DISC_RENAME`] renames, or the tag
+/// itself. Every other group lacks no disc ([`discs::missing`]).
+fn disc_group_condition(column: &str) -> String {
+    let tags: BTreeSet<&str> = std::iter::once("(Disc ")
+        .chain(discs::DISC_RENAME.iter().map(|(tag, _)| *tag))
+        .collect();
+    let any = tags
+        .iter()
+        .map(|tag| format!("instr(k.title, '{}') > 0", tag.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    format!(
+        "{column} IN (SELECT k.group_name FROM selection_releases k
+                      WHERE k.selection_id = ?1 AND k.outcome = 'kept' AND ({any}))"
+    )
+}
+
+/// The groups of Selection `id` by their order, each with its releases; with `discs_only`, only those whose kept
+/// releases may be discs, which is all [`discs::missing`] reads.
+fn read_groups(c: &Connection, id: i64, discs_only: bool) -> Result<Vec<SelectionGroup>> {
+    let only = |column: &str| {
+        if discs_only {
+            disc_group_condition(column)
+        } else {
+            "1".to_owned()
+        }
+    };
+    let mut stmt = c.prepare(&format!(
+        "SELECT name, unresolved, drift, choice FROM selection_groups g
+             WHERE g.selection_id = ?1 AND {only} ORDER BY seq",
+        only = only("g.name"),
+    ))?;
     let mut groups: Vec<SelectionGroup> = stmt
         .query_map([id], |r| {
             let choice: Option<String> = r.get(3)?;
@@ -318,12 +362,20 @@ pub(super) fn read_selection(c: &Connection, id: i64) -> Result<Selection> {
             })
         })?
         .collect::<Result<_, _>>()?;
+    let mut stmt = c.prepare(&format!(
+        "SELECT {RELEASE_COLUMNS} FROM selection_releases rel
+         WHERE rel.selection_id = ?1 AND {only} ORDER BY rel.seq",
+        only = only("rel.group_name"),
+    ))?;
+    let rows = stmt
+        .query_map([id], release_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
     let index: BTreeMap<String, usize> = groups
         .iter()
         .enumerate()
         .map(|(i, g)| (g.group.clone(), i))
         .collect();
-    for row in read_rows(c, id)? {
+    for row in rows {
         let Some(&i) = index.get(&row.group) else {
             return Err(Error::Io(format!(
                 "selection {id}: game {} names no game group",
@@ -354,16 +406,13 @@ pub(super) fn read_selection(c: &Connection, id: i64) -> Result<Selection> {
             }),
         }
     }
-    Ok(Selection {
-        pins,
-        dat_sha256,
-        system,
-        system_settings,
-        summary,
-        coverage_drift,
-        groups,
-        stale_choices,
-    })
+    Ok(groups)
+}
+
+/// The groups of the full Selection `id` whose kept releases may be discs: all a Library Folder built from it can
+/// lack a disc of.
+pub(super) fn disc_groups(c: &Connection, id: i64) -> Result<Vec<SelectionGroup>> {
+    read_groups(c, id, true)
 }
 
 impl Store {

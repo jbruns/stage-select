@@ -1256,21 +1256,26 @@ impl Store {
     /// Source Sets shows, in one read.
     pub fn source_set_summaries(&self) -> Result<Vec<SourceSetSummary>> {
         let sets = self.source_sets()?;
-        let roots = &*self.roots();
         self.read(|c| {
+            let mut folders = crate::folders::bound_folders(c, None)?;
             sets.into_iter()
-                .map(|set| set_summary(c, roots, set))
+                .map(|set| {
+                    let bound = folders.remove(&set.name).unwrap_or_default();
+                    set_summary(c, set, bound)
+                })
                 .collect()
         })
     }
 
     /// The Source Set `name`'s row of [`Store::source_set_summaries`], read in one transaction.
     pub fn source_set_summary(&self, name: &str) -> Result<SourceSetSummary> {
-        let roots = &*self.roots();
         self.read(|conn| {
             let tx = conn.unchecked_transaction()?;
             let set = crate::sets::set_by_name(&tx, name)?.record;
-            set_summary(&tx, roots, set)
+            let bound = crate::folders::bound_folders(&tx, Some(name))?
+                .remove(name)
+                .unwrap_or_default();
+            set_summary(&tx, set, bound)
         })
     }
 
@@ -1474,11 +1479,11 @@ fn page<T>(mut items: Vec<T>, limit: usize, seq: impl Fn(&T) -> u64) -> (Vec<T>,
 }
 
 /// Refuses an Audit that is not finished or whose Entries were pruned.
-/// `set` with its latest finished Audit and its open Repair.
+/// `set` with its latest finished Audit, its open Repair and `library_folders`, the folders bound to it.
 fn set_summary(
     c: &Connection,
-    roots: &crate::roots::Roots,
     set: stage_select_api::SourceSetRecord,
+    library_folders: Vec<stage_select_api::BoundFolder>,
 ) -> Result<SourceSetSummary> {
     let latest = c
         .prepare_cached(&format!(
@@ -1488,7 +1493,6 @@ fn set_summary(
         .query_row([&set.name], summary_from_row)
         .optional()?;
     let repair = open_repair(c, &set.name, latest.as_ref().map(|a| a.id))?;
-    let library_folders = crate::folders::bound_folders(c, roots, &set.name)?;
     Ok(SourceSetSummary {
         set,
         latest,

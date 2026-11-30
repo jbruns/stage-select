@@ -8,8 +8,9 @@ use std::time::{Duration, SystemTime};
 use crate::common::*;
 use stage_select_api::build::{
     AddLibraryFolder, BlockerKind, BuildState, Cause, CleanupAction, DriftKind, FileOutcome,
-    FolderCheck, IncompleteReason, ItemKind, ItemState, KeepReason, LibraryFolder, Plan, PlanBuild,
-    PlanChoices, PlanCleanup, PlanKeptDeletion, RemovalKind, RestoreKind,
+    FolderCheck, IncompleteReason, ItemKind, ItemState, KeepReason, LibraryFolder,
+    LibraryFolderStatus, Plan, PlanBuild, PlanChoices, PlanCleanup, PlanKeptDeletion, RemovalKind,
+    RestoreKind,
 };
 use stage_select_api::selection::{
     CloneGame, CoverageDrift, KeptGame, LeftOutGame, Rule, Selection, SelectionGroup,
@@ -4911,7 +4912,21 @@ fn a_folder_lacking_a_disc_of_a_selected_multi_disc_game_is_incomplete_and_says_
         "{detail}"
     );
     let folder = env.store.library_folder(folder.id).unwrap();
+    assert_eq!(folder.status(), LibraryFolderStatus::Incomplete);
+    assert_eq!(summary_status(&env, folder.id), folder.status());
     assert_eq!(folder.incomplete.map(|c| c.missing_disc), Some(1));
+}
+
+/// The status the source sets' summaries give library folder `id`.
+fn summary_status(env: &Env, id: i64) -> LibraryFolderStatus {
+    env.store
+        .source_set_summaries()
+        .unwrap()
+        .into_iter()
+        .flat_map(|s| s.library_folders)
+        .find(|f| f.id == id)
+        .unwrap()
+        .status
 }
 
 #[test]
@@ -4935,6 +4950,16 @@ fn a_build_stopped_after_it_advanced_the_generation_is_still_badged() {
             "{fault:?}"
         );
         assert_eq!(Some(unfinished.build), badged.build.as_ref().map(|b| b.id));
+        assert_eq!(
+            badged.status(),
+            LibraryFolderStatus::Incomplete,
+            "{fault:?}"
+        );
+        assert_eq!(
+            summary_status(&env, folder.id),
+            badged.status(),
+            "{fault:?}"
+        );
 
         let next = env.plan(&badged, id);
         assert!(next.approvable(), "{fault:?}: {:?}", next.content.blockers);
@@ -4957,6 +4982,12 @@ fn cleaned_with(env: Env) -> (Env, LibraryFolder, PathBuf) {
     assert_eq!(env.build(&env.plan(&folder, id)).state, JobState::Succeeded);
     let folder = env.store.library_folder(folder.id).unwrap();
     assert_eq!(folder.incomplete.as_ref().map(|i| i.no_source), Some(1));
+    assert_eq!(
+        folder.status(),
+        LibraryFolderStatus::Current,
+        "no source isn't incomplete"
+    );
+    assert_eq!(summary_status(&env, folder.id), folder.status());
     let dir = env.play().join("atari2600");
     (env, folder, dir)
 }
