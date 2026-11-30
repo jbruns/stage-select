@@ -579,3 +579,32 @@ fn a_build_stopped_once_it_moved_a_games_only_copy_is_recovered_not_given_up_whe
         "{placed:?}"
     );
 }
+
+#[test]
+fn a_build_stopped_once_it_staged_a_file_leaves_no_staging_behind_a_recreated_folder() {
+    let env = Env::with(&games());
+    for (game, rom) in [(PONG, "pong"), (COMBAT, "combat")] {
+        write_torrentzip(
+            &env.set().join(format!("{game}.zip")),
+            &[(&format!("{game}.a26"), rom.as_bytes())],
+        );
+    }
+    env.audit(AuditEvidence::Full);
+    let selection = env.select(&[PONG, COMBAT]);
+    let plan = env.plan(&env.folder, selection);
+    env.build_until(&plan, |f| matches!(f, stage_select_store::Fault::Staged(_)));
+    assert!(env.library().join(".stage-select/staging").is_dir());
+    std::fs::remove_file(env.library().join(".stage-select/marker")).unwrap();
+    let (env, blocked) = env.restart();
+    assert_eq!(blocked.len(), 1, "recovery needs the marker: {blocked:?}");
+
+    let recreation = plan_recreation(&env);
+    assert_eq!(
+        approve(&env, &recreation, &[]).unwrap().outcome.as_deref(),
+        Some("recreated")
+    );
+    assert!(!env.library().join(".stage-select/staging").exists());
+    let next = env.plan(&env.folder, selection);
+    assert!(next.approvable(), "{:?}", next.content.blockers);
+    assert_eq!(env.build(&next).state, JobState::Succeeded);
+}
