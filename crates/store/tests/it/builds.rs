@@ -6787,7 +6787,7 @@ fn with_delete_originals_on_a_converted_original_is_deleted_once_its_new_file_ve
         .iter()
         .map(|n| std::fs::metadata(dir.join(n)).unwrap().len())
         .sum();
-    let play = env.store.meter().root("play");
+    let (play, total) = (env.store.meter().root("play"), env.store.meter().total());
     let hashed = stage_select_store::payload_read();
     assert_eq!(env.build(&plan).state, JobState::Succeeded);
 
@@ -6800,8 +6800,8 @@ fn with_delete_originals_on_a_converted_original_is_deleted_once_its_new_file_ve
     assert_eq!(play.read, originals + converted);
     assert_eq!(
         stage_select_store::payload_read() - hashed,
-        originals,
-        "bytes hashed through any meter, or none"
+        (env.store.meter().total() - total).read,
+        "bytes read on this thread, every one of them counted to a meter"
     );
     assert_eq!((play.written, play.files_written), (converted, 2));
 

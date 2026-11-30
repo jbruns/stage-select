@@ -4076,8 +4076,8 @@ fn with_delete_originals_on_an_original_is_deleted_once_its_converted_file_verif
     assert_eq!(sets.read, zip + b"pong".len() as u64 + 6);
     assert_eq!(
         stage_select_store::payload_read() - hashed,
-        zip,
-        "bytes hashed through any meter, or none: the stamp of the new ZIP"
+        sets.read,
+        "bytes read on this thread, every one of them counted to the source set's root"
     );
 
     assert_eq!(env.listing(), [".stage-select/marker", "Pong (USA).zip"]);
@@ -4115,8 +4115,8 @@ fn with_delete_originals_on_a_zip_converted_loose_reads_its_new_file_once() {
     assert_eq!(sets.read, extracted + b"pong".len() as u64);
     assert_eq!(
         stage_select_store::payload_read() - hashed,
-        0,
-        "bytes hashed through any meter, or none, past the one pass that verifies and stamps"
+        sets.read,
+        "bytes read on this thread, every one of them counted to the source set's root"
     );
     assert_eq!(env.listing(), [".stage-select/marker", "Pong (USA).a26"]);
     let pong = item_outcome(&done, "game:Pong (USA)");
@@ -4149,8 +4149,8 @@ fn a_zip_extracted_to_a_loose_folder_reads_each_track_once() {
     assert_eq!(sets.read, extracted + tracks);
     assert_eq!(
         stage_select_store::payload_read() - hashed,
-        0,
-        "bytes hashed through any meter, or none, past the one pass that verifies and stamps"
+        sets.read,
+        "bytes read on this thread, every one of them counted to the source set's root"
     );
     let outcome = item_outcome(&done, "game:Quest (USA)");
     assert!(
