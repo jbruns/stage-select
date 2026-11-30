@@ -3559,15 +3559,19 @@ fn a_torrentzip_whose_members_are_misnamed_is_rewritten_by_copying_their_deflate
         before.iter().map(|(_, data)| data).collect::<Vec<_>>()
     );
     assert!(is_torrentzip(&zip));
-    // The original is read once, with its directory again; the new file's payloads are read once, inflated to verify
-    // them, and the new file once more, as it is, to stamp it.
+    // The original is read once, with its directory, end records and local headers again, as it is checked to be
+    // TorrentZip; the new file's payloads are read once, inflated to verify them, and the new file once more, as it
+    // is, to stamp it.
     let sets = env.store.meter().root("sets") - sets;
     let stored: u64 = after.iter().map(|(_, data)| data.len() as u64).sum();
     let new = std::fs::metadata(&zip).unwrap().len();
-    let directory: u64 = before.iter().map(|(name, _)| 46 + name.len() as u64).sum();
+    let headers: u64 = before
+        .iter()
+        .map(|(name, _)| 46 + 30 + 2 * name.len() as u64)
+        .sum();
     assert_eq!(
         sets.read,
-        original + directory + 44 + 22 + stored + new,
+        original + headers + 2 * 44 + 22 + stored + new,
         "{sets:?}"
     );
     // With Delete Originals After Conversion off, the original is kept.

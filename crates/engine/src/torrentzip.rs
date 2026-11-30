@@ -173,6 +173,11 @@ fn put64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
+/// A member's general purpose flags: maximum compression, and UTF-8 when its name is stored so.
+fn flags_for(utf8: bool) -> u16 {
+    FLAG_MAX_COMPRESSION | if utf8 { FLAG_UTF8 } else { 0 }
+}
+
 /// A 32-bit field, or `0xFFFFFFFF` when ZIP64 carries the value.
 fn narrow(v: u64, limits: Limits) -> u32 {
     if v >= limits.wide { u32::MAX } else { v as u32 }
@@ -237,7 +242,7 @@ impl<W: Write + Seek> Writer<W> {
         let limits = self.limits;
         let offset = self.out.stream_position()? - self.start;
         let zip64 = size >= limits.wide;
-        let flags = FLAG_MAX_COMPRESSION | if utf8 { FLAG_UTF8 } else { 0 };
+        let flags = flags_for(utf8);
         let local = local_header(&stored, flags, 0, size, 0, offset, zip64, limits);
         self.out.write_all(&local)?;
 
@@ -278,7 +283,17 @@ impl<W: Write + Seek> Writer<W> {
             &stored, flags, crc, size, compressed, offset, zip64, limits,
         ))?;
         self.out.seek(SeekFrom::Start(end))?;
-        self.push(stored, name, size, crc, compressed, offset, utf8);
+        self.members.push((
+            stored,
+            Member {
+                name: name.to_owned(),
+                size,
+                crc,
+                compressed,
+                offset,
+                utf8,
+            },
+        ));
         Ok(())
     }
 
@@ -301,8 +316,9 @@ impl<W: Write + Seek> Writer<W> {
             compressed,
             ..
         } = *member;
+        let zip64 = size >= limits.wide;
         let (theirs, their_utf8) = encode_name(&member.name);
-        let their_flags = FLAG_MAX_COMPRESSION | if their_utf8 { FLAG_UTF8 } else { 0 };
+        let their_flags = flags_for(their_utf8);
         let want = local_header(
             &theirs,
             their_flags,
@@ -310,7 +326,7 @@ impl<W: Write + Seek> Writer<W> {
             size,
             compressed,
             member.offset,
-            size >= limits.wide,
+            zip64,
             limits,
         );
         source.seek(SeekFrom::Start(member.offset))?;
@@ -325,8 +341,7 @@ impl<W: Write + Seek> Writer<W> {
             )));
         }
         let offset = self.out.stream_position()? - self.start;
-        let zip64 = size >= limits.wide;
-        let flags = FLAG_MAX_COMPRESSION | if utf8 { FLAG_UTF8 } else { 0 };
+        let flags = flags_for(utf8);
         self.out.write_all(&local_header(
             &stored, flags, crc, size, compressed, offset, zip64, limits,
         ))?;
@@ -337,7 +352,17 @@ impl<W: Write + Seek> Writer<W> {
                 member.name
             )));
         }
-        self.push(stored, name, size, crc, compressed, offset, utf8);
+        self.members.push((
+            stored,
+            Member {
+                name: name.to_owned(),
+                size,
+                crc,
+                compressed,
+                offset,
+                utf8,
+            },
+        ));
         Ok(())
     }
 
@@ -360,30 +385,6 @@ impl<W: Write + Seek> Writer<W> {
             )));
         }
         Ok((stored, utf8))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn push(
-        &mut self,
-        stored: Vec<u8>,
-        name: &str,
-        size: u64,
-        crc: u32,
-        compressed: u64,
-        offset: u64,
-        utf8: bool,
-    ) {
-        self.members.push((
-            stored,
-            Member {
-                name: name.to_owned(),
-                size,
-                crc,
-                compressed,
-                offset,
-                utf8,
-            },
-        ));
     }
 
     /// Writes the central directory and its end records, and returns the output.
@@ -842,7 +843,7 @@ fn validate_with(file: &mut (impl Read + Seek), limits: Limits) -> Result<Vec<Me
         )?;
         let (stored, utf8) = encode_name(&m.name);
         let zip64 = m.size >= limits.wide;
-        let flags = FLAG_MAX_COMPRESSION | if utf8 { FLAG_UTF8 } else { 0 };
+        let flags = flags_for(utf8);
         let want = local_header(
             &stored,
             flags,

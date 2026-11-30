@@ -365,8 +365,9 @@ pub fn repack_members(
 /// Writes `roms` to `dest` as a TorrentZip, each copied from the named member of `source`, an open TorrentZip read
 /// from its start, its deflated data unchanged: renaming a TorrentZip's members rewrites only their headers, and no
 /// payload is inflated or deflated again. Members not named are left out. Returns the SHA-256 and size of `source`,
-/// hashed as it was read, which reads it about once when the members keep their order; or `None`, with nothing
-/// written, when `source` is not TorrentZip, whose deflate stream is not one to copy. The payloads are checked by
+/// hashed as it was read, which reads it about once when the members keep their order, and its directory and local
+/// headers once more as they are checked; or `None`, with nothing written, when `source` is not TorrentZip, whose
+/// deflate stream is not one to copy, and which is then repacked instead. The payloads are checked by
 /// [`verify`] afterwards.
 pub fn copy_members(
     dest: &File,
@@ -376,7 +377,7 @@ pub fn copy_members(
     to: &Tally,
 ) -> Result<Option<(String, u64)>, String> {
     let mut hashing = Hashing::new(source, from).map_err(|e| e.to_string())?;
-    let members = match torrentzip::central(&mut hashing) {
+    let members = match torrentzip::validate(&mut hashing) {
         Ok(members) => members,
         Err(torrentzip::Error::Invalid(_)) => return Ok(None),
         Err(e) => return Err(e.to_string()),
@@ -1394,15 +1395,10 @@ mod tests {
 
     /// A TorrentZip of `members`, deflated at zlib's `level`.
     fn torrentzip_at(members: &[(&str, &[u8])], level: u32) -> File {
-        let mut sorted = members.to_vec();
-        sorted.sort_by(|a, b| compare_names(a.0, b.0));
-        let mut writer = Writer::deflating_at(tempfile::tempfile().unwrap(), level).unwrap();
-        for (name, bytes) in sorted {
-            writer
-                .add(name, bytes.len() as u64, &mut &bytes[..])
-                .unwrap();
-        }
-        writer.finish().unwrap()
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.zip");
+        stage_select_test_fixtures::write_torrentzip_deflated_at(&path, members, level);
+        File::open(path).unwrap()
     }
 
     fn bytes_of(mut file: &File) -> Vec<u8> {
@@ -1489,16 +1485,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bytes_of(&dest), bytes_of(&repacked));
-        // The source is read once in order, and only its directory and end records again: first to find its
-        // members, then as it is hashed to its end.
-        let directory: u64 = torrentzip::central(&mut &source)
+        // The source is read once in order, and only its directory, end records (twice) and local headers again:
+        // first to check it is TorrentZip, then as it is hashed to its end.
+        let names: Vec<u64> = torrentzip::central(&mut &source)
             .unwrap()
             .iter()
-            .map(|m| 46 + torrentzip::encode_name(&m.name).0.len() as u64)
-            .sum();
+            .map(|m| torrentzip::encode_name(&m.name).0.len() as u64)
+            .collect();
+        let (central, local): (u64, u64) = (
+            names.iter().map(|n| 46 + n).sum(),
+            names.iter().map(|n| 30 + n).sum(),
+        );
         assert_eq!(
             meter.root("set").read,
-            original.len() as u64 + directory + 44 + 22
+            original.len() as u64 + central + 2 * 44 + 22 + local
         );
         // Nothing is inflated: verifying is the only read of the new file's payloads.
         assert_eq!(meter.root("library").read, 0);
@@ -1544,6 +1544,31 @@ mod tests {
             &dest,
             &[(&rom, "game.bin")],
             &source,
+            &Tally::default(),
+            &Tally::default(),
+        )
+        .unwrap();
+
+        assert_eq!(copied, None);
+        assert_eq!(dest.metadata().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_zip_whose_directory_is_torrentzips_but_whose_local_headers_are_not_is_not_copied() {
+        let source = torrentzip_at(&[("game.bin", b"game")], 9);
+        let mut bytes = bytes_of(&source);
+        // The local header's time, which TorrentZip fixes, and which only its central directory is read for.
+        bytes[10] ^= 0x01;
+        let mut odd = tempfile::tempfile().unwrap();
+        io::Write::write_all(&mut odd, &bytes).unwrap();
+        assert!(torrentzip::central(&mut &odd).is_ok());
+        let rom = expected("Game (USA).bin", b"game");
+        let dest = tempfile::tempfile().unwrap();
+
+        let copied = copy_members(
+            &dest,
+            &[(&rom, "game.bin")],
+            &odd,
             &Tally::default(),
             &Tally::default(),
         )

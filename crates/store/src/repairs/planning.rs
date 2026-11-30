@@ -3773,7 +3773,7 @@ fn steps_of(i: &Inputs, proposed: &[Proposed]) -> (Vec<PlannedStep>, Vec<Ungated
             &mut names,
             &mut occupants,
         );
-        let kept_first: Vec<(String, u32)> = occupants
+        let kept_in_way: Vec<(String, u32)> = occupants
             .iter()
             .enumerate()
             .filter_map(|(n, s)| match &s.step {
@@ -3794,7 +3794,7 @@ fn steps_of(i: &Inputs, proposed: &[Proposed]) -> (Vec<PlannedStep>, Vec<Ungated
         }
         let needs: Vec<u32> = pairs.iter().flat_map(|&(b, p)| [b, p]).collect();
         for original in originals {
-            let keep = match kept_first.iter().find(|(path, _)| path == original) {
+            let keep = match kept_in_way.iter().find(|(path, _)| path == original) {
                 Some((_, keep)) => *keep,
                 None => {
                     let keep = steps.len() as u32;
