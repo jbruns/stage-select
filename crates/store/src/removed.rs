@@ -304,8 +304,8 @@ impl Store {
         Ok(unfinished)
     }
 
-    /// Approves deleting the files plan `plan`'s Build `build` kept aside of the games it removed to delete, by
-    /// `actor`.
+    /// Deletes the files plan `plan`'s Build `build` kept aside of the games it removed to delete, as `actor` approved
+    /// with the plan, each by the stamp the Build recorded as it set it aside.
     fn delete_kept_removals(&self, plan: &Plan, build: i64, actor: &str) -> Result<()> {
         let content = &plan.content;
         let deleted: Vec<&str> = content

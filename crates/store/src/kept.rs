@@ -1581,22 +1581,7 @@ impl Store {
         // Recorded between edits of Roots, so the deletion reads the Roots as they are once it is recorded.
         let lifecycle = self.lifecycle_lock();
         self.write(|tx| {
-            let active: Option<i64> = tx
-                .query_row(
-                    "SELECT id FROM jobs WHERE library_folder_id = ?1 AND kind = 'build'
-                     AND state IN ('queued', 'running')",
-                    [folder],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(job) = active {
-                return Err(Error::Conflict(format!(
-                    "library folder {folder} has a build queued or running: job {job}"
-                )));
-            }
-            if let Some(busy) = deletion_active(tx, folder)? {
-                return Err(Error::Conflict(busy));
-            }
+            refuse_while_busy(tx, folder)?;
             let reserved = crate::additions::managed_kept_reservations(tx, folder)?;
             if let Some(why) = content.files.iter().find_map(|f| reserved.get(&f.id)) {
                 return Err(Error::Conflict(why.clone()));
@@ -1637,22 +1622,7 @@ impl Store {
     ) -> Result<Option<KeptDeletion>> {
         let lifecycle = self.lifecycle_lock();
         let deletion = self.write(|tx| {
-            let active: Option<i64> = tx
-                .query_row(
-                    "SELECT id FROM jobs WHERE library_folder_id = ?1 AND kind = 'build'
-                     AND state IN ('queued', 'running')",
-                    [folder],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(job) = active {
-                return Err(Error::Conflict(format!(
-                    "library folder {folder} has a build queued or running: job {job}"
-                )));
-            }
-            if let Some(busy) = deletion_active(tx, folder)? {
-                return Err(Error::Conflict(busy));
-            }
+            refuse_while_busy(tx, folder)?;
             let reserved = crate::additions::managed_kept_reservations(tx, folder)?;
             let files: Vec<KeptFile> =
                 kept_where(tx, "k.folder_id = ?1 AND k.state = 'kept'", [folder])?
@@ -2355,6 +2325,28 @@ fn review_kept_file(
 }
 
 /// Whether each of `files` is among `kept`, as it was recorded.
+/// Refuses deleting kept files of Library Folder `folder` while a Build of it is queued or running, or another deletion
+/// of its kept files is under way.
+fn refuse_while_busy(tx: &Transaction, folder: i64) -> Result<()> {
+    let active: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM jobs WHERE library_folder_id = ?1 AND kind = 'build'
+             AND state IN ('queued', 'running')",
+            [folder],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(job) = active {
+        return Err(Error::Conflict(format!(
+            "library folder {folder} has a build queued or running: job {job}"
+        )));
+    }
+    match deletion_active(tx, folder)? {
+        Some(busy) => Err(Error::Conflict(busy)),
+        None => Ok(()),
+    }
+}
+
 fn all_still_kept(kept: &[KeptFile], files: &[KeptFile]) -> bool {
     let by_id: HashMap<i64, &KeptFile> = kept.iter().map(|k| (k.id, k)).collect();
     files.iter().all(|f| by_id.get(&f.id) == Some(&f))

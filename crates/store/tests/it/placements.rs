@@ -3085,6 +3085,7 @@ fn deleting_the_folder_or_games_removed_to_delete_reads_each_file_once() {
         assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
 
         assert!(env.store.kept_files(env.folder.id).unwrap().is_empty());
+        assert_eq!(!env.library().exists(), deletes_folder);
         let build = env.store.meter().so_far(job.id).unwrap().counted;
         assert_eq!(build.read, read_once, "{deletes_folder}: {build:?}");
         let outside = env.store.meter().so_far(-405).unwrap().counted;
