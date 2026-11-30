@@ -12,7 +12,7 @@ use stage_select_api::build::{
     AddLibraryFolder, CleanupAction, FileOutcome, FolderCheck, PlanCleanup,
 };
 use stage_select_api::ingest::{IngestAction, PlanIngest};
-use stage_select_api::repair::{PlanRepair, RepairKind};
+use stage_select_api::repair::{PlanRepair, RepairKind, RepairStep};
 use stage_select_api::selection::{
     CoverageDrift, KeptGame, Rule, Selection, SelectionGroup, SelectionPins, SelectionProfile,
     SelectionSummary, SystemSettings,
@@ -372,7 +372,7 @@ fn a_misnamed_loose_dump_with_a_header_is_written_again_and_the_plan_says_why() 
             .content
             .steps
             .iter()
-            .any(|s| matches!(s.step, stage_select_api::repair::RepairStep::Rename { .. })),
+            .any(|s| matches!(s.step, RepairStep::Rename { .. })),
         "{:#?}",
         plan.content.steps
     );

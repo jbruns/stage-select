@@ -3517,7 +3517,7 @@ fn a_misnamed_loose_file_is_renamed_into_place_with_nothing_written_or_kept() {
     let sets = env.store.meter().root("sets");
     let done = env.approve(&plan);
 
-    // Nothing is written: the game is renamed, its payload read once, to check it is still the ROM.
+    // Nothing is written: the Game is renamed, its payload read once, to check it is still the ROM.
     let sets = env.store.meter().root("sets") - sets;
     assert_eq!((sets.written, sets.files_written), (0, 0), "{sets:?}");
     assert_eq!(sets.read, b"pong".len() as u64, "{sets:?}");
@@ -4221,10 +4221,10 @@ fn a_loose_folder_whose_files_are_misnamed_is_renamed_file_by_file() {
     let plan = env.plan();
     let item = item(&plan, "game:Quest (USA)");
     assert_eq!(item.kind, RepairKind::Rename, "{item:?}");
-    assert!(
-        item.summary.starts_with("move ") && item.summary.ends_with(" into Quest (USA)/"),
-        "{}",
-        item.summary
+    assert_eq!(
+        item.summary,
+        "move Quest (USA)/Quest (Europe) (Track 1).bin, Quest (USA)/Quest (Europe) (Track 2).bin, \
+         Quest (USA)/Quest (Europe) (Track 3).bin, Quest (USA)/Quest (Europe).cue into Quest (USA)/"
     );
     let steps: Vec<&RepairStep> = plan
         .content

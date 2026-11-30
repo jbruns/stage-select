@@ -848,6 +848,15 @@ enum Part {
     },
 }
 
+/// A loose file that is a Game's one ROM under another name, holding nothing another Game needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MisnamedLoose {
+    /// Exactly the ROM: renamed into place.
+    Exact,
+    /// The ROM after a Header of this many bytes, which the DAT leaves out: written again, Header and all.
+    Headered(u64),
+}
+
 /// A proposed change, with the files it keeps aside.
 struct Proposed {
     item: RepairItem,
@@ -2326,9 +2335,8 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                 })
             };
             let exact = |path: &str| exact_as(path, loose);
-            // Stored loose, a file that is the Game's one ROM under another name, holding nothing another Game needs:
-            // the size of the Header it carries beyond the ROM, if any.
-            let misnamed_loose = |path: &str| -> Option<Option<u64>> {
+            // Stored loose, a file that is the Game's one ROM under another name, holding nothing another Game needs.
+            let misnamed_loose = |path: &str| -> Option<MisnamedLoose> {
                 let file = usable.get(path).filter(|_| loose)?;
                 match (roms.as_slice(), file.entries.as_slice()) {
                     ([_], [e])
@@ -2337,18 +2345,17 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                             && holds(e, 0)
                             && e.roms.iter().all(|r| r.game == *game) =>
                     {
-                        Some(
-                            e.evidence
-                                .as_ref()
-                                .and_then(|ev| ev.header)
-                                .map(|h| h.bytes),
-                        )
+                        Some(match e.evidence.as_ref()?.header {
+                            None => MisnamedLoose::Exact,
+                            Some(header) => MisnamedLoose::Headered(header.bytes),
+                        })
                     }
                     _ => None,
                 }
             };
             // A misnamed loose file that is exactly its ROM is renamed into place, like one matched under its name.
-            let renames = |path: &str| exact(path) || misnamed_loose(path) == Some(None);
+            let renames =
+                |path: &str| exact(path) || misnamed_loose(path) == Some(MisnamedLoose::Exact);
             let in_place = match folder {
                 Some(_) => (0..roms.len())
                     .zip(&targets)
@@ -2744,10 +2751,14 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                     };
                     // A misnamed loose file that is its ROM but for a Header is written again, Header and all.
                     let summary = match single.and_then(misnamed_loose) {
-                        Some(Some(bytes)) if cued.is_empty() => format!(
-                            "{summary}, rather than renaming it: it starts with a {bytes}-byte header the DAT \
+                        Some(MisnamedLoose::Headered(bytes))
+                            if cued.is_empty() && kind == RepairKind::Rename =>
+                        {
+                            format!(
+                                "{summary}, rather than renaming it: it starts with a {bytes}-byte header the DAT \
                              leaves out, which the new file keeps"
-                        ),
+                            )
+                        }
                         _ => summary,
                     };
                     let displaces = files
