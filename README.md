@@ -573,10 +573,11 @@ can see; see "Browsing for a folder". Each root has:
 No part of a path inside a root may be a symlink: not a source set's, a play library folder's, or where you move a
 play library folder. The root's own path may be one. Registering a path through a symlink, or moving a folder to one,
 is refused, naming the symlink, wherever it leads. An audit and a build or repair then always agree on what a source
-set's folder is. If a folder you registered has since become a symlink, it is never read through it: its audits and
-checks are refused, naming the symlink, and the workbench shows the source set or play library folder as "Folder
-unusable" with the same words. A source set whose folder is gone shows the same way. Put the real folder back at its
-path, or register the folder the symlink leads to.
+set's folder is. If a folder you registered has since become a symlink, it is never read through it. A source set's
+audits and checks for changes are refused, naming the symlink. A play library folder's check records that it can't be
+used, naming the symlink, and reads nothing in it. The workbench shows either as "Folder unusable" with those words,
+and a source set whose folder is gone shows the same way. Put the real folder back at its path, or register the
+folder the symlink leads to.
 
 Each change records who made it and when: the workbench shows the latest, and `GET /api/v1/roots/{name}/changes`
 lists them all.
@@ -1234,9 +1235,10 @@ clears each:
   stamped that can no longer be reached, such as one that is now a symlink. Its history records the check with how
   many files changed, were added and were removed. The Service checks each audited source set once its last check,
   or else its latest audit, is older than your checking setting (360 minutes by default; 0 checks only when you ask),
-  so a restart doesn't check everything again, and you can check one or more at any time. A check runs after every other queued job, never starts while a repair or build of its source set is
-  queued or running, and stops, recording nothing, as soon as a repair or build is queued, or one of its source set
-  starts, so it never holds a source set against one. A stopped check ends `interrupted`; the next one starts afresh.
+  so a restart doesn't check everything again, and you can check one or more at any time. A check runs after every
+  other queued job, never starts while a repair or build of its source set is queued or running, and stops,
+  recording nothing, as soon as a repair or build is queued, or one of its source set starts, so it never holds a
+  source set against one. A stopped check ends `interrupted`; the next one starts afresh.
 - **A newer DAT revision.** A source set you follow becomes stale when a newer revision of its DAT is imported.
   Following never starts an audit; you choose when to audit against the new revision. A source set you don't follow
   never goes stale on a newer revision. Its history keeps each revision that made it stale, after an audit clears it
