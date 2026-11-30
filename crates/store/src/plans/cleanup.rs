@@ -917,8 +917,11 @@ impl Store {
         self.fault_point(Fault::Scanned);
         self.write(|tx| {
             let active = folder_by_id(tx, folder)?.active_job;
+            // Nor while a Build of the folder that changes where its Placed Games are is unfinished: their records
+            // may name files its recovery has yet to put in place.
+            let unfinished = crate::placements::unfinished_placing_in(tx, folder)?.is_some();
             let check = match (&planned.check, active) {
-                (Some(check), None) => Some(
+                (Some(check), None) if !unfinished => Some(
                     store_check(tx, folder, None, planned.scan.as_ref(), check.clone())?
                         .summary
                         .id,

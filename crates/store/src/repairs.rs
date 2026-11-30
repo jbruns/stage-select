@@ -1278,6 +1278,13 @@ impl Store {
         let storage =
             self.read(|c| crate::storage::policy(c, StorageScope::SourceSets, &record.dat))?;
         let cues = self.cue_sheets(&record.dat)?;
+        // Where a ROM no source holds was looked for: every Ingest Folder, and every cue pack of the DAT whose file
+        // is kept.
+        let ingest_folders: Vec<String> = self.roots().ingest().map(|r| r.name.clone()).collect();
+        let cue_packs: Vec<String> = (self.cue_packs()?.into_iter())
+            .filter(|p| p.dat == record.dat && p.blob_present)
+            .map(|p| p.file)
+            .collect();
         let covering = self.covering(record)?;
         let planned = planning::plan(&planning::Inputs {
             report: &report,
@@ -1292,6 +1299,9 @@ impl Store {
             storage,
             additions: &request.additions,
             cues: &cues,
+            cue_packs: &cue_packs,
+            dat_name: &record.dat,
+            ingest_folders: &ingest_folders,
             covers: &|game| covering.covers(game),
             placed: &placed,
             placed_files: &placed_files,
@@ -1379,6 +1389,7 @@ impl Store {
             steps: planned.steps,
             fingerprint,
             notes: planned.notes,
+            left_incomplete: planned.left_incomplete,
             storage,
             set_aside: false,
             coverage: record.coverage.clone(),
@@ -1521,6 +1532,7 @@ impl Store {
             steps,
             fingerprint,
             notes: Vec::new(),
+            left_incomplete: Vec::new(),
             storage,
             set_aside: true,
             coverage: None,
