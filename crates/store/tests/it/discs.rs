@@ -2385,6 +2385,106 @@ fn a_build_stopped_once_a_file_it_renames_is_in_place_finishes_the_release_on_re
 }
 
 #[test]
+fn a_build_whose_staging_folder_went_before_a_release_it_renames_moved_finishes_the_release() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (env, folder, selection) = placed_es_de_then_flat(false);
+    let before = inodes_by_leaf(&env);
+    let plan = env.plan(&folder, selection);
+    let last = *seqs_of(&plan, CD).last().unwrap();
+    // The empty staging folder goes once Orbit's last file is held, before its unit commits; the Build goes on.
+    let staging = env.dir().join(stage_select_api::build::STAGING);
+    let removed = AtomicBool::new(false);
+    env.store.hook_faults(Some(std::sync::Arc::new(move |f| {
+        if f == stage_select_store::Fault::Staged(last) && !removed.swap(true, Ordering::SeqCst) {
+            std::fs::remove_dir(&staging).unwrap();
+        }
+    })));
+    env.run(&plan);
+    env.store.hook_faults(None);
+
+    // Orbit's originals are each where it is placed now, the very files they were.
+    let files = env.files();
+    for file in loose_files_of(CD) {
+        let flat = file.rsplit('/').next().unwrap();
+        assert!(files.iter().any(|f| f == flat), "{flat}: {files:?}");
+    }
+    for (name, ino) in inodes_by_leaf(&env) {
+        if let Some(was) = before.get(&name) {
+            assert_eq!(was, &ino, "{name} is the very file it was");
+        }
+    }
+    placements_match_disk(&env);
+    assert!(env.store.recover_builds().unwrap().is_empty());
+    finishes_flat(&env, &folder, selection);
+}
+
+#[test]
+fn an_unfinished_build_that_renames_a_placed_release_holds_audits_and_checks_until_it_is_recovered()
+{
+    use std::os::unix::fs::PermissionsExt;
+    let (env, folder, selection) = placed_es_de_then_flat(false);
+    // Orbit's files can't be moved out of its disc layout folder once its unit commits.
+    let layout = env.dir().join("Orbit (USA).cue");
+    let mode = |m| std::fs::set_permissions(&layout, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o555);
+    let plan = env.plan(&folder, selection);
+    let ended = env.run(&plan);
+    assert_eq!(ended.state, JobState::Failed, "{ended:?}");
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert!(!env.store.recover_builds().unwrap().is_empty());
+    let check = env
+        .store
+        .latest_check(folder.id)
+        .unwrap()
+        .unwrap()
+        .summary
+        .id;
+    let audits = env.store.history(SET).unwrap().len();
+
+    // Neither an audit nor a check reads the folder while Orbit's records name files not there yet.
+    let audit = env
+        .store
+        .audit_source_set(SET, None, stage_select_engine::AuditEvidence::Full);
+    assert!(
+        matches!(&audit, Err(stage_select_store::Error::Conflict(why)) if why.contains("is unfinished")),
+        "{:?}",
+        audit.map(|a| a.report.games)
+    );
+    let queued = env.store.enqueue_check(folder.id, "Operator");
+    assert!(
+        matches!(&queued, Err(stage_select_store::Error::Conflict(why)) if why.contains("is unfinished")),
+        "{queued:?}"
+    );
+    // Nor does a plan of the folder, which waits for the build's recovery, record the check it was made with.
+    let blocked = env.plan(&folder, selection);
+    assert!(
+        blocked
+            .content
+            .blockers
+            .iter()
+            .any(|b| b.kind == stage_select_api::build::BlockerKind::Recovery),
+        "{:?}",
+        blocked.content.blockers
+    );
+    assert_eq!(env.store.history(SET).unwrap().len(), audits);
+    assert_eq!(
+        env.store
+            .latest_check(folder.id)
+            .unwrap()
+            .unwrap()
+            .summary
+            .id,
+        check
+    );
+
+    mode(0o755);
+    assert!(env.store.recover_builds().unwrap().is_empty());
+    placements_match_disk(&env);
+    audits_complete(&env);
+    finishes_flat(&env, &folder, selection);
+}
+
+#[test]
 fn a_placed_disc_whose_roms_differ_from_its_torrentzip_stays_as_it_is_placed() {
     let (mut env, folder, _) = placed_as_torrentzip_then_loose(false);
     // The newer revision lists another second track for Orbit, under the same name, which the source set now holds:

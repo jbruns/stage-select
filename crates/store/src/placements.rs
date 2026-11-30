@@ -1140,8 +1140,15 @@ const CHANGES_SET: &str = "(EXISTS (SELECT 1 FROM json_each(p.content, '$.items'
                                 WHERE json_extract(value, '$.kind') = 'place')
           OR coalesce(json_array_length(p.content, '$.returns'), 0) > 0)";
 
+/// Whether the Build `b` committed a unit that renames a Placed Game where it is placed: an item of a plan that is
+/// not a cleanup records the name its file is renamed from.
+const RENAMED: &str = "(json_type(p.content, '$.cleanup') IS NULL
+          AND EXISTS (SELECT 1 FROM build_items i
+                      WHERE i.build_id = b.id AND i.kind <> 'remove' AND i.origin IS NOT NULL))";
+
 /// Why nothing else may change Source Set `set`'s folder now, when a Build whose plan places its Games, or returns
-/// them home, is queued, running, or stopped and not yet recovered: the Source Set is locked as for a repair.
+/// them home, is queued or running, or one that places, returns or renames them stopped and is not yet recovered:
+/// the Source Set is locked as for a repair.
 pub(crate) fn placing_build(c: &Connection, set: i64) -> Result<Option<String>> {
     let job: Option<i64> = c
         .query_row(
@@ -1162,27 +1169,45 @@ pub(crate) fn placing_build(c: &Connection, set: i64) -> Result<Option<String>> 
              once it ends"
         )));
     }
-    // One that stopped part way, until recovery finishes it: its Games may be part moved.
+    unfinished_placing(c, set)
+}
+
+/// Why nothing may read or change Source Set `set`'s Placed Games now, when a Build that places them, returns them
+/// home, or renames them where they are placed stopped part way and is not yet recovered.
+pub(crate) fn unfinished_placing(c: &Connection, set: i64) -> Result<Option<String>> {
+    unfinished_placing_by(c, "f.source_set_id", set)
+}
+
+/// As [`unfinished_placing`], for a Build of Library Folder `folder`.
+pub(crate) fn unfinished_placing_in(c: &Connection, folder: i64) -> Result<Option<String>> {
+    unfinished_placing_by(c, "b.folder_id", folder)
+}
+
+fn unfinished_placing_by(c: &Connection, column: &str, id: i64) -> Result<Option<String>> {
+    // One that stopped part way, until recovery finishes it: its Games may be part moved. So may a Placed Game it
+    // renames where it is placed: once the unit renaming it commits, its records name its new files, which recovery
+    // puts there.
     let build: Option<(i64, Option<String>)> = c
         .query_row(
             &format!(
                 "SELECT b.id, b.recovery_error FROM builds b
              JOIN library_folders f ON f.id = b.folder_id
              JOIN plans p ON p.id = b.plan_id
-             WHERE f.source_set_id = ?1 AND b.cleaned_at IS NULL
-               AND {CHANGES_SET}"
+             WHERE {column} = ?1 AND b.cleaned_at IS NULL
+               AND ({CHANGES_SET} OR {RENAMED})"
             ),
-            [set],
+            [id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     Ok(build.map(|(build, why)| match why {
         Some(why) => format!(
-            "build {build}, which places the source set's games or returns them, is unfinished: {why}"
+            "build {build}, which places the source set's games, returns them or renames them where they are placed, \
+             is unfinished: {why}"
         ),
         None => format!(
-            "build {build}, which places the source set's games or returns them, is unfinished; the service \
-             finishes it when it next starts"
+            "build {build}, which places the source set's games, returns them or renames them where they are placed, \
+             is unfinished; the service finishes it when it next starts"
         ),
     }))
 }

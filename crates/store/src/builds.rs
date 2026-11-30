@@ -2145,11 +2145,14 @@ fn rename_records(
 /// Moves into the staging folder, as recovery finishes `unit`, a committed unit of a Build in Library Folder `folder`,
 /// each placed file it renames that is still at its old name, then removes each disc layout folder that emptied:
 /// out of the way of the unit's new names, as the Build does once the unit commits. `temps` names the staging folder.
+/// When the staging folder is gone, what is on disk decides: a file at its new name is renamed already, and while
+/// every other is at its old name, the staging folder is made anew, recorded in `temps`, and they are moved through
+/// it; one at neither name, which may have been in the staging folder, holds the unit.
 /// Returns, for a file that can't be, its target and why.
 fn set_aside_unit(
     store: &Store,
     dir: &FolderDir,
-    (folder, temps): (i64, &HashMap<String, Identity>),
+    (folder, temps): (i64, &mut HashMap<String, Identity>),
     unit: &[&Publishing],
 ) -> Result<std::result::Result<(), (String, String)>> {
     let renamed: Vec<(&Publishing, &str, Identity)> = unit
@@ -2162,24 +2165,60 @@ fn set_aside_unit(
     if renamed.is_empty() {
         return Ok(Ok(()));
     }
-    let staging = match dir.stat(STAGING).map_err(|e| Error::Io(e.to_string()))? {
+    let io = |e: String| Error::Io(e);
+    let staging = match dir.stat(STAGING).map_err(|e| io(e.to_string()))? {
         Some(st)
             if FolderDir::kind(&st) == rustix::fs::FileType::Directory
                 && temps.get(STAGING) == Some(&Identity::of(&st)) =>
         {
-            dir.sub(STAGING).map_err(|e| Error::Io(e.to_string()))?
+            dir.sub(STAGING).map_err(|e| io(e.to_string()))?
         }
-        _ => {
+        Some(_) => {
             let (p, ..) = renamed[0];
-            return Ok(Err((
-                p.target.clone(),
-                "the build's staging folder is gone".into(),
-            )));
+            return Ok(Err((p.target.clone(), not_ours(dir, STAGING))));
+        }
+        None => {
+            let mut moving = false;
+            for (p, from, id) in &renamed {
+                if is_file(dir, &p.target, *id).map_err(io)? {
+                    continue;
+                }
+                if !is_file(dir, from, *id).map_err(io)? {
+                    return Ok(Err((
+                        p.target.clone(),
+                        format!(
+                            "the build's staging folder is gone, and the file the build renames to {} is at neither \
+                             {from} nor {}. Put that file back at {from} or at {}, then restart the service",
+                            p.target, p.target, p.target
+                        ),
+                    )));
+                }
+                moving = true;
+            }
+            if !moving {
+                for (_, from, _) in &renamed {
+                    remove_layout_dir(store, dir, folder, from)?;
+                }
+                return Ok(Ok(()));
+            }
+            let staging = match create_dir(store, folder, dir, STAGING, STAGING)? {
+                Ok(staging) => staging,
+                Err(why) => {
+                    let (p, ..) = renamed[0];
+                    return Ok(Err((p.target.clone(), why)));
+                }
+            };
+            temps.insert(
+                STAGING.to_owned(),
+                staging.identity().map_err(|e| io(e.to_string()))?,
+            );
+            staging
         }
     };
     for (p, from, id) in &renamed {
         let name = format!("{}.zip", p.seq);
         record_temp(store, folder, &staged_temp(&name), *id)?;
+        temps.insert(staged_temp(&name), *id);
         if let Err(why) = set_aside_renamed((dir, &staging), (from, &name, &p.target), *id) {
             return Ok(Err((p.target.clone(), why)));
         }
@@ -4121,7 +4160,7 @@ impl Store {
         }
         // Read once the directories being created are settled: a staging directory renamed into place is then
         // recorded among them.
-        let temps = self.read(|c| temps(c, folder.id))?;
+        let mut temps = self.read(|c| temps(c, folder.id))?;
         if let Err(reason) = self.settle_keeping(&dir, folder.id, build)? {
             return Ok(Err(reason));
         }
@@ -4166,7 +4205,7 @@ impl Store {
                         return Ok(Err(reason));
                     }
                     if let Err((target, why)) =
-                        set_aside_unit(self, &dir, (folder.id, &temps), &unit)?
+                        set_aside_unit(self, &dir, (folder.id, &mut temps), &unit)?
                     {
                         return Ok(Err(unit_stuck(release, &target, &why)));
                     }
