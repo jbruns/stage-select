@@ -572,8 +572,13 @@ fn a_chd_build_lays_each_disc_out_as_one_file_with_an_m3u_listing_its_chds() {
     let env = Env::new(StorageFormat::Chd);
     let folder = env.folder();
     let selection = env.selection(&ALL);
+    let play = env.store.meter().root("play");
     env.built(&folder, selection);
 
+    // Each CHD is copied from what chdman made, hashed as it is copied, and never read back from the folder.
+    let play = env.store.meter().root("play") - play;
+    let m3u = std::fs::metadata(env.dir().join(M3U)).unwrap().len();
+    assert_eq!(play.read, m3u, "only the m3u is read back: {play:?}");
     assert_eq!(
         env.files(),
         [

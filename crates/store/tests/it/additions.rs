@@ -608,13 +608,22 @@ fn an_unmatched_source_set_entry_is_kept_aside_by_a_repair_and_added_from_the_ke
     );
     env.repair_only(&plan);
     let sets = env.store.meter().root("sets");
+    let additions = env.store.meter().root("additions");
+    let hashed = stage_select_store::payload_read();
     env.settle();
-    // The Additions Job reads the kept file twice from the source set's root: probed to check it is still what was
-    // planned, then copied.
+    // The Additions Job reads the kept file once from the Source Set's root, as it copies it: unchanged since it was
+    // kept, by the stamp held across the rename that kept it, it is not read first as well.
     let sets = env.store.meter().root("sets") - sets;
     let kept = b"homebrew".len() as u64;
-    assert_eq!((sets.read, sets.files_read), (2 * kept, 2));
+    assert_eq!((sets.read, sets.files_read), (kept, 1));
     assert_eq!(sets.written, 0);
+    // Nothing else is read but its copy, read back to check it and stamp it.
+    let additions = env.store.meter().root("additions") - additions;
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        kept + additions.read,
+        "{additions:?}"
+    );
 
     let a = env.only_addition();
     assert_published(&env, &a, "Homebrew", "Homebrew.a26", b"homebrew");
@@ -1210,6 +1219,9 @@ fn additions_kept(env: &Env) -> Vec<String> {
 fn a_retired_addition_moves_into_the_kept_files_from_where_it_is_restored_or_deleted() {
     let env = with_hack();
     let a = env.only_addition();
+    let size = std::fs::metadata(env.additions().join("My Hack.zip"))
+        .unwrap()
+        .len();
     let retiring = env.store.retire_addition(a.id).unwrap();
     assert_eq!(retiring.state, AdditionState::Retiring);
     assert!(
@@ -1229,7 +1241,10 @@ fn a_retired_addition_moves_into_the_kept_files_from_where_it_is_restored_or_del
         env.store.restore_addition(a.id).unwrap().state,
         AdditionState::Restoring
     );
+    let hashed = stage_select_store::payload_read();
     env.settle();
+    // Read once, before it is moved back, and held across the move rather than read again.
+    assert_eq!(stage_select_store::payload_read() - hashed, size);
     assert_published(
         &env,
         &env.only_addition(),
