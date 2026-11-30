@@ -168,6 +168,7 @@ fn root_actions(row: &RootRow, show: Callback<Open>) -> Vec<RowAction> {
 /// The open row: the root's path, kind, access, the source sets in it Stage Select may change, its ceilings and who
 /// changed it last.
 fn root_detail(row: RootRow) -> AnyView {
+    let ceilings = ceilings_line(&row);
     let r = row.root;
     let changeable = (r.kind == RootKind::Sources).then(|| {
         let names = row.changeable;
@@ -192,7 +193,7 @@ fn root_detail(row: RootRow) -> AnyView {
             <dd>{access(&r)}</dd>
             {changeable}
             <dt>"Ceilings"</dt>
-            <dd>{ceilings_line(&r)} " " <A href=CEILINGS>"Set them under Operations"</A></dd>
+            <dd>{ceilings} " " <A href=CEILINGS>"Set them under Operations"</A></dd>
             <dt>"Changed"</dt>
             <dd>{format!("{}, by {}", when(&r.updated_at), r.updated_by)}</dd>
         </dl>
@@ -214,10 +215,22 @@ pub fn Roots() -> impl IntoView {
         api::get::<Vec<SourceSetRecord>>("/source-sets")
     });
     let sets = Signal::derive(move || sets.get().and_then(Result::ok).unwrap_or_default());
+    // The Ceilings the Service applies to each root; a root registered since takes its own once they reload.
+    let jobs = LocalResource::new(move || {
+        refresh.get();
+        api::get::<SettingsView>("/settings")
+    });
+    let ceilings = Signal::derive(move || {
+        jobs.get()
+            .and_then(Result::ok)
+            .map(|s| s.jobs.roots)
+    });
     let rows = last_good_rows(move || {
-        roots
-            .get()
-            .map(|r| r.map(|roots| sets.with(|sets| root_rows(&roots, sets))))
+        roots.get().map(|r| {
+            r.map(|roots| {
+                sets.with(|sets| ceilings.with(|c| root_rows(&roots, sets, c.as_deref())))
+            })
+        })
     });
     let (only, show_only) = use_status_filter::<RootKind>("kind");
     let counts = Signal::derive(move || rows.with(|r| kind_counts(r.iter().map(|r| r.root.kind))));
@@ -637,13 +650,20 @@ impl PolicyDrafts {
 fn PolicyForm(roots: Signal<Vec<Root>>) -> impl IntoView {
     let settings = LocalResource::new(|| api::get::<SettingsView>("/settings"));
     let draft = RwSignal::new(PolicyDrafts::default());
+    // Whether `draft` holds the saved policy: until it does, the form would show it empty, and saving that would clear
+    // it.
+    let loaded = RwSignal::new(false);
     Effect::new(move || {
         if let Some(Ok(settings)) = settings.get() {
             draft.set(PolicyDrafts::of(&settings.permissions));
+            loaded.set(true);
         }
     });
     let said = RwSignal::new(None::<Result<String, String>>);
     let save = move |_| {
+        if !loaded.get_untracked() {
+            return;
+        }
         let shown: Vec<String> =
             roots.with_untracked(|r| r.iter().map(|r| r.name.clone()).collect());
         let permissions = match draft.with_untracked(|d| d.read(&shown)) {
@@ -697,8 +717,13 @@ fn PolicyForm(roots: Signal<Vec<Root>>) -> impl IntoView {
             </tr>
         }
     };
-    view! {
-        <h2 id="permission-policy">"Permission policy"</h2>
+    let form = move || match settings.get() {
+        Some(Err(message)) => view! {
+            <Problem message=format!("Couldn't load the permission policy, so you can't change it here: {message}") />
+        }
+        .into_any(),
+        _ if !loaded.get() => view! { <Loading what="the permission policy" /> }.into_any(),
+        _ => view! {
         <div class="table-scroll">
             <table aria-label="Permission policy">
                 <thead>
@@ -724,6 +749,12 @@ fn PolicyForm(roots: Signal<Vec<Root>>) -> impl IntoView {
         <div class="actions">
             <button type="button" on:click=save>"Save the permission policy"</button>
         </div>
+        }
+        .into_any(),
+    };
+    view! {
+        <h2 id="permission-policy">"Permission policy"</h2>
+        {form}
         <Said said />
         <Help summary="Leave a root's policy empty to use every root's, and every root's empty to keep the host's defaults.">
             <p>

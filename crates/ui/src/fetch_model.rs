@@ -313,6 +313,23 @@ pub fn fetch_rows(status: &FetchStatus) -> Vec<FetchRow> {
     rows
 }
 
+/// Every request that brought what the store holds now, by its id, in order: it changes when a fetch brings
+/// something, so what the other tabs list from it reloads.
+pub fn succeeded(status: &FetchStatus) -> Vec<i64> {
+    let mut ids: Vec<i64> = status
+        .providers
+        .iter()
+        .flat_map(|p| {
+            let systems = p.systems.iter().flat_map(|s| s.artifacts.iter());
+            let support = p.support.iter().flat_map(|s| s.artifacts.iter());
+            p.release.iter().chain(systems).chain(support)
+        })
+        .filter_map(|a| a.last_success.as_ref().map(|a| a.id))
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 /// How soon the panel refreshes while a provider is fetching, so it shows each request as it finishes.
 pub const RUNNING_REFRESH: Duration = Duration::from_secs(3);
 /// How soon the panel refreshes while a provider may fetch on its schedule.
@@ -653,5 +670,33 @@ mod tests {
         assert!(
             RUNNING_REFRESH >= Duration::from_secs(2) && RUNNING_REFRESH <= Duration::from_secs(5)
         );
+    }
+
+    #[test]
+    fn what_the_store_holds_changes_when_a_fetch_brings_something() {
+        let ok = |id| {
+            let mut a = attempt(FetchArtifact::Dat, Some(FetchOutcome::Added), "2026-01-01T00:00:00Z");
+            a.id = id;
+            a
+        };
+        let held = |dat: Option<FetchAttempt>, cues: Option<FetchAttempt>| FetchStatus {
+            providers: vec![provider(
+                true,
+                false,
+                vec![
+                    status(FetchArtifact::Dat, dat.clone(), dat),
+                    status(FetchArtifact::Cues, cues.clone(), cues),
+                ],
+            )],
+        };
+        let before = held(Some(ok(4)), None);
+        assert_eq!(succeeded(&before), [4]);
+        assert_eq!(succeeded(&before), succeeded(&held(Some(ok(4)), None)));
+        assert_ne!(succeeded(&before), succeeded(&held(Some(ok(4)), Some(ok(5)))));
+        assert_ne!(succeeded(&before), succeeded(&held(Some(ok(6)), None)));
+        let failed = attempt(FetchArtifact::Cues, Some(FetchOutcome::Failed), "2026-01-02T00:00:00Z");
+        let mut after_failure = before.clone();
+        after_failure.providers[0].systems[0].artifacts[1].last_attempt = Some(failed);
+        assert_eq!(succeeded(&before), succeeded(&after_failure), "a failure brings nothing");
     }
 }

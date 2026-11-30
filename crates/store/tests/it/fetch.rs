@@ -1041,6 +1041,37 @@ impl Env {
 }
 
 #[test]
+fn mames_release_check_is_shown_only_while_a_fetch_would_send_it() {
+    let env = Env::new(MAME);
+    let mame = |env: &Env| {
+        let status = env.store.fetch_status(&env.fetcher).unwrap();
+        status.providers[1].clone()
+    };
+    assert_eq!(mame(&env).provider, FetchProvider::Mame);
+    assert_eq!(
+        mame(&env).release,
+        None,
+        "nothing follows a MAME DAT, so a fetch never checks for a release"
+    );
+
+    env.store
+        .import_dat_bytes(&listxml("mame0001"), "mame.xml", None)
+        .unwrap();
+    std::fs::create_dir_all(env._tmp.path().join("sets/Arcade")).unwrap();
+    env.store
+        .add_source_set("sets", "Arcade", "MAME/MAME")
+        .unwrap();
+    env.store
+        .audit_source_set("Arcade", None, AuditEvidence::Incremental)
+        .unwrap();
+    assert_eq!(mame(&env).release, None, "a set that doesn't follow");
+    env.store.set_follow("Arcade", true).unwrap();
+    let release = mame(&env).release.expect("a following MAME DAT is checked");
+    assert_eq!(release.artifact, FetchArtifact::Release);
+    assert_eq!(release.next_at, None);
+}
+
+#[test]
 fn a_mame_fetch_finds_the_latest_release_and_brings_its_listxml_and_software_lists() {
     let env = Env::new(MAME);
     env.store

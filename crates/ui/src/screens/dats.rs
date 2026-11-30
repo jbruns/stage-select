@@ -331,7 +331,7 @@ pub fn DatRevisions() -> impl IntoView {
         changed.track();
         cue_rows()
     });
-    let fetching = super::fetching::Fetching::new();
+    let fetching = super::fetching::Fetching::new(changed);
     let url_tab = use_tab();
     let open = Memo::new(move |_| DatsTab::parse(url_tab.current().as_deref()));
     let tabs = Signal::derive(move || {
@@ -372,6 +372,7 @@ fn RevisionsTab(changed: RwSignal<u32>) -> impl IntoView {
     let items = LocalResource::new(move || {
         live.settled.track();
         uploaded.track();
+        changed.track();
         revisions()
     });
     let rows = last_good_rows(move || items.get());

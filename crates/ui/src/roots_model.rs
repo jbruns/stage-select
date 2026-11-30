@@ -2,6 +2,7 @@
 //! and what the screen says of a Root and of the plans an edit voided.
 
 use stage_select_api::roots::{RootKind, RootSpec, VoidedPlan, VoidedPlanKind};
+use stage_select_api::settings::{Ceiling, CeilingSource, RootCeilings};
 use stage_select_api::{Root, SourceSetRecord};
 
 use crate::parts::status::Status;
@@ -67,17 +68,53 @@ pub fn kind_label(kind: RootKind) -> &'static str {
     kind.look().label
 }
 
+/// Where a ceiling of a Root comes from, as its line says it: `own` when the Root sets its own value, as only payload
+/// readers fall back to a value of yours for the host.
+fn ceiling_source(source: Option<CeilingSource>, own: bool) -> &'static str {
+    match source {
+        Some(CeilingSource::Yours) if own => "yours",
+        Some(CeilingSource::Yours) => "your host setting",
+        Some(CeilingSource::Calibration) => "calibration",
+        Some(CeilingSource::Cpus) => "CPU count",
+        Some(CeilingSource::Default) | None => "default",
+    }
+}
+
+/// One ceiling the Service applies, with where it comes from: "4 (CPU count)", or "no ceiling" when nothing sets it.
+fn effective(ceiling: &Ceiling, own: bool, unit: &str) -> String {
+    match ceiling.ceiling {
+        Some(value) => format!(
+            "{value}{unit} ({})",
+            ceiling_source(ceiling.source, own)
+        ),
+        None => "no ceiling".into(),
+    }
+}
+
 /// A Root's ceilings, as its detail says them: how many payload readers it allows, and how fast it reads and writes.
-pub fn ceilings_line(root: &Root) -> String {
-    let rate =
-        |r: Option<u64>| r.map_or_else(|| "no ceiling".to_string(), |r| format!("{r} MiB/s"));
-    let readers = root
-        .readers
-        .map_or_else(|| "no ceiling".to_string(), |n| n.to_string());
+/// Each is the one the Service applies, and where it comes from, once the settings have loaded; until then, a value
+/// the Root sets itself is yours, one it doesn't set is the default, and writing without one of yours has none.
+pub fn ceilings_line(row: &RootRow) -> String {
+    let root = &row.root;
+    let Some(c) = &row.ceilings else {
+        let own = |v: Option<u64>, unit: &str| {
+            v.map_or_else(|| "default".to_string(), |v| format!("{v}{unit} (yours)"))
+        };
+        return format!(
+            "Payload readers: {}. Reading: {}. Writing: {}. A default follows your host setting, the calibration or \
+             the CPU count.",
+            own(root.readers, ""),
+            own(root.read_mib_per_s, " MiB/s"),
+            // Only ever yours: writes are never measured.
+            root.write_mib_per_s
+                .map_or_else(|| "no ceiling".to_string(), |v| format!("{v} MiB/s (yours)")),
+        );
+    };
     format!(
-        "Payload readers: {readers}. Reading: {}. Writing: {}.",
-        rate(root.read_mib_per_s),
-        rate(root.write_mib_per_s)
+        "Payload readers: {}. Reading: {}. Writing: {}.",
+        effective(&c.readers, root.readers.is_some(), ""),
+        effective(&c.read_mib_per_s, root.read_mib_per_s.is_some(), " MiB/s"),
+        effective(&c.write_mib_per_s, root.write_mib_per_s.is_some(), " MiB/s"),
     )
 }
 
@@ -115,11 +152,13 @@ pub fn changeable_sets(root: &str, sets: &[SourceSetRecord]) -> Vec<String> {
         .collect()
 }
 
-/// A row of the Roots list: a Root, and the Source Sets in it that Stage Select may change.
+/// A row of the Roots list: a Root, the Source Sets in it that Stage Select may change, and the Ceilings the Service
+/// applies to it, once the settings have loaded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RootRow {
     pub root: Root,
     pub changeable: Vec<String>,
+    pub ceilings: Option<RootCeilings>,
 }
 
 impl RootRow {
@@ -130,13 +169,19 @@ impl RootRow {
     }
 }
 
-/// The Roots list's rows, in `roots`' order, each with the Source Sets of `sets` in it that Stage Select may change.
-pub fn root_rows(roots: &[Root], sets: &[SourceSetRecord]) -> Vec<RootRow> {
+/// The Roots list's rows, in `roots`' order, each with the Source Sets of `sets` in it that Stage Select may change,
+/// and its Ceilings of `ceilings`, the settings' Ceilings of each Root, once they have loaded.
+pub fn root_rows(
+    roots: &[Root],
+    sets: &[SourceSetRecord],
+    ceilings: Option<&[RootCeilings]>,
+) -> Vec<RootRow> {
     roots
         .iter()
         .map(|root| RootRow {
             root: root.clone(),
             changeable: changeable_sets(&root.name, sets),
+            ceilings: ceilings.and_then(|c| c.iter().find(|c| c.root == root.name).cloned()),
         })
         .collect()
 }
@@ -308,12 +353,75 @@ mod tests {
         );
     }
 
+    fn applied(ceiling: Option<u64>, source: Option<CeilingSource>) -> Ceiling {
+        Ceiling {
+            ceiling,
+            in_force: ceiling,
+            source,
+            yours: None,
+            measured: None,
+        }
+    }
+
     #[test]
-    fn a_roots_ceilings_say_none_where_it_has_none() {
+    fn a_roots_ceilings_say_what_the_service_applies_and_where_it_comes_from() {
+        let mut row = RootRow {
+            root: root(),
+            changeable: Vec::new(),
+            ceilings: Some(RootCeilings {
+                root: "sets".into(),
+                readers: applied(Some(4), Some(CeilingSource::Yours)),
+                read_mib_per_s: applied(Some(410), Some(CeilingSource::Calibration)),
+                write_mib_per_s: applied(Some(90), Some(CeilingSource::Yours)),
+                observed_write_mib_per_s: None,
+            }),
+        };
         assert_eq!(
-            ceilings_line(&root()),
-            "Payload readers: 4. Reading: no ceiling. Writing: 90 MiB/s."
+            ceilings_line(&row),
+            "Payload readers: 4 (yours). Reading: 410 MiB/s (calibration). Writing: 90 MiB/s (yours)."
         );
+
+        row.root.readers = None;
+        row.root.write_mib_per_s = None;
+        row.ceilings.as_mut().unwrap().write_mib_per_s = applied(None, None);
+        assert_eq!(
+            ceilings_line(&row),
+            "Payload readers: 4 (your host setting). Reading: 410 MiB/s (calibration). Writing: no ceiling.",
+            "readers the root doesn't set follow the host's"
+        );
+        row.ceilings.as_mut().unwrap().readers = applied(Some(8), Some(CeilingSource::Cpus));
+        assert!(ceilings_line(&row).starts_with("Payload readers: 8 (CPU count)."));
+    }
+
+    #[test]
+    fn before_the_settings_load_a_ceiling_the_root_doesnt_set_is_the_default() {
+        let row = RootRow {
+            root: root(),
+            changeable: Vec::new(),
+            ceilings: None,
+        };
+        assert_eq!(
+            ceilings_line(&row),
+            "Payload readers: 4 (yours). Reading: default. Writing: 90 MiB/s (yours). A default follows your host \
+             setting, the calibration or the CPU count."
+        );
+    }
+
+    #[test]
+    fn each_root_row_carries_its_ceilings_once_they_load() {
+        let ceilings = [RootCeilings {
+            root: "sets".into(),
+            readers: applied(Some(4), Some(CeilingSource::Yours)),
+            read_mib_per_s: applied(None, None),
+            write_mib_per_s: applied(None, None),
+            observed_write_mib_per_s: None,
+        }];
+        let mut other = root();
+        other.name = "other".into();
+        let rows = root_rows(&[root(), other], &[], Some(&ceilings));
+        assert_eq!(rows[0].ceilings.as_ref(), Some(&ceilings[0]));
+        assert_eq!(rows[1].ceilings, None);
+        assert_eq!(root_rows(&[root()], &[], None)[0].ceilings, None);
     }
 
     #[test]
@@ -323,7 +431,7 @@ mod tests {
         library.kind = RootKind::Library;
         let sets = [set("GBA", "sets", true), set("Saturn", "sets", false)];
 
-        let rows = root_rows(&[root(), library], &sets);
+        let rows = root_rows(&[root(), library], &sets, None);
 
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].changeable, ["GBA"]);

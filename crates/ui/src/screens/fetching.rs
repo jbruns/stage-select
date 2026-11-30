@@ -8,21 +8,24 @@ use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use leptos_router::components::A;
 use leptos_router::hooks::use_location;
+use leptos_use::use_media_query;
 use stage_select_api::fetch::{FetchProvider, FetchStatus};
 
 use crate::api;
 use crate::app::Loading;
 use crate::events::use_live;
-use crate::fetch_model::{FetchRow, Fetched, NextFetch, artifact_name, fetch_rows, refresh_after};
+use crate::fetch_model::{
+    FetchRow, Fetched, NextFetch, artifact_name, fetch_rows, refresh_after, succeeded,
+};
 use crate::model::when;
 use crate::parts::help::Help;
 use crate::parts::icon::Glyph;
 use crate::parts::legend::{Legend, present};
 use crate::parts::list::{
-    Clip, Column, Keep, List, ListRow, RowAction, ToolAction, Width, last_good_rows,
+    Clip, Column, Keep, List, ListRow, NARROW, RowAction, ToolAction, Width, last_good_rows,
 };
 use crate::parts::message::{Live, Message, MessageKind, Problem};
-use crate::parts::pending::ActionPending;
+use crate::parts::pending::{ActionPending, PendingStatus, action_problem};
 use crate::parts::plan::{KindCounts, use_status_filter};
 use crate::parts::plan_model::kind_counts;
 use crate::parts::status::{FetchState, StatusBadge, StatusIcon};
@@ -181,12 +184,19 @@ fn next_order(row: &FetchRow) -> (u8, Option<String>) {
     }
 }
 
-/// The row's one action: fetching from its provider now, or why you can't.
+/// The row's one action: fetching from its provider now, or why you can't. It reads whether a fetch is pending, so
+/// the detail's button is held while one is.
 fn fetch_actions(
     row: &FetchRow,
     fetch: Action<String, Result<FetchStatus, String>>,
 ) -> Vec<RowAction> {
     let name = row.provider.name();
+    if fetch.pending().get() {
+        return vec![RowAction::unavailable(
+            Glyph::RefreshCw,
+            "Can't fetch now: a fetch is under way",
+        )];
+    }
     match row.fetch_now() {
         Ok(key) => vec![RowAction::run(
             Glyph::RefreshCw,
@@ -200,25 +210,34 @@ fn fetch_actions(
 }
 
 /// Fetching from a provider now, by its key, and a count that each fetch's answer bumps. It lives with the DATs page,
-/// so a fetch's pending status and problem outlive a change of tab.
+/// so a fetch's pending status and problem outlive a change of tab. `changed` is the DATs page's count of changes to
+/// what the other tabs list: a fetch that brings anything bumps it, as a newer revision or pack changes them.
 #[derive(Clone, Copy)]
 pub struct Fetching {
     pub fetch: Action<String, Result<FetchStatus, String>>,
     pub fetched: RwSignal<u32>,
+    pub changed: RwSignal<u32>,
 }
 
 impl Fetching {
-    pub fn new() -> Self {
+    pub fn new(changed: RwSignal<u32>) -> Self {
         let fetched = RwSignal::new(0u32);
         let fetch = Action::new_local(move |provider: &String| {
             let path = format!("/fetch/{provider}");
             async move {
                 let now: Result<FetchStatus, String> = api::post(&path, &()).await;
                 fetched.update(|n| *n += 1);
+                if now.is_ok() {
+                    changed.update(|n| *n += 1);
+                }
                 now
             }
         });
-        Fetching { fetch, fetched }
+        Fetching {
+            fetch,
+            fetched,
+            changed,
+        }
     }
 }
 
@@ -227,11 +246,29 @@ impl Fetching {
 #[component]
 pub fn FetchingTab(fetching: Fetching) -> impl IntoView {
     let live = use_live();
-    let Fetching { fetch, fetched } = fetching;
+    let Fetching {
+        fetch,
+        fetched,
+        changed,
+    } = fetching;
     let status = LocalResource::new(move || {
         live.settled.track();
         fetched.track();
         api::get::<FetchStatus>("/fetch")
+    });
+    // A fetch the schedule ran, or one that finished after its POST returned, shows up here as a newer success: the
+    // other tabs reload what it brought.
+    let successes = StoredValue::new(None::<Vec<i64>>);
+    Effect::new(move |_| {
+        let Some(Ok(now)) = status.get() else {
+            return;
+        };
+        let now = succeeded(&now);
+        let before = successes.get_value();
+        successes.set_value(Some(now.clone()));
+        if before.is_some_and(|before| before != now) {
+            changed.update(|n| *n += 1);
+        }
     });
     // The event stream carries jobs only, so a fetch that the schedule starts, or one still running after its POST
     // returned, shows up by polling.
@@ -297,7 +334,7 @@ pub fn FetchingTab(fetching: Fetching) -> impl IntoView {
                 placeholder="Filter by provider, DAT or source set"
                 actions=actions.clone()
                 row_actions=Callback::new(move |row: FetchRow| fetch_actions(&row, fetch))
-                detail=Callback::new(fetch_detail)
+                detail=Callback::new(move |row| fetch_detail(row, fetch))
                 keep
                 legend=move || view! { <Legend statuses list="fetching" /> }
             />
@@ -324,7 +361,23 @@ pub fn FetchingTab(fetching: Fetching) -> impl IntoView {
 
 /// The open row: where it stands and why, what it fetches and for which source sets, when it was last fetched and
 /// is next, and each failed request's error.
-fn fetch_detail(row: FetchRow) -> AnyView {
+fn fetch_detail(row: FetchRow, fetch: Action<String, Result<FetchStatus, String>>) -> AnyView {
+    // Below the list's width for a detail pane, the detail is a drawer over the page, which hides the page's status
+    // of the fetch: the drawer shows it beside its button.
+    let narrow = use_media_query(NARROW);
+    let problem = action_problem(fetch);
+    let fetching = move || {
+        narrow.get().then(|| {
+            if fetch.pending().get() {
+                view! { <PendingStatus status="Fetching…".to_string() /> }.into_any()
+            } else {
+                problem
+                    .get()
+                    .map(|message| view! { <Problem message /> })
+                    .into_any()
+            }
+        })
+    };
     let state = row.state();
     let name = row.provider.name();
     let off = (!row.provider.enabled).then(|| {
@@ -375,6 +428,7 @@ fn fetch_detail(row: FetchRow) -> AnyView {
     };
     let sets = row.source_sets().to_vec();
     view! {
+        {fetching}
         {off}
         {failed}
         <p>{about}</p>
