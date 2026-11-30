@@ -137,9 +137,12 @@ fn same_title(game: &str, romm: &str) -> bool {
     title_key(game) == title_key(romm)
 }
 
-/// Whether the file at `path` is still the file the Build recorded: one changed since is Drift's to report.
+/// Whether the file at `path` is still the file the Build recorded, by its whole stamp and without following a
+/// symlink: one changed since is Drift's to report, and is not read here.
 fn unchanged(path: &Path, built: &Built) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| crate::plans::stat(&meta) == built.file)
+    std::fs::symlink_metadata(path).is_ok_and(|meta| {
+        meta.is_file() && built.unchanged(&crate::checks::Seen::of_metadata(&meta))
+    })
 }
 
 fn sha1_of(mut read: impl std::io::Read) -> Option<String> {

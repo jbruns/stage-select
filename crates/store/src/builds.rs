@@ -1634,6 +1634,7 @@ fn record_applied(
         return Ok(false);
     }
     let file = file_stat(found);
+    let (dev, ino) = Identity::of(found).to_sql();
     tx.execute(
         "UPDATE build_items SET state = 'applied', error = NULL WHERE build_id = ?1 AND seq = ?2",
         params![build, seq],
@@ -1641,15 +1642,17 @@ fn record_applied(
     tx.execute(
         "INSERT INTO built_files (folder_id, target, game, kind, build_id, selection_id, audit_id, dat_revision_id,
                                   roms, sources, size, mtime_ns, sha256, torrentzip, loose, addition_id, chd,
-                                  chd_sha1, chd_raw_sha1, disk)
+                                  chd_sha1, chd_raw_sha1, disk, dev, ino, ctime_ns)
          SELECT ?1, ?2, ?3, ?4, b.id, b.selection_id, b.audit_id, b.dat_revision_id, ?5, ?6, ?7, ?8, i.sha256, ?11,
-                ?12, ?13, ?14, CASE WHEN ?14 THEN i.chd_sha1 END, CASE WHEN ?14 THEN i.chd_raw_sha1 END, ?15
+                ?12, ?13, ?14, CASE WHEN ?14 THEN i.chd_sha1 END, CASE WHEN ?14 THEN i.chd_raw_sha1 END, ?15, ?16, ?17,
+                ?18
          FROM builds b JOIN build_items i ON i.build_id = b.id AND i.seq = ?10 WHERE b.id = ?9
          ON CONFLICT (folder_id, target) DO UPDATE SET
              game = excluded.game, kind = excluded.kind, build_id = excluded.build_id,
              selection_id = excluded.selection_id, audit_id = excluded.audit_id,
              dat_revision_id = excluded.dat_revision_id, roms = excluded.roms, sources = excluded.sources,
-             size = excluded.size, mtime_ns = excluded.mtime_ns, sha256 = excluded.sha256,
+             size = excluded.size, mtime_ns = excluded.mtime_ns, dev = excluded.dev, ino = excluded.ino,
+             ctime_ns = excluded.ctime_ns, sha256 = excluded.sha256,
              torrentzip = excluded.torrentzip, loose = excluded.loose, addition_id = excluded.addition_id,
              chd = excluded.chd, chd_sha1 = excluded.chd_sha1, chd_raw_sha1 = excluded.chd_raw_sha1,
              disk = excluded.disk",
@@ -1668,7 +1671,10 @@ fn record_applied(
             item.loose,
             item.addition_of(),
             item.chd,
-            item.disk
+            item.disk,
+            dev,
+            ino,
+            crate::folder_dir::ctime_ns(found) as i64
         ],
     )?;
     // A placed file renamed into place is placed as it is once renamed.
