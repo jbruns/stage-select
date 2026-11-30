@@ -685,7 +685,7 @@ impl Store {
                     self.delete_kept_of(
                         owner,
                         (generation, &deleting, &tally),
-                        file,
+                        (file, None),
                         (Proof::Stamps, reviewed.get(&file.id).copied()),
                     )?
                 }
@@ -713,13 +713,15 @@ impl Store {
 
     /// Deletes the original a conversion kept aside as kept file `id`, recorded as being deleted, as an approved
     /// deletion does: only while it still reads as `read`, the hash the conversion read it as and the ctime read
-    /// through the descriptor held across the rename that kept it. Otherwise it stays kept. What it reads is counted to
-    /// `tally`, of the Repair's Job.
+    /// through the descriptor held across the rename that kept it. Otherwise it stays kept. `held`, that descriptor,
+    /// held since the conversion read it, proves it by that ctime alone, with nothing read again (ADR 0024); without
+    /// it, it is hashed again through a fresh descriptor. What it reads is counted to `tally`, of the Repair's Job.
     pub(super) fn delete_converted(
         &self,
         (dir, tally): (&FolderDir, &Tally),
         id: i64,
         read: &KeptFileReviewed,
+        held: Option<std::fs::File>,
     ) -> Result<KeptDeletionOutcome> {
         let file = self.read(|c| {
             Ok(c.query_row(
@@ -740,6 +742,10 @@ impl Store {
         };
         let generation = open_retention(self, scope, dir, file.generation, false)?
             .map(|found| found.map(|r| r.generation));
+        let proof = match held {
+            Some(_) => Proof::Stamps,
+            None => Proof::Hash,
+        };
         self.delete_kept_of(
             Owner::Source,
             (
@@ -750,8 +756,8 @@ impl Store {
                 &deleting,
                 tally,
             ),
-            &file,
-            (Proof::Hash, Some(read)),
+            (&file, held),
+            (proof, Some(read)),
         )
     }
 
@@ -806,7 +812,8 @@ impl Store {
     /// `generation`, its generation's folder, or its slot in `deleting`, the private folder kept files are deleted
     /// from. Moved from its kept entry, it is deleted only while `proof` shows, through the descriptor held across the
     /// move, that it is unchanged; found in its slot, as a stop left it, only once it hashes as `reviewed` through a
-    /// fresh descriptor. What it reads is counted to `tally`.
+    /// fresh descriptor. `held`, a descriptor on it held since the read that recorded its ctime in `reviewed`, is the
+    /// one moved across, in place of one opened now. What it reads is counted to `tally`.
     fn delete_kept_of(
         &self,
         owner: Owner,
@@ -815,7 +822,7 @@ impl Store {
             &FolderDir,
             &Tally,
         ),
-        file: &SourceKeptFile,
+        (file, held_since): (&SourceKeptFile, Option<std::fs::File>),
         (proof, reviewed): (Proof, Option<&KeptFileReviewed>),
     ) -> Result<KeptDeletionOutcome> {
         let io = |e: std::io::Error| Error::Io(e.to_string());
@@ -857,7 +864,7 @@ impl Store {
                 return Ok(outcome(file, false, Some(why.into())));
             }
             // Read as reviewed before the rename, which moves its ctime, and held through it.
-            let read = match generation.open_file(&file.kept_name) {
+            let read = match held_since.map_or_else(|| generation.open_file(&file.kept_name), Ok) {
                 Ok(read)
                     if reads_as(
                         (&read, tally),

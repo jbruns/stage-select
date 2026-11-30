@@ -1814,7 +1814,11 @@ them carried over.
 
 Renames need one mount. A deployment that binds the source set and the library folder as two separate mounts, such
 as two volumes of one container, sees two filesystems even when they share a disk, so its games are copied, read
-back and deleted, not renamed. Bind one folder that holds both to get renames.
+back and deleted, not renamed. Bind one folder that holds both to get renames. A plan counts a rename only where it
+can prove the folder each file is in and the folder it goes into are on one mount. A folder mounted below your source
+set or library folder is a mount of its own. Anywhere else the plan counts a copy, and the space the copy needs. A
+rename that still fails across mounts as the build runs is copied instead only while there is room for the copy;
+otherwise the game stays where it was, and the build says why.
 
 Games are placed in one library folder: the one that holds the source set's placed games. When one library folder is
 built from the source set, that one holds them. When several are, choose one on the source set's overview (or with
@@ -1979,9 +1983,11 @@ Discarding an item moves it into the folder's kept files, `.stage-select/retaine
 a DAT imports it as an upload would, then keeps the file the same way. When it is a newer revision, it queues an
 incremental audit of each source set bound to its DAT. If another job of that source set is queued or running, the
 audit is queued once that job ends; until then it keeps the DAT's file from being cleaned up. Importing a MAME support
-file keeps it as `support-file import` would, then sets the file aside the same way. Within one filesystem a move is a rename that never replaces anything. What
-arrives is then read back and hashed; anything other than the file planned is put back, or kept if its name was taken
-meanwhile, and the move fails. Across filesystems the file is copied, the copy checked by hash and renamed into place.
+file keeps it as `support-file import` would, then sets the file aside the same way. Where both folders are proven to
+be on one mount, a move is a rename that never replaces anything. What arrives is then read back and hashed; anything
+other than the file planned is put back, or kept if its name was taken meanwhile, and the move fails. Otherwise the
+file is copied, the copy checked by hash and renamed into place. A rename that fails across mounts is copied instead
+only while the destination has room for the copy.
 The original is deleted only when the copy exactly matches a ROM of the DAT the plan names; any other original is
 kept, never deleted except by a cleanup you approve. Before deleting, the original is set aside and read back again,
 and deleted only if it is still exactly what was copied. An original that changed meanwhile is left in the folder, or

@@ -509,11 +509,18 @@ fn a_game_placed_by_a_copy_where_its_rename_fails_across_mounts_comes_out_as_dec
         sc::item(&plan, "Pong (USA)").place.as_ref().unwrap().how,
         PlaceHow::Rename
     );
-    // Two bind mounts of one filesystem: the same device, and still no rename between them.
-    stage_select_store::pretend_mount(&env.library(), true);
+    // Two bind mounts of one filesystem, mounted as the build renames: the same device, and still no rename between
+    // them.
+    let library = env.library();
+    env.store.hook_faults(Some(std::sync::Arc::new(move |at| {
+        if matches!(at, stage_select_store::Fault::PlaceRenaming(_)) {
+            stage_select_store::pretend_mount(&library, true);
+        }
+    })));
 
     let job = env.build(&plan);
 
+    env.store.hook_faults(None);
     stage_select_store::pretend_mount(&env.library(), false);
     assert_eq!(job.state, JobState::Succeeded, "{job:?}");
     let pong = env.item(job.id, "Pong (USA)");

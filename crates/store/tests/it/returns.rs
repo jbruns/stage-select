@@ -171,6 +171,66 @@ fn across_filesystems_a_deselected_placed_game_is_copied_home_verified_and_its_p
 }
 
 #[test]
+fn a_return_into_a_source_set_mounted_apart_from_its_folder_is_charged_as_a_copy() {
+    let env = Env::new();
+    let bytes = place_pong(&env, StorageFormat::TorrentZip);
+    // Two bind mounts of one filesystem: the same device, and still no rename between them.
+    stage_select_store::pretend_mount(&env.set(), true);
+
+    let plan = env.plan(&env.folder, env.select(&["Combat (USA)"]));
+    let job = env.build(&plan);
+
+    stage_select_store::pretend_mount(&env.set(), false);
+    let r = returned(&plan, "Pong (USA)");
+    assert_eq!(r.how, ReturnHow::Copy);
+    assert!(r.needs >= bytes.len() as u64, "{r:?}");
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    home(&env, "Pong (USA).zip", &bytes);
+}
+
+#[test]
+fn a_return_whose_rename_fails_across_mounts_is_copied_only_while_the_copy_fits() {
+    let env = Env::new();
+    let bytes = place_pong(&env, StorageFormat::TorrentZip);
+    let plan = env.plan(&env.folder, env.select(&["Combat (USA)"]));
+    assert_eq!(returned(&plan, "Pong (USA)").how, ReturnHow::Rename);
+    // Mounted on its own as the build renames, with no room for a copy.
+    let set = env.set();
+    env.store.hook_faults(Some(std::sync::Arc::new(move |at| {
+        if matches!(at, Fault::ReturnRenaming(_)) {
+            stage_select_store::pretend_mount(&set, true);
+        }
+    })));
+    env.store.pretend_free_space(Some(0));
+
+    let job = env.build(&plan);
+
+    env.store.hook_faults(None);
+    env.store.pretend_free_space(None);
+    stage_select_store::pretend_mount(&env.set(), false);
+    let pong = env.item(job.id, "Pong (USA)");
+    assert_eq!(pong.state, ItemState::Failed, "{pong:?}");
+    let said = pong.error.clone().unwrap_or_default();
+    assert!(
+        said.contains("no rename reaches source set Alpha's folder from here")
+            && said.contains("it has 0 bytes free")
+            && said.contains("Pong (USA) stays placed in this folder"),
+        "{said}"
+    );
+    assert_eq!(env.store.placed_files(SET).unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read(env.library().join("Pong (USA).zip")).unwrap(),
+        bytes
+    );
+    assert!(!env.set().join("Pong (USA).zip").exists());
+    assert!(
+        private_files(&env.set()).is_empty(),
+        "{:?}",
+        private_files(&env.set())
+    );
+}
+
+#[test]
 fn turning_single_copy_off_moves_nothing_and_the_next_plan_returns_every_placed_game_keeping_a_copy_here()
  {
     let env = Env::new();

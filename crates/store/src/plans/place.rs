@@ -5,7 +5,6 @@
 //! file, is written into the folder as before. Every other release is copied as before, and the plan's notes say why.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::os::unix::fs::MetadataExt;
 
 use stage_select_api::DatFormat;
 use stage_select_api::build::{
@@ -15,6 +14,8 @@ use stage_select_api::report::{EvidenceLevel, Finding};
 use stage_select_api::storage::{release_of, split_placed};
 
 use super::{Folder, Inputs, Sources};
+use crate::folder_dir::Renames;
+use crate::folders::open_folder;
 
 /// Why a release a plan could place is copied instead.
 const CHD: &str = "it is stored as CHD here, and a CHD is copied, not placed, unless you choose to place converted \
@@ -104,14 +105,15 @@ pub(super) fn place(
         ));
         return;
     }
-    let (Some(folder), Some((set_dir, _))) = (folder, sources.set_dir.clone()) else {
+    let (Some(folder), Some(_)) = (folder, &sources.set_dir) else {
         return;
     };
-    // A rename moves a file only within one filesystem; a test may say they are two.
-    let same_fs = match (std::fs::metadata(&set_dir), folder.dir.identity()) {
-        (Ok(set), Ok(here)) => set.dev() == here.dev && !inputs.copy_across,
-        _ => false,
-    };
+    // A rename moves a file only within one mount, proven for each file; a test may say it never is.
+    let set_dir = open_folder(roots, &inputs.set_root, &inputs.set_path).ok();
+    let mut renames = set_dir
+        .as_ref()
+        .filter(|_| !inputs.copy_across)
+        .map(|set| Renames::new(set, &folder.dir));
     // Each release's items, in plan order: the files the Source Set holds, then those written fresh.
     let mut releases: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, item) in items.iter().enumerate() {
@@ -169,6 +171,13 @@ pub(super) fn place(
             *copied.entry(READ_ELSEWHERE).or_default() += 1;
             continue;
         }
+        let renamed_all = renames.as_mut().is_some_and(|r| {
+            placing.iter().zip(&planned).all(|(&i, f)| {
+                f.originals
+                    .iter()
+                    .all(|o| r.proven(&o.path, &items[i].target))
+            })
+        });
         let how = match (
             planned.iter().all(|f| f.built),
             planned.iter().any(|f| f.built),
@@ -179,7 +188,7 @@ pub(super) fn place(
                 *copied.entry(MIXED).or_default() += 1;
                 continue;
             }
-            (false, false, true) if same_fs => PlaceHow::Rename,
+            (false, false, true) if renamed_all => PlaceHow::Rename,
             (false, false, true) => PlaceHow::Copy,
             (false, false, false) => PlaceHow::Convert,
         };
@@ -215,7 +224,7 @@ pub(super) fn place(
     if placed > 0 {
         let ways: Vec<String> = [
             (renamed, "moved by a rename"),
-            (copies, "copied across filesystems"),
+            (copies, "copied where no rename is proven to reach"),
             (converted, "converted on the way"),
             (built, "already built here"),
         ]

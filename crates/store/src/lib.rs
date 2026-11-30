@@ -710,6 +710,13 @@ impl Store {
         Ok(st.f_bavail.saturating_mul(st.f_frsize))
     }
 
+    /// How the filesystem holding the open folder `dir` falls short of `needs` bytes free, if it does, or why its free
+    /// space can't be read: what a copy no plan counted, in place of a rename that failed across mounts, checks
+    /// before it begins.
+    fn short_in(&self, dir: impl std::os::fd::AsFd, needs: u64) -> Option<String> {
+        repairs::short_of(self.free_in(dir), needs)
+    }
+
     /// The free space a test says every filesystem has, if it has said.
     fn pretended_free(&self) -> Option<u64> {
         let pretended = self.free_space.load(std::sync::atomic::Ordering::SeqCst);

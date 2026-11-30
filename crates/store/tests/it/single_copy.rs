@@ -620,6 +620,83 @@ fn across_filesystems_a_game_is_copied_read_back_and_its_original_deleted() {
 }
 
 #[test]
+fn a_game_placed_into_a_folder_mounted_apart_from_its_source_set_is_charged_as_a_copy() {
+    let env = Env::new();
+    let bytes = pong_zip(&env);
+    env.audit(AuditEvidence::Full);
+    env.single_copy(StorageFormat::TorrentZip);
+    // A mount of its own below the play library's root: the same device, and still no rename into it.
+    stage_select_store::pretend_mount(&env.library(), true);
+
+    let plan = env.plan(&env.folder, env.select(&["Pong (USA)"]));
+    let job = env.build(&plan);
+
+    stage_select_store::pretend_mount(&env.library(), false);
+    let place = item(&plan, "Pong (USA)").place.clone().unwrap();
+    assert_eq!(place.how, PlaceHow::Copy, "{:?}", plan.content.notes);
+    assert_eq!(place.written, bytes.len() as u64);
+    assert!(
+        plan.content
+            .notes
+            .iter()
+            .any(|n| n.contains("1 copied where no rename is proven to reach")),
+        "{:?}",
+        plan.content.notes
+    );
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert_eq!(
+        std::fs::read(env.library().join("Pong (USA).zip")).unwrap(),
+        bytes
+    );
+}
+
+#[test]
+fn a_rename_that_fails_across_mounts_is_copied_only_while_the_copy_fits() {
+    let env = Env::new();
+    let bytes = pong_zip(&env);
+    env.audit(AuditEvidence::Full);
+    env.single_copy(StorageFormat::TorrentZip);
+    let plan = env.plan(&env.folder, env.select(&["Pong (USA)"]));
+    assert_eq!(
+        item(&plan, "Pong (USA)").place.as_ref().unwrap().how,
+        PlaceHow::Rename
+    );
+    // Mounted on its own as the build renames, with no room for a copy.
+    let library = env.library();
+    env.store.hook_faults(Some(std::sync::Arc::new(move |at| {
+        if matches!(at, Fault::PlaceRenaming(_)) {
+            stage_select_store::pretend_mount(&library, true);
+        }
+    })));
+    env.store.pretend_free_space(Some(0));
+
+    let job = env.build(&plan);
+
+    env.store.hook_faults(None);
+    env.store.pretend_free_space(None);
+    stage_select_store::pretend_mount(&env.library(), false);
+    let pong = env.item(job.id, "Pong (USA)");
+    assert_eq!(pong.state, ItemState::Failed, "{pong:?}");
+    let said = pong.error.clone().unwrap_or_default();
+    assert!(
+        said.contains("no rename reaches this folder from source set Alpha")
+            && said.contains("it has 0 bytes free")
+            && said.contains("Pong (USA) stays in source set Alpha as it was"),
+        "{said}"
+    );
+    assert_eq!(
+        env.files(),
+        (vec!["Pong (USA).zip".to_owned()], Vec::<String>::new())
+    );
+    assert_eq!(
+        std::fs::read(env.set().join("Pong (USA).zip")).unwrap(),
+        bytes
+    );
+    assert!(env.store.placed_files(SET).unwrap().is_empty());
+    assert_eq!(private_files(&env.library()), Vec::<String>::new());
+}
+
+#[test]
 fn a_copy_whose_original_changes_before_it_is_deleted_keeps_the_original_in_the_source_sets_kept_files()
  {
     let env = Env::new();
