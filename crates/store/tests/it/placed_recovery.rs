@@ -366,7 +366,7 @@ fn a_store_whose_placed_files_have_no_sha256_opens_with_them_filled_in_from_thei
     // As a store made by 0.13.3 has them: placed by a rename, with no SHA-256, and their mode changed since.
     let db =
         rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
-    db.execute_batch("UPDATE placed_files SET sha256 = NULL; ALTER TABLE stat_walks DROP COLUMN unconfirmed; ALTER TABLE audit_stamps DROP COLUMN differs; DROP TABLE dat_cue_sheets; ALTER TABLE dat_revisions DROP COLUMN cue_sheets; ALTER TABLE build_items DROP COLUMN removal; PRAGMA user_version = 8;")
+    db.execute_batch("UPDATE placed_files SET sha256 = NULL; ALTER TABLE stat_walks DROP COLUMN unconfirmed; ALTER TABLE audit_stamps DROP COLUMN differs; DROP TABLE dat_cue_sheets; ALTER TABLE dat_revisions DROP COLUMN cue_sheets; ALTER TABLE build_items DROP COLUMN removal; ALTER TABLE built_files DROP COLUMN dev; ALTER TABLE built_files DROP COLUMN ino; ALTER TABLE built_files DROP COLUMN ctime_ns; PRAGMA user_version = 8;")
         .unwrap();
     drop(db);
     chmod(&at);
@@ -407,7 +407,7 @@ fn a_store_whose_placed_file_its_audit_found_changed_opens_with_no_sha256_for_it
     env.audit(AuditEvidence::Incremental);
     let db =
         rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
-    db.execute_batch("UPDATE placed_files SET sha256 = NULL; ALTER TABLE stat_walks DROP COLUMN unconfirmed; ALTER TABLE audit_stamps DROP COLUMN differs; DROP TABLE dat_cue_sheets; ALTER TABLE dat_revisions DROP COLUMN cue_sheets; ALTER TABLE build_items DROP COLUMN removal; PRAGMA user_version = 8;")
+    db.execute_batch("UPDATE placed_files SET sha256 = NULL; ALTER TABLE stat_walks DROP COLUMN unconfirmed; ALTER TABLE audit_stamps DROP COLUMN differs; DROP TABLE dat_cue_sheets; ALTER TABLE dat_revisions DROP COLUMN cue_sheets; ALTER TABLE build_items DROP COLUMN removal; ALTER TABLE built_files DROP COLUMN dev; ALTER TABLE built_files DROP COLUMN ino; ALTER TABLE built_files DROP COLUMN ctime_ns; PRAGMA user_version = 8;")
         .unwrap();
     drop(db);
 
@@ -860,7 +860,7 @@ fn a_store_whose_placed_files_rom_disagrees_with_its_read_on_any_checksum_opens_
         db.execute_batch(&format!(
             "UPDATE placed_files SET sha256 = NULL;
              UPDATE built_files SET roms = json_set(roms, '$[0].{field}', '00');
-             ALTER TABLE stat_walks DROP COLUMN unconfirmed; ALTER TABLE audit_stamps DROP COLUMN differs; DROP TABLE dat_cue_sheets; ALTER TABLE dat_revisions DROP COLUMN cue_sheets; ALTER TABLE build_items DROP COLUMN removal; PRAGMA user_version = 8;"
+             ALTER TABLE stat_walks DROP COLUMN unconfirmed; ALTER TABLE audit_stamps DROP COLUMN differs; DROP TABLE dat_cue_sheets; ALTER TABLE dat_revisions DROP COLUMN cue_sheets; ALTER TABLE build_items DROP COLUMN removal; ALTER TABLE built_files DROP COLUMN dev; ALTER TABLE built_files DROP COLUMN ino; ALTER TABLE built_files DROP COLUMN ctime_ns; PRAGMA user_version = 8;"
         ))
         .unwrap();
         drop(db);
@@ -907,4 +907,100 @@ fn a_check_finds_a_missing_placed_file_in_its_source_set_by_identity_under_anoth
             .contains("the same file is in your source set, as pong-moved.zip"),
         "{blocked:?}"
     );
+}
+
+/// A placed file a return leaves here, as an ordinary built copy, keeps the stamp its placement last recorded: one a
+/// check refreshed after a change of mode is still trusted unread once it is no longer placed.
+#[test]
+fn a_placed_file_kept_here_by_its_return_keeps_its_refreshed_stamp() {
+    let env = Env::new();
+    let at = env.place_pong(StorageFormat::TorrentZip, pong);
+    chmod(&at);
+    let refreshed = env.check();
+    assert_eq!(
+        checked(&refreshed, "Pong (USA).zip").outcome,
+        FileOutcome::Refreshed
+    );
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.single_copy = false;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    let selection = env.select(&["Pong (USA)"]);
+    let plan = env.plan(&env.folder, selection);
+    assert!(
+        plan.content
+            .returns
+            .iter()
+            .all(|r| r.placed.iter().all(|p| p.keeps)),
+        "{:?}",
+        plan.content.returns
+    );
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    assert!(env.store.placed_files(SET).unwrap().is_empty());
+
+    let check = env.check();
+
+    let file = checked(&check, "Pong (USA).zip");
+    assert_eq!((file.outcome, file.hashed), (FileOutcome::Unchanged, false));
+}
+
+fn built_stamp(env: &Env) -> (Option<i64>, Option<i64>, Option<i64>) {
+    let db =
+        rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
+    db.query_row(
+        "SELECT dev, ino, ctime_ns FROM built_files WHERE target = 'Pong (USA).zip'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+    .unwrap()
+}
+
+fn stamp_on_disk(at: &Path) -> (Option<i64>, Option<i64>, Option<i64>) {
+    let m = std::fs::symlink_metadata(at).unwrap();
+    (
+        Some(m.dev() as i64),
+        Some(m.ino() as i64),
+        Some(ctime_ns(at) as i64),
+    )
+}
+
+#[test]
+fn a_built_and_placed_file_whose_mode_changed_has_its_built_stamp_refreshed_too() {
+    let env = Env::new();
+    let at = env.place_pong(StorageFormat::TorrentZip, pong);
+    chmod(&at);
+
+    let check = env.check();
+    assert_eq!(
+        checked(&check, "Pong (USA).zip").outcome,
+        FileOutcome::Refreshed
+    );
+    let again = env.check();
+    let file = checked(&again, "Pong (USA).zip");
+    assert_eq!((file.outcome, file.hashed), (FileOutcome::Unchanged, false));
+    assert_eq!(built_stamp(&env), stamp_on_disk(&at));
+}
+
+#[test]
+fn a_built_and_placed_file_recorded_with_no_built_stamp_has_it_filled_in_by_a_check() {
+    let env = Env::new();
+    let at = env.place_pong(StorageFormat::TorrentZip, pong);
+    let db =
+        rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
+    db.execute(
+        "UPDATE built_files SET dev = NULL, ino = NULL, ctime_ns = NULL",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    let check = env.check();
+    assert_eq!(
+        checked(&check, "Pong (USA).zip").outcome,
+        FileOutcome::Unchanged
+    );
+    assert_eq!(built_stamp(&env), stamp_on_disk(&at));
+    // Stamped, it is trusted unread by its built record alone.
+    let again = env.check();
+    let file = checked(&again, "Pong (USA).zip");
+    assert_eq!((file.outcome, file.hashed), (FileOutcome::Unchanged, false));
 }
