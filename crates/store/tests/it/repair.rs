@@ -4375,7 +4375,7 @@ fn an_original_whose_converted_file_does_not_verify_before_it_is_set_aside_stays
         env.run_repair_job(&approved);
 
         // Every converted file is verified before the original is set aside, so the original stays where it is.
-        assert_converted_unverified_left_in_place(&env, plan.id, "no longer the file written");
+        assert_converted_unverified_left_in_place(&env, plan.id);
     }
 }
 
@@ -4405,7 +4405,7 @@ fn a_conversion_stopped_once_its_new_file_is_in_place_leaves_the_original_if_tha
         assert_eq!(requeued.repair, Some(plan.id));
         env.run_repair_job(&env.store.repair_plan(plan.id).unwrap());
 
-        assert_converted_unverified_left_in_place(&env, plan.id, "no longer the file written");
+        assert_converted_unverified_left_in_place(&env, plan.id);
     }
 }
 
@@ -4439,8 +4439,8 @@ fn with_delete_originals_off_an_original_is_kept_once_its_converted_file_verifie
 }
 
 /// The original Pong stayed where it was, nothing was kept aside, and its outcome says its converted file did not
-/// verify, for `why`.
-fn assert_converted_unverified_left_in_place(env: &Env, plan: i64, why: &str) {
+/// verify, as it is no longer the file written.
+fn assert_converted_unverified_left_in_place(env: &Env, plan: i64) {
     assert_eq!(
         std::fs::read(env.set().join("Pong (USA).a26")).ok(),
         Some(b"pong".to_vec()),
@@ -4453,10 +4453,8 @@ fn assert_converted_unverified_left_in_place(env: &Env, plan: i64, why: &str) {
     assert_eq!(
         pong.error.as_deref(),
         Some(
-            format!(
-                "Pong (USA).a26 was left as it is, since its converted file did not verify: Pong (USA).zip is {why}"
-            )
-            .as_str()
+            "Pong (USA).a26 was left as it is, since its converted file did not verify: Pong (USA).zip is no \
+             longer the file written"
         ),
         "{pong:?}"
     );

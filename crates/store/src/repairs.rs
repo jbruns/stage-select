@@ -914,7 +914,9 @@ impl Held {
     fn of(plan: &RepairPlan) -> Held {
         let mut held = Held::default();
         let steps = &plan.content.steps;
-        let converts: HashSet<&str> = (plan.content.items.iter())
+        // The items that rewrite a Game's file into a new one: Conversions, and TorrentZips whose members alone are
+        // renamed, which are disposed of like a Conversion's originals.
+        let converted_items: HashSet<&str> = (plan.content.items.iter())
             .filter(|i| matches!(i.kind, RepairKind::Convert | RepairKind::Rename))
             .map(|i| i.key.as_str())
             .collect();
@@ -931,27 +933,26 @@ impl Held {
                 let pairs: Vec<(u32, u32)> = std::iter::once((*build, *publish))
                     .chain(also.iter().copied())
                     .collect();
-                for (b, _) in &pairs {
-                    held.last_proof.insert(*b, seq as u32);
-                }
+                held.proves(seq as u32, &pairs);
                 held.proven_by
                     .insert(path.clone(), pairs.iter().map(|(b, _)| *b).collect());
                 held.original_of.insert(seq as u32, path.clone());
-                // An original in the way of a new file is kept aside before that file is put in place.
+                // Set aside once its new files are in place, it waits for them to verify; an original in the way of a
+                // new file is kept aside before that file is put in place, so it can't.
                 if *publish < *keep {
                     held.converted.insert(*keep, pairs);
                 }
                 deleted.insert(*keep);
             }
         }
-        // With no Delete step, as when you don't delete originals, a Conversion's original is set aside once each
+        // With no Delete step, as with Delete Originals After Conversion off, a Conversion's original is set aside once each
         // file its Keep step waits for is in place: its own item's Publish steps, each with its Build step.
         for (seq, s) in steps.iter().enumerate() {
             let seq = seq as u32;
             let RepairStep::Keep { needs, .. } = &s.step else {
                 continue;
             };
-            if deleted.contains(&seq) || !converts.contains(s.item.as_str()) {
+            if deleted.contains(&seq) || !converted_items.contains(s.item.as_str()) {
                 continue;
             }
             let pairs: Vec<(u32, u32)> = (needs.iter())
@@ -967,13 +968,18 @@ impl Held {
             if pairs.is_empty() {
                 continue;
             }
-            for (b, _) in &pairs {
-                let last = held.last_proof.entry(*b).or_insert(seq);
-                *last = (*last).max(seq);
-            }
+            held.proves(seq, &pairs);
             held.converted.insert(seq, pairs);
         }
         held
+    }
+
+    /// Records that step `seq` proves the file of each Build step of `pairs`, held until the last step that does.
+    fn proves(&mut self, seq: u32, pairs: &[(u32, u32)]) {
+        for (build, _) in pairs {
+            let last = self.last_proof.entry(*build).or_insert(seq);
+            *last = (*last).max(seq);
+        }
     }
 }
 
@@ -1009,8 +1015,8 @@ impl Repairing<'_> {
         }
     }
 
-    /// Drops what Delete or Keep step `delete` held that no later step needs.
-    fn release(&self, delete: u32) {
+    /// Drops what Delete or Keep step `seq` held that no later step needs.
+    fn release(&self, seq: u32) {
         let mut held = self.held.borrow_mut();
         let Held {
             staged,
@@ -1019,8 +1025,8 @@ impl Repairing<'_> {
             last_proof,
             ..
         } = &mut *held;
-        staged.retain(|build, _| last_proof.get(build).is_some_and(|last| *last > delete));
-        if let Some(path) = original_of.get(&delete) {
+        staged.retain(|build, _| last_proof.get(build).is_some_and(|last| *last > seq));
+        if let Some(path) = original_of.get(&seq) {
             originals.remove(path);
         }
     }
