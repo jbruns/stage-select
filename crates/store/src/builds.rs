@@ -3492,6 +3492,9 @@ impl Store {
         if let Some(Err(why)) = checked {
             return Ok(Err(format!("{name} stays as it is: {why}")));
         }
+        if let Err(why) = self.place_converted(dir, k.folder, name, of_game)? {
+            return Ok(Err(format!("{name} stays as it is placed: {why}")));
+        }
         let kept = match self.keep_aside((dir, tally), area, k)? {
             Ok(kept) => kept,
             Err(why) => return Ok(Err(why)),
@@ -3516,6 +3519,58 @@ impl Store {
             ),
         };
         Ok(Ok(Some(note)))
+    }
+
+    /// Records the files of a Placed Game converted where it is placed, `of_game`, each verified in place, as its
+    /// placed files, when `original`, in Library Folder `folder`, is one of its placed files: its Placement follows its
+    /// new files before the original is kept aside or deleted, which forgets it, so that the Source Set's Game is
+    /// never without a placed copy (ADR 0032). In the same transaction, the Source Set's latest Audit names the new
+    /// files in place of the old, with the Evidence of the Entries they were written from, so that a plan before the
+    /// next Audit finds the Game where it is placed. Nothing is recorded for any other original. Returns why not.
+    fn place_converted(
+        &self,
+        dir: &FolderDir,
+        folder: i64,
+        original: &str,
+        of_game: &[&PlanItem],
+    ) -> Result<std::result::Result<(), String>> {
+        let placed = self.read(|c| crate::placements::placed_owner(c, folder, original))?;
+        let Some((set, game)) = placed else {
+            return Ok(Ok(()));
+        };
+        let mut found = Vec::new();
+        for item in of_game {
+            let Some(st) = dir
+                .stat(&item.target)
+                .map_err(|e| Error::Io(e.to_string()))?
+            else {
+                return Ok(Err(format!("{} is gone", item.target)));
+            };
+            found.push((item, st));
+        }
+        self.write(|tx| {
+            name_converted_in_latest_audit(tx, (set, folder), (original, &game), of_game)?;
+            for (item, st) in &found {
+                let sha256: Option<String> = tx
+                    .query_row(
+                        "SELECT sha256 FROM built_files WHERE folder_id = ?1 AND target = ?2",
+                        params![folder, item.target],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                crate::placements::place_file_as(
+                    tx,
+                    set,
+                    folder,
+                    &item.target,
+                    &game,
+                    st,
+                    sha256.as_deref(),
+                )?;
+            }
+            Ok(())
+        })?;
+        Ok(Ok(()))
     }
 
     /// Whether the file a conversion wrote for `item`, in Library Folder `folder`, verifies, as
@@ -4158,6 +4213,55 @@ impl Store {
             Ok(rows.collect::<Result<_, _>>()?)
         })
     }
+}
+
+/// Makes Source Set `set`'s latest Audit name the files `of_game` of its Game `game`, converted where it is placed in
+/// Library Folder `folder`, in place of its placed files there they were written from
+/// ([`crate::placements::converted_entries`]): once for the Game, while the Audit still names its placed file
+/// `original`. A file of the Game already placed keeps its Entries.
+fn name_converted_in_latest_audit(
+    tx: &rusqlite::Transaction,
+    (set, folder): (i64, i64),
+    (original, game): (&str, &str),
+    of_game: &[&PlanItem],
+) -> Result<()> {
+    use stage_select_api::storage::placed_path;
+    let Some(audit) = returns::latest_audit(tx, set)? else {
+        return Ok(());
+    };
+    let named: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM audit_entries WHERE audit_id = ?1 AND path = ?2)",
+        params![audit, placed_path(folder, original)],
+        |r| r.get(0),
+    )?;
+    if !named {
+        return Ok(());
+    }
+    let mut stmt = tx.prepare(
+        "SELECT path FROM placed_files WHERE folder_id = ?1 AND source_set_id = ?2 AND game = ?3 ORDER BY path",
+    )?;
+    let placed: Vec<String> = stmt
+        .query_map(params![folder, set, game], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let from: Vec<String> = (placed.iter())
+        .filter(|p| !of_game.iter().any(|i| i.target == **p))
+        .map(|p| placed_path(folder, p))
+        .collect();
+    let new: Vec<(&PlanItem, String)> = (of_game.iter())
+        .filter(|i| !placed.contains(&i.target))
+        .map(|i| (*i, placed_path(folder, &i.target)))
+        .collect();
+    let to: Vec<crate::placements::Rewritten> = (new.iter())
+        .map(|(i, path)| crate::placements::Rewritten {
+            path,
+            game: &i.game,
+            roms: &i.roms,
+            sources: &i.sources,
+            loose: i.loose,
+        })
+        .collect();
+    let from: Vec<&str> = from.iter().map(String::as_str).collect();
+    crate::placements::converted_entries(tx, (set, audit), &from, &to)
 }
 
 #[cfg(test)]
