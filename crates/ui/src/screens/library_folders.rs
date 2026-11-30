@@ -31,7 +31,7 @@ use crate::events::{Live, use_live};
 use crate::kept_model::KeptPlace;
 use crate::library_model::{
     BUILT_FOR_NOTE, ChosenGames, FolderTab, Pick, ROMM_AFTER_SETTING, ROMM_BEFORE_SETTING,
-    ROMM_PER_PLATFORM, Replan, Replans, built_for, checked_in, drifted, fresh,
+    ROMM_PER_PLATFORM, Replan, Replans, built_for, checked_in, drifted, folder_problem_line, fresh,
     is_generated_playlist, live_status, location, no_coverage, pick, plan_state, removal_label,
     removal_refusal, removal_result, removed_label, romm_exclusions, selection_under_way,
     stale_label,
@@ -140,6 +140,7 @@ fn set_href(name: &str) -> String {
 /// Why the folder has its status, beyond its status alone: one line each. `full` adds what it lacks, by reason, and
 /// how its unfinished build ended, where no list or outcome of them is beside.
 fn reasons(folder: &LibraryFolder, full: bool) -> AnyView {
+    let notice = crate::screens::source_sets::folder_notice(folder_problem_line(folder));
     let mut lines: Vec<String> = Vec::new();
     if folder.plan_open {
         lines.push("A plan waits on your approval.".into());
@@ -158,9 +159,10 @@ fn reasons(folder: &LibraryFolder, full: bool) -> AnyView {
     }
     lines.extend(folder.stale.iter().map(stale_label));
     if lines.is_empty() {
-        return ().into_any();
+        return notice.into_any();
     }
     view! {
+        {notice}
         <ul class="plain reasons">
             {lines.into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}
         </ul>
@@ -1853,6 +1855,7 @@ fn check_view(check: FolderCheck) -> impl IntoView {
     ];
     let others = [("Not built here", s.drift), ("Read", s.hashed)];
     let marker = s.marker.clone();
+    let folder_problem = s.folder_problem.clone();
     let files: Vec<_> = check
         .files
         .iter()
@@ -1862,6 +1865,7 @@ fn check_view(check: FolderCheck) -> impl IntoView {
     view! {
         <p class="note">{by}</p>
         {marker.map(|m| view! { <Message kind=MessageKind::NOTICE live=MessageLive::Off><p>{format!("The marker does not match: {m}")}</p></Message> })}
+        {folder_problem.map(|why| view! { <Message kind=MessageKind::NOTICE live=MessageLive::Off><p>{format!("The folder can't be used: {why}.")}</p></Message> })}
         <ul class="counts">
             {outcomes
                 .into_iter()

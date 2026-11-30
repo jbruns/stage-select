@@ -1452,6 +1452,10 @@ pub struct CheckSummary {
     /// skipped when it is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker: Option<String>,
+    /// Why the folder can't be used: a part of its path below its Root is a symlink, which nothing opens through.
+    /// Absent when it can. The rest of the check is skipped when it can't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_problem: Option<String>,
     pub unchanged: u64,
     pub refreshed: u64,
     pub repacked: u64,

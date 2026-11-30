@@ -522,13 +522,26 @@ fn drop_unplaced(tx: &Transaction, set: i64, game: &str) -> Result<()> {
     Ok(())
 }
 
-/// The Library Folder `rel` in the Root `root`, holding Placed Games, checked only to be a plain relative path:
-/// whether it is there, or is a symlink, is for the walk that opens it, never following one, to report.
+/// The Library Folder `rel` in the Root `root`, holding Placed Games. A folder through a symlink is left for the walk
+/// that opens it, never following one, to report its files Unreadable. One that is otherwise not there, as when its
+/// share is unmounted, refuses the Audit, so that its Placed Games never read Missing for it.
 fn placed_folder(roots: &crate::roots::Roots, root: &str, rel: &str) -> Result<Resolved> {
     let root_config = roots
         .root(root)
         .ok_or_else(|| Error::Refused(format!("no root named {root} is registered")))?;
     let beneath = resolve_beneath(root_config, rel, "a library folder's path")?;
+    if beneath.no_symlink().is_ok() {
+        beneath.existing_dir().map_err(|e| {
+            let why = match e {
+                Error::Refused(why) => why,
+                e => e.to_string(),
+            };
+            Error::Refused(format!(
+                "library folder {} in root {root} holds placed games of this source set and can't be read: {why}",
+                beneath.rel
+            ))
+        })?;
+    }
     Ok(Resolved {
         root: root.to_owned(),
         path: beneath.configured(),

@@ -250,6 +250,27 @@ fn a_source_set_registered_before_its_folder_became_a_symlink_is_refused_an_audi
 }
 
 #[test]
+fn a_source_sets_summary_reports_its_folder_once_it_is_a_symlink_or_gone() {
+    let env = Env::new();
+    std::fs::create_dir_all(env.sets().join("real")).unwrap();
+    env.add_set(SET).unwrap();
+    let problem = |env: &Env| {
+        let one = env.store.source_set_summary(SET).unwrap().folder_problem;
+        let all = env.store.source_set_summaries().unwrap();
+        assert_eq!(all[0].folder_problem, one);
+        one
+    };
+    assert_eq!(problem(&env), None);
+
+    std::fs::remove_dir(env.sets().join(SET)).unwrap();
+    let gone = problem(&env).expect("a folder that is gone is reported");
+    assert!(gone.contains(SET), "{gone}");
+
+    std::os::unix::fs::symlink(env.sets().join("real"), env.sets().join(SET)).unwrap();
+    assert_eq!(problem(&env), Some(through_a_symlink(SET, SET, "sets")));
+}
+
+#[test]
 fn a_source_set_in_a_root_whose_folder_is_gone_is_refused_naming_the_root() {
     let env = Env::new();
     std::fs::remove_dir_all(env.sets()).unwrap();
@@ -375,6 +396,36 @@ fn a_library_folder_path_or_a_move_destination_through_a_symlink_is_refused_when
         assert_eq!(refused, Err(through_a_symlink(rel, link, "play")), "{rel}");
     }
     assert_eq!(std::fs::read_dir(env.outside()).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(env.play().join("real")).unwrap().count(),
+        0
+    );
+}
+
+#[test]
+fn a_library_folder_that_became_a_symlink_is_reported_by_its_check_naming_the_symlink() {
+    let env = Env::new();
+    env.add_set(SET).unwrap();
+    env.add_folder("a").unwrap();
+    std::fs::create_dir_all(env.play().join("real")).unwrap();
+    std::fs::remove_dir_all(env.play().join("a")).unwrap();
+    std::os::unix::fs::symlink(env.play().join("real"), env.play().join("a")).unwrap();
+    let id = env.store.library_folders().unwrap()[0].id;
+
+    let job = env.store.enqueue_check(id, "Operator").unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    let job = env.store.run_check_job(job.id, None).unwrap();
+
+    assert_eq!(job.state, stage_select_api::JobState::Succeeded, "{job:?}");
+    let why = Some(through_a_symlink("a", "a", "play"));
+    let check = env.store.latest_check(id).unwrap().unwrap();
+    assert_eq!(check.summary.folder_problem, why);
+    assert!(check.files.is_empty() && check.drift.is_empty());
+    let listed = env.store.library_folders().unwrap()[0]
+        .check
+        .clone()
+        .unwrap();
+    assert_eq!(listed.folder_problem, why);
     assert_eq!(
         std::fs::read_dir(env.play().join("real")).unwrap().count(),
         0

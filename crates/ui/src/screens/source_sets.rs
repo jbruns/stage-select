@@ -26,7 +26,7 @@ use crate::parts::legend::{Legend, present};
 use crate::parts::list::{
     CellTip, Clip, Column, Keep, List, ListRow, RowAction, ToolAction, Width, last_good_rows,
 };
-use crate::parts::message::Problem;
+use crate::parts::message::{Live as MessageLive, Message, MessageKind, Problem};
 use crate::parts::outcome::{Link, Report, Reports, ShowReports};
 use crate::parts::overlay::Drawer;
 use crate::parts::pending::PendingStatus;
@@ -539,6 +539,7 @@ fn set_detail(row: SetRow) -> AnyView {
     let unavailable = (s.coverage_unavailable && s.set.coverage.is_some())
         .then(|| view! { <p class="note small">{UNAVAILABLE}</p> });
     view! {
+        {folder_notice(model::folder_problem_line(&s))}
         {stale_lines(&s.set)}
         <dl class="facts">
             <dt>"Root and path"</dt>
@@ -572,6 +573,17 @@ fn set_detail(row: SetRow) -> AnyView {
         {outside}
     }
     .into_any()
+}
+
+/// Why a source set's or a library folder's folder can't be used, as a notice of what is stored; nothing when it can.
+pub fn folder_notice(line: Option<String>) -> impl IntoView {
+    line.map(|line| {
+        view! {
+            <Message kind=MessageKind::NOTICE live=MessageLive::Off>
+                <p>{line}</p>
+            </Message>
+        }
+    })
 }
 
 /// Why the source set is stale, one line each with its cause's icon, and whether it follows its DAT; then what a check

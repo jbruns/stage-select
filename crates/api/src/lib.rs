@@ -612,6 +612,11 @@ pub struct SourceSetSummary {
     /// as if it had none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub coverage_unavailable: bool,
+    /// Why the Source Set's folder can't be used now, so that its Audits and checks for changes are refused: a part of
+    /// its path below its Root is a symlink, or the folder is gone. Absent when it can be used. Read when the summary
+    /// is, so the counts of `latest` stand beside it unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_problem: Option<String>,
 }
 
 /// Entries of an Audit counted under a Coverage: those whose ROMs, matched or named, belong to a covered Game, and

@@ -445,8 +445,11 @@ pub(super) fn incomplete(c: &Connection, row: &FolderRow) -> Result<Incomplete> 
         [build],
         |r| r.get(0),
     )?;
-    let check = latest_check(c, row.id)?
-        .filter(|check| check.generation == row.generation && check.summary.marker.is_none());
+    let check = latest_check(c, row.id)?.filter(|check| {
+        check.generation == row.generation
+            && check.summary.marker.is_none()
+            && check.summary.folder_problem.is_none()
+    });
     let no_source = |i: &IncompleteItem| i.reason == IncompleteReason::NoSource;
     if check.is_some() || out.items.iter().any(no_source) {
         let content = build_plan(c, build)?;

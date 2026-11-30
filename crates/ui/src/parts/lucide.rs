@@ -81,10 +81,11 @@ pub enum Glyph {
     Folder,
     FolderSymlink,
     CornerLeftUp,
+    FolderX,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 77] = [
+    pub const ALL: [Glyph; 78] = [
         Glyph::ShieldCheck,
         Glyph::CircleCheck,
         Glyph::Tag,
@@ -162,6 +163,7 @@ impl Glyph {
         Glyph::Folder,
         Glyph::FolderSymlink,
         Glyph::CornerLeftUp,
+        Glyph::FolderX,
     ];
 
     /// The icon's elements inside a 24 × 24 `<svg>`, stroked with `currentColor`.
@@ -372,6 +374,9 @@ impl Glyph {
             Glyph::CornerLeftUp => {
                 "<path d='M14 9 9 4 4 9' /><path d='M20 20h-7a4 4 0 0 1-4-4V4' />"
             }
+            Glyph::FolderX => {
+                "<path d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z' /><path d='m9.5 10.5 5 5' /><path d='m14.5 10.5-5 5' />"
+            }
         }
     }
 
@@ -455,6 +460,7 @@ impl Glyph {
             Glyph::Folder => "folder",
             Glyph::FolderSymlink => "folder-symlink",
             Glyph::CornerLeftUp => "corner-left-up",
+            Glyph::FolderX => "folder-x",
         }
     }
 }
