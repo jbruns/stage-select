@@ -1250,9 +1250,9 @@ pub(super) fn parent_made<'a>(
     let mut found: Option<FolderDir> = None;
     for part in parents.split('/') {
         let at = found.as_ref().unwrap_or(dir);
-        // The folder's own STATE directory is made private to this service's user, and used only while it is closed
-        // to others.
-        let state = found.is_none() && part == STATE;
+        // The folder's own STATE directory, or one a copy is staged in on another mount ([`staged_for`]), is made
+        // private to this service's user, and used only while it is closed to others.
+        let state = part == STATE;
         let made = match if state {
             at.mkdir_private(part)
         } else {
@@ -1282,6 +1282,42 @@ pub(super) fn parent_made<'a>(
 /// gives anything else there.
 pub(super) fn staged_name(name: &str) -> String {
     format!("{STATE}/new-{}-{name}", super::kept::unique())
+}
+
+/// The name, relative to `dir`, that a new file meant for `rel` there is staged under, as [`staged_name`] names it:
+/// in `dir`'s own [`STATE`] directory when a rename from `dir` is proven to reach the nearest folder of the way to
+/// `rel` that is there now ([`one_mount`]), and otherwise in that folder's own [`STATE`] directory, made for it, so
+/// that putting the file in place is a rename within one mount. An Audit passes over a [`STATE`] directory wherever
+/// it is, and [`remove_stage`] removes one made below `dir` once it is empty.
+pub(super) fn staged_for(dir: &FolderDir, rel: &str) -> String {
+    let leaf = rel.rsplit('/').next().unwrap_or(rel);
+    let mut walked: Vec<&str> = Vec::new();
+    let mut at: Option<FolderDir> = None;
+    for part in folder_of(rel).split('/').filter(|p| !p.is_empty()) {
+        // A folder that isn't there, or can't be opened, is made or refused where the file is put; the nearest
+        // one opened is where it goes.
+        match at.as_ref().unwrap_or(dir).sub(part) {
+            Ok(sub) => at = Some(sub),
+            Err(_) => break,
+        }
+        walked.push(part);
+    }
+    match at {
+        Some(at) if !one_mount(dir, &at) => format!("{}/{}", walked.join("/"), staged_name(leaf)),
+        _ => staged_name(leaf),
+    }
+}
+
+/// Removes the [`STATE`] directory below `dir` that the [`staged_for`] name `staged` was made in, once nothing is
+/// left in it: never `dir`'s own. Best effort.
+pub(super) fn remove_stage(dir: &FolderDir, staged: &str) {
+    if let Some((stage, _)) = staged.rsplit_once('/')
+        && stage != STATE
+        && stage.ends_with(&format!("/{STATE}"))
+        && dir.rmdir(stage).is_ok()
+    {
+        let _ = dir.sync_holding(stage);
+    }
 }
 
 /// Creates the new file `name` in `dir` as [`FolderDir::create_new`] does, first making each folder of it that is

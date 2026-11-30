@@ -1401,6 +1401,18 @@ impl Store {
                 m.name
             ));
         }
+        // A copy is made only while it fits, as a rename that falls back to one is.
+        if m.kind == "copy" {
+            let needs = crate::plans::returns::rounded(m.seen.file.size);
+            if let Some(short) = self.short_in(dest, needs) {
+                return fail(format!(
+                    "copying {} to {} needs {} free, but {short}; it was left as it is",
+                    m.name,
+                    dest.path().display(),
+                    crate::plans::returns::bytes(needs)
+                ));
+            }
+        }
         let staged_name = staged_in(dest, dest_name).map_err(io)?;
         self.write(|tx| {
             tx.execute(
@@ -1424,6 +1436,14 @@ impl Store {
             )?;
             Ok(())
         })?;
+        // A copy that fails is removed, while it is still the file staged: nothing of it is left behind.
+        let fail = |why: String| -> Result<std::result::Result<String, String>> {
+            if is_file(dest, &staged_name, staged, None).map_err(io)? {
+                dest.unlink(&staged_name).map_err(io)?;
+                dest.sync_holding(&staged_name).map_err(io)?;
+            }
+            fail(why)
+        };
         let source = match open_source(src, m) {
             Ok(source) => source,
             Err(why) => return fail(why),
@@ -1504,10 +1524,7 @@ impl Store {
         let source_sha = match written {
             Ok(sha) => sha,
             Err(why) => {
-                return fail(format!(
-                    "{why}; the partial copy and {} were left as they are",
-                    m.name
-                ));
+                return fail(format!("{why}; {} was left as it is", m.name));
             }
         };
         if m.sha256
@@ -2603,6 +2620,76 @@ mod tests {
             (state.as_str(), error.as_deref()),
             ("failed", Some(why.as_str()))
         );
+    }
+
+    #[test]
+    fn a_move_recorded_as_a_copy_is_made_only_while_the_copy_fits() {
+        let env = env();
+        env.put("pong.a26", b"pong");
+        // Mounted on its own before the move is recorded, so it is recorded a copy.
+        let atari_dir = env.tmp.path().join("lib/Atari");
+        crate::folder_dir::pretend_mount(&atari_dir, true);
+        let id = env
+            .store
+            .record_move(
+                env.mv("pong.a26", atari("Pong (USA).a26"), None),
+                None,
+                &mut |_, _| Ok(()),
+            )
+            .unwrap()
+            .unwrap();
+        env.store.pretend_free_space(Some(0));
+
+        let moved = env.store.drive_move(id);
+
+        env.store.pretend_free_space(None);
+        crate::folder_dir::pretend_mount(&atari_dir, false);
+        let why = moved.unwrap().unwrap_err();
+        assert!(
+            why.contains("needs 65536 bytes free, but it has 0 bytes free")
+                && why.ends_with("it was left as it is"),
+            "{why}"
+        );
+        assert_eq!(env.listing(), ["in/pong.a26"]);
+        assert_eq!(
+            std::fs::read(env.tmp.path().join("in/pong.a26")).unwrap(),
+            b"pong"
+        );
+        let (state, error, _) = last_move(&env);
+        assert_eq!(
+            (state.as_str(), error.as_deref()),
+            ("failed", Some(why.as_str()))
+        );
+    }
+
+    #[test]
+    fn a_copy_that_fails_part_way_leaves_no_staged_file_and_its_original_in_place() {
+        let env = env();
+        env.put("pong.a26", b"pong");
+        FORCE_COPY.with(|f| f.set(true));
+        // Changed as it is read: the copy written doesn't hash as planned.
+        when(&env, Fault::IngestReadWhole, |base| {
+            overwrite_in_place(&base.join("pong.a26"))
+        });
+
+        let moved = env
+            .store
+            .move_out(env.mv("pong.a26", atari("Pong (USA).a26"), None));
+
+        env.store.hook_faults(None);
+        FORCE_COPY.with(|f| f.set(false));
+        let why = moved.unwrap().unwrap_err();
+        assert!(why.contains("pong.a26"), "{why}");
+        assert_eq!(env.listing(), ["in/pong.a26"]);
+        assert_eq!(
+            std::fs::read_dir(env.tmp.path().join("lib/Atari"))
+                .unwrap()
+                .count(),
+            0,
+            "nothing of the copy is left in the destination"
+        );
+        let (state, _, _) = last_move(&env);
+        assert_eq!(state, "failed");
     }
 
     #[test]

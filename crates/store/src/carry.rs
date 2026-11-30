@@ -19,7 +19,9 @@ use stage_select_api::build::FileStat;
 use stage_select_engine::meter::{Tally, copy_chunked};
 
 use crate::builds::{sha256_of, still_sha256};
-use crate::folder_dir::{FolderDir, Identity, create_staged, ctime_ns, file_stat, staged_name};
+use crate::folder_dir::{
+    FolderDir, Identity, create_staged, ctime_ns, file_stat, remove_stage, staged_for, staged_name,
+};
 use crate::kept::unique;
 use crate::{Error, Result};
 
@@ -49,6 +51,9 @@ pub(crate) struct Dest<'a> {
     /// The folder it is put in, and its name there.
     pub dir: &'a FolderDir,
     pub name: &'a str,
+    /// Its path relative to `root`, when it is a file below it: the copy is then staged on the mount it goes onto
+    /// ([`staged_for`]). Without it, the copy is staged in `root`'s own private folder.
+    pub rel: Option<&'a str>,
     /// Where what is written of it, and read back, is counted.
     pub tally: &'a Tally,
 }
@@ -127,6 +132,7 @@ pub(crate) fn copy(
             (Some(st), Some(id)) if is_file(&st, id) => {
                 d.root.unlink(staged).map_err(io_err)?;
                 d.root.sync_holding(staged).map_err(io_err)?;
+                remove_stage(d.root, staged);
             }
             (Some(_), _) => {
                 return Ok(Err(format!(
@@ -138,7 +144,10 @@ pub(crate) fn copy(
         }
     }
     let leaf = d.name.rsplit('/').next().unwrap_or(d.name);
-    let staged = staged_name(leaf);
+    let staged = match d.rel {
+        Some(rel) => staged_for(d.root, rel),
+        None => staged_name(leaf),
+    };
     intent = Intent {
         staged: Some(staged.clone()),
         ..Intent::default()
@@ -193,6 +202,7 @@ pub(crate) fn copy(
             d.root.unlink(&staged).map_err(io_err)?;
             d.root.sync_holding(&staged).map_err(io_err)?;
         }
+        remove_stage(d.root, &staged);
         intents.save(&Intent::default())?;
         Ok(Err(why))
     };
@@ -212,6 +222,7 @@ pub(crate) fn copy(
     }
     d.dir.sync().map_err(io_err)?;
     d.root.sync_holding(&staged).map_err(io_err)?;
+    remove_stage(d.root, &staged);
     match d.dir.stat(d.name).map_err(io_err)? {
         Some(st) if is_file(&st, id) => Ok(Ok(st)),
         _ => Ok(Err(format!(

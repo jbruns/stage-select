@@ -1612,6 +1612,116 @@ fn under_single_copy_every_file_of_a_disc_and_of_a_multi_disc_release_is_placed(
     assert_eq!(env.store.placed_files(SET).unwrap().len(), 7);
 }
 
+/// A disc copied into its own folder, already there inside the play library folder on a mount of its own, is placed:
+/// its copies are made on that mount, so each is put in place by a rename within it.
+#[test]
+fn a_disc_copied_into_its_folder_mounted_inside_the_play_library_is_placed() {
+    let mut env = Env::new(None);
+    placing(&mut env, None);
+    let (folder, selection) = env.folder(&[CD]);
+    // A disc's folder is named for its cue sheet.
+    let nested = env.dir().join(format!("{CD}.cue"));
+    std::fs::create_dir_all(&nested).unwrap();
+    stage_select_store::pretend_mount(&nested, true);
+    let plan = env.plan(&folder, selection);
+    let job = env.build(&plan);
+    stage_select_store::pretend_mount(&nested, false);
+
+    let targets = placing_targets(&plan, &[CD]);
+    assert_eq!(targets.len(), 3, "{:?}", plan.content.items);
+    assert!(
+        targets.iter().all(|t| t.starts_with(&format!("{CD}.cue/"))),
+        "{targets:?}"
+    );
+    for item in plan.content.items.iter().filter(|i| i.place.is_some()) {
+        assert_eq!(
+            item.place.as_ref().unwrap().how,
+            stage_select_api::build::PlaceHow::Copy,
+            "{item:?}"
+        );
+    }
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert!(
+        env.items(&job)
+            .iter()
+            .all(|i| i.state == ItemState::Applied),
+        "{:?}",
+        env.items(&job)
+    );
+    assert_eq!(tree(&env.dir()), targets);
+    assert!(!nested.join(".stage-select").exists());
+    let mut recorded: Vec<String> = env
+        .store
+        .placed_files(SET)
+        .unwrap()
+        .into_iter()
+        .map(|f| f.path)
+        .collect();
+    recorded.sort();
+    assert_eq!(recorded, targets);
+    assert!(
+        !env.tmp
+            .path()
+            .join("roots/sets")
+            .join(SET)
+            .join(CD)
+            .join(format!("{CD}.cue"))
+            .exists()
+    );
+}
+
+/// A disc placed in a play library folder goes home by a copy into its loose folder, there inside the source set on a
+/// mount of its own: written on that mount, so each file is put in place by a rename within it.
+#[test]
+fn a_disc_returned_into_its_folder_mounted_inside_the_source_set_goes_home() {
+    let mut env = Env::new(None);
+    placing(&mut env, None);
+    let (folder, selection) = env.folder(&[CD]);
+    let mut was = tree(&env.tmp.path().join("roots/sets").join(SET));
+    was.retain(|f| f.starts_with(CD));
+    let plan = env.plan(&folder, selection);
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    assert_eq!(env.store.placed_files(SET).unwrap().len(), 3);
+    env.audit(stage_select_engine::AuditEvidence::Full);
+    let home = env.tmp.path().join("roots/sets").join(SET).join(CD);
+    std::fs::create_dir_all(&home).unwrap();
+    stage_select_store::pretend_mount(&home, true);
+
+    let plan = env.plan(&folder, env.select(&[DVD]));
+    let job = env.build(&plan);
+    stage_select_store::pretend_mount(&home, false);
+
+    let r = plan
+        .content
+        .returns
+        .iter()
+        .find(|r| r.release == CD)
+        .unwrap_or_else(|| panic!("{:?}", plan.content));
+    assert_eq!(r.how, stage_select_api::build::ReturnHow::Copy, "{r:?}");
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert!(
+        env.items(&job)
+            .iter()
+            .all(|i| i.state == ItemState::Applied),
+        "{:?}",
+        env.items(&job)
+    );
+    assert!(
+        env.store
+            .placed_files(SET)
+            .unwrap()
+            .iter()
+            .all(|f| f.game != CD),
+        "{:?}",
+        env.store.placed_files(SET).unwrap()
+    );
+    let mut back = tree(&env.tmp.path().join("roots/sets").join(SET));
+    back.retain(|f| f.starts_with(CD));
+    assert_eq!(back, was);
+    assert!(tree(&env.dir()).iter().all(|f| !f.starts_with(CD)));
+    assert!(!home.join(".stage-select").exists());
+}
+
 /// A disc's files are placed together: after a stop between two of them, on the rename and the copy path, the disc
 /// is recorded whole in one place, its source set or the play library folder, and the next build places it.
 #[test]

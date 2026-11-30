@@ -239,6 +239,8 @@ struct Spot {
     dir: FolderDir,
     leaf: String,
     chain: Vec<Identity>,
+    /// Its path relative to the Library Folder.
+    target: String,
 }
 
 impl Spot {
@@ -247,6 +249,7 @@ impl Spot {
             root: p.dir,
             dir: &self.dir,
             name: &self.leaf,
+            rel: Some(&self.target),
             tally: p.to,
         }
     }
@@ -258,6 +261,7 @@ fn spot(dir: &FolderDir, target: &str) -> io::Result<Spot> {
         dir: at,
         leaf: target.rsplit('/').next().unwrap_or(target).to_owned(),
         chain,
+        target: target.to_owned(),
     })
 }
 
@@ -1076,6 +1080,9 @@ impl Store {
                 {
                     p.dir.unlink(staged).map_err(io_err)?;
                     p.dir.sync_holding(staged).map_err(io_err)?;
+                }
+                if let Some(staged) = &intent.staged {
+                    crate::folder_dir::remove_stage(p.dir, staged);
                 }
             }
             intents.save(&Intent::default())?;

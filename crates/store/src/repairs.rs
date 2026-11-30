@@ -3622,6 +3622,7 @@ impl Store {
             root: &r.dir,
             dir: &generation,
             name: kept,
+            rel: None,
             tally: &r.to,
         };
         let st = match crate::carry::copy(&original, &dest, &intents)? {
@@ -4155,6 +4156,7 @@ impl Store {
             root: base,
             dir: parent.as_ref().unwrap_or(base),
             name,
+            rel: None,
             tally: r.tally(target),
         };
         let intents = StepCarry {

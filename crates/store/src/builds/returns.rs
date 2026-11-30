@@ -40,7 +40,7 @@ use super::{ChdWork, Failure, remove_layout_dir, set_item, stage_by_fd, still_sh
 use crate::carry::Held;
 use crate::folder_dir::{
     FolderDir, Identity, create_staged, ctime_ns, file_stat, parent_made, parent_of,
-    remove_emptied, staged_name,
+    remove_emptied, remove_stage, staged_for,
 };
 use crate::folders::{check_marker, open_writable_folder};
 use crate::ingest::moves::descend;
@@ -816,7 +816,8 @@ impl Store {
         // in place.
         let mut ready = Vec::new();
         for (n, f) in r.files.iter().enumerate() {
-            let staged = staged_name(&leaf(&f.path));
+            // On the mount it goes onto, so that it is put in place by a rename within one mount.
+            let staged = staged_for(&set.dir, &f.path);
             self.write(|tx| {
                 tx.execute(
                     "UPDATE return_outputs SET staged = ?4 WHERE build_id = ?1 AND seq = ?2 AND n = ?3",
@@ -920,6 +921,7 @@ impl Store {
             self.fault_point(Fault::ReturnPublished(seq));
             h.dir.sync().map_err(io_err)?;
             set.dir.sync_holding(staged).map_err(io_err)?;
+            remove_stage(&set.dir, staged);
         }
         self.finish_write(p, set, seq, r, &homes)
     }
@@ -1379,6 +1381,9 @@ impl Store {
             {
                 set.dir.unlink(staged).map_err(io_err)?;
                 set.dir.sync_holding(staged).map_err(io_err)?;
+            }
+            if let Some(staged) = &o.staged {
+                remove_stage(&set.dir, staged);
             }
         }
         self.fail_return(p, seq, r, why)
