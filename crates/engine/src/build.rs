@@ -289,8 +289,8 @@ pub(crate) struct Hashing<'a> {
     pos: u64,
     hashed: u64,
     sha256: Sha256,
-    /// Whether only the bytes hashed are counted, each once, and not those read again out of order: the headers and
-    /// directory a check reads again around a file it reads whole, as [`verify`] counts none of them.
+    /// Whether a byte is counted only as it is hashed, so each is counted once: a header or directory read again, out
+    /// of order, is not counted again, as [`verify`] counts none of them.
     once: bool,
 }
 
@@ -634,6 +634,21 @@ pub fn verify_stamped(
         .into_inner()
         .finish()
         .map_err(|e| e.to_string())
+}
+
+/// As [`verify_loose_stamped`] when `loose`, `file` then holding the one ROM of `roms`, and as [`verify_stamped`]
+/// otherwise: a file written, as either, verified and stamped by one read.
+pub fn verify_as_stamped(
+    file: &File,
+    roms: &[ExpectedRom],
+    loose: bool,
+    tally: &Tally,
+) -> Result<(String, u64), String> {
+    match (loose, roms) {
+        (false, _) => verify_stamped(file, roms, tally),
+        (true, [rom]) => verify_loose_stamped(file, rom, tally),
+        (true, _) => Err("a loose file holds one ROM".into()),
+    }
 }
 
 /// Checks that `file`, read from where it is, is valid TorrentZip whose members are exactly `roms`, under their names.

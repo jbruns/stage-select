@@ -29,8 +29,8 @@ use stage_select_api::repair::{
 use stage_select_api::storage::{StorageScope, placed_path, release_of, split_placed};
 use stage_select_api::{AuditEvidence, Job, JobKind, JobState, OpenRepair, Workers};
 use stage_select_engine::build::{
-    FromSource, copy_members, repack_sources, verify, verify_loose, verify_loose_stamped,
-    verify_stamped, write_loose, write_loose_members,
+    FromSource, copy_members, repack_sources, verify, verify_as_stamped, verify_loose,
+    verify_loose_stamped, write_loose, write_loose_members,
 };
 use stage_select_engine::dat::Dat;
 use stage_select_engine::meter::{Interruptible, Tally};
@@ -495,12 +495,7 @@ fn checks_stamped(
     loose: bool,
     tally: &Tally,
 ) -> std::result::Result<String, String> {
-    match (loose, roms) {
-        (false, _) => verify_stamped(file, roms, tally),
-        (true, [rom]) => verify_loose_stamped(file, rom, tally),
-        (true, _) => Err("a loose file is one ROM".into()),
-    }
-    .map(|(sha, _)| sha)
+    verify_as_stamped(file, roms, loose, tally).map(|(sha, _)| sha)
 }
 
 /// Why Rename source `from`, which is `name` in `dir`, can't be renamed: it is not the file the plan saw (`in_place`

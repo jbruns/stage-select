@@ -31,8 +31,7 @@ use stage_select_api::build::{ExpectedRom, FileStat, Marker, STATE};
 use stage_select_api::ingest::IngestMarker;
 use stage_select_api::lifecycle::RegistrationKind;
 use stage_select_engine::build::{
-    FromSource, repack_sources, sole_payload, verify_loose_stamped, verify_stamped, write_loose,
-    write_loose_member,
+    FromSource, repack_sources, sole_payload, verify_as_stamped, write_loose, write_loose_member,
 };
 use stage_select_engine::meter::{self, Tally, copy_chunked_seen};
 use stage_select_engine::payload::{Checksums, Hasher};
@@ -2468,12 +2467,7 @@ fn check_written(
     file.sync_all().map_err(|e| e.to_string())?;
     if let Some(roms) = &m.roms {
         let roms: Vec<ExpectedRom> = roms.iter().map(|(rom, _)| rom.clone()).collect();
-        let (sha, _) = match (m.loose, roms.as_slice()) {
-            (true, [rom]) => verify_loose_stamped(file, rom, to),
-            (true, _) => Err("a loose file is one ROM".into()),
-            (false, _) => verify_stamped(file, &roms, to),
-        }
-        .map_err(|why| {
+        let (sha, _) = verify_as_stamped(file, &roms, m.loose, to).map_err(|why| {
             format!(
                 "the repack of {} did not check: {why}; it was left as it is",
                 m.name

@@ -32,7 +32,7 @@ use stage_select_api::build::{
 };
 use stage_select_api::lifecycle::RegistrationKind;
 use stage_select_api::storage::placed_path;
-use stage_select_engine::build::{verify_loose_stamped, verify_stamped};
+use stage_select_engine::build::verify_as_stamped;
 use stage_select_engine::meter::Tally;
 
 use super::place::SetDirs;
@@ -674,7 +674,7 @@ impl Store {
 
     /// The placed file `pl`, back where it was placed, as statted and read, when it is the file the plan found, of
     /// its size and modification time, verified against the DAT as `f` and hashed whole in the same read through its
-    /// own descriptor, while its stamp, ctime included, holds still across that read; or None.
+    /// own descriptor, while its ctime, size and modification time hold still across that read; or None.
     fn verified_back(
         &self,
         p: &Returning,
@@ -688,12 +688,7 @@ impl Store {
         if !is_regular(&st, Identity::from(pl.identity)) || file_stat(&st) != pl.file {
             return Ok(None);
         }
-        let verified = match (f.loose, f.roms.as_slice()) {
-            (true, [rom]) => verify_loose_stamped(&file, rom, p.from),
-            (true, _) => Err("a loose file holds one ROM".into()),
-            (false, roms) => verify_stamped(&file, roms, p.from),
-        };
-        let Ok((sha, _)) = verified else {
+        let Ok((sha, _)) = verify_as_stamped(&file, &f.roms, f.loose, p.from) else {
             return Ok(None);
         };
         let after = rustix::fs::fstat(&file).map_err(io_err)?;

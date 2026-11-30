@@ -929,12 +929,7 @@ fn verified_stamp(
     (loose, roms): (bool, &[ExpectedRom]),
     to: &Tally,
 ) -> std::result::Result<(String, u64), Failure> {
-    match (loose, roms) {
-        (true, [rom]) => build::verify_loose_stamped(file, rom, to),
-        (true, _) => Err("a loose file holds one ROM".into()),
-        (false, _) => build::verify_stamped(file, roms, to),
-    }
-    .map_err(Failure::Item)
+    build::verify_as_stamped(file, roms, loose, to).map_err(Failure::Item)
 }
 
 /// Writes `item`, the Build's item `seq`, to `file`, new in the staging directory at `staged`, and verifies it.
