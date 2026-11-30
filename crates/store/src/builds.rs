@@ -2089,6 +2089,8 @@ fn hold_renamed(
             chd_sha1: None,
             chd_raw_sha1: None,
             cue: None,
+            // The placed file renamed is no source read for it.
+            read: Vec::new(),
         },
     ))
 }
