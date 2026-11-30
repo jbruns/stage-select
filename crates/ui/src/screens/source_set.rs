@@ -21,6 +21,7 @@ use crate::api;
 use crate::app::{Loading, navigator};
 use crate::build_model::build_state_label;
 use crate::coverage_model::{label, outside_line, regions_line};
+use crate::dats_model::fetching_href;
 use crate::events::use_live;
 use crate::kept_model::KeptPlace;
 use crate::library_model::live_status;
@@ -45,7 +46,7 @@ use crate::placement_model::{
 use crate::screens::additions::{AdditionsList, SetView};
 use crate::screens::audit::{AuditCounts, EntriesPanel, FollowAudit, GamesPanel, load};
 use crate::screens::coverage::{self, ByRegion, CoverageDrawer, UNAVAILABLE};
-use crate::screens::fetching::{FETCHING_SETTING, FETCHING_STATUS};
+use crate::screens::fetching::FETCHING_SETTING;
 use crate::screens::kept::KeptFiles;
 use crate::screens::library_folders::live_jobs;
 use crate::screens::lifecycle::{LifecycleSection, Paths, PlanAction, UnregisterAction};
@@ -511,7 +512,7 @@ fn Overview(
                 <dd>{set.dat.clone()}</dd>
                 <dt>"Fetching its DAT"</dt>
                 <dd>
-                    <A href=FETCHING_STATUS>"Where it stands"</A>
+                    <A href=fetching_href()>"Where it stands"</A>
                     " · "
                     <A href=FETCHING_SETTING>"Turn it on or off"</A>
                 </dd>

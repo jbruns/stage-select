@@ -321,7 +321,7 @@ pub fn RevisionName(
     revision_text(dats_resource(), sha256, version)
 }
 
-/// The DATs screen: its tabs, the DAT Revisions and the cue packs, each in the URL's `tab`.
+/// The DATs screen: its tabs, the DAT Revisions, the cue packs and fetching, each in the URL's `tab`.
 #[component]
 pub fn DatRevisions() -> impl IntoView {
     let live = use_live();
@@ -331,6 +331,7 @@ pub fn DatRevisions() -> impl IntoView {
         changed.track();
         cue_rows()
     });
+    let fetching = super::fetching::Fetching::new(changed);
     let url_tab = use_tab();
     let open = Memo::new(move |_| DatsTab::parse(url_tab.current().as_deref()));
     let tabs = Signal::derive(move || {
@@ -353,6 +354,7 @@ pub fn DatRevisions() -> impl IntoView {
         {move || match open.get() {
             DatsTab::Revisions => view! { <RevisionsTab changed /> }.into_any(),
             DatsTab::CuePacks => view! { <CuePacksTab rows=cues changed /> }.into_any(),
+            DatsTab::Fetching => view! { <super::fetching::FetchingTab fetching /> }.into_any(),
         }}
     }
 }
@@ -370,6 +372,7 @@ fn RevisionsTab(changed: RwSignal<u32>) -> impl IntoView {
     let items = LocalResource::new(move || {
         live.settled.track();
         uploaded.track();
+        changed.track();
         revisions()
     });
     let rows = last_good_rows(move || items.get());
@@ -413,9 +416,8 @@ fn RevisionsTab(changed: RwSignal<u32>) -> impl IntoView {
                 "Each revision is shown as its header describes it. When the header doesn't show who publishes the \
                  DAT, its provider is unknown."
             </p>
-            <p>"Cue packs for a disc system's DAT are on the Cue packs tab."</p>
+            <p>"Cue packs for a disc system's DAT are on the Cue packs tab, and fetching newer revisions is on the Fetching tab."</p>
         </Help>
-        <super::fetching::Fetching />
         <Drawer open=importing title="Import a DAT">
             <Upload on_done=bump />
         </Drawer>

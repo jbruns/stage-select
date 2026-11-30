@@ -11,6 +11,7 @@ use stage_select_api::permissions::PermissionCause;
 use stage_select_api::repair::RepairKind;
 use stage_select_api::report::{Finding, GameStatus};
 use stage_select_api::romm::{RommAdditionsOutcome, RommFlag, RommScanOutcome};
+use stage_select_api::roots::RootKind;
 use stage_select_api::selection::{ChoiceStatus, Outcome};
 
 use super::icon::{Glyph, Icon};
@@ -1188,6 +1189,45 @@ impl Status for CuePackStatus {
     }
 }
 
+/// What a Root holds, on the Roots list: a kind, not a state, so every tone is neutral.
+impl Status for RootKind {
+    const ALL: &'static [Self] = &[
+        RootKind::Sources,
+        RootKind::Library,
+        RootKind::Ingest,
+        RootKind::Additions,
+    ];
+
+    fn look(self) -> Look {
+        match self {
+            RootKind::Sources => look(
+                Glyph::Database,
+                Tone::Neutral,
+                "Source sets",
+                "It holds your source sets, read-only but for those you let Stage Select change.",
+            ),
+            RootKind::Library => look(
+                Glyph::Library,
+                Tone::Neutral,
+                "Play library",
+                "It holds your play library folders, and Stage Select may write to it.",
+            ),
+            RootKind::Ingest => look(
+                Glyph::FolderInput,
+                Tone::Neutral,
+                "Ingest folder",
+                "New files arrive in it, and move out only in plans you approve.",
+            ),
+            RootKind::Additions => look(
+                Glyph::CirclePlus,
+                Tone::Neutral,
+                "Additions sets",
+                "It holds your additions sets, a folder for each system.",
+            ),
+        }
+    }
+}
+
 /// A MAME Support File an arcade Selection read, against its ListXML's MAME version: drift, never a failure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SupportFileStatus {
@@ -2234,6 +2274,7 @@ pub(crate) mod tests {
             ("DAT files", vocabulary::<DatFileStatus>()),
             ("cue packs", vocabulary::<CuePackStatus>()),
             ("fetching", vocabulary::<FetchState>()),
+            ("root kinds", vocabulary::<RootKind>()),
             ("support files", vocabulary::<SupportFileStatus>()),
             ("selection groups", vocabulary::<GroupStatus>()),
             ("calibration", vocabulary::<CalibrationStatus>()),

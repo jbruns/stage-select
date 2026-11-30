@@ -12,6 +12,7 @@ use stage_select_api::roots::FolderSuggestions;
 use stage_select_api::{Dat, Root, SourceSetSummary};
 
 use crate::api;
+use crate::dats_model::fetching_href;
 use crate::events::use_live;
 use crate::parts::help::Help;
 use crate::parts::message::{Live, Message, MessageKind};
@@ -21,7 +22,7 @@ use crate::parts::pending::{ActionPending, Pending};
 use crate::parts::status::{StatusBadge, StepStatus};
 use crate::roots_model::RootDraft;
 use crate::screens::dats::Upload;
-use crate::screens::fetching::{FETCHING_SETTING, FETCHING_STATUS};
+use crate::screens::fetching::FETCHING_SETTING;
 use crate::screens::roots::RootForm;
 use crate::screens::source_sets::{Register, new_library_href, queue_audit, set_href};
 use crate::source_set_model::running;
@@ -259,7 +260,7 @@ fn FetchNote(fetching: Fetching) -> impl IntoView {
         .into_any(),
         Fetching::On => view! {
             <p>
-                <A href=FETCHING_STATUS>"Fetch newer DAT revisions now, on the DATs screen"</A>
+                <A href=fetching_href()>"Fetch newer DAT revisions now, on the DATs screen"</A>
             </p>
         }
         .into_any(),

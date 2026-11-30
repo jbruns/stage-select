@@ -198,7 +198,8 @@ pub struct FetchProviderStatus {
     pub enabled: bool,
     /// Whether a fetch from it is running now.
     pub running: bool,
-    /// MAME's release check; absent for Redump.
+    /// MAME's release check; absent for Redump, and while no Following Source Set follows a MAME DAT Stage Select
+    /// can fetch, as a fetch then never checks for a release.
     pub release: Option<FetchArtifactStatus>,
     pub systems: Vec<FetchSystem>,
     /// MAME's Support Files; absent for Redump, and while no registered Source Set is bound to a ListXML DAT.
