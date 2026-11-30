@@ -349,6 +349,9 @@ pub enum Fill {
     NotInCuePacks,
     /// A MAME Disk (ADR 0026): its CHD, in a folder named for the Game, added to an Ingest Folder.
     IngestDisk,
+    /// A ROM of a clone its parent's merged ZIP holds: a file holding the clone, added to the Source Set and audited,
+    /// which a repair merges in. No Ingest Folder item fills a clone of a merged set.
+    SourceSetFile,
 }
 
 impl Fill {
@@ -359,8 +362,8 @@ impl Fill {
 }
 
 /// How an item added to an Ingest Folder reaches a plan: a plan reads only the items a scan assessed.
-const SCAN: &str =
-    "choose Scan now on that ingest folder, or let its scheduled scan run, then plan again";
+const SCAN: &str = "Then choose Scan now on that ingest folder, and plan again once the item shows Matches \
+                    source set";
 
 impl LeftIncomplete {
     /// Whether a cue pack would fill some ROM it lacks: a `.cue` sheet.
@@ -413,23 +416,28 @@ impl LeftIncomplete {
     pub fn fill_line(&self, fill: Fill) -> String {
         match fill {
             Fill::IngestItem => format!(
-                "Add an item holding {} to an ingest folder, {SCAN}.",
+                "Add an item holding {} to an ingest folder. {SCAN}.",
                 self.game
             ),
             Fill::IngestDisk => format!(
-                "Add a folder named {} holding its CHD to an ingest folder, {SCAN}.",
+                "Add a folder named {} holding its CHD to an ingest folder. {SCAN}.",
+                self.game
+            ),
+            Fill::SourceSetFile => format!(
+                "Add a file holding {} to your source set, audit your source set, then plan again: the repair \
+                 merges it into its parent's ZIP.",
                 self.game
             ),
             Fill::ImportCuePack => format!("Import a cue pack for {}, then plan again.", self.dat),
             // A whole Game's item fills a ZIP; a loose folder takes the sheet alone.
             Fill::NotInCuePacks if self.whole => format!(
                 "The cue packs you imported for {} don't hold this sheet: import one that does, then plan again. \
-                 Or add an item holding the whole of {}, its sheet included, to an ingest folder, {SCAN}.",
+                 Or add an item holding the whole of {}, its sheet included, to an ingest folder. {SCAN}.",
                 self.dat, self.game
             ),
             Fill::NotInCuePacks => format!(
                 "The cue packs you imported for {} don't hold this sheet: import one that does, then plan again. \
-                 Or add an item holding the sheet to an ingest folder, {SCAN}.",
+                 Or add an item holding the sheet to an ingest folder. {SCAN}.",
                 self.dat
             ),
         }
@@ -613,8 +621,7 @@ mod tests {
         );
         assert_eq!(
             q.fill_line(Fill::IngestItem),
-            "Add an item holding Quest (USA) to an ingest folder, choose Scan now on that ingest folder, or let \
-             its scheduled scan run, then plan again."
+            "Add an item holding Quest (USA) to an ingest folder. Then choose Scan now on that ingest folder, and plan again once the item shows Matches source set."
         );
     }
 
@@ -629,8 +636,7 @@ mod tests {
         assert_eq!(
             loose.fill_line(Fill::NotInCuePacks),
             "The cue packs you imported for Redump/Test - System don't hold this sheet: import one that does, then \
-             plan again. Or add an item holding the sheet to an ingest folder, choose Scan now on that ingest \
-             folder, or let its scheduled scan run, then plan again."
+             plan again. Or add an item holding the sheet to an ingest folder. Then choose Scan now on that ingest folder, and plan again once the item shows Matches source set."
         );
         let zip = LeftIncomplete {
             whole: true,
@@ -639,8 +645,7 @@ mod tests {
         assert_eq!(
             zip.fill_line(Fill::NotInCuePacks),
             "The cue packs you imported for Redump/Test - System don't hold this sheet: import one that does, then \
-             plan again. Or add an item holding the whole of Quest (USA), its sheet included, to an ingest folder, \
-             choose Scan now on that ingest folder, or let its scheduled scan run, then plan again."
+             plan again. Or add an item holding the whole of Quest (USA), its sheet included, to an ingest folder. Then choose Scan now on that ingest folder, and plan again once the item shows Matches source set."
         );
     }
 
@@ -650,9 +655,13 @@ mod tests {
         q.game = "blaster".into();
         assert!(!q.lacks_cue());
         assert_eq!(
+            q.fill_line(Fill::SourceSetFile),
+            "Add a file holding blaster to your source set, audit your source set, then plan again: the repair \
+             merges it into its parent's ZIP."
+        );
+        assert_eq!(
             q.fill_line(Fill::IngestDisk),
-            "Add a folder named blaster holding its CHD to an ingest folder, choose Scan now on that ingest folder, \
-             or let its scheduled scan run, then plan again."
+            "Add a folder named blaster holding its CHD to an ingest folder. Then choose Scan now on that ingest folder, and plan again once the item shows Matches source set."
         );
     }
 

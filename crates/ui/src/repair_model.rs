@@ -464,7 +464,8 @@ pub fn fills_cell(left: &LeftIncomplete) -> String {
     match (cue, has(Fill::IngestItem) || has(Fill::IngestDisk)) {
         (Some(cue), true) => format!("{cue}, ingest"),
         (Some(cue), false) => cue.to_owned(),
-        (None, _) => "Ingest item".to_owned(),
+        (None, true) => "Ingest item".to_owned(),
+        (None, false) => "Source set file".to_owned(),
     }
 }
 
@@ -1253,6 +1254,7 @@ mod tests {
         assert_eq!(fills_cell(&left("a", &[NotInCuePacks])), "Another pack");
         assert_eq!(fills_cell(&left("a", &[IngestItem])), "Ingest item");
         assert_eq!(fills_cell(&left("a", &[IngestDisk])), "Ingest item");
+        assert_eq!(fills_cell(&left("a", &[SourceSetFile])), "Source set file");
         assert_eq!(
             fills_cell(&left("a", &[NotInCuePacks, IngestDisk])),
             "Another pack, ingest"

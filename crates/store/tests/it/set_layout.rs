@@ -1005,10 +1005,24 @@ fn a_merged_parent_whose_clone_lacks_its_own_rom_gives_the_reason_to_the_clone()
         left[0].lacks,
         [LackedRom {
             name: "progj.u3".into(),
-            fill: Fill::IngestItem
+            fill: Fill::SourceSetFile
         }]
     );
-    assert!(left[0].whole && left[0].item.is_none(), "{left:#?}");
+    assert!(left[0].item.is_none(), "{left:#?}");
+
+    // As its reason says: a file holding the clone, added to the source set and audited, is merged into the parent's.
+    env.zip(
+        "blasterj.zip",
+        &["bios.u1", "gfxj.u4", "progj.u3", "snd.u2"],
+    );
+    env.audit();
+    let plan = env.plan();
+    assert!(plan.content.left_incomplete.is_empty(), "{plan:#?}");
+    let report = env.approve(&plan);
+    assert_eq!(
+        statuses(&report).get("blasterj"),
+        Some(&GameStatus::Complete)
+    );
 }
 
 #[test]

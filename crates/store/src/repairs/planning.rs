@@ -1454,7 +1454,7 @@ fn disk_fills<'p>(
             // Nothing holds it: each Game it leaves Incomplete says so, and what would fill it.
             for d in disks {
                 let game = &i.dat.games[d.game];
-                if reported_incomplete(i, game) {
+                if reported_incomplete(i, game).is_some() {
                     let lacks = vec![LackedRom {
                         name: d.name.clone(),
                         fill: Fill::IngestDisk,
@@ -1783,11 +1783,15 @@ fn roms_of(dat: &Dat, game: usize) -> Vec<ExpectedRom> {
         .collect()
 }
 
-/// Whether the Audit found Game `game` Incomplete: only such a Game is given a reason it is left so. A Complete one
-/// lacks nothing it needs, whatever optional ROM it lacks, and a Missing one has no file at all.
-fn reported_incomplete(i: &Inputs, game: &str) -> bool {
+/// Game `game` as the Audit found it, when Incomplete: only such a Game is given a reason it is left so, and only for
+/// a ROM the Audit found missing. A Complete one lacks nothing it needs, whatever optional ROM it lacks, and a Missing
+/// one has no file at all.
+fn reported_incomplete<'r>(
+    i: &Inputs<'r>,
+    game: &str,
+) -> Option<&'r stage_select_api::report::Game> {
     (i.report.games.iter())
-        .any(|g| g.name == game && g.status == stage_select_api::GameStatus::Incomplete)
+        .find(|g| g.name == game && g.status == stage_select_api::GameStatus::Incomplete)
 }
 
 /// A Game left Incomplete lacking `lacks`, which no source holds, with where Stage Select looked.
@@ -1813,7 +1817,7 @@ fn reason(
 
 /// The Games left Incomplete as Game `index` is planned, lacking the ROMs `lacked` of its container, each by its index
 /// in `owners` (the ROMs it holds, [`wanted_roms`]), which no source holds, with what would fill each: a cue pack for
-/// a `.cue` sheet, an Ingest Folder item for any other ROM. Each ROM is the reason of the Game whose ROM it is, the Game
+/// a `.cue` sheet, a file of the Source Set for a merged clone's ROM, an Ingest Folder item for any other ROM. Each ROM is the reason of the Game whose ROM it is, the Game
 /// itself or, in a merged parent's ZIP, its clone, and only when that Game needs it, as one not optional and dumped,
 /// and the Audit found that Game Incomplete. A Dependency's ROM, which a non-merged ZIP holds too, is the Dependency's
 /// own to fill. `placed` when Game `index` is a Placed Game, read only where it is placed; `whole` when it is stored
@@ -1829,7 +1833,9 @@ fn left_incomplete(
     whole: bool,
     item: Option<String>,
 ) -> Vec<LeftIncomplete> {
-    let fill = |name: &str| match (is_cue(name), i.cue_packs.is_empty()) {
+    // A clone's ROM in its parent's merged ZIP comes from a file of the Source Set: no ingest item fills a clone there.
+    let fill = |name: &str, clone: bool| match (is_cue(name), i.cue_packs.is_empty()) {
+        (false, _) if clone => Fill::SourceSetFile,
         (false, _) => Fill::IngestItem,
         (true, true) => Fill::ImportCuePack,
         (true, false) => Fill::NotInCuePacks,
@@ -1841,13 +1847,17 @@ fn left_incomplete(
         if !rom.needed() || (owner != index && layout_index.family(owner) != index) {
             continue;
         }
-        by_game.entry(owner).or_default().push(LackedRom {
-            name: rom.name.clone(),
-            fill: fill(&rom.name),
-        });
+        let missing = reported_incomplete(i, &i.dat.games[owner])
+            .is_some_and(|g| g.missing_roms.contains(&rom.name));
+        if missing {
+            by_game.entry(owner).or_default().push(LackedRom {
+                name: rom.name.clone(),
+                fill: fill(&rom.name, owner != index),
+            });
+        }
     }
-    (by_game.into_iter())
-        .filter(|(g, _)| reported_incomplete(i, &i.dat.games[*g]))
+    by_game
+        .into_iter()
         .map(|(g, lacks)| {
             let game = &i.dat.games[g];
             match g == index {
