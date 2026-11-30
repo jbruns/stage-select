@@ -49,6 +49,9 @@ pub(super) struct Built {
     pub game: String,
     pub roms: Vec<ExpectedRom>,
     pub file: FileStat,
+    /// Its device, inode and change time as recorded with `file`; none for a file recorded before they were, which is
+    /// therefore never trusted unread until a check reads it and records them.
+    pub stamp: Option<(Identity, i128)>,
     /// The Build that recorded it.
     pub build: i64,
     pub sha256: Option<String>,
@@ -70,6 +73,13 @@ impl Built {
     /// Whether it is stored as `item` says its game is: loose, CHD or TorrentZip alike.
     pub fn stored_as(&self, item: &PlanItem) -> bool {
         self.loose == item.loose && self.chd == item.chd
+    }
+
+    /// Whether `seen` is the file as recorded, so what the store recorded of it can be trusted without reading it:
+    /// its device, inode, size, modification time and change time all match. A file renamed into place over it, or
+    /// rewritten in place with its size and modification time put back, moves its inode or change time.
+    pub fn unchanged(&self, seen: &Seen) -> bool {
+        seen.file == self.file && self.stamp == Some((seen.identity, seen.ctime_ns))
     }
 }
 
@@ -101,7 +111,7 @@ fn same_roms(a: &[ExpectedRom], b: &[ExpectedRom]) -> bool {
 pub(super) fn read_built(c: &Connection, folder: i64) -> Result<BTreeMap<String, Built>> {
     let mut stmt = c.prepare(
         "SELECT target, game, roms, size, mtime_ns, build_id, sha256, torrentzip, loose, chd, chd_sha1,
-                chd_raw_sha1, disk, addition_id
+                chd_raw_sha1, disk, addition_id, dev, ino, ctime_ns
          FROM built_files
          WHERE folder_id = ?1",
     )?;
@@ -114,6 +124,12 @@ pub(super) fn read_built(c: &Connection, folder: i64) -> Result<BTreeMap<String,
                 file: FileStat {
                     size: r.get::<_, i64>(3)? as u64,
                     mtime_ns: r.get::<_, i64>(4)? as i128,
+                },
+                stamp: match (r.get(14)?, r.get(15)?, r.get::<_, Option<i64>>(16)?) {
+                    (Some(dev), Some(ino), Some(ctime_ns)) => {
+                        Some((Identity::from_sql(dev, ino), ctime_ns as i128))
+                    }
+                    _ => None,
                 },
                 build: r.get(5)?,
                 sha256: r.get(6)?,
@@ -493,8 +509,20 @@ struct Found {
     name: String,
     file: FileStat,
     identity: Identity,
+    ctime_ns: i128,
     regular: bool,
     directory: bool,
+}
+
+impl Found {
+    /// It as `lstat` found it, to compare with a record.
+    fn seen(&self) -> Seen {
+        Seen {
+            file: self.file.clone(),
+            identity: self.identity,
+            ctime_ns: self.ctime_ns,
+        }
+    }
 }
 
 /// The entries in a Library Folder, other than its own, by lowercased name; a disc layout folder's by its path in
@@ -613,6 +641,7 @@ fn check_folder(
                 name: name.clone(),
                 file: file_stat(&st),
                 identity: Identity::of(&st),
+                ctime_ns: crate::folder_dir::ctime_ns(&st),
                 regular: FolderDir::kind(&st) == rustix::fs::FileType::RegularFile,
                 directory: FolderDir::kind(&st) == rustix::fs::FileType::Directory,
             },
@@ -1930,21 +1959,21 @@ fn plan_items(
         }
         let keep_chosen = inputs.choices.keep_aside.contains(&target);
         if let Some(built) = built {
-            // The check read a file whose size or modification time changed: it is as built while it is still the
-            // file the build wrote, or holds the same ROMs.
-            let as_built = |file: &FileStat| match scan
+            // The check read a file whose stamp changed: it is as built while it is still the file the build wrote,
+            // or holds the same ROMs. With no check, only a file whose whole stamp is as recorded is.
+            let as_built = |found: &Found| match scan
                 .and_then(|s| s.files.iter().find(|f| f.target == target))
             {
                 Some(checked) => matches!(
                     checked.outcome,
                     FileOutcome::Unchanged | FileOutcome::Refreshed | FileOutcome::Repacked
                 ),
-                None => *file == built.file,
+                None => built.unchanged(&found.seen()),
             };
             let replacing =
                 built.game != item.game || built.roms != item.roms || !built.stored_as(&item);
             match existing {
-                Some(found) if found.name == target && as_built(&found.file) => {
+                Some(found) if found.name == target && as_built(found) => {
                     if !replacing {
                         item.kind = ItemKind::Unchanged;
                         items.push(item);

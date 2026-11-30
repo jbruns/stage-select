@@ -4330,15 +4330,32 @@ fn a_check_reads_only_changed_files_reports_drift_and_never_writes_to_the_folder
     write_file(&dir.join("extras/inside.zip"), b"never read");
     std::os::unix::fs::symlink(env.set_dir().join("Pong (USA).zip"), dir.join("link.zip")).unwrap();
     let before = snapshot(&dir);
-    // Unchanged in size and mtime, Pong is never read: a read would fail.
-    let pong = dir.join("Pong (USA).zip");
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&pong, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // What the check is to read: each file it finds changed, or didn't build, once. Not Pong, unchanged, nor what is
+    // inside a folder, nor what a symlink points to.
+    let changed = [
+        "Combat (USA).zip",
+        "Breakout (USA).zip",
+        "Yars (USA).zip",
+        "notes.txt",
+        "pong copy.zip",
+        "Ōkami (Japan).zip",
+        "Missing (USA).zip",
+    ];
 
     let first = check(&env, &folder);
 
-    std::fs::set_permissions(&pong, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(snapshot(&dir), before, "a check never writes to the folder");
+    let read = env
+        .store
+        .meter()
+        .so_far(first.summary.job.unwrap())
+        .unwrap()
+        .counted;
+    assert_eq!(
+        read.files_read,
+        changed.len() as u64,
+        "only the changed files and the drift are read, Pong never: {read:?}"
+    );
     let files: BTreeMap<&str, (FileOutcome, bool, bool)> = first
         .files
         .iter()
@@ -5445,6 +5462,39 @@ fn a_built_file_that_is_not_torrentzip_is_repacked_from_its_contents_with_the_ol
     assert_eq!(
         (combat.outcome, combat.torrentzip),
         (FileOutcome::Unchanged, true)
+    );
+}
+
+/// A repack is planned from what the store recorded of a file only while its whole stamp is as recorded: one rewritten
+/// in place since, its size and modification time put back, is read again, and found changed.
+#[test]
+fn a_cleanup_repack_reads_a_file_rewritten_in_place_keeping_its_size_and_mtime() {
+    let (env, folder, dir) = cleaned();
+    let combat = dir.join("Combat (USA).zip");
+    write_stored_zip(&combat, &[("Combat (USA).a26", b"combat")]);
+    let recorded = check(&env, &folder);
+    assert!(
+        recorded
+            .files
+            .iter()
+            .any(|f| f.game == "Combat (USA)" && f.outcome == FileOutcome::Repacked),
+        "{:?}",
+        recorded.files
+    );
+    rewrite_keeping_stamp(&combat);
+
+    let plan = cleanup(
+        &env,
+        &folder,
+        PlanCleanup {
+            repack: vec!["Combat (USA).zip".into()],
+            ..PlanCleanup::default()
+        },
+    );
+
+    assert_eq!(
+        refused(&plan),
+        BTreeSet::from(["Combat (USA).zip".to_string()])
     );
 }
 
@@ -7961,4 +8011,97 @@ fn a_choice_saved_then_reverted_leaves_its_folder_fresh_against_its_build() {
         stale_of(&env, &first)
     );
     assert!(stale_of(&env, &second).is_empty());
+}
+
+/// Builds Pong loose into a new folder: `Pong (USA).a26`, holding `pong`. Returns the folder and the file's path.
+fn built_loose_pong(env: &Env) -> (LibraryFolder, PathBuf) {
+    env.audit();
+    set_play_policy(env, StorageFormat::Loose, None, false);
+    let id = titles(env, &["Pong (USA)"]);
+    let folder = env.folder("atari2600");
+    assert_eq!(env.build(&env.plan(&folder, id)).state, JobState::Succeeded);
+    let path = env.play().join("atari2600/Pong (USA).a26");
+    assert_eq!(std::fs::read(&path).unwrap(), b"pong");
+    (folder, path)
+}
+
+/// The outcome of the check of `folder` at its one built file, and whether the check read it.
+fn checked_pong(env: &Env, folder: &LibraryFolder) -> (FileOutcome, bool) {
+    let checked = check(env, folder);
+    let pong = checked
+        .files
+        .iter()
+        .find(|f| f.game == "Pong (USA)")
+        .unwrap();
+    (pong.outcome, pong.hashed)
+}
+
+#[test]
+fn a_built_file_replaced_on_another_inode_by_bytes_of_its_length_and_its_mtime_is_changed() {
+    let env = Env::new();
+    let (folder, path) = built_loose_pong(&env);
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    // Other bytes of the same length, written beside it, given its mtime and renamed into place.
+    let beside = path.with_extension("new");
+    std::fs::write(&beside, b"gnop").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&beside)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    std::fs::rename(&beside, &path).unwrap();
+
+    assert_eq!(checked_pong(&env, &folder), (FileOutcome::Conflict, true));
+}
+
+#[test]
+fn a_built_file_rewritten_in_place_keeping_its_size_and_mtime_is_changed() {
+    let env = Env::new();
+    let (folder, path) = built_loose_pong(&env);
+    rewrite_keeping_stamp(&path);
+
+    assert_eq!(checked_pong(&env, &folder), (FileOutcome::Conflict, true));
+}
+
+#[test]
+fn a_built_file_whose_permissions_changed_is_read_once_and_then_trusted_unread() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let (folder, path) = built_loose_pong(&env);
+    assert_eq!(checked_pong(&env, &folder), (FileOutcome::Unchanged, false));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    assert_eq!(checked_pong(&env, &folder), (FileOutcome::Refreshed, true));
+    assert_eq!(checked_pong(&env, &folder), (FileOutcome::Unchanged, false));
+    assert!(check(&env, &folder).drift.is_empty());
+}
+
+/// A store whose built files were recorded before their device, inode and change time were (schema 12) is migrated
+/// with them unknown: each is read once by its next check, which records them, and then trusted unread.
+#[test]
+fn a_built_file_recorded_before_its_identity_was_is_read_once_and_then_trusted_unread() {
+    let env = Env::new();
+    let (folder, _) = built_loose_pong(&env);
+    let Env { tmp, store, sha256 } = env;
+    let path = store.dir().to_path_buf();
+    drop(store);
+    // The store as schema 12 left it: built files with no device, inode or change time.
+    let db = rusqlite::Connection::open(path.join(stage_select_store::DATABASE)).unwrap();
+    db.execute_batch(
+        "ALTER TABLE built_files DROP COLUMN dev;
+         ALTER TABLE built_files DROP COLUMN ino;
+         ALTER TABLE built_files DROP COLUMN ctime_ns;
+         PRAGMA user_version = 12;",
+    )
+    .unwrap();
+    drop(db);
+    let env = Env {
+        store: Store::open(&path).unwrap(),
+        tmp,
+        sha256,
+    };
+
+    assert_eq!(checked_pong(&env, &folder), (FileOutcome::Refreshed, true));
+    assert_eq!(checked_pong(&env, &folder), (FileOutcome::Unchanged, false));
 }

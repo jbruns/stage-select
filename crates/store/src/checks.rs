@@ -1,6 +1,7 @@
 //! Checks of Library Folders: what is in a folder now against the store's record of what Builds put there. A check
 //! only reads the folder, through the handle it was opened by and without following a symlink; what it finds is
-//! written to the store alone. A built file is read only when its size or modification time differ from its record,
+//! written to the store alone. A built file is read only when its device, inode, size, modification time or change
+//! time differs from its record,
 //! and every entry Stage Select did not build is classified as Drift, read once and then only when it changes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -33,7 +34,9 @@ pub(super) struct Update {
     target: String,
     build: i64,
     was: FileStat,
-    now: FileStat,
+    /// Its device, inode and change time as recorded with `was`, when they were.
+    was_stamp: Option<(Identity, i128)>,
+    now: Seen,
     /// Its SHA-256, when the check read all of it; a CHD's header alone is read, so its SHA-256 is no longer known.
     sha256: Option<String>,
     torrentzip: bool,
@@ -54,6 +57,19 @@ impl Seen {
             file: file_stat(st),
             identity: Identity::of(st),
             ctime_ns: ctime_ns(st),
+        }
+    }
+
+    /// As [`Seen::of`], from what `std::fs::symlink_metadata` found.
+    pub fn of_metadata(meta: &std::fs::Metadata) -> Seen {
+        use std::os::unix::fs::MetadataExt;
+        Seen {
+            file: super::plans::stat(meta),
+            identity: Identity {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            },
+            ctime_ns: meta.ctime() as i128 * 1_000_000_000 + meta.ctime_nsec() as i128,
         }
     }
 }
@@ -535,7 +551,13 @@ pub(super) fn scan(
                 file.outcome = FileOutcome::Conflict;
                 file.detail = Some("it is no longer a regular file".into());
             }
-            Some(st) if file_stat(&st) == built.file => {}
+            Some(st) if built.unchanged(&Seen::of(&st)) => {}
+            // A file both built and placed is trusted as its placement records it, by its whole stamp, below; here, by
+            // its size and modification time alone, as a placement by rename records no SHA-256 of it to tell a
+            // refreshed file from a repacked one.
+            Some(st)
+                if input.placed.iter().any(|p| p.path == *target)
+                    && file_stat(&st) == built.file => {}
             // A CHD's data was checked against the DAT when it was built: it is the same CHD while the SHA-1 its
             // header holds, of its data and metadata, is the one recorded then, however it was recompressed since.
             Some(st) if built.chd => match chd_header(dir, target, &st) {
@@ -549,7 +571,8 @@ pub(super) fn scan(
                         target: target.clone(),
                         build: built.build,
                         was: built.file.clone(),
-                        now: file_stat(&st),
+                        was_stamp: built.stamp,
+                        now: Seen::of(&st),
                         sha256: None,
                         torrentzip: false,
                     });
@@ -570,7 +593,7 @@ pub(super) fn scan(
                 let rule = built.roms.iter().find_map(|r| r.header);
                 let (probe, hashed) = probe_of(target, &st, rule, &mut out);
                 file.hashed = hashed;
-                let now = file_stat(&st);
+                let now = Seen::of(&st);
                 match probe {
                     Err(e) => {
                         file.outcome = FileOutcome::Unreadable;
@@ -582,7 +605,8 @@ pub(super) fn scan(
                             target: target.clone(),
                             build: built.build,
                             was: built.file.clone(),
-                            now,
+                            was_stamp: built.stamp,
+                            now: now.clone(),
                             sha256: Some(p.sha256),
                             torrentzip: built.torrentzip,
                         });
@@ -598,6 +622,7 @@ pub(super) fn scan(
                             target: target.clone(),
                             build: built.build,
                             was: built.file.clone(),
+                            was_stamp: built.stamp,
                             now,
                             sha256: Some(p.sha256),
                             torrentzip: p.torrentzip,
@@ -1001,17 +1026,34 @@ pub(super) fn store_check(
 ) -> Result<FolderCheck> {
     if let Some(scan) = scan {
         for u in &scan.updates {
+            // Only while its whole stamp is still as the check read it; one recorded with none is matched by none.
+            let (was_dev, was_ino, was_ctime) = match u.was_stamp {
+                Some((identity, ctime)) => {
+                    let (dev, ino) = identity.to_sql();
+                    (Some(dev), Some(ino), Some(ctime as i64))
+                }
+                None => (None, None, None),
+            };
+            let (dev, ino) = u.now.identity.to_sql();
             tx.execute(
-                "UPDATE built_files SET size = ?6, mtime_ns = ?7, sha256 = ?8, torrentzip = ?9
-                 WHERE folder_id = ?1 AND target = ?2 AND build_id = ?3 AND size = ?4 AND mtime_ns = ?5",
+                "UPDATE built_files SET size = ?9, mtime_ns = ?10, dev = ?11, ino = ?12, ctime_ns = ?13,
+                                        sha256 = ?14, torrentzip = ?15
+                 WHERE folder_id = ?1 AND target = ?2 AND build_id = ?3 AND size = ?4 AND mtime_ns = ?5
+                   AND dev IS ?6 AND ino IS ?7 AND ctime_ns IS ?8",
                 params![
                     folder,
                     u.target,
                     u.build,
                     u.was.size as i64,
                     u.was.mtime_ns as i64,
-                    u.now.size as i64,
-                    u.now.mtime_ns as i64,
+                    was_dev,
+                    was_ino,
+                    was_ctime,
+                    u.now.file.size as i64,
+                    u.now.file.mtime_ns as i64,
+                    dev,
+                    ino,
+                    u.now.ctime_ns as i64,
                     u.sha256,
                     u.torrentzip
                 ],

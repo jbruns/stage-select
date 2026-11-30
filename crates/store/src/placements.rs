@@ -289,16 +289,17 @@ pub(crate) fn record_rewritten(tx: &Transaction, w: &RepairWrote) -> Result<()> 
         return Ok(());
     };
     let roms = serde_json::to_string(w.roms).map_err(|e| Error::Io(e.to_string()))?;
-    let file = file_stat(w.st);
+    let (file, identity) = (file_stat(w.st), Identity::of(w.st));
     tx.execute(
         "INSERT INTO built_files (folder_id, target, game, kind, build_id, selection_id, audit_id, dat_revision_id,
                                   roms, sources, size, mtime_ns, sha256, torrentzip, loose, addition_id, chd,
-                                  chd_sha1, chd_raw_sha1, disk)
+                                  chd_sha1, chd_raw_sha1, disk, dev, ino, ctime_ns)
          SELECT folder_id, ?3, game, kind, build_id, selection_id, audit_id, dat_revision_id, ?4, sources, ?5, ?6,
-                ?7, NOT ?8, ?8, addition_id, 0, NULL, NULL, disk
+                ?7, NOT ?8, ?8, addition_id, 0, NULL, NULL, disk, ?9, ?10, ?11
          FROM built_files WHERE folder_id = ?1 AND target = ?2
          ON CONFLICT (folder_id, target) DO UPDATE SET
-             roms = excluded.roms, size = excluded.size, mtime_ns = excluded.mtime_ns, sha256 = excluded.sha256,
+             roms = excluded.roms, size = excluded.size, mtime_ns = excluded.mtime_ns, dev = excluded.dev,
+             ino = excluded.ino, ctime_ns = excluded.ctime_ns, sha256 = excluded.sha256,
              torrentzip = excluded.torrentzip, loose = excluded.loose",
         params![
             w.folder,
@@ -308,7 +309,10 @@ pub(crate) fn record_rewritten(tx: &Transaction, w: &RepairWrote) -> Result<()> 
             file.size as i64,
             file.mtime_ns as i64,
             w.sha256,
-            w.loose
+            w.loose,
+            identity.to_sql().0,
+            identity.to_sql().1,
+            ctime_ns(w.st) as i64
         ],
     )?;
     for gone in w.replaced.iter().filter(|r| **r != w.path) {

@@ -1488,9 +1488,9 @@ pub struct Incomplete {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileOutcome {
-    /// Its size and modification time are as recorded; it was not read.
+    /// Its device, inode, size, modification time and change time are as recorded; it was not read.
     Unchanged,
-    /// Its size or modification time changed, but it is still the file the build wrote; the record was refreshed.
+    /// Its stamp changed, but it still holds what the build wrote; the record was refreshed.
     Refreshed,
     /// It holds the ROMs the DAT expects there in another ZIP, such as one re-zipped by another tool; recorded as
     /// built, and flagged when it is not TorrentZip.
@@ -1522,7 +1522,8 @@ pub struct CheckedFile {
     pub target: String,
     pub game: String,
     pub outcome: FileOutcome,
-    /// Whether the check read the file. A file whose size and modification time are as recorded is never read.
+    /// Whether the check read the file. A file whose device, inode, size, modification time and change time are as
+    /// recorded is never read.
     pub hashed: bool,
     /// False when the file holds the right ROMs in a ZIP that is not TorrentZip; true for a loose file.
     pub torrentzip: bool,
