@@ -652,3 +652,42 @@ fn a_built_file_put_back_after_the_plan_was_made_is_not_forgotten_and_the_plan_i
     let again = plan_recreation(&env);
     assert!(again.built_files.is_empty(), "{again:?}");
 }
+
+#[test]
+fn a_folder_whose_share_was_mounted_again_on_a_new_device_is_recreated_keeping_the_files_still_there() {
+    use std::os::unix::fs::MetadataExt;
+    let env = Env::with(&games());
+    built_as_copies(&env);
+    std::fs::remove_file(env.library().join(".stage-select/marker")).unwrap();
+    // The library root is a mount point that came back with a new device number.
+    let root = env.tmp.path().join("roots/play");
+    let dev = std::fs::metadata(&root).unwrap().dev();
+    stage_select_store::pretend_device(&root, Some(dev + 1));
+    let planned = env.store.plan_library_folder_recreation(env.folder.id);
+    stage_select_store::pretend_device(&root, None);
+    let recreation = planned.unwrap();
+    assert!(recreation.built_files.is_empty(), "{recreation:?}");
+
+    stage_select_store::pretend_device(&root, Some(dev + 1));
+    let done = approve(&env, &recreation, &[]);
+    stage_select_store::pretend_device(&root, None);
+    assert_eq!(done.unwrap().outcome.as_deref(), Some("recreated"));
+    assert_eq!(env.store.built_files(env.folder.id).unwrap().len(), 2);
+}
+
+#[test]
+fn recreate_refuses_a_folder_that_is_a_bare_mount_point_on_another_device() {
+    use std::os::unix::fs::MetadataExt;
+    let env = Env::with(&games());
+    built_as_copies(&env);
+    std::fs::remove_file(env.library().join(".stage-select/marker")).unwrap();
+    // The folder and its root both read as another device than the files were on, as the root's own filesystem does
+    // where a share was mounted below it: no folder between them is a mount point.
+    let parent = env.tmp.path().join("roots");
+    let dev = std::fs::metadata(&parent).unwrap().dev();
+    stage_select_store::pretend_device(&parent, Some(dev + 1));
+    let refused = env.store.plan_library_folder_recreation(env.folder.id);
+    stage_select_store::pretend_device(&parent, None);
+    let refused = refused.unwrap_err();
+    assert!(refused.to_string().contains("another device"), "{refused}");
+}

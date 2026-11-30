@@ -312,6 +312,14 @@ impl Store {
                 root.path.display()
             ))
         })?;
+        // The device of each folder from the Root's parent down to the deepest folder of the path that is there.
+        let device = |dir: &FolderDir| dir.device().map_err(|e| Error::Io(e.to_string()));
+        let mut devices: Vec<u64> = (root.path.parent())
+            .and_then(|parent| FolderDir::open(parent, "").ok())
+            .and_then(|parent| parent.device().ok())
+            .into_iter()
+            .collect();
+        devices.push(device(&dir)?);
         let mut creates = Vec::new();
         let mut at = String::new();
         for part in row.path.split('/') {
@@ -324,7 +332,10 @@ impl Store {
                 continue;
             }
             match dir.sub(part) {
-                Ok(sub) => dir = sub,
+                Ok(sub) => {
+                    dir = sub;
+                    devices.push(device(&dir)?);
+                }
                 Err(e) if e.kind() == ErrorKind::NotFound => creates.push(at.clone()),
                 Err(e) => {
                     return Err(Error::Refused(format!(
@@ -354,7 +365,12 @@ impl Store {
                 }
             },
         };
-        if !recorded.devices.is_empty() && !recorded.devices.contains(&anchor.dev) {
+        // On another device than its files were on, the folder is accepted only where a filesystem is mounted
+        // between the Root and it, the Root included: one mounted again, with a new device number. Where none is,
+        // what is there is the filesystem below a share that isn't mounted.
+        let remounted = devices.windows(2).any(|w| w[0] != w[1]);
+        let on = *devices.last().expect("the root's device");
+        if !recorded.devices.is_empty() && !recorded.devices.contains(&on) && !remounted {
             return Err(unmounted(format!(
                 "{} is on another device than the one its files were on",
                 dir.path().display()
