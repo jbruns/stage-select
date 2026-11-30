@@ -1687,6 +1687,531 @@ fn a_zip_left_by_a_conversion_the_service_stopped_once_its_loose_files_were_in_p
     assert!(env.kept(&folder).is_empty(), "{:?}", env.kept(&folder));
 }
 
+/// Places every disc in the folder as TorrentZip under Single Copy, then stores the system loose, as an ES-DE disc
+/// layout: each Placed Game is now in a format its folder no longer stores.
+fn placed_as_torrentzip_then_loose(delete_originals: bool) -> (Env, LibraryFolder, i64) {
+    let env = Env::new(StorageFormat::TorrentZip);
+    crate::let_change(&env.store, SET);
+    env.single_copy(true);
+    let folder = env.folder();
+    let selection = env.selection(&ALL);
+    let plan = env.built(&folder, selection);
+    assert!(
+        plan.content.items.iter().all(|i| i.kind == ItemKind::Place),
+        "{:#?}",
+        plan.content.items
+    );
+    assert_eq!(placed(&env), ZIPS);
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        delete_originals: Some(delete_originals),
+        ..Default::default()
+    });
+    (env, folder, selection)
+}
+
+/// Each disc's TorrentZip, by its path in the folder.
+const ZIPS: [&str; 4] = [
+    "Atlas (USA).zip",
+    "Orbit (USA).zip",
+    "Saga (USA) (Disc 1).zip",
+    "Saga (USA) (Disc 2).zip",
+];
+
+/// The paths of the source set's Placed Games' files.
+fn placed(env: &Env) -> Vec<String> {
+    let mut placed: Vec<String> = env
+        .store
+        .placed_files(SET)
+        .unwrap()
+        .into_iter()
+        .map(|p| p.path)
+        .collect();
+    placed.sort();
+    placed
+}
+
+/// The ES-DE layout's loose files, but its `.m3u`, which the source set doesn't hold: what each Placed Game is once
+/// it is converted where it is placed.
+fn placed_loose() -> Vec<String> {
+    ES_DE_LOOSE
+        .iter()
+        .filter(|f| **f != M3U)
+        .map(|f| f.to_string())
+        .collect()
+}
+
+/// A fresh audit of the source set finds every disc Complete, reading each where it is placed.
+fn audits_complete(env: &Env) {
+    let report = env
+        .store
+        .audit_source_set(SET, None, stage_select_engine::AuditEvidence::Full)
+        .unwrap()
+        .report;
+    for game in ALL {
+        let found = report.games.iter().find(|g| g.name == game).unwrap();
+        assert_eq!(
+            found.status,
+            stage_select_api::report::GameStatus::Complete,
+            "{game}: {report:#?}"
+        );
+    }
+    for e in &report.entries {
+        assert!(
+            e.path.starts_with(".stage-select/placed/"),
+            "every disc is read where it is placed: {e:?}"
+        );
+    }
+}
+
+#[test]
+fn a_disc_placed_as_torrentzip_is_converted_where_it_is_placed_once_the_policy_stores_it_loose() {
+    let (env, folder, selection) = placed_as_torrentzip_then_loose(false);
+
+    let plan = env.plan(&folder, selection);
+    assert!(
+        !plan
+            .content
+            .items
+            .iter()
+            .any(|i| matches!(i.kind, ItemKind::Blocked | ItemKind::Place)),
+        "{:#?}",
+        plan.content.items
+    );
+    assert_converts_each_zip(&plan);
+    assert!(
+        plan.content.returns.is_empty(),
+        "{:?}",
+        plan.content.returns
+    );
+    assert!(
+        plan.content.notes.iter().any(|n| n.starts_with(
+            "4 games placed here from source set Test - System are converted where they are placed"
+        )),
+        "{:?}",
+        plan.content.notes
+    );
+    env.build(&plan);
+
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    // Its Placement follows its new files, and each ZIP is a kept file of the folder.
+    assert_eq!(placed(&env), placed_loose());
+    assert_eq!(env.kept(&folder), ZIPS);
+    all_unchanged(&env, &folder, selection);
+    audits_complete(&env);
+    all_unchanged(&env, &folder, selection);
+}
+
+#[test]
+fn a_disc_converted_where_it_is_placed_is_named_by_its_new_files_in_the_latest_audit() {
+    let (env, folder, selection) = placed_as_torrentzip_then_loose(false);
+    env.built(&folder, selection);
+
+    // Not audited since: the latest audit names each Game's new placed files, not its ZIP.
+    latest_audit_names_placed_loose(&env);
+
+    // So a plan that has to write each Game again finds its source where it is placed.
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        layout: Some(DiscLayout::Flat),
+        ..Default::default()
+    });
+    let plan = env.plan(&folder, selection);
+    assert!(
+        !plan
+            .content
+            .items
+            .iter()
+            .any(|i| i.kind == ItemKind::NoSource),
+        "{:#?}",
+        plan.content.items
+    );
+}
+
+/// The source set's latest audit names each Placed Game's loose files, and no ZIP, one matched Entry for each ROM
+/// with the evidence it was written from.
+fn latest_audit_names_placed_loose(env: &Env) {
+    let latest = &env.store.history(SET).unwrap()[0];
+    let report = env.store.report(latest.id).unwrap();
+    let mut named: Vec<String> = report
+        .entries
+        .iter()
+        .map(|e| {
+            stage_select_api::storage::split_placed(&e.path)
+                .map_or_else(|| e.path.clone(), |(_, rel)| rel.to_owned())
+        })
+        .collect();
+    named.sort();
+    named.dedup();
+    assert_eq!(named, placed_loose(), "{:#?}", report.entries);
+    for e in &report.entries {
+        assert!(
+            e.finding == stage_select_api::report::Finding::Matched
+                && e.evidence.is_some()
+                && e.roms.len() == 1,
+            "each ROM matched, with the evidence it was written from: {e:?}"
+        );
+    }
+}
+
+/// The next plan of `folder` keeps every file as it is, and removes nothing.
+fn all_unchanged(env: &Env, folder: &LibraryFolder, selection: i64) {
+    let next = env.plan(folder, selection);
+    assert!(
+        next.content
+            .items
+            .iter()
+            .all(|i| i.kind == ItemKind::Unchanged),
+        "{:#?}",
+        next.content.items
+    );
+    assert!(
+        next.content.removals.is_empty(),
+        "{:#?}",
+        next.content.removals
+    );
+}
+
+/// Approves and runs `plan`, stopping the service at the first fault `at` matches, then starts it again and recovers.
+fn killed_at(
+    env: Env,
+    plan: &Plan,
+    at: impl Fn(stage_select_store::Fault) -> bool + Send + Sync + 'static,
+) -> Env {
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |fault| {
+            if at(fault) {
+                panic!("killed at {fault:?}");
+            }
+        })));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.store.run_build_job(job.id, None)
+    }));
+    env.store.hook_faults(None);
+    assert!(ran.is_err(), "{ran:?}");
+    let Env { tmp, store, sha256 } = env;
+    let path = store.dir().to_path_buf();
+    drop(store);
+    let store = Store::open(&path).unwrap();
+    store.recover_jobs(WORKERS).unwrap();
+    assert!(store.recover_builds().unwrap().is_empty());
+    Env { tmp, store, sha256 }
+}
+
+#[test]
+fn a_disc_placed_by_a_cancelled_build_is_converted_where_it_is_placed() {
+    let env = Env::new(StorageFormat::TorrentZip);
+    crate::let_change(&env.store, SET);
+    env.single_copy(true);
+    let folder = env.folder();
+    let selection = env.selection(&ALL);
+    let plan = env.plan(&folder, selection);
+    // Cancelled once the first disc is placed: the folder has no current build.
+    let ended = env.build_cancelled_at(&plan, |f| f == stage_select_store::Fault::PlaceRecorded(0));
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+    let first = format!("{}.zip", plan.content.items[0].game);
+    assert_eq!(placed(&env), std::slice::from_ref(&first));
+    env.set(SystemStorage {
+        format: Some(StorageFormat::LooseFolder),
+        ..Default::default()
+    });
+
+    let plan = env.plan(&folder, selection);
+    let converts: Vec<&str> = plan
+        .content
+        .items
+        .iter()
+        .flat_map(|i| &i.converts)
+        .map(|k| k.name.as_str())
+        .collect();
+    assert_eq!(converts, [first.as_str()], "{:#?}", plan.content.items);
+    env.build(&plan);
+
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert_eq!(placed(&env), placed_loose());
+    assert_eq!(env.kept(&folder), [first]);
+    all_unchanged(&env, &folder, selection);
+    audits_complete(&env);
+}
+
+#[test]
+fn a_build_cancelled_inside_a_placed_disc_it_converts_leaves_its_zip_placed_and_the_next_build_finishes_it()
+ {
+    let (env, folder, selection) = placed_as_torrentzip_then_loose(false);
+    let plan = env.plan(&folder, selection);
+    // Cancelled once Orbit's first loose file is staged, before its second.
+    let first = plan
+        .content
+        .items
+        .iter()
+        .position(|i| i.game == CD)
+        .unwrap() as i64;
+    let ended = env.build_cancelled_at(&plan, move |f| {
+        f == stage_select_store::Fault::Staged(first)
+    });
+
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+    let files = env.files();
+    assert!(files.iter().any(|f| f == "Orbit (USA).zip"), "{files:?}");
+    assert!(
+        !files.iter().any(|f| f.starts_with("Orbit (USA).cue/")),
+        "{files:?}"
+    );
+    assert!(
+        placed(&env).iter().any(|p| p == "Orbit (USA).zip"),
+        "{:?}",
+        placed(&env)
+    );
+    assert!(
+        !env.kept(&folder).iter().any(|k| k == "Orbit (USA).zip"),
+        "{:?}",
+        env.kept(&folder)
+    );
+
+    let again = env.plan(&folder, selection);
+    let converts: Vec<&str> = items_of(&again, CD)
+        .iter()
+        .flat_map(|i| &i.converts)
+        .map(|k| k.name.as_str())
+        .collect();
+    assert_eq!(converts, ["Orbit (USA).zip"], "{:#?}", again.content);
+    env.build(&again);
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert_eq!(placed(&env), placed_loose());
+    assert_eq!(env.kept(&folder), ZIPS);
+    audits_complete(&env);
+}
+
+#[test]
+fn a_placed_zip_left_by_a_conversion_the_service_stopped_once_its_loose_files_were_in_place_stays_placed_until_the_next_build()
+ {
+    let (env, folder, selection) = placed_as_torrentzip_then_loose(false);
+    let plan = env.plan(&folder, selection);
+    let last = plan
+        .content
+        .items
+        .iter()
+        .rposition(|i| i.game == CD)
+        .unwrap() as i64;
+    let env = killed_at(env, &plan, move |f| {
+        f == stage_select_store::Fault::AfterPublish(last)
+    });
+    let files = env.files();
+    assert!(files.iter().any(|f| f == "Orbit (USA).zip"), "{files:?}");
+    for file in loose_files_of(CD) {
+        assert!(files.iter().any(|f| f == file), "{file}: {files:?}");
+    }
+    // Its loose files aren't verified yet, so its ZIP is still its placed copy.
+    assert!(
+        placed(&env).iter().any(|p| p == "Orbit (USA).zip"),
+        "{:?}",
+        placed(&env)
+    );
+
+    let next = env.plan(&folder, selection);
+    assert!(
+        items_of(&next, CD)
+            .iter()
+            .all(|i| i.kind == ItemKind::Unchanged),
+        "{:#?}",
+        items_of(&next, CD)
+    );
+    let removal = next
+        .content
+        .removals
+        .iter()
+        .find(|r| r.target == "Orbit (USA).zip")
+        .unwrap();
+    assert_eq!(
+        (removal.kind, removal.converts_to.as_deref()),
+        (
+            RemovalKind::Keep,
+            Some(items_of(&next, CD)[0].target.as_str())
+        ),
+        "{removal:?}"
+    );
+    env.build(&next);
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert_eq!(placed(&env), placed_loose());
+    assert_eq!(env.kept(&folder), ZIPS);
+    latest_audit_names_placed_loose(&env);
+    audits_complete(&env);
+}
+
+#[test]
+fn a_placed_zip_the_service_stopped_before_setting_aside_once_its_loose_files_were_placed_is_set_aside_by_the_next_build()
+ {
+    let (env, folder, selection) = placed_as_torrentzip_then_loose(false);
+    let plan = env.plan(&folder, selection);
+    let env = killed_at(env, &plan, |f| {
+        matches!(f, stage_select_store::Fault::BeforeKeep(_))
+    });
+    // One disc's loose files are placed, and so is its ZIP, still in the folder.
+    let both = placed(&env);
+    assert!(both.len() > ZIPS.len(), "{both:?}");
+    for zip in ZIPS {
+        assert!(both.iter().any(|p| p == zip), "{zip}: {both:?}");
+    }
+    assert!(env.kept(&folder).is_empty(), "{:?}", env.kept(&folder));
+
+    let next = env.plan(&folder, selection);
+    assert!(
+        !next
+            .content
+            .removals
+            .iter()
+            .any(|r| r.kind == RemovalKind::Leave),
+        "{:#?}",
+        next.content.removals
+    );
+    env.build(&next);
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert_eq!(placed(&env), placed_loose());
+    assert_eq!(env.kept(&folder), ZIPS);
+    audits_complete(&env);
+}
+
+#[test]
+fn a_placed_disc_whose_roms_differ_from_its_torrentzip_stays_as_it_is_placed() {
+    let (mut env, folder, _) = placed_as_torrentzip_then_loose(false);
+    // The newer revision lists another second track for Orbit, under the same name, which the source set now holds:
+    // its loose files would hold other ROMs than its placed ZIP, its only copy.
+    let track = rom("Orbit (USA) (Track 2).bin", &noise(40, 2352 * 200));
+    write_loose_folder(
+        &env.tmp.path().join("roots/sets").join(SET),
+        CD,
+        std::slice::from_ref(&track),
+    );
+    let mut newer = games();
+    newer.iter_mut().find(|(g, _)| *g == CD).unwrap().1[2] = track;
+    let dat = write_dat_from(
+        &env.tmp.path().join("in"),
+        "test-2.dat",
+        "2",
+        "Redump",
+        &newer,
+    );
+    env.sha256 = env.store.import_dat(&dat, None).unwrap().0.sha256;
+    env.store
+        .audit_source_set(
+            SET,
+            Some(&env.sha256),
+            stage_select_engine::AuditEvidence::Full,
+        )
+        .unwrap();
+
+    let plan = env.plan(&folder, env.selection(&ALL));
+    let orbit = items_of(&plan, CD);
+    assert!(
+        orbit
+            .iter()
+            .all(|i| i.kind == ItemKind::Blocked && i.converts.is_empty()),
+        "{orbit:#?}"
+    );
+    assert!(
+        orbit.iter().any(|i| i.reason.as_deref().is_some_and(|r| {
+            r.contains("Orbit (USA) is placed in this folder as Orbit (USA).zip, its source set's only copy")
+        })),
+        "{orbit:#?}"
+    );
+    let removal = plan
+        .content
+        .removals
+        .iter()
+        .find(|r| r.target == "Orbit (USA).zip")
+        .unwrap();
+    assert_eq!(removal.kind, RemovalKind::Leave, "{removal:?}");
+    let job = env.run(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert!(
+        placed(&env).iter().any(|p| p == "Orbit (USA).zip"),
+        "{:?}",
+        placed(&env)
+    );
+    assert!(env.files().iter().any(|f| f == "Orbit (USA).zip"));
+    assert!(
+        !env.kept(&folder).iter().any(|k| k == "Orbit (USA).zip"),
+        "{:?}",
+        env.kept(&folder)
+    );
+}
+
+#[test]
+fn a_disc_placed_as_torrentzip_isnt_converted_to_chd_where_it_is_placed() {
+    let Some(_) = chdman() else { return };
+    let (env, folder, selection) = placed_as_torrentzip_then_loose(false);
+    env.set(SystemStorage {
+        format: Some(StorageFormat::Chd),
+        ..Default::default()
+    });
+
+    let plan = env.plan(&folder, selection);
+    for game in [CD, SAGA[0], SAGA[1]] {
+        let items = items_of(&plan, game);
+        assert!(
+            items
+                .iter()
+                .all(|i| !i.kind.writes() && i.converts.is_empty()),
+            "{items:#?}"
+        );
+    }
+    assert!(
+        items_of(&plan, CD).iter().any(|i| i
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("isn't converted to CHD where it is placed"))),
+        "{:#?}",
+        items_of(&plan, CD)
+    );
+    env.run(&plan);
+    for zip in [ZIPS[1], ZIPS[2], ZIPS[3]] {
+        assert!(placed(&env).iter().any(|p| p == zip), "{:?}", placed(&env));
+    }
+}
+
+#[test]
+fn with_single_copy_off_a_disc_placed_as_torrentzip_goes_home_and_is_copied_here_loose_not_converted_in_place()
+ {
+    let (env, folder, selection) = placed_as_torrentzip_then_loose(false);
+    env.single_copy(false);
+
+    let plan = env.plan(&folder, selection);
+    assert!(
+        plan.content.items.iter().all(|i| i.converts.is_empty()),
+        "{:#?}",
+        plan.content.items
+    );
+    assert_eq!(plan.content.returns.len(), 3, "{:#?}", plan.content.returns);
+    let job = env.run(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    let items = env.items(&job);
+    assert!(items.iter().all(|i| i.error.is_none()), "{items:#?}");
+    // Each disc is home, and its ZIP stays here as a copy, which the next build sets aside as replaced.
+    assert!(placed(&env).is_empty(), "{:?}", placed(&env));
+    let next = env.plan(&folder, selection);
+    for zip in ZIPS {
+        let removal = next
+            .content
+            .removals
+            .iter()
+            .find(|r| r.target == zip)
+            .unwrap();
+        assert_eq!(
+            (removal.kind, removal.converts_to.as_deref()),
+            (RemovalKind::Keep, None),
+            "{removal:?}"
+        );
+    }
+    env.build(&next);
+    assert_eq!(env.files(), ES_DE_LOOSE);
+    assert_eq!(env.kept(&folder), ZIPS);
+}
+
 #[test]
 fn sbi_files_go_beside_their_cue_when_the_system_opts_in() {
     let env = Env::new(StorageFormat::LooseFolder);
