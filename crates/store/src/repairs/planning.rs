@@ -7,7 +7,8 @@ use stage_select_api::additions::NewAddition;
 use stage_select_api::build::{ExpectedRom, invalid_name, kept_name};
 use stage_select_api::planning::PlanStep;
 use stage_select_api::repair::{
-    PlannedStep, RepairChoice, RepairItem, RepairKind, RepairRom, RepairStep, SeenFile,
+    Fill, LackedRom, LeftIncomplete, PlannedStep, RepairChoice, RepairItem, RepairKind, RepairRom,
+    RepairStep, SeenFile,
 };
 use stage_select_api::storage::{
     MAME_STAYS_ZIP, MULTI_ROM_STAYS_ZIP, Placement, RELEASE_STAYS_ZIP, Storage, StorageFormat,
@@ -47,6 +48,12 @@ pub(super) struct Inputs<'a> {
     pub additions: &'a BTreeMap<String, NewAddition>,
     /// Every `.cue` sheet in the cue packs of the Source Set's DAT.
     pub cues: &'a [CueSheet],
+    /// The Source Set's DAT, by its name in the store.
+    pub dat_name: &'a str,
+    /// Every cue pack of the Source Set's DAT whose file is kept, by its file name, as imported.
+    pub cue_packs: &'a [String],
+    /// Every Ingest Folder, by its Root's name.
+    pub ingest_folders: &'a [String],
     /// Whether the Source Set's Coverage covers a Game: a Game outside it is never filled (ADR 0021).
     pub covers: &'a dyn Fn(&str) -> bool,
     /// Where each Placed Game is (ADR 0023), by its name: the Library Folder holding it and the folder its files are
@@ -223,6 +230,8 @@ pub(super) struct Planned {
     pub items: Vec<RepairItem>,
     pub steps: Vec<PlannedStep>,
     pub notes: Vec<String>,
+    /// Each Game left Incomplete because no source holds a ROM it lacks.
+    pub left_incomplete: Vec<LeftIncomplete>,
     /// The items that release a disc of a placed release, by key, unless the Operator chose to leave them.
     pub released: BTreeSet<String>,
 }
@@ -1761,6 +1770,37 @@ fn roms_of(dat: &Dat, game: usize) -> Vec<ExpectedRom> {
         .collect()
 }
 
+/// Game `game`, left Incomplete lacking the ROMs `lacks`, which no source holds, with what would fill each: a cue pack
+/// for a `.cue` sheet, an Ingest Folder item for any other ROM. `placed` when it is a Placed Game, read only where it
+/// is placed; `item` is the plan's item that fills what it can of it.
+fn left_incomplete(
+    i: &Inputs,
+    game: &str,
+    lacks: &[&str],
+    placed: bool,
+    item: Option<String>,
+) -> LeftIncomplete {
+    let fill = |name: &str| match (is_cue(name), i.cue_packs.is_empty()) {
+        (false, _) => Fill::IngestItem,
+        (true, true) => Fill::ImportCuePack,
+        (true, false) => Fill::NotInCuePacks,
+    };
+    LeftIncomplete {
+        game: game.to_owned(),
+        dat: i.dat_name.to_owned(),
+        lacks: (lacks.iter())
+            .map(|&name| LackedRom {
+                name: name.to_owned(),
+                fill: fill(name),
+            })
+            .collect(),
+        placed,
+        ingest_folders: i.ingest_folders.to_vec(),
+        cue_packs: i.cue_packs.to_vec(),
+        item,
+    }
+}
+
 fn game_item(game: &str, target: &str, kind: RepairKind, summary: String) -> RepairItem {
     RepairItem {
         key: format!("game:{game}"),
@@ -1855,6 +1895,7 @@ fn read_from(i: &Inputs, p: &Proposed) -> (Vec<String>, Vec<String>) {
 
 pub(super) fn plan(i: &Inputs) -> Result<Planned> {
     let mut notes = Vec::new();
+    let mut incomplete = Vec::new();
     let scopes = Scopes::of(i);
     let mut by_path: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
     for entry in &i.report.entries {
@@ -2630,17 +2671,23 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                         ),
                     )
                 };
+                let item = game_item(game, folder, kind, String::new());
                 if !missing.is_empty() {
-                    let still = format!(
-                        "{} still missing: no file of the source set, cue pack or ingest folder holds it",
+                    summary = format!(
+                        "{summary}; {} still missing: no file of the source set, cue pack or ingest folder holds it",
                         missing.join(", ")
                     );
-                    summary = format!("{summary}; {still}");
-                    notes.push(format!("{game}: {still}"));
+                    incomplete.push(left_incomplete(
+                        i,
+                        game,
+                        &missing,
+                        location.is_some(),
+                        Some(item.key.clone()),
+                    ));
                 }
                 used_candidates.extend(fills.iter().map(|c| c.item.id));
                 proposed.push(Proposed {
-                    item: game_item(game, folder, kind, summary),
+                    item: RepairItem { summary, ..item },
                     proposal: Some(Proposal::Folder { parts }),
                     displaces,
                     produces: missing.is_empty().then(|| game.clone()),
@@ -2851,11 +2898,14 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             }
             continue;
         }
+        // The ROMs nothing holds, which leave the Game Incomplete.
+        let lacks: Vec<&str> = (0..roms.len())
+            .filter(|&n| unsourced(n))
+            .map(|n| roms[n].name.as_str())
+            .collect();
         if folder.is_some() {
             if !attributable.is_empty() || !occupants.is_empty() {
-                notes.push(format!(
-                    "{game} is left as it is: no ingest folder holds a ROM it is missing, with its payload read"
-                ));
+                incomplete.push(left_incomplete(i, game, &lacks, location.is_some(), None));
             }
             continue;
         }
@@ -2910,20 +2960,8 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                     set_aside.join(", "),
                     item = c.item.name,
                 ));
-            } else if location.is_some() {
-                let missing: Vec<&str> = (0..roms.len())
-                    .filter(|&n| unsourced(n))
-                    .map(|n| roms[n].name.as_str())
-                    .collect();
-                notes.push(format!(
-                    "{game} is left as it is where it is placed: no file there holds {}, and no ingest folder holds \
-                     it whole, with its payloads read",
-                    missing.join(", ")
-                ));
-            } else if !attributable.is_empty() || !occupants.is_empty() {
-                notes.push(format!(
-                    "{game} is left as it is: no ingest folder holds it whole, with its payloads read"
-                ));
+            } else if location.is_some() || !attributable.is_empty() || !occupants.is_empty() {
+                incomplete.push(left_incomplete(i, game, &lacks, location.is_some(), None));
             }
             continue;
         };
@@ -3542,6 +3580,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             .collect(),
         steps,
         notes,
+        left_incomplete: incomplete,
         released: releasing,
     })
 }

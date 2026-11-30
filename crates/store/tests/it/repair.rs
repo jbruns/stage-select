@@ -8,7 +8,9 @@ use crate::common::*;
 use crate::sevenz_fixtures;
 use stage_select_api::build::PlanKeptDeletion;
 use stage_select_api::ingest::Need;
-use stage_select_api::repair::{PlanRepair, RepairChoice, RepairKind, RepairPlan, RepairStep};
+use stage_select_api::repair::{
+    Fill, LackedRom, LeftIncomplete, PlanRepair, RepairChoice, RepairKind, RepairPlan, RepairStep,
+};
 use stage_select_api::storage::{StorageFormat, SystemStorage};
 use stage_select_api::{AuditEvidence, Finding, GameStatus, ImportOutcome, JobKind, JobState};
 use stage_select_engine::build::is_torrentzip;
@@ -4846,6 +4848,126 @@ fn import_cue_pack(env: &Env, cues: &[(&str, &[u8])]) {
         .unwrap();
 }
 
+/// Quest (USA), left Incomplete lacking `lacks` with the fill each needs, as a plan says when the Ingest Folder `in`
+/// was looked in with `cue_packs`.
+fn quest_left_incomplete(lacks: &[(&str, Fill)], cue_packs: &[&str]) -> LeftIncomplete {
+    LeftIncomplete {
+        game: "Quest (USA)".into(),
+        dat: DISC_SYSTEM.into(),
+        lacks: (lacks.iter())
+            .map(|&(name, fill)| LackedRom {
+                name: name.into(),
+                fill,
+            })
+            .collect(),
+        placed: false,
+        ingest_folders: vec!["in".into()],
+        cue_packs: cue_packs.iter().map(|p| p.to_string()).collect(),
+        item: None,
+    }
+}
+
+/// Whether any of `plan`'s notes names Quest (USA): its reason is told once, as a Game left Incomplete.
+fn notes_name_quest(plan: &RepairPlan) -> bool {
+    plan.content.notes.iter().any(|n| n.contains("Quest (USA)"))
+}
+
+#[test]
+fn a_game_lacking_its_cue_sheet_with_no_cue_pack_imported_says_to_import_one_for_its_dat() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+
+    let plan = env.plan();
+    assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
+    assert_eq!(
+        plan.content.left_incomplete,
+        [quest_left_incomplete(
+            &[("Quest (USA).cue", Fill::ImportCuePack)],
+            &[]
+        )]
+    );
+    assert!(!notes_name_quest(&plan), "{:?}", plan.content.notes);
+}
+
+#[test]
+fn a_game_lacking_a_cue_sheet_no_imported_cue_pack_holds_names_the_packs_looked_in() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+    import_cue_pack(
+        &env,
+        &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
+    );
+
+    let plan = env.plan();
+    assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
+    assert_eq!(
+        plan.content.left_incomplete,
+        [quest_left_incomplete(
+            &[("Quest (USA).cue", Fill::NotInCuePacks)],
+            &["Test - System (cues).zip"]
+        )]
+    );
+}
+
+#[test]
+fn a_game_lacking_a_track_says_an_ingest_folder_item_would_fill_it() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[..3]);
+    env.audit(AuditEvidence::Full);
+
+    let plan = env.plan();
+    assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
+    assert_eq!(
+        plan.content.left_incomplete,
+        [quest_left_incomplete(
+            &[(quest[3].name, Fill::IngestItem)],
+            &[]
+        )]
+    );
+    assert!(!notes_name_quest(&plan), "{:?}", plan.content.notes);
+}
+
+#[test]
+fn a_misnamed_game_lacking_its_cue_sheet_is_left_whole_and_says_what_it_lacks() {
+    // As a Game held under an older spelling: each track misnamed, and its sheet, naming the old tracks, unmatched.
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    let old: Vec<(String, &[u8])> = quest[1..]
+        .iter()
+        .map(|r| (r.name.replace("Quest", "Qwest"), r.payload.as_slice()))
+        .collect();
+    let mut members: Vec<(&str, &[u8])> = old.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+    members.push((
+        "Qwest (USA).cue",
+        b"FILE \"Qwest (USA) (Track 1).bin\" BINARY\n",
+    ));
+    write_zip(&env.set().join("Qwest (USA).zip"), &members);
+    env.audit(AuditEvidence::Full);
+    assert_eq!(status_of(&env, "Quest (USA)"), GameStatus::Incomplete);
+
+    let plan = env.plan();
+    assert!(
+        plan.content
+            .items
+            .iter()
+            .all(|i| i.game.as_deref() != Some("Quest (USA)")),
+        "no track is renamed while the game stays incomplete: {:#?}",
+        plan.content.items
+    );
+    assert_eq!(
+        plan.content.left_incomplete,
+        [quest_left_incomplete(
+            &[("Quest (USA).cue", Fill::ImportCuePack)],
+            &[]
+        )]
+    );
+}
+
 #[test]
 fn a_plan_never_reads_a_cue_pack_deleted_while_it_was_made() {
     let env = Env::with("Redump", &disc_games());
@@ -5424,14 +5546,14 @@ fn tracks_arriving_one_by_one_are_moved_into_the_loose_folder_and_the_plan_says_
         fill.from_outside[0].starts_with("track 2.bin in ingest folder "),
         "{fill:?}"
     );
-    assert!(
-        plan.content
-            .notes
-            .iter()
-            .any(|n| n.contains(quest[3].name) && n.contains("still missing")),
-        "{:?}",
-        plan.content.notes
+    assert_eq!(
+        plan.content.left_incomplete,
+        [LeftIncomplete {
+            item: Some("game:Quest (USA)".into()),
+            ..quest_left_incomplete(&[(quest[3].name, Fill::IngestItem)], &[])
+        }]
     );
+    assert!(!notes_name_quest(&plan), "{:?}", plan.content.notes);
     let done = env.approve(&plan);
 
     assert_eq!(

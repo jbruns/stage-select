@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use stage_select_api::additions::NewAddition;
-use stage_select_api::repair::{RepairChoice, RepairItem, RepairPlan, RepairStep};
+use stage_select_api::repair::{
+    Fill, LeftIncomplete, RepairChoice, RepairItem, RepairPlan, RepairStep,
+};
 use stage_select_api::report::{Finding, GameStatus};
 
 use crate::parts::plan_model::{self, BulkOutcome, Does};
@@ -421,7 +423,7 @@ fn does(kind: PlanKind) -> Does {
 }
 
 /// The plan's one-line summary in numbers: what each item is chosen to do, in the order of the kinds, then the
-/// additions it adds and the items it leaves as they are.
+/// additions it adds, the items it leaves as they are and the games it leaves incomplete.
 pub fn plan_line(plan: &RepairPlan) -> String {
     let others = PlanKind::ALL.len();
     let mut doing: Vec<(usize, Does)> = plan
@@ -442,7 +444,28 @@ pub fn plan_line(plan: &RepairPlan) -> String {
         })
         .collect();
     doing.sort_by_key(|(rank, _)| *rank);
-    plan_model::plan_line(doing.into_iter().map(|(_, d)| (d, 1)), "Changes nothing")
+    let left = Does::new("leaves", "game incomplete", "games incomplete");
+    plan_model::plan_line(
+        (doing.into_iter().map(|(_, d)| (d, 1)))
+            .chain([(left, plan.content.left_incomplete.len())]),
+        "Changes nothing",
+    )
+}
+
+/// In short, what would fill what a game left incomplete lacks, for its row: a cue pack first, then an ingest folder
+/// item, in three words at most.
+pub fn fills_cell(left: &LeftIncomplete) -> String {
+    let has = |fill: Fill| left.lacks.iter().any(|r| r.fill == fill);
+    let cue = match (has(Fill::ImportCuePack), has(Fill::NotInCuePacks)) {
+        (true, _) => Some("Cue pack"),
+        (false, true) => Some("Another pack"),
+        (false, false) => None,
+    };
+    match (cue, has(Fill::IngestItem)) {
+        (Some(cue), true) => format!("{cue}, ingest"),
+        (Some(cue), false) => cue.to_owned(),
+        (None, _) => "Ingest item".to_owned(),
+    }
 }
 
 /// What became of `item` of `plan` once approved: its outcome as the repair recorded it; or, once the repair
@@ -1187,6 +1210,50 @@ mod tests {
         assert_eq!(
             plan_line(&p),
             "Renames 2 entries, fills 1 game, sets aside 2 files, adds 1 addition, leaves 1 item as it is"
+        );
+    }
+
+    fn left(game: &str, fills: &[Fill]) -> LeftIncomplete {
+        use stage_select_api::repair::LackedRom;
+        LeftIncomplete {
+            game: game.into(),
+            dat: "Redump/Test - System".into(),
+            lacks: (fills.iter().enumerate())
+                .map(|(n, &fill)| LackedRom {
+                    name: format!("rom {n}"),
+                    fill,
+                })
+                .collect(),
+            placed: false,
+            ingest_folders: Vec::new(),
+            cue_packs: Vec::new(),
+            item: None,
+        }
+    }
+
+    #[test]
+    fn the_summary_line_counts_the_games_left_incomplete_so_nothing_to_change_is_never_all_it_says()
+    {
+        let mut p = plan(1, false, false, None);
+        p.content.left_incomplete = vec![
+            left("Quest (USA)", &[Fill::ImportCuePack]),
+            left("Saga (USA)", &[Fill::IngestItem]),
+        ];
+        assert_eq!(plan_line(&p), "Leaves 2 games incomplete");
+        p.content.items = vec![kinded("a", "rename", "apply")];
+        p.content.left_incomplete.pop();
+        assert_eq!(plan_line(&p), "Renames 1 entry, leaves 1 game incomplete");
+    }
+
+    #[test]
+    fn a_game_left_incomplete_names_in_short_what_would_fill_it() {
+        use Fill::*;
+        assert_eq!(fills_cell(&left("a", &[ImportCuePack])), "Cue pack");
+        assert_eq!(fills_cell(&left("a", &[NotInCuePacks])), "Another pack");
+        assert_eq!(fills_cell(&left("a", &[IngestItem])), "Ingest item");
+        assert_eq!(
+            fills_cell(&left("a", &[IngestItem, ImportCuePack, IngestItem])),
+            "Cue pack, ingest"
         );
     }
 

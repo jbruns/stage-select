@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use stage_select_api::build::AddLibraryFolder;
-use stage_select_api::repair::{PlanRepair, RepairChoice, RepairKind, RepairPlan, RepairStep};
+use stage_select_api::repair::{
+    Fill, PlanRepair, RepairChoice, RepairKind, RepairPlan, RepairStep,
+};
 use stage_select_api::selection::SelectionProfile;
 use stage_select_api::storage::{SetLayout, StorageFormat, SystemStorage, split_placed};
 use stage_select_api::{AuditEvidence, EvidenceLevel, Finding, GameStatus, JobState};
@@ -1015,14 +1017,15 @@ fn a_placed_clone_without_an_optional_rom_its_parent_holds_stays_placed_under(la
             || !i.path.as_deref().unwrap_or_default().contains("blasterb")),
         "{layout:?}: {items:#?}"
     );
-    let notes = &plan.content.notes;
+    let left = &plan.content.left_incomplete;
     assert!(
-        notes.contains(
-            &"blasterb is left as it is where it is placed: no file there holds extra.u6, and no ingest folder \
-              holds it whole, with its payloads read"
-                .into()
-        ),
-        "{layout:?}: {notes:#?}"
+        left.iter().any(|l| l.game == "blasterb"
+            && l.placed
+            && l.lacks
+                .iter()
+                .map(|r| (r.name.as_str(), r.fill))
+                .eq([("extra.u6", Fill::IngestItem)])),
+        "{layout:?}: {left:#?}"
     );
     if items.iter().any(|i| i.chosen != RepairChoice::Leave) {
         env.approve(&plan);

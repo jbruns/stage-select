@@ -279,6 +279,10 @@ pub struct RepairPlanContent {
     /// What the plan leaves as it is, and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Each Game the plan leaves Incomplete because no source holds a ROM it lacks: what it lacks, where Stage Select
+    /// looked, and what would fill it. A Game with no file at all is Missing, and not listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_incomplete: Vec<LeftIncomplete>,
     /// The Storage Policy the plan follows for the Source Set's system; it must still be the policy when you
     /// approve.
     #[serde(default, skip_serializing_if = "crate::storage::is_default")]
@@ -296,6 +300,135 @@ pub struct RepairPlanContent {
     /// before it runs unless each Root has that free. Empty when it releases none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub needs: BTreeMap<String, u64>,
+}
+
+/// A Game a repair leaves Incomplete because nothing it read holds a ROM the Game lacks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftIncomplete {
+    pub game: String,
+    /// The DAT the Game is of, by its name: the one whose cue packs a `.cue` sheet is looked for in.
+    pub dat: String,
+    /// Each ROM the Game lacks that no source holds, in the DAT's order, with what would fill it.
+    pub lacks: Vec<LackedRom>,
+    /// Whether the Game is placed in a Library Folder (ADR 0023): then only its files there were looked in, not the
+    /// Source Set's folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placed: bool,
+    /// Every Ingest Folder looked in, by its Root's name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ingest_folders: Vec<String>,
+    /// Every cue pack of the DAT looked in, by its file name, as imported.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cue_packs: Vec<String>,
+    /// The plan's item that fills what it can of the Game, by its key, when one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+}
+
+/// A ROM a Game left Incomplete lacks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LackedRom {
+    pub name: String,
+    pub fill: Fill,
+}
+
+/// What would fill a ROM no source holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fill {
+    /// An item holding the Game, added to an Ingest Folder.
+    IngestItem,
+    /// A `.cue` sheet, while no cue pack is imported for the DAT: a cue pack for it.
+    ImportCuePack,
+    /// A `.cue` sheet that no cue pack imported for the DAT holds: another cue pack, or an Ingest Folder item.
+    NotInCuePacks,
+}
+
+impl Fill {
+    /// Whether a cue pack would fill it.
+    pub fn is_cue(self) -> bool {
+        self != Fill::IngestItem
+    }
+}
+
+impl LeftIncomplete {
+    /// Whether a cue pack would fill some ROM it lacks: a `.cue` sheet.
+    pub fn lacks_cue(&self) -> bool {
+        self.lacks.iter().any(|r| r.fill.is_cue())
+    }
+
+    /// What the Game lacks: "Quest (USA) lacks Quest (USA).cue".
+    pub fn lacks_line(&self) -> String {
+        let names: Vec<&str> = self.lacks.iter().map(|r| r.name.as_str()).collect();
+        format!("{} lacks {}", self.game, listed(&names))
+    }
+
+    /// Where Stage Select looked for what the Game lacks, and what it found nothing in, as sentences.
+    pub fn looked_line(&self) -> String {
+        let mut places = vec![match self.placed {
+            true => "its files where it is placed".to_owned(),
+            false => "your source set".to_owned(),
+        }];
+        match self.ingest_folders.as_slice() {
+            [] => {}
+            [one] => places.push(format!("ingest folder {one}")),
+            many => places.push(format!("ingest folders {}", listed(many))),
+        }
+        let cue = self.lacks_cue();
+        match self.cue_packs.as_slice() {
+            _ if !cue => {}
+            [] => {}
+            [one] => places.push(format!("cue pack {one}")),
+            many => places.push(format!("cue packs {}", listed(many))),
+        }
+        // Each place is its own phrase, as a place may name a list of its own.
+        let places = match places.as_slice() {
+            [one] => format!("in {one}"),
+            [a, b] => format!("in {a} and in {b}"),
+            [init @ .., last] => format!("in {}, and in {last}", init.join(", in ")),
+            [] => unreachable!("the source set is always looked in"),
+        };
+        let mut line = format!("Stage Select looked {places}.");
+        if self.ingest_folders.is_empty() {
+            line.push_str(" You have no ingest folder.");
+        }
+        if cue && self.cue_packs.is_empty() {
+            line.push_str(&format!(" You have imported no cue pack for {}.", self.dat));
+        }
+        line
+    }
+
+    /// What would fill the ROMs the Game lacks that `fill` fills, addressed to you.
+    pub fn fill_line(&self, fill: Fill) -> String {
+        match fill {
+            Fill::IngestItem => format!(
+                "Add an item holding {} to an ingest folder, then plan again.",
+                self.game
+            ),
+            Fill::ImportCuePack => format!("Import a cue pack for {}, then plan again.", self.dat),
+            Fill::NotInCuePacks => format!(
+                "The cue packs you imported for {} don't hold this sheet: import one that does, or add an item \
+                 holding it to an ingest folder, then plan again.",
+                self.dat
+            ),
+        }
+    }
+}
+
+/// `names` joined as a list: "a", "a and b", "a, b and c".
+fn listed<S: AsRef<str>>(names: &[S]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.as_ref().to_owned(),
+        [init @ .., last] => format!(
+            "{} and {}",
+            init.iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<_>>()
+                .join(", "),
+            last.as_ref()
+        ),
+    }
 }
 
 /// What a repair of one item did.
@@ -415,4 +548,89 @@ pub struct SourceKeptDeletion {
     pub outcomes: Vec<KeptDeletionOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_error: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quest(lacks: &[(&str, Fill)], ingest: &[&str], packs: &[&str]) -> LeftIncomplete {
+        LeftIncomplete {
+            game: "Quest (USA)".into(),
+            dat: "Redump/Test - System".into(),
+            lacks: (lacks.iter())
+                .map(|&(name, fill)| LackedRom {
+                    name: name.into(),
+                    fill,
+                })
+                .collect(),
+            placed: false,
+            ingest_folders: ingest.iter().map(|s| s.to_string()).collect(),
+            cue_packs: packs.iter().map(|s| s.to_string()).collect(),
+            item: None,
+        }
+    }
+
+    #[test]
+    fn a_game_left_incomplete_names_what_it_lacks_where_stage_select_looked_and_what_fills_it() {
+        let cue = ("Quest (USA).cue", Fill::ImportCuePack);
+        let track = ("Quest (USA) (Track 3).bin", Fill::IngestItem);
+        let q = quest(&[cue, track], &["in"], &[]);
+        assert_eq!(
+            q.lacks_line(),
+            "Quest (USA) lacks Quest (USA).cue and Quest (USA) (Track 3).bin"
+        );
+        assert_eq!(
+            q.looked_line(),
+            "Stage Select looked in your source set and in ingest folder in. You have imported no cue pack for \
+             Redump/Test - System."
+        );
+        assert_eq!(
+            q.fill_line(Fill::ImportCuePack),
+            "Import a cue pack for Redump/Test - System, then plan again."
+        );
+        assert_eq!(
+            q.fill_line(Fill::IngestItem),
+            "Add an item holding Quest (USA) to an ingest folder, then plan again."
+        );
+    }
+
+    #[test]
+    fn the_cue_packs_looked_in_are_named_only_when_a_cue_sheet_is_lacked() {
+        let packs = ["a.zip", "b.zip"];
+        let cue = quest(
+            &[("Quest (USA).cue", Fill::NotInCuePacks)],
+            &["in", "drop"],
+            &packs,
+        );
+        assert_eq!(
+            cue.looked_line(),
+            "Stage Select looked in your source set, in ingest folders in and drop, and in cue packs a.zip and \
+             b.zip."
+        );
+        assert!(cue.fill_line(Fill::NotInCuePacks).starts_with(
+            "The cue packs you imported for Redump/Test - System don't hold this sheet"
+        ));
+        let track = quest(&[("Quest (USA).bin", Fill::IngestItem)], &[], &packs);
+        assert_eq!(
+            track.looked_line(),
+            "Stage Select looked in your source set. You have no ingest folder."
+        );
+        let placed = LeftIncomplete {
+            placed: true,
+            ..quest(&[("Quest (USA).bin", Fill::IngestItem)], &["in"], &[])
+        };
+        assert_eq!(
+            placed.looked_line(),
+            "Stage Select looked in its files where it is placed and in ingest folder in."
+        );
+    }
+
+    #[test]
+    fn a_game_left_incomplete_records_only_what_it_says() {
+        let q = quest(&[("Quest (USA).cue", Fill::ImportCuePack)], &[], &[]);
+        let json = serde_json::to_value(&q).unwrap();
+        assert_eq!(json["lacks"][0]["fill"], "import_cue_pack");
+        assert!(json.get("placed").is_none() && json.get("item").is_none());
+    }
 }
