@@ -2019,8 +2019,9 @@ fn hold_renamed(
     recorded: Option<&Original>,
 ) -> std::result::Result<(File, Identity, Staged), String> {
     let name = &keep.name;
-    let recorded =
-        recorded.ok_or_else(|| format!("{name} was not read before it was to be renamed"))?;
+    let recorded = recorded.ok_or_else(|| {
+        format!("the build has no record of reading {name}, so it stays as it is placed")
+    })?;
     let changed = || format!("{name} changed since it was read; it stays as it is placed");
     let file = dir.open_file(name).map_err(|_| changed())?;
     let st = rustix::fs::fstat(&file).map_err(|e| e.to_string())?;
@@ -2054,7 +2055,7 @@ fn set_aside_renamed(
     }
     if !is_file(dir, from, id)? {
         return Err(format!(
-            "{from}, which the build renames to {target}, is no longer the file it read"
+            "{from} changed since the build read it, so it wasn't renamed to {target}"
         ));
     }
     dir.rename_new(from, staging, name)
@@ -2906,7 +2907,7 @@ impl Store {
             staged_path: PathBuf,
             /// For a file of a Placed Game only laid out anew: the placed file it is, renamed, held open, and moved
             /// into the staging folder only once its unit commits.
-            renames: Option<&'a str>,
+            renamed_from: Option<&'a str>,
         }
         let disc_system = stage_select_api::storage::is_disc_system(&folder_row.system);
         let placer = place::Placing {
@@ -3077,7 +3078,7 @@ impl Store {
                                 file,
                                 file_id,
                                 staged,
-                                renames: Some(keep.name.as_str()),
+                                renamed_from: Some(keep.name.as_str()),
                             });
                             self.fault_point(Fault::Staged(w.seq));
                         }
@@ -3158,7 +3159,7 @@ impl Store {
                             file_id,
                             staged,
                             staged_path,
-                            renames: None,
+                            renamed_from: None,
                         });
                         self.fault_point(Fault::Staged(w.seq));
                     }
@@ -3213,7 +3214,7 @@ impl Store {
                                     Some(Renamed {
                                         seq: r.w.seq,
                                         item: r.w.item,
-                                        from: r.renames?,
+                                        from: r.renamed_from?,
                                         file: &r.file,
                                         sha256: &r.staged.sha256,
                                     })
@@ -3289,7 +3290,7 @@ impl Store {
                 for r in ready.drain(..) {
                     drop(r.file);
                     // A file renamed is still the placed file, where it is placed: nothing of it was staged.
-                    if r.renames.is_none() {
+                    if r.renamed_from.is_none() {
                         remove_staged(&staging, &r.name, r.file_id).map_err(Error::Refused)?;
                     }
                 }
@@ -3340,11 +3341,13 @@ impl Store {
                 // Each placed file renamed is moved into the staging folder first, out of the way of the unit's new
                 // names: a file of the other disc layout may be at a name its folder goes, or be in a folder named as
                 // one of its files. Its records already name it where it goes, and recovery puts it there.
-                for r in ready.iter().filter(|r| r.renames.is_some()) {
+                for (r, from) in ready
+                    .iter()
+                    .filter_map(|r| r.renamed_from.map(|from| (r, from)))
+                {
                     check_marker(&dir, &expected).map_err(Error::Refused)?;
                     record_temp(self, folder, &staged_temp(&r.name), r.file_id)?;
                     staged_ids.insert(r.name.clone(), r.file_id);
-                    let from = r.renames.expect("filtered");
                     if let Err(error) = set_aside_renamed(
                         (&dir, &staging),
                         (from, &r.name, &r.w.item.target),
@@ -3354,7 +3357,7 @@ impl Store {
                     }
                     self.fault_point(Fault::RenamedAside(r.w.seq));
                 }
-                for from in ready.iter().filter_map(|r| r.renames) {
+                for from in ready.iter().filter_map(|r| r.renamed_from) {
                     remove_layout_dir(self, &dir, folder, from)?;
                 }
                 for r in ready.drain(..) {

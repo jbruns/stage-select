@@ -2502,25 +2502,21 @@ fn placed_conversions(inputs: &Inputs, items: &mut [PlanItem], notes: &mut Vec<S
         }
     }
     let agree = |n: usize| match n {
-        1 => ("is", "it is"),
-        _ => ("are", "they are"),
+        1 => ("is", "it is", "its"),
+        _ => ("are", "they are", "their"),
     };
     if renaming > 0 {
-        let (verb, pronoun) = agree(renaming);
+        let (verb, pronoun, their) = agree(renaming);
         notes.push(format!(
             "{} placed here from source set {} {verb} renamed where {pronoun} placed, into the layout the storage \
-             policy now gives this folder. Your source set keeps each one here under its new names: none of {} files \
-             is copied or set aside",
+             policy now gives this folder. Your source set keeps each one here under its new names: {their} files \
+             are renamed, not copied",
             crate::placements::games(renaming as i64),
             inputs.folder.source_set,
-            match renaming {
-                1 => "its",
-                _ => "their",
-            },
         ));
     }
     if converting > 0 {
-        let (verb, pronoun) = agree(converting);
+        let (verb, pronoun, _) = agree(converting);
         notes.push(format!(
             "{} placed here from source set {} {verb} converted where {pronoun} placed, into the format the storage \
              policy now gives this folder. Your source set keeps each one here, in its new files, and its old files \
@@ -2900,8 +2896,8 @@ fn generate(
 
 /// The files built for the Game of `items`, its files as the plan lays it out, in another format and under other
 /// names, whose ROMs are exactly the ones `items` hold, however many files hold them on either side (ADR 0032): the
-/// files the Game's new files convert. A Placed Game's files in the same format count too, laid out anew: its new
-/// files are only those files renamed ([`renames`]). None when no file was built for it so, or the ROMs differ: the
+/// files the Game's new files convert. A disc system's Placed Game's files in the same format count too, in another
+/// disc layout: its new files are only those files renamed ([`renames`]). None when no file was built for it so, or the ROMs differ: the
 /// new files then replace them. A Disk of an Arcade DAT's Game is copied as it is, never converted, so it counts on
 /// neither side.
 fn originals_of<'a>(
@@ -2910,6 +2906,11 @@ fn originals_of<'a>(
 ) -> Option<Vec<(&'a String, &'a Built)>> {
     let first = items.first()?;
     let targets: HashSet<&str> = items.iter().map(|i| i.target.as_str()).collect();
+    // A disc system's Placed Game in the format the plan stores it in, at other names: in another disc layout.
+    let laid_out_anew = |target: &str| {
+        stage_select_api::storage::is_disc_system(&inputs.folder.system)
+            && inputs.placed.iter().any(|p| p.path == target)
+    };
     let originals: Vec<(&String, &Built)> = inputs
         .built
         .iter()
@@ -2918,7 +2919,7 @@ fn originals_of<'a>(
                 && !b.roms.is_empty()
                 && !b.disk
                 && !targets.contains(target.as_str())
-                && (!b.stored_as(first) || inputs.placed.iter().any(|p| p.path == **target))
+                && (!b.stored_as(first) || laid_out_anew(target.as_str()))
         })
         .collect();
     let held: Vec<ExpectedRom> = originals
