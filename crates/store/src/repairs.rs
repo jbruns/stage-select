@@ -5253,9 +5253,11 @@ impl Store {
         ) else {
             return Ok(Err("it has no stamp recorded as it was written".into()));
         };
-        let file = match parent_of(&r.dir, target)
-            .and_then(|(parent, name)| parent.as_ref().unwrap_or(&r.dir).open_file(name))
-        {
+        // A Placed Game's new file is read in the Library Folder holding it.
+        let file = match r.locate(target).and_then(|(base, rel)| {
+            parent_of(base, rel)
+                .and_then(|(parent, name)| parent.as_ref().unwrap_or(base).open_file(name))
+        }) {
             Ok(file) => file,
             Err(e) => return Ok(Err(format!("{target} could not be read: {e}"))),
         };
