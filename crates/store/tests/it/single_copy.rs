@@ -2487,3 +2487,33 @@ fn a_written_file_changed_after_one_original_is_deleted_keeps_every_original_che
         ]
     );
 }
+
+#[test]
+fn a_game_copied_across_filesystems_reads_its_original_once_and_its_copy_once() {
+    let env = Env::new();
+    let bytes = pong_zip(&env);
+    env.audit(AuditEvidence::Full);
+    env.single_copy(StorageFormat::TorrentZip);
+    env.store.copy_across_filesystems(true);
+    let selection = env.select(&["Pong (USA)"]);
+    let plan = env.plan(&env.folder, selection);
+    assert_eq!(
+        item(&plan, "Pong (USA)").place.as_ref().unwrap().how,
+        PlaceHow::Copy
+    );
+
+    // Copied through this process, as on every platform but Linux, where the kernel may copy it unseen.
+    stage_select_store::pretend_kernel_copy(Some(stage_select_store::PretendKernel::Refusing));
+    let hashed = stage_select_store::payload_read();
+    let job = env.build(&plan);
+    let read = stage_select_store::payload_read() - hashed;
+    stage_select_store::pretend_kernel_copy(None);
+
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert_eq!(
+        env.files(),
+        (Vec::<String>::new(), vec!["Pong (USA).zip".into()])
+    );
+    // The original read once as it is copied, and the copy read back once: nothing read again to delete it.
+    assert_eq!(read, 2 * bytes.len() as u64);
+}

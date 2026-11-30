@@ -387,6 +387,11 @@ impl crate::carry::Intents for StepCarry<'_> {
         })
     }
 
+    fn setting_aside(&self) {
+        self.store
+            .fault_point(Fault::RepairCarrySettingAside(self.seq));
+    }
+
     fn moved(&self) {
         self.store.fault_point(Fault::RepairCarryMoved(self.seq));
     }
@@ -4056,8 +4061,8 @@ impl Store {
             rel: None,
             tally: &r.to,
         };
-        let st = match crate::carry::copy(&original, &dest, &intents)? {
-            Ok(st) => st,
+        let carried = match crate::carry::copy(&original, &dest, &intents)? {
+            Ok(carried) => carried,
             Err(why) => {
                 self.fail_step(
                     step,
@@ -4067,6 +4072,7 @@ impl Store {
                 return Ok(Ok(None));
             }
         };
+        let st = carried.st;
         self.fault_point(Fault::RepairMoved(step.seq));
         match kept_found((&r.dir, &generation), content.generation, kept, path)? {
             Ok(Some(found)) if Identity::of(&found) == Identity::of(&st) => {}
@@ -4127,7 +4133,7 @@ impl Store {
             Ok(id) => id,
             Err(why) => return Ok(Err(why)),
         };
-        if let Err(why) = crate::carry::dispose(&original, &dest, &intents)? {
+        if let Err(why) = crate::carry::dispose(&original, &dest, &intents, Some(&carried))? {
             self.fail_step(
                 step,
                 "failed",
@@ -4619,8 +4625,8 @@ impl Store {
             seq: step.seq,
         };
         self.step_state(step, "moving")?;
-        let st = match crate::carry::copy(&original, &dest, &intents)? {
-            Ok(st) => st,
+        let carried = match crate::carry::copy(&original, &dest, &intents)? {
+            Ok(carried) => carried,
             Err(why) => {
                 let why = format!("the new {target} could not be put in place: {why}");
                 self.put_back_cleared(r, step, target)?;
@@ -4634,7 +4640,7 @@ impl Store {
         self.fault_point(Fault::RepairMoved(step.seq));
         // The staged file stands in for nothing until its copy in place is checked to hold, now or after a stop:
         // otherwise it is kept aside as one not published is, and nothing is recorded placed.
-        if let Err(why) = crate::carry::published_holds(&dest, &intents)? {
+        if let Err(why) = crate::carry::published_holds(&dest, &intents, Some(&carried))? {
             let why = format!("the new {target} was copied into place, but {why}");
             self.put_back_cleared(r, step, target)?;
             let kept = match self.record_aside(r, step, staged_name, staged, target, &why)? {
@@ -4647,7 +4653,7 @@ impl Store {
         if let Err(why) = self.discard_staged(r, built, staged_name, staged)? {
             return Ok(Err(why));
         }
-        self.publish_placed(r, step, built, target, &st)?;
+        self.publish_placed(r, step, built, target, &carried.st)?;
         self.fault_point(Fault::RepairStepDone(step.seq));
         Ok(Ok(()))
     }

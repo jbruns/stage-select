@@ -1022,21 +1022,21 @@ impl Store {
                 seq: w.seq,
             };
             match carry::copy(&original, &s.dest(p), &intents)? {
-                Ok(st) => published.push(st),
+                Ok(carried) => published.push(carried),
                 Err(why) => return self.discard_copies(p, unit, spots, &why),
             }
             self.fault_point(Fault::PlaceCopied(w.seq));
         }
         // Each checked again before it stands in for its original, here or after a stop.
         let mut found = Vec::new();
-        for ((w, s), st) in unit.iter().zip(spots).zip(published) {
+        for ((w, s), carried) in unit.iter().zip(spots).zip(&published) {
             let o = one(w)?.expect("a copied item");
             let intents = CopyIntents {
                 store: self,
                 build: p.build,
                 seq: w.seq,
             };
-            let checked = match carry::published_holds(&s.dest(p), &intents)? {
+            let checked = match carry::published_holds(&s.dest(p), &intents, Some(carried))? {
                 Ok(()) => in_place(p, &s.chain, &w.item.target),
                 Err(why) => Err(why),
             };
@@ -1045,8 +1045,8 @@ impl Store {
                 return self.discard_copies(p, unit, spots, &why);
             }
             found.push(Found {
-                at: st,
-                now: st,
+                at: carried.st,
+                now: carried.st,
                 sha: intents.load()?.sha256,
                 still: true,
             });
@@ -1061,7 +1061,8 @@ impl Store {
             Ok(())
         })?;
         self.record_unit(p, unit, &found, Built::Found, "disposing", None)?;
-        self.dispose_unit(p, set, unit, spots)
+        let carried = unit.iter().map(|w| w.seq).zip(published).collect();
+        self.dispose_unit(p, set, unit, spots, &carried)
     }
 
     /// Removes each copy of `unit` published or staged, while it is the copy recorded, then fails `unit` with `why`:
@@ -1564,7 +1565,7 @@ impl Store {
         };
         let key = unit_key(&unit[0].item.game);
         self.record_unit(p, unit, &found, built, "disposing", Some(&key))?;
-        self.dispose_unit(p, set, unit, spots)
+        self.dispose_unit(p, set, unit, spots, &HashMap::new())
     }
 
     fn place_built(
@@ -1642,7 +1643,7 @@ impl Store {
             });
         }
         self.record_unit(p, unit, &found, Built::Earlier, "disposing", None)?;
-        match self.dispose_unit(p, set, unit, spots)? {
+        match self.dispose_unit(p, set, unit, spots, &HashMap::new())? {
             Ok(()) => Ok(()),
             Err(why) => Err(Error::Refused(why)),
         }
@@ -1798,18 +1799,30 @@ impl Store {
     }
 
     /// Deletes the Source Set files of each item of `unit`, its release now placed at `spots`, then carries their
-    /// stamps to the files written from them ([`Store::stamp_rewrites`]). `Err` says why one is left outstanding.
+    /// stamps to the files written from them ([`Store::stamp_rewrites`]). `carried` holds, by item, what this change's
+    /// copy of its one file held of it and of the copy, which are then not read again while they hold still. `Err`
+    /// says why one is left outstanding.
     fn dispose_unit(
         &self,
         p: &Placing,
         set: &SetDirs,
         unit: &[&Work],
         spots: &[Spot],
+        carried: &HashMap<i64, carry::Carried>,
     ) -> Result<std::result::Result<(), String>> {
         let outputs = self.outputs(p, &unit[0].item.game)?;
-        let verified = Verified::default();
+        // Each copy as it was read back, for every original it is checked for, its own or another's of the release.
+        let verified: Verified = std::cell::RefCell::new(
+            carried
+                .iter()
+                .filter_map(|(seq, c)| c.read_back.map(|st| (*seq, st)))
+                .collect(),
+        );
         for (w, s) in unit.iter().zip(spots) {
-            if let Err(why) = self.dispose_originals(p, set, w, s, (&outputs, &verified))? {
+            let carried = carried.get(&w.seq);
+            if let Err(why) =
+                self.dispose_originals(p, set, w, s, (&outputs, &verified), carried)?
+            {
                 return Ok(Err(why));
             }
         }
@@ -1855,6 +1868,7 @@ impl Store {
         w: &Work,
         s: &Spot,
         (outputs, verified): (&[Output], &Verified),
+        carried: Option<&carry::Carried>,
     ) -> Result<std::result::Result<(), String>> {
         let (dev, ino, sha): (Option<i64>, Option<i64>, Option<String>) = self.read(|c| {
             Ok(c.query_row(
@@ -1930,7 +1944,14 @@ impl Store {
                 outputs,
                 verified,
             };
-            let outcome = carry::dispose_as(&original, &s.dest(p), &intents, Some(&sha))?;
+            let outcome = carry::dispose_as(
+                &original,
+                &s.dest(p),
+                &intents,
+                Some(&sha),
+                // A copy is of one file, its first: what it held is of that one alone.
+                carried.filter(|_| row.n == 0),
+            )?;
             self.fault_point(Fault::PlaceDisposed(w.seq));
             let why = match outcome {
                 Ok(()) => {
@@ -2353,7 +2374,9 @@ impl Store {
                 }
             } else {
                 match self.recorded_spots(&p, &disposing)? {
-                    Ok(spots) => self.dispose_unit(&p, &set_dirs, &disposing, &spots)?,
+                    Ok(spots) => {
+                        self.dispose_unit(&p, &set_dirs, &disposing, &spots, &HashMap::new())?
+                    }
                     Err(why) => Err(why),
                 }
             };

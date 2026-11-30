@@ -252,6 +252,18 @@ pub fn payload_read() -> u64 {
     stage_select_engine::meter::read_on_this_thread()
 }
 
+/// Makes every copy on this thread that the kernel would make itself copy as `how` says, on any platform, or, with
+/// `None`, as the kernel does. Only with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn pretend_kernel_copy(how: Option<stage_select_engine::meter::PretendKernel>) {
+    stage_select_engine::meter::pretend_kernel_copy(how);
+}
+
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub use stage_select_engine::meter::PretendKernel;
+
 /// What a test runs at each [`Fault`] point.
 #[doc(hidden)]
 pub type FaultHook = std::sync::Arc<dyn Fn(Fault) + Send + Sync>;
@@ -430,6 +442,9 @@ pub enum Fault {
     RepairMoved(u32),
     /// After a repair's step with this sequence number is done on disk and synced, before the store records it done.
     RepairStepDone(u32),
+    /// After the original a repair's step with this sequence number carried across filesystems is checked unchanged
+    /// since it was copied and its slot recorded, just before it is moved into its folder's private `.deleting` area.
+    RepairCarrySettingAside(u32),
     /// After the original a repair's step with this sequence number carried across filesystems is moved into its
     /// folder's private `.deleting` area to be deleted, before its change time there is recorded.
     RepairCarryMoved(u32),

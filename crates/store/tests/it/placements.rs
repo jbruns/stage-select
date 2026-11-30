@@ -1279,6 +1279,61 @@ fn a_placed_file_changed_after_it_was_copied_aside_stays_placed_and_its_copy_sta
 }
 
 #[test]
+fn a_placed_file_changed_just_before_it_is_set_aside_to_delete_stays_placed() {
+    let env = Env::new();
+    env.store.copy_across_filesystems(true);
+    env.place("Combat (USA)", &[("junk.bin", b"junk")]);
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+    let seq = plan
+        .content
+        .steps
+        .iter()
+        .position(|s| matches!(s.step, RepairStep::Keep { .. }))
+        .unwrap() as u32;
+    // Checked unchanged since it was copied, then written over in place, as long and with its modification time set
+    // back, just before it is renamed aside: only its change time tells, and the rename moves that too.
+    let original = env.library().join("Combat (USA).zip");
+    let spoiled = original.clone();
+    env.store
+        .hook_faults(Some(std::sync::Arc::new(move |at: Fault| {
+            if at == Fault::RepairCarrySettingAside(seq) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let mtime = std::fs::metadata(&spoiled).unwrap().modified().unwrap();
+                let mut bytes = std::fs::read(&spoiled).unwrap();
+                let last = bytes.len() - 1;
+                bytes[last] ^= 1;
+                let mut file = std::fs::File::options().write(true).open(&spoiled).unwrap();
+                std::io::Write::write_all(&mut file, &bytes).unwrap();
+                file.set_modified(mtime).unwrap();
+            }
+        })));
+
+    let done = env.repair(&plan);
+    env.store.hook_faults(None);
+
+    let combat = placed_path(env.folder.id, "Combat (USA).zip");
+    assert!(
+        original.is_file(),
+        "the changed original stays where it was placed"
+    );
+    let placed = env.store.placed_files(SET).unwrap();
+    assert_eq!(placed.len(), 1, "{placed:?}");
+    let outcome = done
+        .outcomes
+        .iter()
+        .find(|o| o.item == format!("file:{combat}"))
+        .unwrap();
+    assert!(
+        outcome
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("it stays placed")),
+        "{outcome:?}"
+    );
+}
+
+#[test]
 fn a_placed_file_is_never_deleted_once_its_copy_aside_changed_even_across_a_stop() {
     let env = Env::new();
     env.store.copy_across_filesystems(true);
@@ -3334,6 +3389,82 @@ fn a_later_plan_sets_aside_a_game_removed_to_delete_and_says_it_only_keeps_it() 
     let kept = env.store.kept_files(env.folder.id).unwrap();
     assert_eq!(kept.len(), 1, "set aside, not deleted: {kept:?}");
     assert_eq!(kept[0].name, "Pong (USA).zip");
+}
+
+#[test]
+fn a_repair_copying_a_placed_file_aside_across_filesystems_reads_it_once_and_its_copy_once() {
+    let env = Env::new();
+    env.store.copy_across_filesystems(true);
+    env.place("Combat (USA)", &[("junk.bin", b"junk")]);
+    let size = std::fs::metadata(env.library().join("Combat (USA).zip"))
+        .unwrap()
+        .len();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+
+    // Copied through this process, as on every platform but Linux, where the kernel may copy it unseen.
+    stage_select_store::pretend_kernel_copy(Some(stage_select_store::PretendKernel::Refusing));
+    let hashed = stage_select_store::payload_read();
+    env.repair(&plan);
+    let read = stage_select_store::payload_read() - hashed;
+    stage_select_store::pretend_kernel_copy(None);
+
+    assert!(!env.library().join("Combat (USA).zip").exists());
+    assert_eq!(env.store.source_kept_files(SET).unwrap().len(), 1);
+    // Read once as it is copied, and its copy read back once: nothing read again to delete it.
+    assert_eq!(read, 2 * size);
+}
+
+#[test]
+fn a_placed_file_the_kernel_copied_wrong_stays_placed() {
+    let env = Env::new();
+    env.store.copy_across_filesystems(true);
+    env.place("Combat (USA)", &[("junk.bin", b"junk")]);
+    let original = env.library().join("Combat (USA).zip");
+    let bytes = std::fs::read(&original).unwrap();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+
+    // Copied in the kernel, wrong, as by the block cloning of OpenZFS 2.2.0 and 2.2.1: its copy then reads back
+    // as what the kernel wrote, not as the original.
+    stage_select_store::pretend_kernel_copy(Some(stage_select_store::PretendKernel::Altering));
+    env.repair(&plan);
+    stage_select_store::pretend_kernel_copy(None);
+
+    assert_eq!(
+        std::fs::read(&original).unwrap(),
+        bytes,
+        "the original stays where it was placed"
+    );
+    assert_eq!(env.store.placed_files(SET).unwrap().len(), 1);
+    assert!(
+        Env::files_under(&env.library().join(".stage-select/retained/.deleting")).is_empty(),
+        "nothing is left to be deleted"
+    );
+}
+
+#[test]
+fn a_repair_copying_a_placed_file_aside_in_the_kernel_reads_it_once_and_its_copy_once() {
+    let env = Env::new();
+    env.store.copy_across_filesystems(true);
+    env.place("Combat (USA)", &[("junk.bin", b"junk")]);
+    let size = std::fs::metadata(env.library().join("Combat (USA).zip"))
+        .unwrap()
+        .len();
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan(&[]);
+
+    stage_select_store::pretend_kernel_copy(Some(stage_select_store::PretendKernel::Faithful));
+    let hashed = stage_select_store::payload_read();
+    env.repair(&plan);
+    let read = stage_select_store::payload_read() - hashed;
+    stage_select_store::pretend_kernel_copy(None);
+
+    assert!(!env.library().join("Combat (USA).zip").exists());
+    assert_eq!(env.store.source_kept_files(SET).unwrap().len(), 1);
+    // The kernel's copy counts as a read of the original, which this process never sees: the original is then read
+    // once to hash it, and its copy read back once. Nothing is read again to delete it.
+    assert_eq!(read, 3 * size);
 }
 
 #[test]
