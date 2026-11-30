@@ -724,6 +724,8 @@ pub enum BuildKind {
     Unresolved,
     Blocked,
     Remove,
+    Forget,
+    Leave,
     SetAside,
     Acknowledge,
     Restore,
@@ -763,6 +765,8 @@ impl Status for BuildKind {
         BuildKind::Unresolved,
         BuildKind::Blocked,
         BuildKind::Remove,
+        BuildKind::Forget,
+        BuildKind::Leave,
         BuildKind::SetAside,
         BuildKind::Acknowledge,
         BuildKind::Restore,
@@ -834,7 +838,19 @@ impl Status for BuildKind {
                 Glyph::Trash2,
                 Tone::Review,
                 "Remove",
-                "Removes a built file whose game is no longer selected.",
+                "Takes a built file whose game is no longer selected out of the folder: into its kept files, or deleted if you chose to delete it or the folder.",
+            ),
+            BuildKind::Forget => look(
+                Glyph::FileX,
+                Tone::Neutral,
+                "Forget",
+                "Drops the record of a built file whose game is no longer selected, as the file is gone already.",
+            ),
+            BuildKind::Leave => look(
+                Glyph::Hand,
+                Tone::Neutral,
+                "Leave",
+                "Doesn't remove a built file whose game is no longer selected, for the reason its detail gives.",
             ),
             BuildKind::SetAside => look(
                 Glyph::Archive,
@@ -1111,6 +1127,46 @@ impl Status for DatFileStatus {
                 Tone::Neutral,
                 "File deleted",
                 "Its DAT file was deleted from the store; import it again to restore it.",
+            ),
+        }
+    }
+}
+
+/// A row of the Cue packs tab: a DAT that lists cue sheets and has no cue pack whose file is kept, or a cue pack,
+/// whose file is kept or was deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CuePackStatus {
+    Needed,
+    Kept,
+    Deleted,
+}
+
+impl Status for CuePackStatus {
+    const ALL: &'static [Self] = &[
+        CuePackStatus::Needed,
+        CuePackStatus::Kept,
+        CuePackStatus::Deleted,
+    ];
+
+    fn look(self) -> Look {
+        match self {
+            CuePackStatus::Needed => look(
+                Glyph::FileQuestionMark,
+                Tone::Review,
+                "Needs cue pack",
+                "Its DAT's newest revision lists cue sheets that no kept cue pack holds, so import one for a repair to fill them.",
+            ),
+            CuePackStatus::Kept => look(
+                Glyph::FileCheck,
+                Tone::Good,
+                "File kept",
+                "Its file is kept in the store, so your repairs can fill or replace a cue sheet from it.",
+            ),
+            CuePackStatus::Deleted => look(
+                Glyph::FileX,
+                Tone::Neutral,
+                "File deleted",
+                "Its file was deleted from the store, so import it again if you want your repairs to use it.",
             ),
         }
     }
@@ -2160,6 +2216,7 @@ pub(crate) mod tests {
             ("RomM additions", vocabulary::<RommAdditionsOutcome>()),
             ("RomM comparisons", vocabulary::<RommFlag>()),
             ("DAT files", vocabulary::<DatFileStatus>()),
+            ("cue packs", vocabulary::<CuePackStatus>()),
             ("fetching", vocabulary::<FetchState>()),
             ("support files", vocabulary::<SupportFileStatus>()),
             ("selection groups", vocabulary::<GroupStatus>()),
@@ -2234,9 +2291,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn every_build_item_kind_has_its_own_status() {
-        let kinds: HashSet<BuildKind> = ItemKind::ALL.into_iter().map(BuildKind::from).collect();
+    fn every_build_kind_is_an_item_kind_or_a_removal_that_removes_nothing() {
+        let mut kinds: HashSet<BuildKind> =
+            ItemKind::ALL.into_iter().map(BuildKind::from).collect();
         assert_eq!(kinds.len(), ItemKind::ALL.len());
+        // Besides the item kinds, a plan's removals that remove nothing, each counted apart.
+        kinds.extend([BuildKind::Forget, BuildKind::Leave]);
         assert_eq!(kinds, BuildKind::ALL.iter().copied().collect());
         assert_eq!(BuildKind::from(ItemKind::NoSource), BuildKind::NoSource);
         assert_eq!(BuildKind::from(ItemKind::KeepAside), BuildKind::SetAside);

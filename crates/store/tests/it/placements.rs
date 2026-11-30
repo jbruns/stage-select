@@ -2998,3 +2998,45 @@ fn a_deletion_of_the_folder_ended_before_its_build_started_lets_you_plan_again()
             .unwrap_or_else(|e| panic!("{end}: {e:?}"));
     }
 }
+
+#[test]
+fn a_plan_that_drops_a_placed_game_whose_only_copy_is_gone_says_so_and_keeps_its_placement() {
+    let env = Env::new();
+    env.build_games(&["Pong (USA)", "Combat (USA)"]);
+    env.take_as_placed("Pong (USA)");
+    std::fs::remove_file(env.library().join("Pong (USA).zip")).unwrap();
+    env.check();
+    let sha256 = env.audit(AuditEvidence::Full).dat_revision.sha256;
+
+    let plan = env
+        .store
+        .plan_build(env.folder.id, select(&env, "Combat (USA)", &sha256))
+        .unwrap();
+
+    let pong: Vec<_> = plan
+        .content
+        .removals
+        .iter()
+        .filter(|r| r.target == "Pong (USA).zip")
+        .collect();
+    assert_eq!(pong.len(), 1, "{:#?}", plan.content.removals);
+    let reason = &pong[0].reason;
+    for said in [
+        "Pong (USA).zip is gone",
+        "the only copy of Pong (USA) Stage Select knew of",
+        "its placement is kept",
+    ] {
+        assert!(reason.contains(said), "{said}: {reason}");
+    }
+    assert!(!reason.contains("stays"), "{reason}");
+    assert!(
+        plan.content.returns.is_empty(),
+        "{:?}",
+        plan.content.returns
+    );
+    env.run_plan(&plan);
+    assert_eq!(
+        placed(&env),
+        [("Pong (USA).zip".to_owned(), "Pong (USA)".to_owned())]
+    );
+}
