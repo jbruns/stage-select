@@ -313,6 +313,7 @@ impl Run<'_> {
             keep: &keep,
             hashed: checked(probes, &keep),
             original: None,
+            held: None,
         };
         let area = self.retention.as_ref().expect("opened above");
         Ok(store
@@ -745,6 +746,7 @@ impl Run<'_> {
             keep: &keep,
             hashed,
             original: None,
+            held: None,
         };
         let area = self.retention.as_ref().expect("opened above");
         if let Err(why) = self.store.keep_aside((&self.dir, &self.to), area, &k)? {

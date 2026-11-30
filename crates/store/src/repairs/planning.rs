@@ -7,7 +7,8 @@ use stage_select_api::additions::NewAddition;
 use stage_select_api::build::{ExpectedRom, invalid_name, kept_name};
 use stage_select_api::planning::PlanStep;
 use stage_select_api::repair::{
-    PlannedStep, RepairChoice, RepairItem, RepairKind, RepairRom, RepairStep, SeenFile,
+    Fill, LackedRom, LeftIncomplete, PlannedStep, RepairChoice, RepairItem, RepairKind, RepairRom,
+    RepairStep, SeenFile,
 };
 use stage_select_api::storage::{
     MAME_STAYS_ZIP, MULTI_ROM_STAYS_ZIP, Placement, RELEASE_STAYS_ZIP, Storage, StorageFormat,
@@ -47,6 +48,12 @@ pub(super) struct Inputs<'a> {
     pub additions: &'a BTreeMap<String, NewAddition>,
     /// Every `.cue` sheet in the cue packs of the Source Set's DAT.
     pub cues: &'a [CueSheet],
+    /// The Source Set's DAT, by its name in the store.
+    pub dat_name: &'a str,
+    /// Every cue pack of the Source Set's DAT whose file is kept, by its file name, as imported.
+    pub cue_packs: &'a [String],
+    /// Every Ingest Folder, by its Root's name.
+    pub ingest_folders: &'a [String],
     /// Whether the Source Set's Coverage covers a Game: a Game outside it is never filled (ADR 0021).
     pub covers: &'a dyn Fn(&str) -> bool,
     /// Where each Placed Game is (ADR 0023), by its name: the Library Folder holding it and the folder its files are
@@ -223,6 +230,8 @@ pub(super) struct Planned {
     pub items: Vec<RepairItem>,
     pub steps: Vec<PlannedStep>,
     pub notes: Vec<String>,
+    /// Each Game left Incomplete because no source holds a ROM it lacks.
+    pub left_incomplete: Vec<LeftIncomplete>,
     /// The items that release a disc of a placed release, by key, unless the Operator chose to leave them.
     pub released: BTreeSet<String>,
 }
@@ -1402,7 +1411,7 @@ fn fills_disks(dat: &Dat, c: &FillCandidate) -> bool {
 /// proved when it was assessed (ADR 0026): moved as it is into a family's folder, `<parent>/<disk>.chd`, that of the
 /// furthest of its ancestors that lists it, its parent or its BIOS, under that one's name for it. A file there that
 /// holds nothing of it, such as a delta or an older CHD, is kept aside for it; one the Audit didn't read as it is now
-/// leaves it as it is.
+/// leaves it as it is. Returns each Game a missing Disk no item holds leaves Incomplete, with what would fill it.
 fn disk_fills<'p>(
     i: &Inputs,
     usable: &BTreeMap<&'p str, Usable>,
@@ -1411,7 +1420,8 @@ fn disk_fills<'p>(
     referenced: &mut BTreeSet<&'p str>,
     proposed: &mut Vec<Proposed>,
     notes: &mut Vec<String>,
-) {
+) -> Vec<LeftIncomplete> {
+    let mut left = Vec::new();
     let missing: HashSet<(&str, &str)> = i
         .report
         .games
@@ -1441,6 +1451,17 @@ fn disk_fills<'p>(
                         && c.matched.roms.iter().any(|m| m.rom == d.name)
                 })
         }) else {
+            // Nothing holds it: each Game it leaves Incomplete says so, and what would fill it.
+            for d in disks {
+                let game = &i.dat.games[d.game];
+                if reported_incomplete(i, game).is_some() {
+                    let lacks = vec![LackedRom {
+                        name: d.name.clone(),
+                        fill: Fill::IngestDisk,
+                    }];
+                    add_left(&mut left, [reason(i, game, lacks, false, false, None)]);
+                }
+            }
             continue;
         };
         let c = &i.candidates[candidate];
@@ -1505,6 +1526,7 @@ fn disk_fills<'p>(
             release: None,
         });
     }
+    left
 }
 
 /// The ROMs each Game's ZIP or folder holds once repaired, by the Game's index, as the Set Layout lays them out (ADR
@@ -1761,6 +1783,109 @@ fn roms_of(dat: &Dat, game: usize) -> Vec<ExpectedRom> {
         .collect()
 }
 
+/// Game `game` as the Audit found it, when Incomplete: only such a Game is given a reason it is left so, and only for
+/// a ROM the Audit found missing. A Complete one lacks nothing it needs, whatever optional ROM it lacks, and a Missing
+/// one has no file at all.
+fn reported_incomplete<'r>(
+    i: &Inputs<'r>,
+    game: &str,
+) -> Option<&'r stage_select_api::report::Game> {
+    (i.report.games.iter())
+        .find(|g| g.name == game && g.status == stage_select_api::GameStatus::Incomplete)
+}
+
+/// A Game left Incomplete lacking `lacks`, which no source holds, with where Stage Select looked.
+fn reason(
+    i: &Inputs,
+    game: &str,
+    lacks: Vec<LackedRom>,
+    placed: bool,
+    whole: bool,
+    item: Option<String>,
+) -> LeftIncomplete {
+    LeftIncomplete {
+        game: game.to_owned(),
+        dat: i.dat_name.to_owned(),
+        lacks,
+        placed,
+        ingest_folders: i.ingest_folders.to_vec(),
+        cue_packs: i.cue_packs.to_vec(),
+        whole,
+        item,
+    }
+}
+
+/// The Games left Incomplete as Game `index` is planned, lacking the ROMs `lacked` of its container, each by its index
+/// in `owners` (the ROMs it holds, [`wanted_roms`]), which no source holds, with what would fill each: a cue pack for
+/// a `.cue` sheet, a file of the Source Set for a merged clone's ROM, an Ingest Folder item for any other ROM. Each ROM is the reason of the Game whose ROM it is, the Game
+/// itself or, in a merged parent's ZIP, its clone, and only when that Game needs it, as one not optional and dumped,
+/// and the Audit found that Game Incomplete. A Dependency's ROM, which a non-merged ZIP holds too, is the Dependency's
+/// own to fill. `placed` when Game `index` is a Placed Game, read only where it is placed; `whole` when it is stored
+/// as an Ingest Folder item fills it only whole; `item` is the plan's item that fills what it can of it.
+#[allow(clippy::too_many_arguments)]
+fn left_incomplete(
+    i: &Inputs,
+    layout_index: &LayoutIndex,
+    index: usize,
+    owners: &[usize],
+    lacked: impl IntoIterator<Item = usize>,
+    placed: bool,
+    whole: bool,
+    item: Option<String>,
+) -> Vec<LeftIncomplete> {
+    // A clone's ROM in its parent's merged ZIP comes from a file of the Source Set: no ingest item fills a clone there.
+    let fill = |name: &str, clone: bool| match (is_cue(name), i.cue_packs.is_empty()) {
+        (false, _) if clone => Fill::SourceSetFile,
+        (false, _) => Fill::IngestItem,
+        (true, true) => Fill::ImportCuePack,
+        (true, false) => Fill::NotInCuePacks,
+    };
+    let mut by_game: BTreeMap<usize, Vec<LackedRom>> = BTreeMap::new();
+    for n in lacked {
+        let rom = &i.dat.roms[owners[n]];
+        let owner = rom.game;
+        if !rom.needed() || (owner != index && layout_index.family(owner) != index) {
+            continue;
+        }
+        let missing = reported_incomplete(i, &i.dat.games[owner])
+            .is_some_and(|g| g.missing_roms.contains(&rom.name));
+        if missing {
+            by_game.entry(owner).or_default().push(LackedRom {
+                name: rom.name.clone(),
+                fill: fill(&rom.name, owner != index),
+            });
+        }
+    }
+    by_game
+        .into_iter()
+        .map(|(g, lacks)| {
+            let game = &i.dat.games[g];
+            match g == index {
+                true => reason(i, game, lacks, placed, whole, item.clone()),
+                false => {
+                    let placed = i.placed.get(game).is_some_and(|p| p.is_some());
+                    reason(i, game, lacks, placed, whole, None)
+                }
+            }
+        })
+        .collect()
+}
+
+/// Adds `found` to the Games left Incomplete `into`, in one reason per Game.
+fn add_left(into: &mut Vec<LeftIncomplete>, found: impl IntoIterator<Item = LeftIncomplete>) {
+    for l in found {
+        match into.iter_mut().find(|o| o.game == l.game) {
+            Some(o) => {
+                o.lacks.extend(l.lacks);
+                o.placed |= l.placed;
+                o.whole |= l.whole;
+                o.item = o.item.take().or(l.item);
+            }
+            None => into.push(l),
+        }
+    }
+}
+
 fn game_item(game: &str, target: &str, kind: RepairKind, summary: String) -> RepairItem {
     RepairItem {
         key: format!("game:{game}"),
@@ -1855,6 +1980,7 @@ fn read_from(i: &Inputs, p: &Proposed) -> (Vec<String>, Vec<String>) {
 
 pub(super) fn plan(i: &Inputs) -> Result<Planned> {
     let mut notes = Vec::new();
+    let mut incomplete = Vec::new();
     let scopes = Scopes::of(i);
     let mut by_path: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
     for entry in &i.report.entries {
@@ -2078,7 +2204,8 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             })
             .then_some(*path)
     }));
-    disk_fills(
+    // The Games left Incomplete by a Disk nothing holds, told after any ROM each lacks.
+    let disk_left = disk_fills(
         i,
         &usable,
         &left_conflicts,
@@ -2649,17 +2776,31 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                         ),
                     )
                 };
+                let item = game_item(game, folder, kind, String::new());
                 if !missing.is_empty() {
-                    let still = format!(
-                        "{} still missing: no file of the source set, cue pack or ingest folder holds it",
+                    summary = format!(
+                        "{summary}; {} still missing: no file of the source set, cue pack or ingest folder holds it",
                         missing.join(", ")
                     );
-                    summary = format!("{summary}; {still}");
-                    notes.push(format!("{game}: {still}"));
+                    let lacked =
+                        (0..roms.len()).filter(|&n| !exact_loose(&targets[n], n) && unsourced(n));
+                    add_left(
+                        &mut incomplete,
+                        left_incomplete(
+                            i,
+                            &layout_index,
+                            index,
+                            &owners[index],
+                            lacked,
+                            location.is_some(),
+                            false,
+                            Some(item.key.clone()),
+                        ),
+                    );
                 }
                 used_candidates.extend(fills.iter().map(|c| c.item.id));
                 proposed.push(Proposed {
-                    item: game_item(game, folder, kind, summary),
+                    item: RepairItem { summary, ..item },
                     proposal: Some(Proposal::Folder { parts }),
                     displaces,
                     produces: missing.is_empty().then(|| game.clone()),
@@ -2893,11 +3034,25 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             }
             continue;
         }
+        // The Games left Incomplete by the ROMs nothing holds.
+        let left = || {
+            let lacked = (0..roms.len()).filter(|&n| unsourced(n));
+            let whole = folder.is_none();
+            let placed = location.is_some();
+            left_incomplete(
+                i,
+                &layout_index,
+                index,
+                &owners[index],
+                lacked,
+                placed,
+                whole,
+                None,
+            )
+        };
         if folder.is_some() {
             if !attributable.is_empty() || !occupants.is_empty() {
-                notes.push(format!(
-                    "{game} is left as it is: no ingest folder holds a ROM it is missing, with its payload read"
-                ));
+                add_left(&mut incomplete, left());
             }
             continue;
         }
@@ -2952,20 +3107,8 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                     set_aside.join(", "),
                     item = c.item.name,
                 ));
-            } else if location.is_some() {
-                let missing: Vec<&str> = (0..roms.len())
-                    .filter(|&n| unsourced(n))
-                    .map(|n| roms[n].name.as_str())
-                    .collect();
-                notes.push(format!(
-                    "{game} is left as it is where it is placed: no file there holds {}, and no ingest folder holds \
-                     it whole, with its payloads read",
-                    missing.join(", ")
-                ));
-            } else if !attributable.is_empty() || !occupants.is_empty() {
-                notes.push(format!(
-                    "{game} is left as it is: no ingest folder holds it whole, with its payloads read"
-                ));
+            } else if location.is_some() || !attributable.is_empty() || !occupants.is_empty() {
+                add_left(&mut incomplete, left());
             }
             continue;
         };
@@ -3566,6 +3709,14 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             "{item} would set a file aside before the copy it relies on is written; plan again"
         )));
     }
+    add_left(&mut incomplete, disk_left);
+    // A Game's item is named only when, as chosen, it writes something of the Game.
+    for l in &mut incomplete {
+        l.item = l
+            .item
+            .take()
+            .filter(|key| steps.iter().any(|s| s.item == *key));
+    }
     let releasing = proposed
         .iter()
         .filter(|p| p.release.is_some() && p.item.chosen != RepairChoice::Leave)
@@ -3584,6 +3735,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             .collect(),
         steps,
         notes,
+        left_incomplete: incomplete,
         released: releasing,
     })
 }

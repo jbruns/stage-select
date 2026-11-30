@@ -29,8 +29,8 @@ use stage_select_api::repair::{
 use stage_select_api::storage::{StorageScope, placed_path, release_of, split_placed};
 use stage_select_api::{AuditEvidence, Job, JobKind, JobState, OpenRepair, Workers};
 use stage_select_engine::build::{
-    FromSource, copy_members, repack_sources, verify, verify_loose, write_loose,
-    write_loose_members,
+    FromSource, copy_members, repack_sources, verify, verify_loose, verify_loose_stamped,
+    write_loose, write_loose_members,
 };
 use stage_select_engine::dat::Dat;
 use stage_select_engine::meter::{Interruptible, Tally};
@@ -482,6 +482,20 @@ fn checks_as(
     }
 }
 
+/// As [`checks_as`], and, `loose`, the SHA-256 of `file` whole, hashed in the same pass that checks it: so that a file
+/// written loose is checked and stamped by one read. None for a ZIP, whose check reads only its members.
+fn checks_stamped(
+    file: &File,
+    roms: &[ExpectedRom],
+    loose: bool,
+    tally: &Tally,
+) -> std::result::Result<Option<String>, String> {
+    match (loose, roms) {
+        (true, [rom]) => verify_loose_stamped(file, rom, tally).map(|(sha, _)| Some(sha)),
+        _ => checks_as(file, roms, loose, tally).map(|()| None),
+    }
+}
+
 /// Why Rename source `from`, which is `name` in `dir`, can't be renamed: it is not the file the plan saw (`in_place`
 /// false), or no longer reads as exactly `roms`. None when it can be. The plan saw it exactly as its Audit read it,
 /// change time included, so that read stands for its payloads while a descriptor opened on it now finds it still
@@ -866,9 +880,118 @@ struct Repairing<'a> {
     /// The Library Folders holding the Placed Games whose files it reads, writes, renames or keeps aside, opened for it
     /// to write to, with where what is read of each is counted.
     placed: BTreeMap<i64, (FolderDir, Tally)>,
+    /// What its Conversions hold open from their one read of each file to the deletion it proves (ADR 0024).
+    held: std::cell::RefCell<Held>,
+}
+
+/// The descriptors a Repair's Conversions hold from the one read of each file: while one still shows its file as
+/// last recorded, change time included, it stands in for reading that file again. A stop loses them all, and what
+/// is left is read again, through fresh descriptors, as ADR 0010 requires.
+#[derive(Default)]
+struct Held {
+    /// Each original a Delete step deletes, by its path.
+    originals: HashMap<String, HeldOriginal>,
+    /// Each file a Delete step proves, by its Build step.
+    staged: HashMap<u32, HeldStaged>,
+    /// Each original a Delete step of the plan deletes, by its path, with the Build steps whose files prove it.
+    proven_by: HashMap<String, Vec<u32>>,
+    /// The original each Delete step deletes, by the Delete step.
+    original_of: HashMap<u32, String>,
+    /// The last Delete step each Build step's file proves, by the Build step.
+    last_proof: HashMap<u32, u32>,
+}
+
+/// An original a Delete step deletes, as its Conversion holds it.
+struct HeldOriginal {
+    /// The descriptor its Build step read it through.
+    file: File,
+    /// Its stat as that step read it, while it held still.
+    read: Seen,
+    /// Its change time just after the rename that kept it aside, read through `file`, once it is kept.
+    kept_ctime: Option<i128>,
+}
+
+/// A file a Delete step proves, as its Conversion holds it.
+struct HeldStaged {
+    /// The descriptor its Build step wrote, checked and stamped it through.
+    file: File,
+    /// Its stat as last recorded through `file`.
+    seen: Seen,
+    /// Whether `seen` is its stat just after it was put in place.
+    published: bool,
+}
+
+impl Held {
+    /// Nothing held yet, for the Delete steps of `plan`.
+    fn of(plan: &RepairPlan) -> Held {
+        let mut held = Held::default();
+        for (seq, s) in plan.content.steps.iter().enumerate() {
+            if let RepairStep::Delete {
+                path, build, also, ..
+            } = &s.step
+            {
+                let builds: Vec<u32> = std::iter::once(*build)
+                    .chain(also.iter().map(|(b, _)| *b))
+                    .collect();
+                for b in &builds {
+                    held.last_proof.insert(*b, seq as u32);
+                }
+                held.proven_by.insert(path.clone(), builds);
+                held.original_of.insert(seq as u32, path.clone());
+            }
+        }
+        held
+    }
 }
 
 impl Repairing<'_> {
+    /// Holds `file`, which Build step `build` read `path` through while it held still as `seen`, when a Delete step
+    /// of the plan deletes `path` once that step's file verifies.
+    fn hold_original(&self, build: u32, path: &str, file: &File, seen: Seen) {
+        let mut held = self.held.borrow_mut();
+        let deleted = held.proven_by.get(path).is_some_and(|b| b.contains(&build));
+        if let (true, Ok(file)) = (deleted, file.try_clone()) {
+            let original = HeldOriginal {
+                file,
+                read: seen,
+                kept_ctime: None,
+            };
+            held.originals.insert(path.to_owned(), original);
+        }
+    }
+
+    /// Holds `file`, the one Build step `build` wrote, checked and stamped, when a Delete step proves it, while it is
+    /// still as it was, `before`, when it was checked.
+    fn hold_staged(&self, build: u32, file: &File, before: &Seen) {
+        let mut held = self.held.borrow_mut();
+        let proves = held.last_proof.contains_key(&build);
+        let unchanged = matches!(rustix::fs::fstat(file), Ok(st) if Seen::of(&st) == *before);
+        if let (true, true, Ok(file)) = (proves, unchanged, file.try_clone()) {
+            let staged = HeldStaged {
+                file,
+                seen: before.clone(),
+                published: false,
+            };
+            held.staged.insert(build, staged);
+        }
+    }
+
+    /// Drops what Delete step `delete` held that no later Delete step needs.
+    fn release(&self, delete: u32) {
+        let mut held = self.held.borrow_mut();
+        let Held {
+            staged,
+            originals,
+            original_of,
+            last_proof,
+            ..
+        } = &mut *held;
+        staged.retain(|build, _| last_proof.get(build).is_some_and(|last| *last > delete));
+        if let Some(path) = original_of.get(&delete) {
+            originals.remove(path);
+        }
+    }
+
     fn scope(&self) -> Scope {
         Scope::Source(self.plan.content.set_id)
     }
@@ -1116,6 +1239,13 @@ impl Store {
         let storage =
             self.read(|c| crate::storage::policy(c, StorageScope::SourceSets, &record.dat))?;
         let cues = self.cue_sheets(&record.dat)?;
+        // Where a ROM no source holds was looked for: every Ingest Folder, and every cue pack of the DAT whose file
+        // is kept.
+        let ingest_folders: Vec<String> = self.roots().ingest().map(|r| r.name.clone()).collect();
+        let cue_packs: Vec<String> = (self.cue_packs()?.into_iter())
+            .filter(|p| p.dat == record.dat && p.blob_present)
+            .map(|p| p.file)
+            .collect();
         let covering = self.covering(record)?;
         let planned = planning::plan(&planning::Inputs {
             report: &report,
@@ -1130,6 +1260,9 @@ impl Store {
             storage,
             additions: &request.additions,
             cues: &cues,
+            cue_packs: &cue_packs,
+            dat_name: &record.dat,
+            ingest_folders: &ingest_folders,
             covers: &|game| covering.covers(game),
             placed: &placed,
             placed_files: &placed_files,
@@ -1217,6 +1350,7 @@ impl Store {
             steps: planned.steps,
             fingerprint,
             notes: planned.notes,
+            left_incomplete: planned.left_incomplete,
             storage,
             set_aside: false,
             coverage: record.coverage.clone(),
@@ -1359,6 +1493,7 @@ impl Store {
             steps,
             fingerprint,
             notes: Vec::new(),
+            left_incomplete: Vec::new(),
             storage,
             set_aside: true,
             coverage: None,
@@ -1913,6 +2048,7 @@ impl Store {
             dir,
             to: self.meter.job(job).tally(Some(&content.root)),
             placed,
+            held: std::cell::RefCell::new(Held::of(&plan)),
         };
         let total = self.read(|c| steps_of(c, id))?.len();
         let mut cancelled = self.read(|c| {
@@ -2630,7 +2766,11 @@ impl Store {
                 keep,
                 publish,
                 also,
-            } => self.run_delete(r, step, path, *build, *keep, *publish, also),
+            } => {
+                let ran = self.run_delete(r, step, path, *build, *keep, *publish, also);
+                r.release(step.seq);
+                ran
+            }
         }
     }
 
@@ -2663,7 +2803,7 @@ impl Store {
                     {
                         dir.sync_holding(staged_name).map_err(io_err)?;
                         // Its source was not read now, so no hash of it is trusted, and a conversion keeps it.
-                        return self.build_staged(step, (&file, &r.to), None, None);
+                        return self.build_staged(step, (&file, &r.to), None, (None, None));
                     }
                     drop(file);
                     if let Err(why) = self.discard_staged(r, step, staged_name, id)? {
@@ -2712,8 +2852,12 @@ impl Store {
         })?;
         type Written = (Option<String>, Option<String>);
         let interruptible = droppable.then(Interruptible::new);
+        let mut opened: Vec<File> = Vec::new();
+        // The staged file as it was once written, before it was checked and stamped, and the SHA-256 the check hashed
+        // it to, if it is loose.
+        let mut written_as: Option<Seen> = None;
+        let mut checked: Option<String> = None;
         let written = (|| -> std::result::Result<Written, String> {
-            let mut opened: Vec<File> = Vec::new();
             let mut index: HashMap<&str, usize> = HashMap::new();
             for (path, seen) in sources {
                 let file = r.open_source(path)?;
@@ -2777,8 +2921,11 @@ impl Store {
                 (None, true) => write_loose(&file, &from, &refs, &r.to)?,
                 (None, false) => repack_sources(&file, &from, &refs, &r.to)?,
             };
+            written_as = Some(Seen::of(
+                &rustix::fs::fstat(&file).map_err(|e| e.to_string())?,
+            ));
             let expected: Vec<_> = roms.iter().map(|r| r.rom.clone()).collect();
-            checks_as(&file, &expected, loose, &r.to)
+            checked = checks_stamped(&file, &expected, loose, &r.to)
                 .map_err(|why| format!("the new {target} did not check: {why}"))?;
             for ((path, seen), source) in sources.iter().zip(&opened) {
                 let st = rustix::fs::fstat(source).map_err(|e| e.to_string())?;
@@ -2812,7 +2959,7 @@ impl Store {
         let (source_sha, reads) = match written {
             Ok(read) => read,
             Err(why) => {
-                self.stamp_staged(step, (&file, &r.to))?;
+                self.stamp_staged(step, (&file, &r.to), None)?;
                 // The step stays unfinished until what it staged is deleted, so nothing is left behind untracked.
                 if let Err(left) = self.discard_staged(r, step, &staged_name, id)? {
                     return Ok(Err(format!("{why}; {left}")));
@@ -2824,7 +2971,24 @@ impl Store {
             }
         };
         dir.sync_holding(&staged_name).map_err(io_err)?;
-        self.build_staged(step, (&file, &r.to), source_sha, reads)
+        let proof = checked.zip(written_as.as_ref());
+        let built = self.build_staged(step, (&file, &r.to), proof, (source_sha, reads.clone()))?;
+        if built.is_ok() {
+            // What it read, and what it wrote, are held for the Delete steps that dispose of a Conversion's
+            // originals: each is then read only this once.
+            let read: BTreeMap<String, String> = reads
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default();
+            for ((path, seen), source) in sources.iter().zip(&opened) {
+                if read.contains_key(path) {
+                    r.hold_original(step.seq, path, source, seen_of(seen));
+                }
+            }
+            if let Some(before) = &written_as {
+                r.hold_staged(step.seq, &file, before);
+            }
+        }
+        Ok(built)
     }
 
     /// The Build steps, `step` first, that extract a Game's ROMs from one ZIP of the Source Set into loose files, one
@@ -2933,6 +3097,10 @@ impl Store {
             staged.push((one, staged_name, file, id));
         }
         let interruptible = droppable.then(Interruptible::new);
+        // The ZIP read, held, and each staged file as it was once written, before it was checked and stamped, with the
+        // SHA-256 its check hashed it to.
+        let mut held: Option<File> = None;
+        let mut written_as: Vec<(Seen, String)> = Vec::new();
         let written = match failed {
             Some(why) => Err(why),
             None => (|| -> std::result::Result<(String, u64), String> {
@@ -2950,8 +3118,10 @@ impl Store {
                     .collect();
                 let read = write_loose_members(&dests, &roms, &source, r.tally(path), &r.to)?;
                 for (one, _, file, _) in &staged {
-                    verify_loose(file, &one.rom, &r.to)
+                    let st = rustix::fs::fstat(file).map_err(|e| e.to_string())?;
+                    let (sha, _) = verify_loose_stamped(file, &one.rom, &r.to)
                         .map_err(|why| format!("the new {} did not check: {why}", one.target))?;
+                    written_as.push((Seen::of(&st), sha));
                 }
                 let st = rustix::fs::fstat(&source).map_err(|e| e.to_string())?;
                 if Seen::of(&st) != seen_of(seen) {
@@ -2959,6 +3129,7 @@ impl Store {
                         "{path} changed while it was read; it was left as it is"
                     ));
                 }
+                held = Some(source);
                 Ok(read)
             })(),
         };
@@ -2977,18 +3148,26 @@ impl Store {
                 for (_, staged_name, _, _) in &staged {
                     dir.sync_holding(staged_name).map_err(io_err)?;
                 }
-                for (one, _, file, _) in &staged {
-                    if let Err(why) =
-                        self.build_staged(&one.step, (file, &r.to), single.clone(), reads.clone())?
-                    {
+                for ((one, _, file, _), (before, sha)) in staged.iter().zip(&written_as) {
+                    let proof = Some((sha.clone(), before));
+                    let read = (single.clone(), reads.clone());
+                    if let Err(why) = self.build_staged(&one.step, (file, &r.to), proof, read)? {
                         return Ok(Err(why));
                     }
+                }
+                // The ZIP read once, and each file written from it, are held for the Delete step that disposes of
+                // it: each is then read only this once.
+                for ((one, _, file, _), (before, _)) in staged.iter().zip(&written_as) {
+                    if let (Some(source), Some(_)) = (&held, &single) {
+                        r.hold_original(one.step.seq, path, source, seen_of(seen));
+                    }
+                    r.hold_staged(one.step.seq, file, before);
                 }
                 Ok(Ok(()))
             }
             Err(why) => {
                 for (one, staged_name, file, id) in &staged {
-                    self.stamp_staged(&one.step, (file, &r.to))?;
+                    self.stamp_staged(&one.step, (file, &r.to), None)?;
                     // The step stays unfinished until what it staged is deleted, so nothing is left behind untracked.
                     if let Err(left) = self.discard_staged(r, &one.step, staged_name, *id)? {
                         return Ok(Err(format!("{why}; {left}")));
@@ -3006,16 +3185,16 @@ impl Store {
     }
 
     /// Records a Build step done, with the stamp of what it staged read through `file`, the descriptor that wrote or
-    /// checked it, and what it read its sources as, recorded only with the step done so a stop before then leaves no
-    /// read of them trusted.
+    /// checked it, or taken from `proof`, and what it read its sources as, recorded only with the step done so a stop
+    /// before then leaves no read of them trusted.
     fn build_staged(
         &self,
         step: &StepRow,
         file: (&File, &Tally),
-        source_sha: Option<String>,
-        reads: Option<String>,
+        proof: Option<(String, &Seen)>,
+        (source_sha, reads): (Option<String>, Option<String>),
     ) -> Ran {
-        let sha = self.stamp_staged(step, file)?;
+        let sha = self.stamp_staged(step, file, proof)?;
         self.write(|tx| {
             tx.execute(
                 "UPDATE repair_steps SET state = 'done', sha256 = ?2, finished_at = ?3, source_sha256 = ?4,
@@ -3030,9 +3209,20 @@ impl Store {
 
     /// Records the size, modification time and SHA-256 of the file a step staged, read through `file`, a descriptor
     /// held since it was written or checked, its bytes counted to `tally`. Returns the SHA-256.
-    fn stamp_staged(&self, step: &StepRow, (file, tally): (&File, &Tally)) -> Result<String> {
+    ///
+    /// `proof` is the SHA-256 the check of it hashed it to and the stamp it had, ctime included, before that check:
+    /// while `file` still has that stamp nothing has written to it since, and that SHA-256 is taken unread.
+    fn stamp_staged(
+        &self,
+        step: &StepRow,
+        (file, tally): (&File, &Tally),
+        proof: Option<(String, &Seen)>,
+    ) -> Result<String> {
         let st = rustix::fs::fstat(file).map_err(|e| io_err(e.into()))?;
-        let (sha, _) = sha256_of(file, tally).map_err(io_err)?;
+        let sha = match proof {
+            Some((sha, before)) if Seen::of(&st) == *before => sha,
+            _ => sha256_of(file, tally).map_err(io_err)?.0,
+        };
         let stat = file_stat(&st);
         self.write(|tx| {
             tx.execute(
@@ -3466,6 +3656,9 @@ impl Store {
             Ok(split_placed(path).is_some()
                 && (carrying(self, step.id)? || self.across_filesystems(e)))
         };
+        // The descriptor its Conversion's Build step read it through, held: proves it, kept here by a rename made
+        // now, while it still shows it as read. None other is held.
+        let mut held = r.held.borrow_mut().originals.remove(path);
         if across(None)? && (step.state == "pending" || carrying(self, step.id)?) {
             return self.keep_across(
                 r,
@@ -3491,6 +3684,12 @@ impl Store {
             }
             self.step_state(step, "moving")?;
             pin = parent.pin(name, seen.identity);
+            // Written to since it was read, it is still kept aside, but never by a stamp a deletion trusts without
+            // reading it again: the rename moves its ctime, which would hide that.
+            held = held.filter(|h| {
+                h.read == *seen
+                    && matches!(rustix::fs::fstat(&h.file), Ok(st) if Seen::of(&st) == *seen)
+            });
             if let Err(e) = parent.rename_new(name, generation, kept) {
                 if across(Some(&e))? {
                     drop(pin);
@@ -3512,7 +3711,19 @@ impl Store {
                 )?;
                 return Ok(Ok(None));
             }
+            // Its ctime just after the rename, read through the descriptor held across it, before anything else.
+            held = held.and_then(|h| {
+                let st = rustix::fs::fstat(&h.file).ok()?;
+                (Identity::of(&st) == seen.identity && file_stat(&st) == seen.file).then(|| {
+                    HeldOriginal {
+                        kept_ctime: Some(ctime_ns(&st)),
+                        ..h
+                    }
+                })
+            });
             self.fault_point(Fault::RepairMoved(step.seq));
+        } else {
+            held = None;
         }
         // Whether this call or one before a stop moved it, both folders are synced before it is recorded kept.
         parent.sync().map_err(io_err)?;
@@ -3547,11 +3758,15 @@ impl Store {
         };
         let file = file_stat(&st);
         // Its ctime once kept, read through the descriptor held across the rename: never one read from a name.
-        let kept_ctime = pin
-            .as_ref()
-            .and_then(|pin| rustix::fs::fstat(pin).ok())
-            .filter(|st| Identity::of(st) == seen.identity && file_stat(st) == seen.file)
-            .map(|st| ctime_ns(&st).to_string());
+        let kept_ctime = match &held {
+            Some(h) => h.kept_ctime,
+            None => pin
+                .as_ref()
+                .and_then(|pin| rustix::fs::fstat(pin).ok())
+                .filter(|st| Identity::of(st) == seen.identity && file_stat(st) == seen.file)
+                .map(|st| ctime_ns(&st)),
+        }
+        .map(|ctime| ctime.to_string());
         let (dev, ino) = seen.identity.to_sql();
         let kept_id = self.write(|tx| {
             let recorded: Option<(i64, i64, i64, String)> = tx
@@ -3594,6 +3809,12 @@ impl Store {
             finish(tx, id)?;
             Ok(Ok(id))
         })?;
+        // Held on for the Delete step that deletes it, by the ctime just recorded.
+        if let (Ok(_), Some(held)) = (&kept_id, held)
+            && held.kept_ctime.is_some()
+        {
+            r.held.borrow_mut().originals.insert(path.to_owned(), held);
+        }
         Ok(kept_id.map(Some))
     }
 
@@ -4076,11 +4297,15 @@ impl Store {
             }
         };
         let placed = split_placed(target).is_some();
+        // The descriptor its Build step wrote it through, held, proves it once it is put in place only by a rename
+        // made now, of the file still as it was checked: none other is held.
+        let held = r.held.borrow_mut().staged.remove(&build);
         if placed && (carrying(self, step.id)? || self.across_filesystems(None)) {
             return self.publish_across(r, step, &built, (staged_name, staged), target);
         }
         let at_staged = is_file(dir, staged_name, staged).map_err(io_err)?;
         let mut _pin = None;
+        let mut renamed = None;
         if step.state == "pending" || (at_staged && step.state == "moving") {
             if !at_staged {
                 self.put_back_cleared(r, step, target)?;
@@ -4092,8 +4317,21 @@ impl Store {
             }
             self.step_state(step, "moving")?;
             _pin = dir.pin(staged_name, staged);
+            // Written to since it was checked, it is not proven by the descriptor: the rename moves its ctime.
+            renamed = held.filter(
+                |h| matches!(rustix::fs::fstat(&h.file), Ok(st) if Seen::of(&st) == h.seen),
+            );
             let published = parent_made(base, rel).and_then(|(parent, name)| {
                 dir.rename_new(staged_name, parent.as_ref().unwrap_or(base), name)
+            });
+            // Its stat just after the rename, read through the descriptor held across it, before anything else.
+            renamed = renamed.and_then(|h| {
+                let st = rustix::fs::fstat(&h.file).ok()?;
+                (Identity::of(&st) == staged).then(|| HeldStaged {
+                    seen: Seen::of(&st),
+                    published: true,
+                    ..h
+                })
             });
             if let Err(e) = published {
                 if placed && self.across_filesystems(Some(&e)) {
@@ -4135,6 +4373,9 @@ impl Store {
                 format!("{target} is not the new file Stage Select wrote"),
             );
         };
+        if let Some(held) = renamed {
+            r.held.borrow_mut().staged.insert(build, held);
+        }
         match placed {
             true => self.publish_placed(r, step, &built, target, &st)?,
             false => {
@@ -4908,7 +5149,16 @@ impl Store {
                 Ok(())
             })?;
         }
-        let outcome = self.delete_converted((&r.dir, &r.to), kept_id, &read)?;
+        // Held since its Build step read it, and across the rename that kept it, the original is proven by that
+        // descriptor and the ctime it recorded, with nothing read again (ADR 0024).
+        let held = r
+            .held
+            .borrow_mut()
+            .originals
+            .remove(path)
+            .filter(|h| h.kept_ctime == Some(read.ctime_ns))
+            .map(|h| h.file);
+        let outcome = self.delete_converted((&r.dir, &r.to), kept_id, &read, held)?;
         let note = match outcome.deleted {
             true => Some(format!(
                 "{path} was deleted once its converted file was verified"
@@ -4972,6 +5222,15 @@ impl Store {
         let st = rustix::fs::fstat(&file).map_err(|e| io_err(e.into()))?;
         if Identity::of(&st) != id || file_stat(&st) != stamp {
             return Ok(Err(format!("{target} is no longer the file written")));
+        }
+        // Held through its publish since it was checked and stamped, it is proven by that descriptor alone while it
+        // still shows it as it was just after the rename, change time included (ADR 0024).
+        if let Some(held) = r.held.borrow().staged.get(&build)
+            && held.published
+            && matches!(rustix::fs::fstat(&held.file), Ok(now) if Seen::of(&now) == held.seen)
+            && Identity::of(&st) == held.seen.identity
+        {
+            return Ok(Ok(()));
         }
         let Some(sha) = still_sha256(&file, ctime_ns(&st), &r.to).map_err(io_err)? else {
             return Ok(Err(format!("{target} changed while it was read")));

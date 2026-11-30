@@ -656,8 +656,9 @@ pub(super) fn still_sha256(file: &File, ctime: i128, tally: &Tally) -> io::Resul
 /// Reads `keep`, the original that writing `of_game`, every file of its Game, converts, whole through one
 /// descriptor while its ctime, size and mtime hold still, and records what it read as the conversion's record of it
 /// for each of them, which nothing updates: once, before any converted file is put in place, so that the original may
-/// later be deleted only while it is still exactly that. Returns why it was not recorded, when it is not the file the
-/// plan was made with or did not hold still.
+/// later be deleted only while it is still exactly that. Returns what it read, with the descriptor it read it
+/// through, held from then until the original is disposed of so that nothing reads it again (ADR 0024); or why it
+/// was not recorded, when it is not the file the plan was made with or did not hold still.
 fn record_original(
     store: &Store,
     (dir, tally): (&FolderDir, &Tally),
@@ -665,7 +666,7 @@ fn record_original(
     build: i64,
     keep: &stage_select_api::build::KeepAside,
     of_game: &[&PlanItem],
-) -> Result<std::result::Result<Original, String>> {
+) -> Result<std::result::Result<(Original, File), String>> {
     let name = keep.name.as_str();
     let (files, verb) = super::plans::named_files(of_game, ("was", "were"));
     let changed = || {
@@ -717,10 +718,13 @@ fn record_original(
         }
         Ok(())
     })?;
-    Ok(Ok(Original {
-        seen: before,
-        sha256,
-    }))
+    Ok(Ok((
+        Original {
+            seen: before,
+            sha256,
+        },
+        file,
+    )))
 }
 
 /// The conversion's record of the original `keep` that writing `converts_to` converted, while `keep` is still the
@@ -903,16 +907,10 @@ fn stage_by_fd(
             return Err(Failure::Item(format!("{path} changed while it was read")));
         }
     }
-    match (item.loose, item.roms.as_slice()) {
-        (true, [rom]) => verify_loose(file, rom, to),
-        (true, _) => Err("a loose file holds one ROM".into()),
-        (false, _) => verify(file, &item.roms, to),
-    }
-    .map_err(Failure::Item)?;
     file.set_modified(built_at)
         .and_then(|()| file.sync_all())
         .map_err(staged)?;
-    let (sha256, size) = sha256_of(file, to).map_err(staged)?;
+    let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), to, staged)?;
     Ok(Staged {
         sha256,
         size,
@@ -922,6 +920,25 @@ fn stage_by_fd(
         cue: None,
         read,
     })
+}
+
+/// Verifies `file`, staged and synced with its modification time set, as the file holding `roms` loose, or as a ZIP,
+/// and returns its SHA-256 and size: a loose file verified and stamped by one read, a ZIP's payloads checked and then
+/// the ZIP hashed whole. What is read is counted to `to`.
+fn verified_stamp(
+    file: &File,
+    (loose, roms): (bool, &[ExpectedRom]),
+    to: &Tally,
+    staged: impl Fn(io::Error) -> Failure,
+) -> std::result::Result<(String, u64), Failure> {
+    match (loose, roms) {
+        (true, [rom]) => build::verify_loose_stamped(file, rom, to).map_err(Failure::Item),
+        (true, _) => Err(Failure::Item("a loose file holds one ROM".into())),
+        (false, _) => {
+            verify(file, roms, to).map_err(Failure::Item)?;
+            sha256_of(file, to).map_err(staged)
+        }
+    }
 }
 
 /// Writes `item`, the Build's item `seq`, to `file`, new in the staging directory at `staged`, and verifies it.
@@ -998,16 +1015,12 @@ fn stage(
         if Identity::of(&after) != Identity::of(&st) || file_stat(&after) != source.file {
             return Err(changed());
         }
-        match item.loose {
-            true => verify_loose(file, rom, &chd.to),
-            false => verify(file, &item.roms, &chd.to),
-        }
-        .map_err(Failure::Item)?;
         file.set_modified(built_at)
             .and_then(|()| file.sync_all())
             .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
-        let (sha256, size) = sha256_of(file, &chd.to)
-            .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
+        let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), &chd.to, |e| {
+            Failure::Folder(format!("{}: {e}", staged.display()))
+        })?;
         if whole && sha256 != addition.sha256 {
             return Err(changed());
         }
@@ -1089,17 +1102,12 @@ fn stage(
         }
         _ => unreachable!("only copies and repacks are written"),
     }
-    match (item.loose, item.roms.as_slice()) {
-        (true, [rom]) => verify_loose(file, rom, &chd.to),
-        (true, _) => Err("a loose file holds one ROM".into()),
-        (false, _) => verify(file, &item.roms, &chd.to),
-    }
-    .map_err(Failure::Item)?;
     file.set_modified(built_at)
         .and_then(|()| file.sync_all())
         .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
-    let (sha256, size) = sha256_of(file, &chd.to)
-        .map_err(|e| Failure::Folder(format!("{}: {e}", staged.display())))?;
+    let (sha256, size) = verified_stamp(file, (item.loose, &item.roms), &chd.to, |e| {
+        Failure::Folder(format!("{}: {e}", staged.display()))
+    })?;
     Ok(Staged {
         sha256,
         size,
@@ -1485,6 +1493,13 @@ fn staged_mtime(file: &File) -> std::result::Result<i128, Failure> {
         .map_err(|e| Failure::Folder(e.to_string()))
 }
 
+/// Whether the files of a Game a conversion wrote verified, once they were read for one of its originals.
+type Checked = Option<std::result::Result<(), String>>;
+
+/// Each file a Build put in place, by its target: the descriptor it was staged, verified and stamped through, held
+/// since, with its stat just after it went in place.
+type Published = HashMap<String, (File, Seen)>;
+
 /// What was recorded of a CHD as it was verified: its header's SHA-1, and the SHA-256 and stamp of the file put in
 /// place.
 struct Verified {
@@ -1494,17 +1509,61 @@ struct Verified {
     file: FileStat,
 }
 
+impl Verified {
+    /// The record `chd` of a CHD as it was checked, while `st`, its stat now, has the identity, size and modification
+    /// time recorded then; otherwise why not.
+    fn of<'v>(chd: Option<&'v Verified>, st: &Stat) -> std::result::Result<&'v Verified, String> {
+        match chd {
+            None => Err("there is no record of it as it was checked".into()),
+            Some(v) if Identity::of(st) != v.identity || file_stat(st) != v.file => Err(
+                "it is not the file that was checked: its size or modification time changed".into(),
+            ),
+            Some(v) => Ok(v),
+        }
+    }
+
+    /// Whether `file`'s CHD header has the SHA-1 recorded as it was checked; otherwise why not.
+    fn header_of(&self, file: &File) -> std::result::Result<(), String> {
+        match chd::header(file) {
+            Ok(h) if h.sha1 == self.sha1 => Ok(()),
+            Ok(_) => Err("its CHD header is not the one recorded when it was checked".into()),
+            Err(why) => Err(why),
+        }
+    }
+}
+
 /// Whether the file a conversion wrote for `item` is in place as it was recorded built, and, read through one
-/// descriptor while it holds still, holds exactly the game's ROMs as the item stores them. `Err` says why not; an
-/// error stops the Build.
+/// descriptor while it holds still, holds exactly the game's ROMs as the item stores them. With `held`, the
+/// descriptor this Build staged it through, verifying and stamping it, and held since, with its stat just after it
+/// was put in place, nothing is read again: it is that file while it still has that stat, change time included, and
+/// is the file at its name, and a CHD's header still has the SHA-1 recorded as it was checked (ADR 0024). `Err` says
+/// why not; an error stops the Build.
 fn converted_verified(
     dir: &FolderDir,
     item: &PlanItem,
-    chd: Option<&Verified>,
+    (chd, held): (Option<&Verified>, Option<&(File, Seen)>),
     tally: &Tally,
 ) -> std::result::Result<std::result::Result<(), String>, Error> {
     let io = |e: io::Error| Error::Io(e.to_string());
     let target = &item.target;
+    if let Some((file, published)) = held {
+        let now = rustix::fs::fstat(file).map_err(|e| io(e.into()))?;
+        let at_name = match dir.stat(target).map_err(io)? {
+            Some(st) => {
+                Identity::of(&st) == Identity::of(&now) && file_stat(&st) == file_stat(&now)
+            }
+            None => false,
+        };
+        // Changed since, it is read again, as a file that was never held is.
+        if Seen::of(&now) == *published && at_name {
+            // A CHD's header is read, and still has the SHA-1 recorded as it was checked.
+            let verified = match item.chd {
+                false => Ok(()),
+                true => Verified::of(chd, &now).and_then(|v| v.header_of(file)),
+            };
+            return Ok(verified.map_err(|why| format!("{target} does not verify: {why}")));
+        }
+    }
     let file = match dir.open_file(target) {
         Ok(file) => file,
         Err(e) => return Ok(Err(format!("{target} could not be read: {e}"))),
@@ -1523,22 +1582,13 @@ fn converted_verified(
         // A CHD was checked by extracting it once it was built. Before its original is deleted it is read whole again
         // through this descriptor: it is the same CHD while its stamp is the one recorded then, its SHA-256 is too,
         // and its header says so. An overwrite that puts the modification time back is caught by the SHA-256.
-        (true, ..) => match chd {
-            None => Err("there is no record of it as it was checked".into()),
-            Some(v) if Identity::of(&before) != v.identity || file_stat(&before) != v.file => Err(
-                "it is not the file that was checked: its size or modification time changed".into(),
-            ),
-            Some(v) => match sha256_of(&file, tally).map_err(io)? {
+        (true, ..) => match Verified::of(chd, &before) {
+            Err(why) => Err(why),
+            Ok(v) => match sha256_of(&file, tally).map_err(io)? {
                 (sha256, size) if sha256 != v.sha256 || size != v.file.size => {
                     Err("it is not the file that was checked: its SHA-256 changed".into())
                 }
-                _ => match chd::header(&file) {
-                    Ok(h) if h.sha1 == v.sha1 => Ok(()),
-                    Ok(_) => {
-                        Err("its CHD header is not the one recorded when it was checked".into())
-                    }
-                    Err(why) => Err(why),
-                },
+                _ => v.header_of(&file),
             },
         },
         (false, true, [rom]) => verify_loose(&file, rom, tally),
@@ -2517,6 +2567,7 @@ impl Store {
                         keep,
                         hashed: None,
                         original,
+                        held: None,
                     };
                     let area = retention.as_ref().expect("opened above");
                     record_disposal(
@@ -2527,7 +2578,7 @@ impl Store {
                             (&dir, &library),
                             area,
                             &k,
-                            (&of_game, &mut None),
+                            (&of_game, &mut None, &Published::new()),
                             delete,
                             &approved.actor,
                         )?,
@@ -2553,6 +2604,7 @@ impl Store {
                         keep,
                         hashed: checked(probes, keep),
                         original: None,
+                        held: None,
                     };
                     let area = retention.as_ref().expect("opened above");
                     self.keep_aside((&dir, &library), area, &k)?.map(|_| ())
@@ -2772,6 +2824,8 @@ impl Store {
             file_id: Identity,
             staged: Staged,
             staged_path: PathBuf,
+            /// Its stat through `file` once verified and stamped: what it must still be when it is put in place.
+            seen: Seen,
         }
         let disc_system = stage_select_api::storage::is_disc_system(&folder_row.system);
         let placer = place::Placing {
@@ -2874,8 +2928,12 @@ impl Store {
                     Ok(())
                 })?;
             }
-            // The original a conversion replaces is read and recorded before anything is written for it.
+            // The original a conversion replaces is read and recorded before anything is written for it, and the
+            // descriptor that read it held until it is disposed of.
             let mut originals = HashMap::new();
+            // Each file of the unit put in place, by its target: the descriptor it was staged, verified and stamped
+            // through, held, with its stat just after it went in place, which proves it before an original goes.
+            let mut published = Published::new();
             let mut ready: Vec<Ready> = Vec::new();
             // The item that failed, so that no file of its unit is put in place, and why.
             let mut failed: Option<(i64, String)> = None;
@@ -2978,6 +3036,16 @@ impl Store {
                         return Err(Error::Io(error));
                     }
                     Ok(staged) => {
+                        let seen = match rustix::fs::fstat(&file) {
+                            Ok(st) => Seen::of(&st),
+                            Err(e) => {
+                                let error = format!("{}: {e}", staged_path.display());
+                                self.write(|tx| {
+                                    set_item(tx, id, w.seq, ItemState::Failed, &error)
+                                })?;
+                                return Err(Error::Io(error));
+                            }
+                        };
                         ready.push(Ready {
                             w,
                             name,
@@ -2985,6 +3053,7 @@ impl Store {
                             file_id,
                             staged,
                             staged_path,
+                            seen,
                         });
                         self.fault_point(Fault::Staged(w.seq));
                     }
@@ -3053,6 +3122,7 @@ impl Store {
                                 keep,
                                 hashed: checked(probes, keep),
                                 original: None,
+                                held: None,
                             };
                             let area = retention.as_ref().expect("opened above");
                             if let Err(error) = self.keep_aside((&dir, &library), area, &k)? {
@@ -3135,6 +3205,7 @@ impl Store {
                             keep,
                             hashed: checked(probes, keep),
                             original: None,
+                            held: None,
                         };
                         let area = retention.as_ref().expect("opened above");
                         if let Err(error) = self.keep_aside((&dir, &library), area, &k)? {
@@ -3173,8 +3244,11 @@ impl Store {
                     self.fault_point(Fault::BeforePublish(w.seq));
                     // The file renamed is the one verified: the staged name must still be it, and the target must be
                     // it once renamed. The verified file stays open until then.
+                    // Nor was it written to since it was verified: the rename moves its ctime, which would hide that.
+                    let unwritten =
+                        matches!(rustix::fs::fstat(&r.file), Ok(st) if Seen::of(&st) == r.seen);
                     let renamed = check_marker(&dir, &expected)
-                        .and_then(|()| match is_file(&staging, name, r.file_id)? {
+                        .and_then(|()| match unwritten && is_file(&staging, name, r.file_id)? {
                             true => Ok(()),
                             false => Err(format!(
                                 "{} was replaced after it was verified; it was left as it is",
@@ -3202,6 +3276,9 @@ impl Store {
                         self.write(|tx| set_item(tx, id, w.seq, ItemState::Failed, &error))?;
                         return Err(Error::Refused(error));
                     }
+                    // Its stat just after the rename, read through the descriptor held across it, before anything
+                    // else: what proves it before an original goes.
+                    let moved = rustix::fs::fstat(&r.file).map_err(|e| folder_io(e.into()))?;
                     // From here until the item is recorded applied, recovery settles it from its publish intent.
                     self.fault_point(Fault::PublishedUnsynced(w.seq));
                     staging
@@ -3234,7 +3311,13 @@ impl Store {
                             dir.path().display()
                         )));
                     }
-                    drop(r.file);
+                    // A file at its name that is not this one is never proven by it.
+                    if found
+                        .as_ref()
+                        .is_some_and(|st| Identity::of(st) == Identity::of(&moved))
+                    {
+                        published.insert(target.clone(), (r.file, Seen::of(&moved)));
+                    }
                 }
                 if let Some(release) = &shared {
                     self.write(|tx| {
@@ -3272,6 +3355,7 @@ impl Store {
                         ))
                     } else {
                         open_area(&mut retention)?;
+                        let (original, held) = originals.remove(&keep.name).unzip();
                         let k = Keep {
                             folder,
                             build: id,
@@ -3279,14 +3363,15 @@ impl Store {
                             generation,
                             keep,
                             hashed: None,
-                            original: originals.remove(&keep.name),
+                            original,
+                            held: held.as_ref(),
                         };
                         let area = retention.as_ref().expect("opened above");
                         self.dispose_original(
                             (&dir, &library),
                             area,
                             &k,
-                            (&of_game, &mut checked),
+                            (&of_game, &mut checked, &published),
                             delete,
                             &approved.actor,
                         )?
@@ -3470,14 +3555,16 @@ impl Store {
     /// `of_game`, now all in place, once every one of those files verifies: one that does not leaves the original
     /// where it is. With `delete`, the original is then deleted from the Kept Files, but only while, read back, it is
     /// still what the store recorded of it. `checked` holds whether they verified once they were
-    /// read for another original of the Game, so that each is read once. Returns what became of it, or why it was
-    /// left where it is.
+    /// read for another original of the Game, so that each is read once. `published` holds the descriptor each file
+    /// this Build put in place was staged through, held since, with its stat just after it was put in place: such a
+    /// file is proven by it rather than read again (ADR 0024). Returns what became of it, or why it was left where it
+    /// is.
     fn dispose_original(
         &self,
         (dir, tally): (&FolderDir, &Tally),
         area: &Retention,
         k: &Keep,
-        (of_game, checked): (&[&PlanItem], &mut Option<std::result::Result<(), String>>),
+        (of_game, checked, published): (&[&PlanItem], &mut Checked, &Published),
         delete: bool,
         actor: &str,
     ) -> Result<std::result::Result<Option<String>, String>> {
@@ -3485,7 +3572,8 @@ impl Store {
         if checked.is_none() {
             let mut holds = Ok(());
             for item in of_game {
-                holds = self.converted_holds((dir, tally), k.folder, item)?;
+                let held = published.get(&item.target);
+                holds = self.converted_holds((dir, tally), k.folder, item, held)?;
                 if holds.is_err() {
                     break;
                 }
@@ -3512,7 +3600,7 @@ impl Store {
             ))));
         }
         let (files, verb) = super::plans::named_files(of_game, ("was", "were"));
-        let note = match self.delete_converted_kept((dir, tally), kept, actor)? {
+        let note = match self.delete_converted_kept((dir, tally), kept, k.held, actor)? {
             outcome if outcome.deleted => {
                 format!("{name} was deleted once {files} {verb} verified")
             }
@@ -3583,6 +3671,7 @@ impl Store {
         (dir, tally): (&FolderDir, &Tally),
         folder: i64,
         item: &PlanItem,
+        held: Option<&(File, Seen)>,
     ) -> Result<std::result::Result<(), String>> {
         // The CHD as the Build that wrote it verified it: its header's SHA-1, and the stamp it recorded once the file
         // was written, with its SHA-256, before it was put in place.
@@ -3611,7 +3700,7 @@ impl Store {
             })?,
             false => None,
         };
-        converted_verified(dir, item, chd.as_ref(), tally)
+        converted_verified(dir, item, (chd.as_ref(), held), tally)
     }
 
     /// Cleans up the folder of the unfinished Build `build`: settles each item it was renaming into place, removes
@@ -3739,6 +3828,7 @@ impl Store {
                 keep,
                 hashed: checked(probes, keep),
                 original: None,
+                held: None,
             };
             if let Err(why) = self.keep_aside((dir, library), retention, &k)? {
                 return Ok(Err(why));
@@ -3822,6 +3912,7 @@ impl Store {
                     keep,
                     hashed: None,
                     original: None,
+                    held: None,
                 };
                 if let Err(why) = self.keep_aside((dir, library), &retention, &k)? {
                     return Ok(Err(why));

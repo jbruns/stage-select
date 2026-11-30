@@ -762,6 +762,21 @@ pub fn verify_loose(file: &File, rom: &ExpectedRom, tally: &Tally) -> Result<(),
     Ok(())
 }
 
+/// As [`verify_loose`], and the SHA-256 and size of `file` whole, hashed in the same pass: so that a file written
+/// loose is verified and stamped by one read. A Header the ROM's checksums leave out is in the file's SHA-256.
+pub fn verify_loose_stamped(
+    file: &File,
+    rom: &ExpectedRom,
+    tally: &Tally,
+) -> Result<(String, u64), String> {
+    let mut reader = Hashing::new(file, tally).map_err(|e| e.to_string())?;
+    let sums = hash_as(rom, &mut reader).map_err(|e| e.to_string())?;
+    if !matches(&sums, rom) {
+        return Err(format!("{}: it does not hash to the DAT's ROM", rom.name));
+    }
+    reader.finish().map_err(|e| e.to_string())
+}
+
 /// The checksums of `file`, read whole from its start, as `rom` is hashed; what is read is counted to `tally`.
 pub(crate) fn hash_loose(file: &File, rom: &ExpectedRom, tally: &Tally) -> io::Result<Checksums> {
     let mut seeking = file;

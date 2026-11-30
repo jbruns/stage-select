@@ -9,7 +9,8 @@ use crate::sevenz_fixtures;
 use stage_select_api::build::PlanKeptDeletion;
 use stage_select_api::ingest::Need;
 use stage_select_api::repair::{
-    PlanRepair, RepairChoice, RepairKind, RepairOutcome, RepairPlan, RepairStep,
+    Fill, LackedRom, LeftIncomplete, PlanRepair, RepairChoice, RepairKind, RepairOutcome,
+    RepairPlan, RepairStep,
 };
 use stage_select_api::storage::{StorageFormat, SystemStorage};
 use stage_select_api::{AuditEvidence, Finding, GameStatus, ImportOutcome, JobKind, JobState};
@@ -4061,17 +4062,24 @@ fn with_delete_originals_on_an_original_is_deleted_once_its_converted_file_verif
         plan.content.steps
     );
     let sets = env.store.meter().root("sets");
+    let hashed = stage_select_store::payload_read();
     let done = env.approve(&plan);
 
-    // The new ZIP is hashed whole twice from the source set's root: stamped once staged, and verified before its
-    // original is deleted. The game's four bytes are read six times more, from the original and from the new member:
-    // each read of the Repair Job is counted to the root. It is verified once more before its original is set aside,
-    // reading the ZIP whole again and its member's 6 deflated bytes.
+    // Each read of the Repair Job is counted to the source set's root. The original's four bytes are read once, as
+    // the new ZIP is written from them: the descriptor that read them, held through the rename that keeps the
+    // original aside, the rename into `.deleting` and the unlink, stands in for any later read. The new ZIP is
+    // checked once, reading its member's 6 deflated bytes, and hashed whole once, to stamp it; then the descriptor
+    // that wrote it, held through its publish, proves it before the original is set aside and before it is deleted.
     let sets = env.store.meter().root("sets") - sets;
     let zip = std::fs::metadata(env.set().join("Pong (USA).zip"))
         .unwrap()
         .len();
-    assert_eq!(sets.read, 2 * zip + 6 * b"pong".len() as u64 + (zip + 6));
+    assert_eq!(sets.read, zip + b"pong".len() as u64 + 6);
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        sets.read,
+        "bytes read on this thread, every one of them counted to the source set's root"
+    );
 
     assert_eq!(env.listing(), [".stage-select/marker", "Pong (USA).zip"]);
     assert!(env.store.source_kept_files("Alpha").unwrap().is_empty());
@@ -4084,6 +4092,187 @@ fn with_delete_originals_on_an_original_is_deleted_once_its_converted_file_verif
         pong.detail.iter().any(|d| d.contains("was deleted")),
         "{pong:?}"
     );
+}
+
+#[test]
+fn with_delete_originals_on_a_zip_converted_loose_reads_its_new_file_once() {
+    let env = Env::new();
+    set_source_policy(&env, StorageFormat::TorrentZip, true);
+    env.put("Pong (USA).a26", b"pong");
+    env.audit(AuditEvidence::Full);
+    let zipped = env.approve(&env.plan());
+    env.run_queued_audit(&zipped);
+    set_source_policy(&env, StorageFormat::Loose, true);
+    let plan = env.plan();
+    let extracted = extraction_read(&env, &plan, "Pong (USA).zip");
+    let sets = env.store.meter().root("sets");
+    let hashed = stage_select_store::payload_read();
+    let done = env.approve(&plan);
+
+    // Each read of the Repair Job is counted to the source set's root. The ZIP is read as once extracting from it
+    // reads it, as the loose file is written. The loose file is read once, verified and stamped in one pass, then
+    // proven by the descriptor that staged it, held through its publish.
+    let sets = env.store.meter().root("sets") - sets;
+    assert_eq!(sets.read, extracted + b"pong".len() as u64);
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        sets.read,
+        "bytes read on this thread, every one of them counted to the source set's root"
+    );
+    assert_eq!(env.listing(), [".stage-select/marker", "Pong (USA).a26"]);
+    let pong = item_outcome(&done, "game:Pong (USA)");
+    assert!(
+        pong.detail.iter().any(|d| d.contains("was deleted")),
+        "{pong:?}"
+    );
+}
+
+#[test]
+fn a_zip_extracted_to_a_loose_folder_reads_each_track_once() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest);
+    env.audit(AuditEvidence::Full);
+    set_disc_policy(&env, StorageFormat::TorrentZip, true);
+    let zipped = env.approve(&env.plan());
+    env.run_queued_audit(&zipped);
+    set_disc_policy(&env, StorageFormat::LooseFolder, true);
+    let plan = env.plan();
+    let extracted = extraction_read(&env, &plan, "Quest (USA).zip");
+    let sets = env.store.meter().root("sets");
+    let hashed = stage_select_store::payload_read();
+    let done = env.approve(&plan);
+
+    // The ZIP is read as once extracting every track from it reads it. Each track is read once, verified and stamped
+    // in one pass, then proven by the descriptor that staged it, held through its publish.
+    let sets = env.store.meter().root("sets") - sets;
+    let tracks: u64 = quest.iter().map(|r| r.payload.len() as u64).sum();
+    assert_eq!(sets.read, extracted + tracks);
+    assert_eq!(
+        stage_select_store::payload_read() - hashed,
+        sets.read,
+        "bytes read on this thread, every one of them counted to the source set's root"
+    );
+    let outcome = item_outcome(&done, "game:Quest (USA)");
+    assert!(
+        outcome.detail.iter().any(|d| d.contains("was deleted")),
+        "{outcome:?}"
+    );
+}
+
+/// The bytes of `zip` in the source set read to extract, in one pass, every ROM `plan`'s Build steps write loose
+/// from it, into files outside any root.
+fn extraction_read(env: &Env, plan: &RepairPlan, zip: &str) -> u64 {
+    let roms: Vec<_> = plan
+        .content
+        .steps
+        .iter()
+        .filter_map(|s| match &s.step {
+            RepairStep::Build { roms, .. } => Some(roms.iter()),
+            _ => None,
+        })
+        .flatten()
+        .filter(|r| r.from == zip)
+        .map(|r| (r.rom.clone(), r.member.clone().unwrap()))
+        .collect();
+    let out = tempfile::tempdir().unwrap();
+    let dests: Vec<std::fs::File> = (0..roms.len())
+        .map(|i| std::fs::File::create_new(out.path().join(i.to_string())).unwrap())
+        .collect();
+    let job = env.store.meter().job(-436);
+    stage_select_engine::build::write_loose_members(
+        &dests.iter().collect::<Vec<_>>(),
+        &roms
+            .iter()
+            .map(|(r, m)| (r, m.as_str()))
+            .collect::<Vec<_>>(),
+        &std::fs::File::open(env.set().join(zip)).unwrap(),
+        &job.tally(Some("probe")),
+        &Default::default(),
+    )
+    .unwrap();
+    env.store.meter().end(-436).unwrap().counted.read
+}
+
+fn item_outcome<'a>(
+    plan: &'a RepairPlan,
+    item: &str,
+) -> &'a stage_select_api::repair::RepairOutcome {
+    plan.outcomes.iter().find(|o| o.item == item).unwrap()
+}
+
+#[test]
+fn an_original_written_to_while_its_conversion_holds_it_is_never_deleted() {
+    // Written to, its bytes and stamps put back, at each point between the Repair's one read of it and its unlink:
+    // once its converted file is staged, before the rename that keeps it aside; before the rename into `.deleting`;
+    // and before the unlink.
+    for at in ["keep", "delete move", "unlink"] {
+        let env = Env::new();
+        set_source_policy(&env, StorageFormat::TorrentZip, true);
+        env.put("Pong (USA).a26", b"pong");
+        env.audit(AuditEvidence::Full);
+        let plan = env.plan();
+        let build = step_seq(&plan, |s| matches!(s, RepairStep::Build { .. }));
+        let set = env.set();
+        let written = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let once = written.clone();
+        env.store
+            .hook_faults(Some(std::sync::Arc::new(move |fault| {
+                let retained = set.join(".stage-select/retained");
+                let path = match (at, fault) {
+                    ("keep", Fault::RepairStaged(seq)) if seq == build => {
+                        set.join("Pong (USA).a26")
+                    }
+                    ("delete move", Fault::SourceKeptSynced(_)) => {
+                        retained.join("1/Pong (USA).a26.kept")
+                    }
+                    ("unlink", Fault::SourceKeptMoved(_)) => {
+                        match std::fs::read_dir(retained.join(".deleting"))
+                            .unwrap()
+                            .next()
+                        {
+                            Some(slot) => slot.unwrap().path(),
+                            None => return,
+                        }
+                    }
+                    _ => return,
+                };
+                if path.is_file() && !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    rewrite_unnoticed(&path, &std::fs::read(&path).unwrap());
+                }
+            })));
+
+        let approved = env
+            .store
+            .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+            .unwrap();
+        env.run_repair_job(&approved);
+        let done = env.store.repair_plan(plan.id).unwrap();
+
+        assert!(written.load(std::sync::atomic::Ordering::SeqCst), "{at}");
+        let pong = done
+            .outcomes
+            .iter()
+            .find(|o| o.item == "game:Pong (USA)")
+            .unwrap();
+        assert!(
+            !pong.detail.iter().any(|d| d.contains("was deleted")),
+            "{at}: {pong:?}"
+        );
+        let listing = env.listing();
+        let kept = listing
+            .iter()
+            .any(|p| p == ".stage-select/retained/1/Pong (USA).a26.kept");
+        let in_place = listing.iter().any(|p| p == "Pong (USA).a26");
+        assert!(kept || in_place, "{at}: {listing:?}");
+        let original = match kept {
+            true => env
+                .set()
+                .join(".stage-select/retained/1/Pong (USA).a26.kept"),
+            false => env.set().join("Pong (USA).a26"),
+        };
+        assert_eq!(std::fs::read(original).unwrap(), b"pong", "{at}");
+    }
 }
 
 #[test]
@@ -5249,6 +5438,157 @@ fn import_cue_pack(env: &Env, cues: &[(&str, &[u8])]) {
         .unwrap();
 }
 
+/// Quest (USA), left Incomplete lacking `lacks` with the fill each needs, as a plan says when the Ingest Folder `in`
+/// was looked in with `cue_packs`.
+fn quest_left_incomplete(lacks: &[(&str, Fill)], cue_packs: &[&str]) -> LeftIncomplete {
+    LeftIncomplete {
+        game: "Quest (USA)".into(),
+        dat: DISC_SYSTEM.into(),
+        lacks: (lacks.iter())
+            .map(|&(name, fill)| LackedRom {
+                name: name.into(),
+                fill,
+            })
+            .collect(),
+        placed: false,
+        ingest_folders: vec!["in".into()],
+        cue_packs: cue_packs.iter().map(|p| p.to_string()).collect(),
+        whole: false,
+        item: None,
+    }
+}
+
+/// Whether any of `plan`'s notes names Quest (USA): its reason is told once, as a Game left Incomplete.
+fn notes_name_quest(plan: &RepairPlan) -> bool {
+    plan.content.notes.iter().any(|n| n.contains("Quest (USA)"))
+}
+
+#[test]
+fn a_game_lacking_its_cue_sheet_with_no_cue_pack_imported_says_to_import_one_for_its_dat() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+
+    let plan = env.plan();
+    assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
+    assert_eq!(
+        plan.content.left_incomplete,
+        [quest_left_incomplete(
+            &[("Quest (USA).cue", Fill::ImportCuePack)],
+            &[]
+        )]
+    );
+    assert!(!notes_name_quest(&plan), "{:?}", plan.content.notes);
+}
+
+#[test]
+fn a_game_lacking_a_cue_sheet_no_imported_cue_pack_holds_names_the_packs_looked_in() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+    import_cue_pack(
+        &env,
+        &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
+    );
+
+    let plan = env.plan();
+    assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
+    assert_eq!(
+        plan.content.left_incomplete,
+        [quest_left_incomplete(
+            &[("Quest (USA).cue", Fill::NotInCuePacks)],
+            &["Test - System (cues).zip"]
+        )]
+    );
+}
+
+#[test]
+fn a_zipped_game_lacking_a_sheet_no_cue_pack_holds_says_to_add_the_whole_game() {
+    let env = Env::with("Redump", &disc_games());
+    set_disc_policy(&env, StorageFormat::TorrentZip, false);
+    let quest = disc_of("Quest (USA)");
+    let tracks: Vec<(&str, &[u8])> = quest[1..]
+        .iter()
+        .map(|r| (r.name, r.payload.as_slice()))
+        .collect();
+    write_zip(&env.set().join("Quest (USA).zip"), &tracks);
+    env.audit(AuditEvidence::Full);
+    import_cue_pack(
+        &env,
+        &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
+    );
+
+    let plan = env.plan();
+
+    assert_eq!(
+        plan.content.left_incomplete,
+        [LeftIncomplete {
+            whole: true,
+            ..quest_left_incomplete(
+                &[("Quest (USA).cue", Fill::NotInCuePacks)],
+                &["Test - System (cues).zip"]
+            )
+        }]
+    );
+}
+
+#[test]
+fn a_game_lacking_a_track_says_an_ingest_folder_item_would_fill_it() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[..3]);
+    env.audit(AuditEvidence::Full);
+
+    let plan = env.plan();
+    assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
+    assert_eq!(
+        plan.content.left_incomplete,
+        [quest_left_incomplete(
+            &[(quest[3].name, Fill::IngestItem)],
+            &[]
+        )]
+    );
+    assert!(!notes_name_quest(&plan), "{:?}", plan.content.notes);
+}
+
+#[test]
+fn a_misnamed_game_lacking_its_cue_sheet_is_left_whole_and_says_what_it_lacks() {
+    // As a Game held under an older spelling: each track misnamed, and its sheet, naming the old tracks, unmatched.
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    let old: Vec<(String, &[u8])> = quest[1..]
+        .iter()
+        .map(|r| (r.name.replace("Quest", "Qwest"), r.payload.as_slice()))
+        .collect();
+    let mut members: Vec<(&str, &[u8])> = old.iter().map(|(n, b)| (n.as_str(), *b)).collect();
+    members.push((
+        "Qwest (USA).cue",
+        b"FILE \"Qwest (USA) (Track 1).bin\" BINARY\n",
+    ));
+    write_zip(&env.set().join("Qwest (USA).zip"), &members);
+    env.audit(AuditEvidence::Full);
+    assert_eq!(status_of(&env, "Quest (USA)"), GameStatus::Incomplete);
+
+    let plan = env.plan();
+    assert!(
+        plan.content
+            .items
+            .iter()
+            .all(|i| i.game.as_deref() != Some("Quest (USA)")),
+        "no track is renamed while the game stays incomplete: {:#?}",
+        plan.content.items
+    );
+    assert_eq!(
+        plan.content.left_incomplete,
+        [quest_left_incomplete(
+            &[("Quest (USA).cue", Fill::ImportCuePack)],
+            &[]
+        )]
+    );
+}
+
 #[test]
 fn a_plan_never_reads_a_cue_pack_deleted_while_it_was_made() {
     let env = Env::with("Redump", &disc_games());
@@ -5357,8 +5697,8 @@ fn a_cue_packs_bytes_are_counted_for_the_job_alone_and_the_written_sheets_for_th
     let sets = env.store.meter().root("sets") - sets;
     let total = env.store.meter().total() - total;
     assert_eq!((sets.written, sets.files_written), (cue, 1));
-    // The sheet written is read back twice from the source set's root: once to check it, once to stamp it.
-    assert_eq!((sets.read, sets.files_read), (2 * cue, 0));
+    // The sheet written is read back once from the source set's root, checked and stamped in one pass.
+    assert_eq!((sets.read, sets.files_read), (cue, 1));
     // The pack, in the store, is read for the Job alone: from the start again after each seek, so at least whole.
     let store = total - sets;
     assert_eq!(store.files_read, 1);
@@ -5812,6 +6152,15 @@ fn tracks_arriving_one_by_one_are_moved_into_the_loose_folder_and_the_plan_says_
     write_loose_folder(&env.set(), "Quest (USA)", &quest[..2]);
     env.audit(AuditEvidence::Full);
     env.ingest("track 2.bin", |p| write_file(p, &quest[2].payload));
+    // Chosen to be left, its item writes nothing, so the reason names no item.
+    let left = env.plan_with(&[("game:Quest (USA)", RepairChoice::Leave)]);
+    assert_eq!(
+        left.content.left_incomplete,
+        [quest_left_incomplete(
+            &[(quest[3].name, Fill::IngestItem)],
+            &[]
+        )]
+    );
 
     let plan = env.plan();
     let fill = item(&plan, "game:Quest (USA)");
@@ -5827,14 +6176,14 @@ fn tracks_arriving_one_by_one_are_moved_into_the_loose_folder_and_the_plan_says_
         fill.from_outside[0].starts_with("track 2.bin in ingest folder "),
         "{fill:?}"
     );
-    assert!(
-        plan.content
-            .notes
-            .iter()
-            .any(|n| n.contains(quest[3].name) && n.contains("still missing")),
-        "{:?}",
-        plan.content.notes
+    assert_eq!(
+        plan.content.left_incomplete,
+        [LeftIncomplete {
+            item: Some("game:Quest (USA)".into()),
+            ..quest_left_incomplete(&[(quest[3].name, Fill::IngestItem)], &[])
+        }]
     );
+    assert!(!notes_name_quest(&plan), "{:?}", plan.content.notes);
     let done = env.approve(&plan);
 
     assert_eq!(
