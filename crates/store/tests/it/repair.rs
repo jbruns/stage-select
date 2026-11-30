@@ -5463,6 +5463,62 @@ fn notes_name_quest(plan: &RepairPlan) -> bool {
     plan.content.notes.iter().any(|n| n.contains("Quest (USA)"))
 }
 
+/// The Games the source set's summary says no repair can fill, which are those a plan proposed now leaves Incomplete:
+/// asserts they agree, and returns the plan.
+fn plan_agreeing(env: &Env) -> RepairPlan {
+    let summary = env.store.unfillable_games("Alpha").unwrap();
+    let plan = env.plan();
+    let left: Vec<LeftIncomplete> = (plan.content.left_incomplete.iter())
+        .map(|l| LeftIncomplete {
+            item: None,
+            ..l.clone()
+        })
+        .collect();
+    assert_eq!(summary, left, "the summary and the plan disagree");
+    plan
+}
+
+#[test]
+fn a_summary_flags_a_game_whose_cue_sheet_no_imported_cue_pack_holds() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+    import_cue_pack(
+        &env,
+        &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
+    );
+
+    let unfillable = env.store.unfillable_games("Alpha").unwrap();
+
+    assert_eq!(
+        unfillable,
+        [quest_left_incomplete(
+            &[("Quest (USA).cue", Fill::NotInCuePacks)],
+            &["Test - System (cues).zip"]
+        )]
+    );
+    plan_agreeing(&env);
+}
+
+#[test]
+fn a_summary_reads_no_file_of_the_source_set() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
+    env.audit(AuditEvidence::Full);
+    // Gone since the audit: the summary tells what the audit found.
+    std::fs::remove_dir_all(env.set().join("Quest (USA)")).unwrap();
+
+    assert_eq!(
+        env.store.unfillable_games("Alpha").unwrap(),
+        [quest_left_incomplete(
+            &[("Quest (USA).cue", Fill::ImportCuePack)],
+            &[]
+        )]
+    );
+}
+
 #[test]
 fn a_game_lacking_its_cue_sheet_with_no_cue_pack_imported_says_to_import_one_for_its_dat() {
     let env = Env::with("Redump", &disc_games());
@@ -5470,7 +5526,7 @@ fn a_game_lacking_its_cue_sheet_with_no_cue_pack_imported_says_to_import_one_for
     write_loose_folder(&env.set(), "Quest (USA)", &quest[1..]);
     env.audit(AuditEvidence::Full);
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
     assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
     assert_eq!(
         plan.content.left_incomplete,
@@ -5493,7 +5549,7 @@ fn a_game_lacking_a_cue_sheet_no_imported_cue_pack_holds_names_the_packs_looked_
         &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
     );
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
     assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
     assert_eq!(
         plan.content.left_incomplete,
@@ -5520,7 +5576,7 @@ fn a_zipped_game_lacking_a_sheet_no_cue_pack_holds_says_to_add_the_whole_game() 
         &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
     );
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
 
     assert_eq!(
         plan.content.left_incomplete,
@@ -5541,7 +5597,7 @@ fn a_game_lacking_a_track_says_an_ingest_folder_item_would_fill_it() {
     write_loose_folder(&env.set(), "Quest (USA)", &quest[..3]);
     env.audit(AuditEvidence::Full);
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
     assert!(plan.content.items.is_empty(), "{:#?}", plan.content.items);
     assert_eq!(
         plan.content.left_incomplete,
@@ -5571,7 +5627,7 @@ fn a_misnamed_game_lacking_its_cue_sheet_is_left_whole_and_says_what_it_lacks() 
     env.audit(AuditEvidence::Full);
     assert_eq!(status_of(&env, "Quest (USA)"), GameStatus::Incomplete);
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
     assert!(
         plan.content
             .items
@@ -6162,7 +6218,7 @@ fn tracks_arriving_one_by_one_are_moved_into_the_loose_folder_and_the_plan_says_
         )]
     );
 
-    let plan = env.plan();
+    let plan = plan_agreeing(&env);
     let fill = item(&plan, "game:Quest (USA)");
     assert_eq!(fill.kind, RepairKind::Fill, "{fill:?}");
     assert!(

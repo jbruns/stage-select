@@ -587,6 +587,11 @@ fn a_game_whose_disk_no_ingest_folder_holds_is_left_incomplete_naming_the_disk()
     assert_eq!(status(&report, "blaster"), GameStatus::Incomplete);
 
     let plan = env.plan();
+    // The source set's summary says the same before you plan, naming no item.
+    assert_eq!(
+        &env.store.unfillable_games("mame").unwrap(),
+        &plan.content.left_incomplete
+    );
 
     let left = &plan.content.left_incomplete;
     assert_eq!(left.len(), 1, "{left:#?}");

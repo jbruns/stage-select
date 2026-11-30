@@ -1033,17 +1033,21 @@ fn PlanShown(desk: RepairDesk, plan: RepairPlan, replaced: bool) -> impl IntoVie
 pub const LEFT_INCOMPLETE: &str = "left-incomplete";
 
 /// The games a repair plan leaves incomplete because nothing holds a ROM each lacks, in a list of their own, each
-/// one's detail saying what it lacks, where Stage Select looked and what would fill it.
+/// one's detail saying what it lacks, where Stage Select looked and what would fill it. `title` names the list, "Left
+/// incomplete" on a plan.
 #[component]
-pub fn LeftIncompleteGames(games: Vec<LeftIncomplete>) -> impl IntoView {
+pub fn LeftIncompleteGames(
+    games: Vec<LeftIncomplete>,
+    #[prop(default = "Left incomplete")] title: &'static str,
+) -> impl IntoView {
     let count = games.len();
     let rows = Arc::new(games.into_iter().map(LeftRow).collect::<Vec<_>>());
     view! {
         <section aria-labelledby="left-incomplete-title">
-            <h3 id="left-incomplete-title">{format!("Left incomplete ({count})")}</h3>
+            <h3 id="left-incomplete-title">{format!("{title} ({count})")}</h3>
             <List
                 id="left-incomplete"
-                label="Left incomplete"
+                label=title
                 rows=Signal::stored(rows)
                 empty="Every game this plan repairs is made whole."
                 placeholder="Filter by game or ROM"

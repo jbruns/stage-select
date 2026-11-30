@@ -1022,6 +1022,14 @@ fn the_api_uploads_a_dat_registers_a_source_set_and_audits_it_end_to_end() {
     assert_eq!(summaries[0].set.name, set.name);
     assert_eq!(summaries[0].latest.as_ref(), Some(&summary));
     assert_eq!(summaries[0].repair, None);
+    // Every game it found is whole or missing, so none is one no repair can fill.
+    let unfillable: Vec<stage_select_api::repair::LeftIncomplete> =
+        client.json("/source-sets/Test%20-%20System/unfillable");
+    assert_eq!(unfillable, []);
+    assert_eq!(
+        status_of(client.get("/source-sets/Nothing/unfillable").call()),
+        404
+    );
 
     let report: Report = client.json(&format!("/audits/{audit_id}/report"));
     assert_eq!(report.schema, stage_select_api::SCHEMA);

@@ -23,8 +23,8 @@ use stage_select_api::ingest::FolderEntry;
 use stage_select_api::lifecycle::RegistrationKind;
 use stage_select_api::planning::PlanStep;
 use stage_select_api::repair::{
-    KeptFileReviewed, PlanRepair, PlannedStep, RepairChoice, RepairOutcome, RepairPlan,
-    RepairPlanContent, RepairRom, RepairStep, SeenFile, SourceSetMarker,
+    KeptFileReviewed, LeftIncomplete, PlanRepair, PlannedStep, RepairChoice, RepairOutcome,
+    RepairPlan, RepairPlanContent, RepairRom, RepairStep, SeenFile, SourceSetMarker,
 };
 use stage_select_api::storage::{StorageScope, placed_path, release_of, split_placed};
 use stage_select_api::{AuditEvidence, Job, JobKind, JobState, OpenRepair, Workers};
@@ -1042,6 +1042,90 @@ impl Store {
         self.plan_repair_metered(name, request, &PlanMeter::default())
     }
 
+    /// The Games of Source Set `name` that a repair planned now would leave Incomplete, because nothing it reads holds
+    /// a ROM each lacks, with each one's reason, as [`RepairPlan`]'s `left_incomplete` gives them (#389). Worked out
+    /// as it is asked for, from the latest Audit as it was stored, the cue packs and the assessed Ingest Folder items:
+    /// no file of the Source Set is read or walked. None before its first Audit, while its latest Audit is pruned or
+    /// was against another DAT than the one it is bound to, or while that Audit found no Game Incomplete.
+    pub fn unfillable_games(&self, name: &str) -> Result<Vec<LeftIncomplete>> {
+        let set = self.read(|c| set_by_name(c, name))?;
+        let record = &set.record;
+        let Some(audit) = self.history(name)?.into_iter().next() else {
+            return Ok(Vec::new());
+        };
+        let incomplete = audit.games.get(&stage_select_api::GameStatus::Incomplete);
+        if audit.pruned || incomplete.is_none_or(|n| *n == 0) {
+            return Ok(Vec::new());
+        }
+        let bound: bool = self.read(|c| {
+            Ok(c.query_row(
+                "SELECT r.dat_id = ?2 FROM audits a JOIN dat_revisions r ON r.id = a.dat_revision_id
+                 WHERE a.id = ?1",
+                params![audit.id, set.dat_id],
+                |r| r.get(0),
+            )?)
+        })?;
+        if !bound {
+            return Ok(Vec::new());
+        }
+        let report = self.report(audit.id)?;
+        let dat = Dat::read(&self.blob_path(&report.dat_revision.sha256))
+            .map_err(|e| Error::Io(e.to_string()))?;
+        // Where each Placed Game is, while the Audit found a file of it there, as a plan places it.
+        let reported: HashSet<&str> = report.entries.iter().map(|e| e.path.as_str()).collect();
+        let mut placed = HashMap::new();
+        let mut placed_files = HashMap::new();
+        let mut placed_chds = HashSet::new();
+        for file in self.read(|c| crate::placements::placed_files_of(c, set.id))? {
+            let at = placed_path(file.library_folder, &file.path);
+            if file.chd {
+                placed_chds.insert(at.clone());
+            }
+            if reported.contains(at.as_str()) {
+                placed.entry(file.game.clone()).or_insert_with(|| {
+                    let dir = file.path.rsplit_once('/').map_or("", |(dir, _)| dir);
+                    Some((file.library_folder, dir.to_owned()))
+                });
+            }
+            placed_files.insert(at, file.game);
+        }
+        let storage =
+            self.read(|c| crate::storage::policy(c, StorageScope::SourceSets, &record.dat))?;
+        let cues = self.cue_sheets(&record.dat)?;
+        let (ingest_folders, cue_packs) = self.looked_in(&record.dat)?;
+        let candidates =
+            self.read(|c| fill_candidates(c, &record.name, &report.dat_revision.sha256))?;
+        let covering = self.covering(record)?;
+        Ok(planning::unfillable(&planning::Stored {
+            report: &report,
+            looked: planning::Looked::new(
+                &report,
+                &dat,
+                &record.dat,
+                &cue_packs,
+                &ingest_folders,
+                &placed,
+            ),
+            storage,
+            cues: &cues,
+            candidates: &candidates,
+            covers: &|game| covering.covers(game),
+            placed_files: &placed_files,
+            placed_chds: &placed_chds,
+        }))
+    }
+
+    /// Where a ROM no file of a Source Set of DAT `dat` holds is looked for: every Ingest Folder, by its Root's name,
+    /// and every cue pack of the DAT whose file is kept, by its file name.
+    fn looked_in(&self, dat: &str) -> Result<(Vec<String>, Vec<String>)> {
+        let ingest_folders: Vec<String> = self.roots().ingest().map(|r| r.name.clone()).collect();
+        let cue_packs: Vec<String> = (self.cue_packs()?.into_iter())
+            .filter(|p| p.dat == dat && p.blob_present)
+            .map(|p| p.file)
+            .collect();
+        Ok((ingest_folders, cue_packs))
+    }
+
     /// [`Store::plan_repair`], counting in `meter` how far it has got: the files walked, then the DAT's Games
     /// planned.
     pub fn plan_repair_metered(
@@ -1224,13 +1308,7 @@ impl Store {
         let storage =
             self.read(|c| crate::storage::policy(c, StorageScope::SourceSets, &record.dat))?;
         let cues = self.cue_sheets(&record.dat)?;
-        // Where a ROM no source holds was looked for: every Ingest Folder, and every cue pack of the DAT whose file
-        // is kept.
-        let ingest_folders: Vec<String> = self.roots().ingest().map(|r| r.name.clone()).collect();
-        let cue_packs: Vec<String> = (self.cue_packs()?.into_iter())
-            .filter(|p| p.dat == record.dat && p.blob_present)
-            .map(|p| p.file)
-            .collect();
+        let (ingest_folders, cue_packs) = self.looked_in(&record.dat)?;
         let covering = self.covering(record)?;
         let planned = planning::plan(&planning::Inputs {
             report: &report,

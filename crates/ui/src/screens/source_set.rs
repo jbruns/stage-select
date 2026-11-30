@@ -10,11 +10,11 @@ use leptos_router::hooks::{use_params_map, use_query_map};
 use stage_select_api::additions::AdditionsSet;
 use stage_select_api::build::{BuildSummary, LibraryFolder};
 use stage_select_api::ingest::IngestPlan;
-use stage_select_api::repair::RepairPlan;
+use stage_select_api::repair::{LeftIncomplete, RepairPlan};
 use stage_select_api::{
-    AuditEvidence, AuditSummary, Dat, DatChange, FollowedRevision, Job, OutsideCoverage,
-    Placements, SetDat, SetFollow, SetHoldingFolder, SetRepairsMayChange, SourceSetChanged,
-    SourceSetRecord, SourceSetSummary, StartAudit, StatWalk,
+    AuditEvidence, AuditSummary, Dat, DatChange, FollowedRevision, GameStatus, Job,
+    OutsideCoverage, Placements, SetDat, SetFollow, SetHoldingFolder, SetRepairsMayChange,
+    SourceSetChanged, SourceSetRecord, SourceSetSummary, StartAudit, StatWalk,
 };
 
 use crate::api;
@@ -37,7 +37,7 @@ use crate::parts::message::{Problem, Said};
 use crate::parts::outcome::{JobOutcome, Report, Reports, ShowReports};
 use crate::parts::overlay::{Drawer, Menu, MenuItem};
 use crate::parts::status::{
-    GameFlag, LibraryStatus, Placement, StaleCause, Status, StatusBadge, StatusIcon,
+    GameFlag, LibraryStatus, Placement, StaleCause, Status, StatusBadge, StatusCount, StatusIcon,
 };
 use crate::parts::tabs::{Tab, Tabs, use_tab};
 use crate::placement_model::{
@@ -51,7 +51,7 @@ use crate::screens::kept::KeptFiles;
 use crate::screens::library_folders::live_jobs;
 use crate::screens::lifecycle::{LifecycleSection, Paths, PlanAction, UnregisterAction};
 use crate::screens::permissions::{PermissionsTab, Place};
-use crate::screens::repair::{RepairDesk, RepairTab};
+use crate::screens::repair::{LeftIncompleteGames, RepairDesk, RepairTab};
 use crate::screens::source_sets::{
     Proposal, ProposalStatus, RepairNow, folder_notice, new_library_href, preview_href,
     repair_plan_href, stale_lines, start_audit, start_check, tab_href,
@@ -409,6 +409,38 @@ fn SetPage(set: SourceSetRecord) -> impl IntoView {
     }
 }
 
+/// The games of source set `name` no repair can fill now, worked out from its latest audit as the overview opens: their
+/// count in a strip of its own, and the list of them, each one's detail saying what it lacks and what would fill it.
+/// Nothing shows while it has none.
+#[component]
+fn Unfillable(name: String) -> impl IntoView {
+    let games = LocalResource::new(move || {
+        let url = format!("/source-sets/{}/unfillable", api::segment(&name));
+        async move { api::get::<Vec<LeftIncomplete>>(&url).await }
+    });
+    move || match games.get() {
+        None => ().into_any(),
+        Some(Err(message)) => view! { <Problem message /> }.into_any(),
+        Some(Ok(games)) if games.is_empty() => ().into_any(),
+        Some(Ok(games)) => {
+            let count = games.len();
+            view! {
+                <div class="summary-strip">
+                    <h2 class="strip-label">"Repairs"</h2>
+                    <ul class="counts" aria-label="Games no repair can fill">
+                        <StatusCount status=GameStatus::Incomplete what=UNFILLABLE>{count}</StatusCount>
+                    </ul>
+                </div>
+                <LeftIncompleteGames games title=UNFILLABLE />
+            }
+            .into_any()
+        }
+    }
+}
+
+/// What the overview calls the games no repair can fill.
+const UNFILLABLE: &str = "No repair can fill";
+
 /// The overview: why the source set stands as it does, the latest audit's games and findings, each count opening
 /// the list it counts, and where its games are kept under single copy. Its coverage, its facts, the export of what's
 /// missing and unregistering wait folded beneath.
@@ -450,6 +482,7 @@ fn Overview(
             <AuditCounts audit=a.clone() lists=summary_model::ON_SOURCE_SET covered />
             {unavailable_note}
             {outside_line}
+            {summary_model::may_be_unfillable(a).then(|| view! { <Unfillable name=name.clone() /> })}
         }
         .into_any(),
     };
