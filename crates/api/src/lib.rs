@@ -27,6 +27,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+/// A UTC timestamp as `(seconds, nanoseconds)` text that sorts in time order, or `None` when it is not one.
+fn instant(timestamp: &str) -> Option<(&str, String)> {
+    let rest = timestamp.strip_suffix('Z')?;
+    let seconds = rest.get(..19)?;
+    let fraction = rest[19..].strip_prefix('.').unwrap_or("");
+    fraction
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| (seconds, format!("{fraction:0<9}")))
+}
+
+/// Whether UTC timestamp `a` is before `b`; false when either is not a timestamp.
+pub fn earlier(a: &str, b: &str) -> bool {
+    matches!((instant(a), instant(b)), (Some(a), Some(b)) if a < b)
+}
+
 pub use dat::DatFormat;
 pub use report::*;
 pub use roots::Root;
@@ -612,6 +628,25 @@ pub struct SourceSetSummary {
     /// as if it had none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub coverage_unavailable: bool,
+    /// Each registered Library Folder bound to it, by Root and path; unregistered ones are left out.
+    #[serde(default)]
+    pub library_folders: Vec<BoundFolder>,
+}
+
+/// A registered Library Folder bound to a Source Set, as its [`SourceSetSummary`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundFolder {
+    pub id: i64,
+    pub root: String,
+    /// Relative to the Root, with `/` separators.
+    pub path: String,
+    /// The Selection Profile whose Selections are built in it.
+    pub profile: String,
+    /// Its status as `GET /libraries` would give it: [`build::LibraryFolder::status`] of its record.
+    pub status: build::LibraryFolderStatus,
+    /// How many of the Source Set's Games are placed in it under Single Copy; absent when it holds none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed: Option<u64>,
 }
 
 /// Entries of an Audit counted under a Coverage: those whose ROMs, matched or named, belong to a covered Game, and

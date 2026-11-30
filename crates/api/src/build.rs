@@ -96,6 +96,94 @@ pub struct LibraryFolder {
     pub removed: Vec<RemovedGame>,
 }
 
+impl LibraryFolder {
+    /// Whether its latest check, made since its current build, found it differs from that build.
+    pub fn drifted(&self) -> bool {
+        let (Some(check), Some(build)) = (&self.check, &self.build) else {
+            return false;
+        };
+        check.drifted_from(build.finished_at.as_deref().unwrap_or(&build.started_at))
+    }
+
+    /// What is true of it, from which its [`LibraryFolderStatus`] follows. Its `running` is the Job the store knows
+    /// of; a client that follows Jobs live may know of one sooner.
+    pub fn facts(&self) -> LibraryFolderFacts {
+        LibraryFolderFacts {
+            running: self.active_job.is_some(),
+            plan_open: self.plan_open,
+            drift: self.drifted(),
+            incomplete: self
+                .incomplete
+                .as_ref()
+                .is_some_and(IncompleteCounts::makes_incomplete)
+                || self.unfinished.is_some(),
+            stale: !self.stale.is_empty(),
+            // A first Build that failed or was interrupted wrote some files: the folder is Incomplete, not never
+            // built.
+            built: self.build.is_some() || self.unfinished.is_some(),
+        }
+    }
+
+    /// Its status, as the Library Folders list shows it.
+    pub fn status(&self) -> LibraryFolderStatus {
+        self.facts().status()
+    }
+}
+
+/// A Library Folder's status, highest precedence first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryFolderStatus {
+    /// A Build or check is queued or running for it.
+    Running,
+    /// A Build plan waits on approval.
+    PlanOpen,
+    /// Its latest check, made since its current Build, found its files differ from that Build.
+    Drift,
+    /// Its current Build lacks Games its Selection chose, or its latest Build stopped before it finished.
+    Incomplete,
+    /// Its Source Set, Coverage or Selection Profile changed since its current Build.
+    Stale,
+    Current,
+    NeverBuilt,
+}
+
+/// What is true of a Library Folder, from which its [`LibraryFolderStatus`] follows: the one rule the Service and
+/// the workbench share.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LibraryFolderFacts {
+    /// A Job is queued or running for it.
+    pub running: bool,
+    /// A Build plan is proposed and not yet approved.
+    pub plan_open: bool,
+    pub drift: bool,
+    pub incomplete: bool,
+    pub stale: bool,
+    pub built: bool,
+}
+
+impl LibraryFolderFacts {
+    /// The status of highest precedence that applies. Drift, Incomplete and Stale apply only to a folder built.
+    pub fn status(self) -> LibraryFolderStatus {
+        use LibraryFolderStatus as S;
+        if self.running {
+            S::Running
+        } else if self.plan_open {
+            S::PlanOpen
+        } else if !self.built {
+            S::NeverBuilt
+        } else if self.drift {
+            S::Drift
+        } else if self.incomplete {
+            S::Incomplete
+        } else if self.stale {
+            S::Stale
+        } else {
+            S::Current
+        }
+    }
+}
+
 /// One thing that changed since a Library Folder's current Build: its Source Set, its Source Set's Coverage, or its
 /// Selection Profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1465,6 +1553,16 @@ pub struct CheckSummary {
     pub drift: u64,
     /// Entries Stage Select did not build that you acknowledged, unchanged since; not counted as drift.
     pub acknowledged: u64,
+}
+
+impl CheckSummary {
+    /// Whether this check, made no earlier than `built` (the current Build's end, or its start when it has none),
+    /// found the folder differs from that Build. A check made before the Build says nothing of it.
+    pub fn drifted_from(&self, built: &str) -> bool {
+        !crate::earlier(&self.at, built)
+            && (self.marker.is_some()
+                || self.repacked + self.conflict + self.missing + self.unreadable + self.drift > 0)
+    }
 }
 
 /// A read-only check of a Library Folder against the store's record of it.
