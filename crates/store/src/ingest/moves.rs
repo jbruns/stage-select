@@ -1379,7 +1379,15 @@ impl Store {
                             ),
                         )
                         .map(|r| r.map(|_| String::new())),
-                    Err(why) => self.fail_move(m.id, why).map(|r| r.map(|_| String::new())),
+                    // A copy a stop left part way that doesn't check out is removed, while it is still the file
+                    // staged.
+                    Err(why) => {
+                        if is_file(dest, &staged_name, staged, None).map_err(io)? {
+                            dest.unlink(&staged_name).map_err(io)?;
+                            dest.sync_holding(&staged_name).map_err(io)?;
+                        }
+                        self.fail_move(m.id, why).map(|r| r.map(|_| String::new()))
+                    }
                 };
             }
         }

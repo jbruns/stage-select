@@ -1668,6 +1668,18 @@ fn a_disc_copied_into_its_folder_mounted_inside_the_play_library_is_placed() {
             .join(format!("{CD}.cue"))
             .exists()
     );
+    // What a stop just after a copy was put in place can leave: the folder it was staged in, empty, which is Stage
+    // Select's own and no drift.
+    std::fs::create_dir(nested.join(".stage-select")).unwrap();
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    let again = env.plan(&folder, selection);
+    assert!(
+        again.content.removals.is_empty() && again.content.blockers.is_empty(),
+        "{:?} {:?}",
+        again.content.removals,
+        again.content.blockers
+    );
 }
 
 /// A disc placed in a play library folder goes home by a copy into its loose folder, there inside the source set on a

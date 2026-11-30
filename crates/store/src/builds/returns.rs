@@ -1360,6 +1360,9 @@ impl Store {
         let outputs = self.read(|c| output_rows(c, p.build, seq))?;
         for (o, f) in outputs.iter().zip(&r.files) {
             let Some(id) = o.id else {
+                if let Some(staged) = &o.staged {
+                    remove_stage(&set.dir, staged);
+                }
                 continue;
             };
             if set

@@ -123,6 +123,10 @@ pub(crate) fn copy(
         && let Some(st) = d.dir.stat(d.name).map_err(io_err)?
         && is_file(&st, id)
     {
+        // The folder it was staged in, emptied by the rename, a stop may have left.
+        if let Some(staged) = &intent.staged {
+            remove_stage(d.root, staged);
+        }
         return Ok(Ok(st));
     }
     // A copy a stop left unpublished is removed, only while it is the file recorded, and made again.
@@ -156,6 +160,7 @@ pub(crate) fn copy(
     let out = match create_staged(d.root, &staged) {
         Ok(out) => out,
         Err(e) => {
+            remove_stage(d.root, &staged);
             intents.save(&Intent::default())?;
             return Ok(Err(format!("{} could not be copied: {e}", o.label)));
         }
