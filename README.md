@@ -2985,29 +2985,52 @@ write, so that it can start scans. Signed in as that user, create a client API t
 and enter it in the RomM settings. If you sign in to RomM with OIDC, create the token while you are signed in: an OIDC
 sign-in can't call RomM's API itself.
 
-**Leave RomM's own rescans off.** Stage Select asks RomM to scan a platform when a job changes that platform's files,
-so RomM needs no watcher or schedule. Leave `ENABLE_RESCAN_ON_FILESYSTEM_CHANGE` and `ENABLE_SCHEDULED_RESCAN` unset or
-`false`, as they are by default. RomM's docs say its watcher can be unreliable over SMB or NFS, and warn against it
-while another tool writes the library.
+**Leave RomM's watcher off.** Stage Select asks RomM to scan a platform when a job changes that platform's files,
+so RomM needs no watcher. Leave `ENABLE_RESCAN_ON_FILESYSTEM_CHANGE` unset or `false`, as it is by default. RomM's
+docs say its watcher can be unreliable over SMB or NFS, and warn against it while another tool writes the library.
+
+**A scheduled rescan is optional.** RomM's scheduled rescan (`ENABLE_SCHEDULED_RESCAN`, with the time in
+`SCHEDULED_RESCAN_CRON`) is a quick scan of every platform. It catches anything a job's own scan missed, such as a
+scan RomM was down for, and leaves the games RomM already knows as they are. Schedule it for a time you don't run
+builds. RomM runs one scan at a time, so a job that ends while the scheduled rescan runs waits up to 10 minutes for
+RomM. If it is still busy then, the job warns that its platform wasn't scanned, and its Additions collection update
+and comparison are skipped until your next build, or until you choose **Compare again**.
 
 **Metadata.** Stage Select names each file as its DAT names it, so RomM can match a game by its name as well as its
-hash. Turn Hasheous off: leave `HASHEOUS_API_ENABLED` unset or `false`. Use ScreenScraper instead, which matches by
-hash and by name: set `SCREENSCRAPER_USER` and `SCREENSCRAPER_PASSWORD`. For artwork, add libretro's thumbnails,
-which need no account: RomM looks them up by exact file name first, then by a close name. Put both first in
-RomM's `config.yml`, at `/romm/config/config.yml`:
+hash. Use ScreenScraper first, which matches by hash and by name: set `SCREENSCRAPER_USER` and
+`SCREENSCRAPER_PASSWORD`. For artwork, add libretro's thumbnails, which need no account: RomM looks them up by exact
+file name first, then by a close name.
+
+Hasheous is optional and needs no account. Turn it on with `HASHEOUS_API_ENABLED=true` and RomM marks each game it
+finds in No-Intro, Redump, TOSEC or MAME as verified, and fills in a title wherever ScreenScraper found none. RomM
+sends it only each file's hashes, not its name, to `hasheous.org`, or to your own copy of Hasheous if you set
+`HASHEOUS_API_URL`. Before you turn it on, know what it costs:
+
+- the game Hasheous links a file to in IGDB is its own automatic match by name, and is sometimes the wrong game;
+- RomM looks an arcade ZIP up by its largest file alone, which some games share, so arcade matches are the least
+  reliable;
+- if Hasheous stops answering, RomM waits up to two minutes for each new game, so a build's scan can outlast the
+  10 minutes Stage Select waits for it;
+- additions are in no DAT, so RomM never marks them verified.
+
+Put the providers in this order in RomM's `config.yml`, at `/romm/config/config.yml`, so ScreenScraper's title wins
+wherever it found the game:
 
 ```yaml
 scan:
   priority:
     metadata:   # where RomM takes titles and descriptions from, best first
       - ss      # ScreenScraper
+      - hasheous
     artwork:    # where RomM takes covers and screenshots from, best first
       - ss
       - libretro
+      - hasheous
 ```
 
-If you store disc games as CHD, expect them to match mostly by name. A CHD's own hash is in no Redump DAT, and how
-well a provider matches the hash of the disc inside a CHD varies.
+If you store disc games as CHD, expect them to match mostly by name. A CHD's own hash is in no Redump DAT. Hasheous
+matches a CHD only where MAME's software lists hold it, and how well other providers match the hash of the disc inside
+a CHD varies.
 
 **Leave RomM's writing features off.** These write into your library, so they fail on a read-only mount and would
 change files Stage Select built:
