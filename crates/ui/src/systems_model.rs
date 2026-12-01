@@ -212,8 +212,8 @@ pub fn compare(a: &System, b: &System) -> Ordering {
         .then_with(|| a.name.cmp(&b.name))
 }
 
-/// Every Source Set as a system, in the panel's order. `jobs` are the live book's, applied as the Source sets list
-/// and `folder_lines` apply them, so a Job just started shows before the summaries are fetched again. `failed` are
+/// Every Source Set as a system, in the panel's order. `jobs` are the live book's, applied as `folder_lines` applies
+/// them, so a Job just started shows before the summaries are fetched again. `failed` are
 /// `/failed-jobs`: with the live book, they say whose latest Audit failed (`system_model::failed_audit`).
 pub fn systems(summaries: &[SourceSetSummary], jobs: &[Job], failed: &[Job]) -> Vec<System> {
     let running = source_set_model::running(jobs);

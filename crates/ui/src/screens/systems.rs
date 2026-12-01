@@ -469,7 +469,7 @@ fn SystemsPanel() -> impl IntoView {
                         return None;
                     }
                     Some(if !ready.get() {
-                        view! { <p class="panel-empty">"Loading the systems…"</p> }.into_any()
+                        view! { <p class="panel-empty" aria-live="polite">"Loading the systems…"</p> }.into_any()
                     } else if total == 0 {
                         view! {
                             <p class="panel-empty">"No systems yet. Register a source set to add one."</p>

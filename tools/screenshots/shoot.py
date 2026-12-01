@@ -65,8 +65,8 @@ made.
 Twelve screens aren't a route alone. library-remove checks two of play/atari-2600-removed's built files and opens
 the drawer that removes their games, with Delete chosen. library-delete opens play/atari-2600-old's lifecycle fold
 and asks to delete the folder. root-register and source-set-register open the Register drawer of Roots and of
-the systems panel's header (+), the latter with "Only some regions" chosen, and capture the drawer whole; root-edit opens the root
-sets' row and its Edit drawer, and system-settings captures a system's settings column whole. Three are captured at 1440px
+the systems panel's header (+), the latter with "Only some regions" chosen, and capture the drawer whole; root-edit
+opens the root sets' row and its Edit drawer, and system-settings captures a system's settings column whole. Three are captured at 1440px
 only. row-states checks the DATs list's fourth row, then
 opens, checks, puts the keyboard cursor on and hovers its second row, and captures the list and its detail. It fails
 the run if its cursor row's brackets (their computed background-image) are missing while the grid has keyboard

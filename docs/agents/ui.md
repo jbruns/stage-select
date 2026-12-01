@@ -295,8 +295,8 @@ subtree that reloads when jobs settle, or the outcome is lost, or made again wit
 - Interrupted or cancelled: a notice, how far it got, and the job's link.
 
 Where one action starts several jobs, keep a `Reports` and show it with `ShowReports`: `reports.started(result,
-doing)` adds a job's outcome or its refusal, and refusals lead. The pure parts (`shown`, `tally`, `Outcome::href`) are host-tested
-in `outcome.rs`; add a job kind's wording and link there, never on a screen.
+doing)` adds a job's outcome or its refusal, and refusals lead. The pure parts (`shown`, `tally`, `Outcome::href`)
+are host-tested in `outcome.rs`; add a job kind's wording and link there, never on a screen.
 
 ### Pending and problems
 
@@ -703,7 +703,8 @@ its pure logic is `systems_model`. The shell holds the systems (`Systems`, a con
 itself with the first system the panel shows (`systems_model::landing`: the first after its filter, else the first of
 all). With no system it shows `NextAction` with Register, and doesn't redirect. Register's drawer is the shell's: the
 panel's header (**+**, kept on the rail), its empty state and `/systems` open it, and it opens the system it adds.
-Old `/source-sets` links land on `/systems` through `OldSourceSetLink`, keeping the query, and go on from there. The panel's view and whether it is collapsed persist in local storage (`stage-select.systems.view`,
+Old `/source-sets` links land on `/systems` through `OldSourceSetLink`, keeping the query, and go on from there.
+The panel's view and whether it is collapsed persist in local storage (`stage-select.systems.view`,
 `stage-select.systems.collapsed`); the URL carries only the open system. Each system is one link drawn four ways by
 CSS (cells, tiles, list, rail) whose name carries its status and counts. One bracket element per region is moved onto
 the open system (`place_cursor`), never drawn per item; opening another system, changing the view, or hiding or

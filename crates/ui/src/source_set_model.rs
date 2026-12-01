@@ -560,7 +560,7 @@ pub fn selection_option(selection: &stage_select_api::SelectionRecord) -> String
     )
 }
 
-/// A library folder bound to a source set, as the source sets list's detail pane shows it.
+/// A library folder bound to a source set, with its live status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderLine {
     /// Its live status, as the Library folders list shows it.
@@ -628,7 +628,7 @@ mod tests {
     use super::*;
     use crate::parts::status::SourceSetStatus;
 
-    /// A source set's status from its summary alone, as the systems panel works it out.
+    /// A source set's status from its summary alone, with no failed audit job.
     fn status(summary: &SourceSetSummary, running: bool) -> SourceSetStatus {
         SourceSetStatus::of(facts(summary, running))
     }
