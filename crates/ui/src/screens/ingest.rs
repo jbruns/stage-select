@@ -23,7 +23,7 @@ use crate::api;
 use crate::app::{Loading, navigator, use_ingest_changed};
 use crate::events::use_live;
 use crate::ingest_model::{
-    self, Ask, Asked, Choices, Count, Decision, FOLDER, FolderItem, Lens, VIEW, VIEW_KEPT,
+    self, Ask, Asked, Choices, Count, Decision, FOLDER, FolderItem, Lens, Made, VIEW, VIEW_KEPT,
     VIEW_PLAN,
 };
 use crate::kept_model::KeptPlace;
@@ -34,13 +34,15 @@ use crate::parts::legend::{Legend, present};
 use crate::parts::list::{
     Clip, Column, Keep, List, ListRow, RowAction, Selected, ToolAction, Width, last_good_rows,
 };
+use crate::parts::list_model;
 use crate::parts::message::{Message, MessageKind, Problem};
 use crate::parts::outcome::{JobOutcome, job_href};
+use crate::parts::overlay::Tooltip;
 use crate::parts::pending::ActionPending;
 use crate::parts::plan::{self, KindCounts};
 use crate::parts::status::{IngestStatus, Status, StatusBadge, StatusIcon};
 use crate::parts::tabs::{Tab, Tabs, tab_link};
-use crate::parts::url_state::use_query_edit;
+use crate::parts::url_state::{use_list_query, use_query_edit};
 use crate::screens::additions::{
     AdditionFields, AdditionsList, SYSTEM, SetView, in_system, new_addition,
 };
@@ -173,6 +175,14 @@ fn ItemsLens() -> impl IntoView {
     view! {
         {loading}
         <FolderBar latest chosen refresh />
+        <p class="lede">{move || match chosen.get() {
+            Some(f) => folder_head(&f),
+            None => latest.with(|l| match l.as_ref().map_or(0, |l| l.folders.len()) {
+                0 => String::new(),
+                1 => "Items of your 1 ingest folder.".to_string(),
+                n => format!("Items of all {n} ingest folders. Choose a folder to scan it or see its kept files."),
+            }),
+        }}</p>
         {move || {
             let root = folder.get();
             match (root, view_of.get().as_deref()) {
@@ -301,7 +311,7 @@ fn FolderBar(
                             <LabelledIcon glyph=Glyph::RefreshCw label="Scan now" />
                         </button>
                         <A href=kept.kept_href()>"Kept files"</A>
-                        <A href=ingest_model::kept_view_href(&f.root)>"Restore kept files"</A>
+                        <A href=ingest_model::kept_view_href(&f.root)>"Restore or delete kept files"</A>
                     }
                     .into_any()
                 }
@@ -363,6 +373,25 @@ fn FolderPlan(shown: Signal<Option<Option<i64>>>, refresh: RwSignal<u64>) -> imp
             Some(Some(plan)) => view! { <IngestPlanReview plan refresh /> }.into_any(),
         }}
     }
+}
+
+/// The head of the items of `folder`: when it was last scanned, and how often it is.
+fn folder_head(folder: &IngestFolder) -> String {
+    if folder.id.is_none() {
+        return format!(
+            "Ingest folder {} isn't registered, so it isn't scanned.",
+            folder.root
+        );
+    }
+    let last = match folder.last_scan_at.as_deref() {
+        Some(at) => format!("scanned {}", when(at)),
+        None => "not scanned yet".into(),
+    };
+    let every = match folder.scan_every_minutes {
+        Some(m) => format!(", and every {m} minutes"),
+        None => ", and when you ask".into(),
+    };
+    format!("Ingest folder {}: {last}{every}.", folder.root)
 }
 
 /// The folder's path, how long its items settle, and when it is scanned.
@@ -511,6 +540,7 @@ enum ItemCol {
     Status,
     Name,
     Folder,
+    System,
     Proposed,
     Choice,
     Size,
@@ -535,6 +565,14 @@ impl ItemRow {
                     .map(Some),
             )
             .collect()
+    }
+
+    /// The system it goes to, if one is known yet: tracked, so it follows what you choose to add it as.
+    fn system(&self) -> String {
+        let choices = Choices {
+            additions: self.edits.get(),
+        };
+        ingest_model::system_of(&self.item, &choices).unwrap_or_default()
     }
 
     fn picked(&self) -> Option<Decision> {
@@ -581,6 +619,7 @@ impl ListRow for ItemRow {
         ItemCol::Status,
         ItemCol::Name,
         ItemCol::Folder,
+        ItemCol::System,
         ItemCol::Proposed,
         ItemCol::Choice,
         ItemCol::Size,
@@ -603,6 +642,9 @@ impl ListRow for ItemRow {
             ItemCol::Folder => Column::new("folder", "Folder", Width::Flex { min: 6.0, share: 1 })
                 .sortable()
                 .hint("The ingest folder it arrived in"),
+            ItemCol::System => Column::new("system", "System", Width::Flex { min: 8.0, share: 2 })
+                .sortable()
+                .hint("The source set it fills, or the system you add it to"),
             ItemCol::Proposed => Column::new(
                 "proposed",
                 "Proposed",
@@ -630,9 +672,10 @@ impl ListRow for ItemRow {
 
     fn search(&self) -> String {
         format!(
-            "{} {} {} {}",
+            "{} {} {} {} {}",
             self.item.name,
             self.folder,
+            self.system(),
             self.status.look().label,
             self.proposed()
         )
@@ -645,6 +688,7 @@ impl ListRow for ItemRow {
             }
             ItemCol::Name => view! { <Clip text=self.item.name.clone() /> }.into_any(),
             ItemCol::Folder => view! { <Clip text=self.folder.clone() /> }.into_any(),
+            ItemCol::System => view! { <Clip text=self.system() /> }.into_any(),
             ItemCol::Proposed => view! { <Clip text=self.proposed() /> }.into_any(),
             ItemCol::Choice if self.offers().len() > 1 => choice_control(self),
             ItemCol::Choice => ().into_any(),
@@ -657,6 +701,7 @@ impl ListRow for ItemRow {
             ItemCol::Status => self.status.rank().cmp(&other.status.rank()),
             ItemCol::Name => self.item.name.cmp(&other.item.name),
             ItemCol::Folder => self.folder.cmp(&other.folder),
+            ItemCol::System => self.system().cmp(&other.system()),
             ItemCol::Proposed => self.proposed().cmp(&other.proposed()),
             ItemCol::Choice => choice_name(self.picked()).cmp(choice_name(other.picked())),
             ItemCol::Size => self.item.file.size.cmp(&other.item.file.size),
@@ -666,25 +711,6 @@ impl ListRow for ItemRow {
 
 /// The `status` URL value: the one status the list shows, if you chose one.
 const STATUS: &str = "status";
-
-/// What one request of a set of decisions came to.
-#[derive(Debug, Clone)]
-enum Made {
-    /// A plan made, with what it does.
-    Planned {
-        folder: String,
-        plan: i64,
-        line: String,
-    },
-    Dismissed {
-        folder: String,
-        items: usize,
-    },
-    Refused {
-        folder: String,
-        why: String,
-    },
-}
 
 /// The items of the folders shown: a strip of how many show each status, with the decisions you can apply to all of
 /// them; the list, with decisions on the items you check and a choice per item; and "Plan N decisions", which makes
@@ -771,11 +797,13 @@ fn Items(
     let made = RwSignal::new(Vec::<Made>::new());
     let deciding = RwSignal::new(String::new());
     let go = navigator();
-    let decide = Action::new_local(move |asked: &Asked| {
-        let asked = asked.clone();
+    // Each request's items by name, so a refusal names them.
+    let decide = Action::new_local(move |(asked, named): &(Asked, BTreeMap<i64, String>)| {
+        let (asked, named) = (asked.clone(), named.clone());
         async move {
             let mut done = Vec::new();
             for a in asked.asks {
+                let ids = a.items().to_vec();
                 let base = format!("/ingest-folders/{}", api::segment(&a.folder));
                 let result = match a.ask {
                     Ask::Plan(body) => api::post::<_, IngestPlan>(&format!("{base}/plans"), &body)
@@ -798,9 +826,14 @@ fn Items(
                         items: d.len(),
                     }),
                 };
-                done.push(result.unwrap_or_else(|why| Made::Refused {
-                    folder: a.folder,
-                    why,
+                done.push(result.unwrap_or_else(|why| {
+                    // A refused item keeps the decision, staged, for you to try again.
+                    picks.update(|p| p.extend(ids.iter().map(|id| (*id, a.decision))));
+                    Made::Refused {
+                        folder: a.folder,
+                        items: ids.iter().filter_map(|id| named.get(id).cloned()).collect(),
+                        why,
+                    }
                 }));
             }
             refresh.update(|n| *n += 1);
@@ -847,20 +880,57 @@ fn Items(
         // The picks acted on are done with.
         let acted: Vec<i64> = chosen.iter().map(|(id, _)| *id).collect();
         picks.update(|p| p.retain(|id, _| !acted.contains(id)));
-        decide.dispatch_local(asked);
+        let named = rows
+            .iter()
+            .filter(|r| acted.contains(&r.item.id))
+            .map(|r| (r.item.id, r.item.name.clone()))
+            .collect();
+        decide.dispatch_local((asked, named));
     });
     let apply = Callback::new(move |(decision, asked): (Decision, Vec<i64>)| {
         run.run(asked.into_iter().map(|id| (id, decision)).collect())
     });
-    // Your picks among the items shown, in the list's order.
-    let picked = Memo::new(move |_| {
+    // Your picks among the items you see, in the list's order: those the folder, status or text filter hides aren't
+    // planned, and are counted apart.
+    let (list_query, _) = use_list_query();
+    let picks_seen = Memo::new(move |_| {
         let p = picks.get();
-        all.with(|rows| {
+        let only = only.get();
+        let needle = list_query.with(|q| list_model::needle(&q.filter));
+        let seen: Vec<(i64, Decision)> = rows.with(|rows| {
             rows.iter()
+                .filter(|r| {
+                    ingest_model::shown(only, r.status)
+                        && r.search().to_lowercase().contains(&needle)
+                })
                 .filter_map(|r| p.get(&r.item.id).map(|d| (r.item.id, *d)))
-                .collect::<Vec<_>>()
-        })
+                .collect()
+        });
+        // Picks on items still listed in any folder, the folder filter's hidden ones included.
+        let listed = latest.with(|l| {
+            l.as_ref().map_or(0, |l| {
+                l.items
+                    .iter()
+                    .flat_map(|(_, items)| items)
+                    .filter(|i| p.contains_key(&i.id))
+                    .count()
+            })
+        });
+        let hidden = listed.saturating_sub(seen.len());
+        (seen, hidden)
     });
+    let picked = Memo::new(move |_| picks_seen.with(|(seen, _)| seen.clone()));
+    let hidden_note = move || {
+        let hidden = picks_seen.with(|(_, hidden)| *hidden);
+        (hidden > 0).then(|| {
+            let what = if hidden == 1 {
+                "1 more item you picked a decision for is hidden by your filters, so it isn't planned.".to_string()
+            } else {
+                format!("{hidden} more items you picked a decision for are hidden by your filters, so they aren't planned.")
+            };
+            view! { <p class="note">{what}</p> }
+        })
+    };
 
     let actions = Decision::ALL
         .into_iter()
@@ -961,7 +1031,7 @@ fn Items(
         plans.get().into_iter().map(|(folder, plan)| {
             let id = plan.id;
             let n = plan.content.items.len();
-            let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
+            let what = ingest_model::items_text(n);
             let href = ingest_model::plan_href(&folder, id);
             match plan.approval {
                 Some(_) => view! {
@@ -985,31 +1055,23 @@ fn Items(
     let made_view = move || {
         let done = made.get();
         (!done.is_empty()).then(|| {
-            let planned = done.iter().filter(|m| matches!(m, Made::Planned { .. })).count();
-            let refused = done.iter().filter(|m| matches!(m, Made::Refused { .. })).count();
-            let kind = if refused > 0 { MessageKind::PROBLEM } else { MessageKind::DONE };
-            let lead = match (planned, refused) {
-                (1, 0) => "Made 1 plan.".to_string(),
-                (n, 0) => format!("Made {n} plans, one per folder and decision."),
-                (n, r) => format!("Made {n} of {} plans; {r} refused.", n + r),
-            };
+            let refused = done.iter().any(|m| matches!(m, Made::Refused { .. }));
+            let kind = if refused { MessageKind::PROBLEM } else { MessageKind::DONE };
             view! {
                 <Message kind>
-                    <p>{lead}</p>
+                    <p>{ingest_model::made_summary(&done)}</p>
                     <ul class="plain">
-                        {done.into_iter().map(|m| match m {
-                            Made::Planned { folder, plan, line } => view! {
-                                <li>
-                                    {format!("Ingest folder {folder}: plan #{plan}. {line} ")}
-                                    <A href=ingest_model::plan_href(&folder, plan)>{format!("Review plan #{plan}")}</A>
-                                </li>
-                            }.into_any(),
-                            Made::Dismissed { folder, items } => view! {
-                                <li>{format!("Ingest folder {folder}: dismissed {}. They stay dismissed until they change.", if items == 1 { "1 item".to_string() } else { format!("{items} items") })}</li>
-                            }.into_any(),
-                            Made::Refused { folder, why } => view! {
-                                <li>{format!("Ingest folder {folder} refused: {why}")}</li>
-                            }.into_any(),
+                        {done.into_iter().map(|m| {
+                            let line = m.line();
+                            match m {
+                                Made::Planned { folder, plan, .. } => view! {
+                                    <li>
+                                        {format!("{line} ")}
+                                        <A href=ingest_model::plan_href(&folder, plan)>{format!("Review plan #{plan}")}</A>
+                                    </li>
+                                }.into_any(),
+                                _ => view! { <li>{line}</li> }.into_any(),
+                            }
                         }).collect_view()}
                     </ul>
                 </Message>
@@ -1026,16 +1088,28 @@ fn Items(
         <section aria-label="Items">
             {open_plans}
             <div class="actions">
-                <button
-                    type="button"
-                    class:primary=move || picked.with(|p| !p.is_empty())
-                    disabled=move || picked.with(Vec::is_empty) || decide.pending().get()
-                    title=move || picked.with(Vec::is_empty).then_some("Pick a decision for an item in its choice first")
-                    on:click=move |_| run.run(picked.get_untracked())
-                >
-                    {plan_label}
-                </button>
+                <Tooltip label=Signal::derive(move || {
+                    if picked.with(Vec::is_empty) {
+                        "Pick a decision for an item first, in its Your choice column".to_string()
+                    } else {
+                        "Plans each decision you picked: one plan per folder and decision".to_string()
+                    }
+                })>
+                    <button
+                        type="button"
+                        class:primary=move || picked.with(|p| !p.is_empty())
+                        aria-disabled=move || (picked.with(Vec::is_empty) || decide.pending().get()).to_string()
+                        on:click=move |_| {
+                            if !picked.with_untracked(Vec::is_empty) && !decide.pending().get_untracked() {
+                                run.run(picked.get_untracked())
+                            }
+                        }
+                    >
+                        {plan_label}
+                    </button>
+                </Tooltip>
             </div>
+            {hidden_note}
             <ActionPending action=decide status=deciding>
                 <Strip strip only apply show_only />
             </ActionPending>
@@ -1048,7 +1122,7 @@ fn Items(
                 label="Items"
                 rows
                 empty="Nothing has arrived in the ingest folders yet. Items appear here after a scan."
-                placeholder="Filter by name, folder, status or proposal"
+                placeholder="Filter by name, folder, system, status or proposal"
                 actions
                 row_actions
                 quick=2
@@ -1264,6 +1338,14 @@ fn AdditionsLens() -> impl IntoView {
             Some(Err(message)) => view! { <Problem message /> }.into_any(),
             Some(Ok(_)) => ().into_any(),
         }}
+        <p class="lede">
+            "Files no DAT knows that you chose to keep, in an additions set for each system. "
+            {move || {
+                sets.get()
+                    .is_some_and(|r| r.is_ok())
+                    .then(|| additions.with(|a| format!("{}.", crate::additions_model::head(a))))
+            }}
+        </p>
         <div class="filters">{filter}</div>
         <AdditionsList additions refresh />
         <Help summary="Files no DAT knows that you chose to keep, in an additions set per system">

@@ -313,6 +313,7 @@ pub fn AdditionsList(
         refresh.update(|n| *n += 1);
     });
     let unchecked = |rows: Vec<AdditionRow>| rows.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    let of = |rows: &[AdditionRow]| rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>();
     let actions = vec![
         ToolAction::checked(
             Glyph::Download,
@@ -323,27 +324,21 @@ pub fn AdditionsList(
                 }
             },
         )
-        .refused_when(|rows: &[AdditionRow]| {
-            additions_model::download_refused(&rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>())
-        }),
+        .refused_when(move |rows: &[AdditionRow]| additions_model::download_refused(&of(rows))),
         ToolAction::checked(
-            Glyph::Undo2,
+            Change::Restore.glyph(),
             Change::Restore.label(),
             move |chosen: Selected<AdditionRow>| {
                 open.run((Change::Restore, unchecked(chosen.rows)))
             },
         )
-        .refused_when(|rows: &[AdditionRow]| {
-            Change::Restore.refused(&rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>())
-        }),
+        .refused_when(move |rows: &[AdditionRow]| Change::Restore.refused(&of(rows))),
         ToolAction::checked(
-            Glyph::Archive,
+            Change::Retire.glyph(),
             Change::Retire.label(),
             move |chosen: Selected<AdditionRow>| open.run((Change::Retire, unchecked(chosen.rows))),
         )
-        .refused_when(|rows: &[AdditionRow]| {
-            Change::Retire.refused(&rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>())
-        }),
+        .refused_when(move |rows: &[AdditionRow]| Change::Retire.refused(&of(rows))),
     ];
     let actions = StoredValue::new(actions);
     let row_actions = Callback::new(move |row: AdditionRow| {
@@ -354,18 +349,17 @@ pub fn AdditionsList(
                 format!("Download the file of {}", a.name),
                 api::url(&additions_model::file_path(a.id)),
             ),
-            Some(why) => RowAction::unavailable(Glyph::Download, format!("Download: {why}")),
+            Some(why) => {
+                RowAction::unavailable(Glyph::Download, format!("Can't download {}: {why}", a.name))
+            }
         };
         let mut actions = vec![download];
         for change in [Change::Restore, Change::Retire] {
             if change.refusal(&a).is_none() {
                 let one = a.clone();
                 actions.push(RowAction::destructive(
-                    match change {
-                        Change::Retire => Glyph::Archive,
-                        Change::Restore => Glyph::Undo2,
-                    },
-                    format!("{} {}", change.label().trim_end_matches('…'), a.name) + "…",
+                    change.glyph(),
+                    format!("{} {}…", change.verb(), a.name),
                     move || open.run((change, vec![one.clone()])),
                 ));
             }

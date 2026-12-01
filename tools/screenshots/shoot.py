@@ -232,7 +232,7 @@ SCREENS = {
     "additions": "/ingest?tab=additions",
     "additions-old-link": "/additions",
     "additions-retire": "/ingest?tab=additions",
-    "source-set-additions": "/systems/{additions_set}?tab=additions",
+    "source-set-additions": "/systems/{additions_set}",
     "ingest": "/ingest",
     "ingest-folder": "/ingest?folder=drop",
     "ingest-old-link": "/ingest/drop?tab=plan&plan={addition_plan}",

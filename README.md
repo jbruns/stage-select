@@ -2965,24 +2965,28 @@ Its screens:
   of every ingest folder in one list, each with its folder and a status: arriving (with how often the folder is
   scanned), matches a source set, duplicate, no DAT match, DAT file, unreadable, dismissed, moving or done. The
   **Folder** filter (`?folder=<root>`) shows one folder's items, and beside it that folder's own actions: register
-  it, **Scan now**, its **Kept files** in Activity, and **Restore kept files**, its own kept files, where you pick
-  some and review restoring them into the folder or deleting them. An item that matches only games outside their source set's coverage reads "Outside your coverage" where its
+  it, **Scan now**, its **Kept files** in Activity, and **Restore or delete kept files**, its own kept files, where
+  you pick some and review restoring them into the folder or deleting them. A line under the filter says when the
+  folder was last scanned and how often it is. Each item shows its folder and its system: the source set it fills,
+  or the system you add it to. An item that matches only games outside their source set's coverage reads "Outside your coverage" where its
   proposal would be, and "Coverage unknown" when the clone lists aren't there to tell; neither fills the game. A strip above the list counts the items of each status and offers what you can decide for all of them at
   once, such as **Add 2 as additions**, **Discard 3** or **Dismiss 3**; clicking a count shows only that status. You
   can also check items and decide for those from the bar above the list, decide for one item from its row, or pick a
-  decision in each item's **Your choice** and then **Plan N decisions**. An item a decision doesn't apply to is left
-  out, and the page says how many. A plan is one folder's: decisions on items of two folders make a plan for each,
-  and the page lists them; one plan alone opens. Opening an
+  decision in each item's **Your choice** and then **Plan N decisions**, which plans only the items your filters
+  show and says how many picked items they hide. An item a decision doesn't apply to is left out, and the page says
+  how many. A plan is one folder's: decisions on items of two folders make a plan for each, and the page lists them
+  with what each came to; one plan alone opens. Items the service refuses are named with why, and keep the decision
+  for you to try again. Opening an
   item shows the evidence its assessment found, what is proposed, and its last move; for a candidate addition, the
   system, name and parent game to add it as; for a DAT, the DAT it is a revision of, read from its header. A plan shows
   in place of the items (`?folder=<root>&view=plan&plan=<id>`) as a list of each item and where it goes, with its reason and outcome when you open it; you
   approve it before anything moves. Dismissing moves nothing. A plan waiting for your approval, and one you approved
   that is still moving items, show above the list with a link to it, and each item being moved shows as moving, then
   as done or with what went wrong, without reloading. An old link to an ingest folder (`/ingest/<root>`) opens this
-  page filtered to it.
-  **Additions** lists every system's additions, with each one's state, name, system, where it came from and size;
-  counts by state filter it, and the **System** filter (`?system=`) shows one system's, as a source set's Additions
-  tab links here. Check additions and choose **Download** (one at a time), **Retire…** or **Restore…**: retiring and
+  page filtered to it, and one naming a plan opens that plan.
+  **Additions** says how many additions it lists and their size in all, and lists every system's additions, with each one's state, name, system, where it came from and size;
+  counts by state filter it, and the **System** filter (`?system=`) shows one system's, as a source set's overview
+  links here. Check additions and choose **Download** (one at a time), **Retire…** or **Restore…**: retiring and
   restoring open a review of the checked additions, each going ahead or refused with why, and once you approve, each
   one's outcome shows as the service answers. You rename an addition or set or clear its parent in its detail. Below
   the list, each additions set can be checked for drift, links to its kept files in Activity, and lists any found

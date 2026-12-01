@@ -524,7 +524,7 @@ fn set_actions(row: &SetRow, ctx: Ctx) -> Vec<RowAction> {
         RowAction::go(
             Glyph::CirclePlus,
             "Its additions",
-            tab_href(&name, PageTab::Additions),
+            crate::ingest_model::additions_href(Some(&row.summary.set.dat)),
         ),
         RowAction::go(
             Glyph::History,

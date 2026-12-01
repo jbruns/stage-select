@@ -402,6 +402,19 @@ pub fn strip(items: &[IngestItem], choices: &Choices) -> Vec<Count> {
         .collect()
 }
 
+/// The system an item goes to: the source set whose game it fills, or for a candidate addition the system you chose
+/// to add it to, or else the one its extension suggests.
+pub fn system_of(item: &IngestItem, choices: &Choices) -> Option<String> {
+    if let Some(chosen) = choices.additions.get(&item.id) {
+        return Some(chosen.system.clone());
+    }
+    match &item.assessment.proposal {
+        Some(Proposal::SourceSet { source_set, .. }) => Some(source_set.clone()),
+        Some(Proposal::Addition { system }) => system.clone(),
+        _ => None,
+    }
+}
+
 /// A file's size, in bytes or the largest decimal unit it fills.
 pub fn size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
@@ -645,6 +658,100 @@ pub struct Asked {
     pub left_out: Vec<(Decision, usize)>,
 }
 
+impl FolderAsk {
+    /// The items it asks about.
+    pub fn items(&self) -> &[i64] {
+        match &self.ask {
+            Ask::Plan(plan) => &plan.items,
+            Ask::Dismiss(items) => items,
+        }
+    }
+}
+
+/// What one request of a set of decisions came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Made {
+    /// A plan made, with what it does.
+    Planned {
+        folder: String,
+        plan: i64,
+        line: String,
+    },
+    /// Items dismissed, which moves nothing.
+    Dismissed { folder: String, items: usize },
+    /// The Service refused the request: its items, by name, and why.
+    Refused {
+        folder: String,
+        items: Vec<String>,
+        why: String,
+    },
+}
+
+impl Made {
+    /// A refusal's line: which items, and why.
+    pub fn line(&self) -> String {
+        match self {
+            Made::Planned { folder, plan, line } => {
+                format!("Ingest folder {folder}: plan #{plan}. {line}")
+            }
+            Made::Dismissed { folder, items } => format!(
+                "Ingest folder {folder}: dismissed {}. They stay dismissed until they change.",
+                items_text(*items)
+            ),
+            Made::Refused { folder, items, why } => {
+                format!("Ingest folder {folder}: refused {}: {why}", names(items))
+            }
+        }
+    }
+}
+
+/// "a", "a and b", "a, b and c".
+fn names(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// "1 item", "3 items".
+pub fn items_text(n: usize) -> String {
+    if n == 1 {
+        "1 item".to_string()
+    } else {
+        format!("{n} items")
+    }
+}
+
+/// What a set of decisions came to, in a sentence each: the plans made, the items dismissed, and the items refused,
+/// whose choice stays for you to try again.
+pub fn made_summary(done: &[Made]) -> String {
+    let (mut plans, mut dismissed, mut refused) = (0, 0, 0);
+    for m in done {
+        match m {
+            Made::Planned { .. } => plans += 1,
+            Made::Dismissed { items, .. } => dismissed += items,
+            Made::Refused { items, .. } => refused += items.len(),
+        }
+    }
+    let mut out = Vec::new();
+    match plans {
+        0 => {}
+        1 => out.push("Made 1 plan.".to_string()),
+        n => out.push(format!("Made {n} plans, one per folder and decision.")),
+    }
+    if dismissed > 0 {
+        out.push(format!("Dismissed {}.", items_text(dismissed)));
+    }
+    if refused > 0 {
+        out.push(format!(
+            "Refused {}, which keep your choice.",
+            items_text(refused)
+        ));
+    }
+    out.join(" ")
+}
+
 /// What deciding `picks`, each an item's id and the decision on it, asks of the Service: for each folder, in the order
 /// its items come in `rows`, one request per decision in [`Decision::ALL`]'s order. An ingest plan is one folder's, so
 /// decisions on items of two folders make a plan for each. An item missing from `rows`, or that its decision doesn't
@@ -797,6 +904,14 @@ pub fn kept_view_href(folder: &str) -> String {
 /// rest of the query kept.
 pub fn folder_redirect(root: &str, pairs: &[(String, String)]) -> String {
     let mut out = vec![(FOLDER.to_string(), root.to_string())];
+    // An older link named a plan alone, which opened the plan tab.
+    let tab = pairs.iter().any(|(k, _)| k == "tab");
+    let plan = pairs
+        .iter()
+        .any(|(k, v)| k == "plan" && v.parse::<i64>().is_ok());
+    if !tab && plan {
+        out.push((VIEW.into(), VIEW_PLAN.into()));
+    }
     for (k, v) in pairs {
         match (k.as_str(), v.as_str()) {
             (FOLDER, _) => {}
@@ -814,45 +929,6 @@ pub fn additions_redirect(pairs: &[(String, String)]) -> String {
     let mut out = vec![("tab".to_string(), "additions".to_string())];
     out.extend(pairs.iter().filter(|(k, _)| k != "tab").cloned());
     format!("/ingest{}", query_string(&out))
-}
-
-/// The folder page's tabs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FolderTab {
-    Items,
-    Plan,
-    Kept,
-}
-
-impl FolderTab {
-    pub const ALL: [FolderTab; 3] = [FolderTab::Items, FolderTab::Plan, FolderTab::Kept];
-
-    /// The tab the URL's `tab` names, or else, as an older link has it, the Plan tab when `plan` names a plan.
-    pub fn parse(tab: Option<&str>, plan: Option<&str>) -> Self {
-        match tab {
-            Some("plan") => FolderTab::Plan,
-            Some("kept") => FolderTab::Kept,
-            None if plan.is_some_and(|p| p.parse::<i64>().is_ok()) => FolderTab::Plan,
-            _ => FolderTab::Items,
-        }
-    }
-
-    /// The `tab` URL value; the items, the default, have none.
-    pub fn key(self) -> Option<&'static str> {
-        match self {
-            FolderTab::Items => None,
-            FolderTab::Plan => Some("plan"),
-            FolderTab::Kept => Some("kept"),
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            FolderTab::Items => "Items",
-            FolderTab::Plan => "Plan",
-            FolderTab::Kept => "Kept files",
-        }
-    }
 }
 
 #[cfg(test)]
@@ -926,6 +1002,31 @@ mod tests {
             serde_json::json!({"payloads": [payload()], "proposal": {
                 "kind": "source_set", "source_set": "Atari", "game": "Pong", "need": "missing"}}),
         )
+    }
+
+    #[test]
+    fn an_items_system_is_the_source_set_it_fills_or_the_one_you_chose_to_add_it_to() {
+        let mut choices = Choices::default();
+        assert_eq!(system_of(&fill(1), &choices).as_deref(), Some("Atari"));
+        assert_eq!(
+            system_of(&homebrew(2, Some("No-Intro/Atari - 2600")), &choices).as_deref(),
+            Some("No-Intro/Atari - 2600"),
+            "a candidate addition shows the system its extension suggests"
+        );
+        assert_eq!(system_of(&homebrew(3, None), &choices), None);
+        choices.additions.insert(
+            3,
+            NewAddition {
+                system: "No-Intro/Atari - 7800".into(),
+                name: "hack".into(),
+                parent: None,
+            },
+        );
+        assert_eq!(
+            system_of(&homebrew(3, None), &choices).as_deref(),
+            Some("No-Intro/Atari - 7800"),
+            "what you chose to add it as wins"
+        );
     }
 
     #[test]
@@ -1484,24 +1585,6 @@ mod tests {
     }
 
     #[test]
-    fn an_old_link_to_a_plan_opens_the_plan_tab() {
-        assert_eq!(FolderTab::parse(None, None), FolderTab::Items);
-        assert_eq!(FolderTab::parse(Some("kept"), None), FolderTab::Kept);
-        assert_eq!(FolderTab::parse(Some("plan"), None), FolderTab::Plan);
-        assert_eq!(FolderTab::parse(None, Some("7")), FolderTab::Plan);
-        assert_eq!(
-            FolderTab::parse(None, Some("x")),
-            FolderTab::Items,
-            "only a plan's id names a plan"
-        );
-        assert_eq!(
-            FolderTab::parse(Some("kept"), Some("7")),
-            FolderTab::Kept,
-            "a tab the URL names wins"
-        );
-    }
-
-    #[test]
     fn an_ingest_plan_says_what_it_does_in_numbers_and_each_ended_move_is_an_outcome() {
         use crate::parts::status::ItemOutcome;
         assert_eq!(plan_line(IngestAction::Discard, 3), "Sets aside 3 items");
@@ -1605,6 +1688,49 @@ mod tests {
     }
 
     #[test]
+    fn what_a_set_of_decisions_came_to_counts_plans_dismissals_and_each_refused_item() {
+        let planned = |folder: &str, plan| Made::Planned {
+            folder: folder.into(),
+            plan,
+            line: "Adds 1 addition.".into(),
+        };
+        assert_eq!(made_summary(&[planned("drop", 4)]), "Made 1 plan.");
+        assert_eq!(
+            made_summary(&[Made::Dismissed {
+                folder: "drop".into(),
+                items: 3
+            }]),
+            "Dismissed 3 items.",
+            "dismissing makes no plan, so it isn't counted as one"
+        );
+        let refused = Made::Refused {
+            folder: "downloads".into(),
+            items: vec!["a.bin".into(), "b.bin".into()],
+            why: "the folder is being scanned".into(),
+        };
+        assert_eq!(
+            made_summary(&[
+                planned("drop", 4),
+                planned("drop", 5),
+                Made::Dismissed {
+                    folder: "drop".into(),
+                    items: 1
+                },
+                refused.clone(),
+            ]),
+            "Made 2 plans, one per folder and decision. Dismissed 1 item. Refused 2 items, which keep your choice."
+        );
+        assert_eq!(
+            refused.line(),
+            "Ingest folder downloads: refused a.bin and b.bin: the folder is being scanned"
+        );
+        assert_eq!(
+            made_summary(&[refused]),
+            "Refused 2 items, which keep your choice."
+        );
+    }
+
+    #[test]
     fn decisions_on_items_of_two_folders_make_one_plan_per_folder_and_decision() {
         let rows = merged(&folders(), None);
         let picks = [
@@ -1685,6 +1811,21 @@ mod tests {
             folder_redirect("drop", &pairs(&[("tab", "kept"), ("kept-restore", "3")])),
             "/ingest?folder=drop&view=kept&kept-restore=3",
             "its kept tab is the folder's own kept files, where restoring is reviewed"
+        );
+        assert_eq!(
+            folder_redirect("drop", &pairs(&[("plan", "7")])),
+            "/ingest?folder=drop&view=plan&plan=7",
+            "an older link naming a plan alone opened the plan tab"
+        );
+        assert_eq!(
+            folder_redirect("drop", &pairs(&[("plan", "x")])),
+            "/ingest?folder=drop&plan=x",
+            "only a plan's id names a plan"
+        );
+        assert_eq!(
+            folder_redirect("drop", &pairs(&[("tab", "kept"), ("plan", "7")])),
+            "/ingest?folder=drop&view=kept&plan=7",
+            "a tab the link names wins"
         );
         assert_eq!(
             folder_redirect("drop", &pairs(&[("folder", "other")])),

@@ -3,6 +3,7 @@
 
 use stage_select_api::additions::{Addition, AdditionState};
 
+use crate::parts::icon::Glyph;
 use crate::parts::plan_model::Does;
 use crate::parts::review_model::DirectReview;
 use crate::parts::status::Status;
@@ -64,6 +65,21 @@ impl Change {
         }
     }
 
+    /// The verb of a row's action, followed by what it acts on.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Change::Retire => "Retire",
+            Change::Restore => "Restore",
+        }
+    }
+
+    pub fn glyph(self) -> Glyph {
+        match self {
+            Change::Retire => Glyph::Archive,
+            Change::Restore => Glyph::Undo2,
+        }
+    }
+
     /// The bar's label, which opens the review.
     pub fn label(self) -> &'static str {
         match self {
@@ -78,20 +94,6 @@ impl Change {
             Change::Retire => "Retire additions",
             Change::Restore => "Restore additions",
         }
-    }
-
-    /// The `review` URL value of its review.
-    pub fn key(self) -> &'static str {
-        match self {
-            Change::Retire => "retire",
-            Change::Restore => "restore",
-        }
-    }
-
-    pub fn parse(key: &str) -> Option<Change> {
-        [Change::Retire, Change::Restore]
-            .into_iter()
-            .find(|c| c.key() == key)
     }
 
     /// What it does that you should know before approving, beside Approve.
@@ -154,18 +156,18 @@ pub fn file_path(id: i64) -> String {
 pub fn why_no_download(a: &Addition) -> Option<String> {
     match a.state {
         AdditionState::Active | AdditionState::Retired => None,
-        AdditionState::Pending => Some("Its file is still being published".into()),
+        AdditionState::Pending => Some("its file is still being published".into()),
         AdditionState::Retiring | AdditionState::Restoring => {
-            Some("Its file is being moved; download it once that finishes".into())
+            Some("its file is being moved; download it once that finishes".into())
         }
-        AdditionState::Failed => Some("It was never published, so it has no file".into()),
+        AdditionState::Failed => Some("it was never published, so it has no file".into()),
     }
 }
 
 /// The bar's refusal of downloading the checked `rows`: the browser saves one file per click, so one at a time.
 pub fn download_refused(rows: &[Addition]) -> Option<String> {
     match rows {
-        [one] => why_no_download(one),
+        [one] => why_no_download(one).map(|why| format!("Can't download {}: {why}", one.name)),
         _ => Some("Check one addition to download its file".into()),
     }
 }
@@ -181,9 +183,26 @@ pub fn state_counts(additions: &[Addition]) -> Vec<(AdditionState, usize)> {
         .collect()
 }
 
-/// The state a `state` URL value names.
-pub fn parse_state(value: &str) -> Option<AdditionState> {
-    AdditionState::parse(value)
+/// The lens's head: how many additions are listed, and their size in all as far as it is known.
+pub fn head(additions: &[Addition]) -> String {
+    let count = match additions.len() {
+        0 => return "No additions".into(),
+        1 => "1 addition".to_string(),
+        n => format!("{n} additions"),
+    };
+    let sizes: Vec<Option<u64>> = additions
+        .iter()
+        .map(|a| a.rom.as_ref().map(|r| r.size))
+        .collect();
+    let total: u64 = sizes.iter().flatten().sum();
+    match (total, sizes.iter().all(Option::is_some)) {
+        (0, _) => count,
+        (total, true) => format!("{count}, {} in all", crate::ingest_model::size(total)),
+        (total, false) => format!(
+            "{count}, at least {} in all",
+            crate::ingest_model::size(total)
+        ),
+    }
 }
 
 /// Whether the list shows an addition in `state` with `only` chosen.
@@ -298,8 +317,6 @@ mod tests {
                 .as_deref(),
             Some("None of these is retired")
         );
-        assert_eq!(Change::parse("retire"), Some(Change::Retire));
-        assert_eq!(Change::parse("delete"), None);
     }
 
     #[test]
@@ -314,7 +331,7 @@ mod tests {
         );
         assert_eq!(
             download_refused(&[addition(1, AdditionState::Retiring)]).as_deref(),
-            Some("Its file is being moved; download it once that finishes")
+            Some("Can't download Hack 1: its file is being moved; download it once that finishes")
         );
         assert_eq!(
             download_refused(&[
@@ -338,8 +355,38 @@ mod tests {
             state_counts(&rows),
             [(AdditionState::Active, 2), (AdditionState::Retired, 1)]
         );
-        assert_eq!(parse_state("retired"), Some(AdditionState::Retired));
         assert!(shown(None, AdditionState::Retired));
         assert!(!shown(Some(AdditionState::Active), AdditionState::Retired));
+    }
+
+    #[test]
+    fn the_lens_head_counts_the_additions_listed_and_their_size_in_all() {
+        let mut big = addition(1, AdditionState::Active);
+        big.rom = Some(
+            serde_json::from_value(serde_json::json!({"name": "Hack 1.a26", "size": 3_000_000}))
+                .unwrap(),
+        );
+        let mut small = addition(2, AdditionState::Retired);
+        small.rom = Some(
+            serde_json::from_value(serde_json::json!({"name": "Hack 2.a26", "size": 500_000}))
+                .unwrap(),
+        );
+        assert_eq!(
+            head(&[big.clone(), small]),
+            format!(
+                "2 additions, {} in all",
+                crate::ingest_model::size(3_500_000)
+            )
+        );
+        assert_eq!(
+            head(&[big, addition(3, AdditionState::Failed)]),
+            format!(
+                "2 additions, at least {} in all",
+                crate::ingest_model::size(3_000_000)
+            ),
+            "an addition whose size isn't known makes the total a floor"
+        );
+        assert_eq!(head(&[addition(3, AdditionState::Failed)]), "1 addition");
+        assert_eq!(head(&[]), "No additions");
     }
 }

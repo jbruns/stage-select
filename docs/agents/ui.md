@@ -664,13 +664,16 @@ lens's own filter). Its pure logic is `ingest_model` and `additions_model`.
   actions (register, Scan now, its kept files in Activity, and its own kept files at `view=kept`, where restoring
   lives until it moves to Activity). A plan is one folder's: every decision, from the strip, the bar, a row or the
   staged **Your choice** column, goes through `ingest_model::asks`, which makes one request per folder and decision;
-  one plan alone opens at `?folder=<root>&view=plan&plan=<id>`, in the list's place, and several are listed. An old
-  `/ingest/:root` lands here through `folder_redirect`, its Plan and Kept tabs becoming `view`.
+  one plan alone opens at `?folder=<root>&view=plan&plan=<id>`, in the list's place, and several are listed with
+  what each came to (`ingest_model::Made`); a refused request names its items, which keep the decision staged. **Plan
+  N decisions** plans only the picks on rows the folder, status and text filters show, and counts the hidden ones
+  apart: never act on rows the Operator didn't see. An old `/ingest/:root` lands here through `folder_redirect`, its Plan and
+  Kept tabs, or a `plan` alone, becoming `view`.
 - **Additions** is `screens::additions::AdditionsList` as a managed list: counts by state (`state`), a `system`
   filter, and a bar with Download (one at a time, `GET /additions/{id}/file`), Restore… and Retire…, each a
   `direct_review` over the rows seen checked when it was chosen (`additions_model::Change`), held in a signal: a
   direct review has no id for the URL. An old `/additions` lands here through `additions_redirect`. A source set's
-  Additions tab is a count and a link here, filtered to its DAT.
+  overview shows a count and a link here, filtered to its DAT; it has no Additions tab.
 
 ### Systems panel
 
