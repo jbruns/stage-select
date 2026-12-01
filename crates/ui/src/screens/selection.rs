@@ -22,7 +22,7 @@ use crate::parts::help::Help;
 use crate::parts::icon::Glyph;
 use crate::parts::layout::Crumbs;
 use crate::parts::legend::{LegendStrip, present, present_looks};
-use crate::parts::list::{Clip, Column, Keep, List, ListRow, RowAction, Width};
+use crate::parts::list::{Clip, Column, Keep, List, ListRow, RowAction, ToolAction, Width};
 use crate::parts::message::{Live, Message, MessageKind, Problem};
 use crate::parts::outcome::JobOutcome;
 use crate::parts::plan::{KindCounts, use_status_filter};
@@ -39,8 +39,9 @@ use crate::screens::audit::{ReAudit, flags_notice, flags_now, placements_now};
 use crate::selection_model::{
     AVAILABILITY_KEY, FLAG_KEY, FlagFilter, GroupAvailability, OUTCOME_KEY, ReleaseColumn,
     ReleaseFilter, SelectionIndex, UNKNOWN, checked, confirm, confirm_unresolved, flag_statuses,
-    group_status, includable, include_and_check, kept_need_review, left_out_text, listed,
-    rule_text, selection_status, staged_changes, toggle, unresolved_explanation,
+    group_rule, group_status, includable, include_and_check, kept_need_review, left_out_text,
+    listed, rule_text, save_note, selection_status, staged_changes, status_counts, toggle,
+    unresolved_explanation,
 };
 
 /// A release in a Selection's list, by its index.
@@ -546,13 +547,14 @@ pub fn SelectionForm(profile: Option<String>, source_set: Option<String>) -> imp
     }
 }
 
+/// A Selection's game groups and what you have of them.
 #[derive(Clone)]
-struct Loaded {
-    index: Arc<SelectionIndex>,
-    availability: Availability,
+pub struct Loaded {
+    pub index: Arc<SelectionIndex>,
+    pub availability: Availability,
 }
 
-async fn load(id: i64) -> Result<Loaded, String> {
+pub async fn load(id: i64) -> Result<Loaded, String> {
     let selection = api::get(&format!("/selections/{id}/selection")).await?;
     let availability: Availability = api::get(&format!("/selections/{id}/availability")).await?;
     let index = SelectionIndex::new(selection, &availability.games, &availability.claimed);
@@ -594,12 +596,14 @@ pub fn SelectionScreen() -> impl IntoView {
 
 /// One game group of a Selection as its list shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct GroupItem {
+pub struct GroupItem {
     name: String,
     status: GroupStatus,
     /// The Games kept.
-    kept: Vec<String>,
+    pub kept: Vec<String>,
     releases: usize,
+    /// The rule that decided it.
+    rule: String,
     availability: GroupAvailability,
     /// Whether a build flagged a Game it keeps as needing review.
     needs_review: bool,
@@ -612,6 +616,7 @@ impl GroupItem {
             status: group_status(group),
             kept: group.kept.iter().map(|w| w.title.clone()).collect(),
             releases: group.kept.len() + group.clones.len() + group.left_out.len(),
+            rule: group_rule(group),
             availability: GroupAvailability::of(group, &availability.games, &availability.claimed),
             needs_review: false,
         }
@@ -619,12 +624,13 @@ impl GroupItem {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GroupCol {
+pub enum GroupCol {
     Status,
     Group,
     Kept,
     Releases,
     Have,
+    Rule,
 }
 
 impl ListRow for GroupItem {
@@ -635,6 +641,7 @@ impl ListRow for GroupItem {
         GroupCol::Kept,
         GroupCol::Releases,
         GroupCol::Have,
+        GroupCol::Rule,
     ];
 
     fn column(col: GroupCol) -> Column {
@@ -642,20 +649,14 @@ impl ListRow for GroupItem {
             GroupCol::Status => Column::new("status", "Status", Width::Fixed(4.0))
                 .sortable()
                 .hint("Chosen, unresolved, your choice or left out"),
-            GroupCol::Group => Column::new(
-                "group",
-                "Game group",
-                Width::Flex {
-                    min: 10.0,
-                    share: 2,
-                },
-            )
-            .sortable(),
+            GroupCol::Group => {
+                Column::new("group", "Game group", Width::Flex { min: 9.0, share: 2 }).sortable()
+            }
             GroupCol::Kept => Column::new(
                 "kept",
                 "Kept",
                 Width::Flex {
-                    min: 12.0,
+                    min: 10.0,
                     share: 3,
                 },
             )
@@ -668,6 +669,9 @@ impl ListRow for GroupItem {
             GroupCol::Have => Column::new("have", "You have", Width::Fixed(11.0))
                 .sortable()
                 .hint("The worst of the kept games, from the latest audit"),
+            GroupCol::Rule => Column::new("rule", "Rule", Width::Flex { min: 9.0, share: 2 })
+                .sortable()
+                .hint("The rule that decided the game group"),
         }
     }
 
@@ -680,7 +684,7 @@ impl ListRow for GroupItem {
     }
 
     fn search(&self) -> String {
-        format!("{} {}", self.name, self.kept.join(" "))
+        format!("{} {} {}", self.name, self.kept.join(" "), self.rule)
     }
 
     fn cell(&self, col: GroupCol) -> AnyView {
@@ -704,6 +708,7 @@ impl ListRow for GroupItem {
                 );
                 view! { {flag} <Clip text=self.availability.label() /> }.into_any()
             }
+            GroupCol::Rule => view! { <Clip text=self.rule.clone() /> }.into_any(),
         }
     }
 
@@ -714,6 +719,7 @@ impl ListRow for GroupItem {
             GroupCol::Kept => self.kept.cmp(&other.kept),
             GroupCol::Releases => self.releases.cmp(&other.releases),
             GroupCol::Have => self.availability.label().cmp(&other.availability.label()),
+            GroupCol::Rule => self.rule.cmp(&other.rule),
         }
     }
 }
@@ -768,7 +774,91 @@ fn SelectionView(record: SelectionRecord) -> impl IntoView {
         r.dat_revision_sha256.clone(),
         audit_outcome,
     );
+    let summary = r.summary;
+    let set_href = format!("/systems/{}", api::segment(&r.source_set));
+
+    let trail = vec![
+        ("/systems".to_string(), "Systems".to_string()),
+        (set_href, r.source_set.clone()),
+    ];
+    let status = selection_status(&summary);
+    let keeps = format!(
+        "Keeps {} {}",
+        summary.kept,
+        if summary.kept == 1 { "game" } else { "games" }
+    );
+    let facts = selection_facts(r.clone());
+    view! {
+        <Crumbs trail here=format!("Selection #{id}") />
+        <header class="page-head">
+            <div class="page-title">
+                <h1>{format!("Selection #{id}")}</h1>
+                <StatusBadge status />
+                <span class="note small">{keeps}</span>
+            </div>
+            <div class="page-actions">
+                {(!pruned).then(|| view! { <PlanABuild selection=record.get_value() /> })}
+            </div>
+        </header>
+        <NewerVersion record=record.get_value() />
+
+        {pruned
+            .then(|| {
+                view! {
+                    <ul class="counts">
+                        <li class="count">
+                            <span class="n">{summary.groups}</span>
+                            <span class="what">"Game groups"</span>
+                        </li>
+                        // Only the summary's counts are kept, and a group can carry more than one of these flags,
+                        // so they show as flags, not as each group's one status.
+                        <StatusCount status=SelectionFlag::Unresolved>{summary.unresolved}</StatusCount>
+                        <StatusCount status=SelectionFlag::StaleChoice what="Stale choices">
+                            {summary.stale}
+                        </StatusCount>
+                        <StatusCount status=SelectionFlag::ConflictingChoice what="Conflicting choices">
+                            {summary.conflicting}
+                        </StatusCount>
+                    </ul>
+                    <p class="note">
+                        "This selection is pruned: only its summary is kept, so its list of games is gone."
+                    </p>
+                }
+            })}
+
+        {move || match data.get() {
+            None => view! { <Loading what="the game groups" /> }.into_any(),
+            Some(None) => ().into_any(),
+            Some(Some(Err(message))) => view! { <Problem message /> }.into_any(),
+            Some(Some(Ok(loaded))) => {
+                let audit = loaded.availability.audit;
+                view! {
+                    {audit.is_none().then(|| view! { <NotAudited reaudit /> })}
+                    <SelectionTabs loaded staged diff record />
+                    <StagedChoices record staged saved=Signal::derive(move || saved.get().and_then(Result::ok)) />
+                }
+                    .into_any()
+            }
+        }}
+        <Help summary="About this selection">
+            {facts}
+            {move || {
+                data.get()
+                    .flatten()
+                    .and_then(Result::ok)
+                    .and_then(|loaded| loaded.availability.audit)
+                    .map(|audit| view! { <AvailabilitySource audit /> })
+            }}
+        </Help>
+    }
+}
+
+/// The offer to make a selection with the newest version of its profile, when it was made with an older one.
+#[component]
+pub fn NewerVersion(record: SelectionRecord) -> impl IntoView {
     let newer = RwSignal::new(None::<Result<Job, String>>);
+    let (latest, version) = (record.latest_profile_version, record.profile.version);
+    let record = StoredValue::new(record);
     let start_newer = move |_| {
         let r = record.get_value();
         let request = StartSelection {
@@ -781,22 +871,41 @@ fn SelectionView(record: SelectionRecord) -> impl IntoView {
             newer.set(Some(api::post::<_, Job>("/selections", &request).await));
         });
     };
-    let summary = r.summary;
-    let set_href = format!("/systems/{}", api::segment(&r.source_set));
+    view! {
+        {(latest > version)
+            .then(|| {
+                view! {
+                    <Message kind=MessageKind::NOTICE live=Live::Off>
+                        <p>
+                            {format!(
+                                "Version {} of this selection profile is available. This selection was made with version {}.",
+                                latest,
+                                version,
+                            )}
+                        </p>
+                        <button type="button" on:click=start_newer>
+                            {format!("Make a selection with version {latest}")}
+                        </button>
+                    </Message>
+                }
+            })}
+        {move || {
+            newer
+                .get()
+                .map(|outcome| match outcome {
+                    Ok(job) => view! { <JobOutcome job=job.id seed=job /> }.into_any(),
+                    Err(message) => view! { <Problem message /> }.into_any(),
+                })
+        }}
+    }
+}
+
+/// What a Selection was made of and for: its DAT revision, profile, coverage, support files, system, date and library
+/// folders.
+pub fn selection_facts(r: SelectionRecord) -> impl IntoView {
     let profile_href = format!("/profiles/{}", api::segment(&r.profile.name));
     let preview = r.library_folders.is_empty();
-
-    let trail = vec![
-        ("/systems".to_string(), "Systems".to_string()),
-        (set_href, r.source_set.clone()),
-    ];
-    let status = selection_status(&summary);
-    let keeps = format!(
-        "Keeps {} {}",
-        summary.kept,
-        if summary.kept == 1 { "game" } else { "games" }
-    );
-    let facts = view! {
+    view! {
         <dl class="facts">
             <dt>"DAT revision"</dt>
             <dd>
@@ -882,93 +991,6 @@ fn SelectionView(record: SelectionRecord) -> impl IntoView {
         {r.pins.arcade.as_ref().map(arcade_model::notices).map(|notices| {
             notices.into_iter().map(|notice| view! { <p>{notice}</p> }).collect_view()
         })}
-    };
-    view! {
-        <Crumbs trail here=format!("Selection #{id}") />
-        <header class="page-head">
-            <div class="page-title">
-                <h1>{format!("Selection #{id}")}</h1>
-                <StatusBadge status />
-                <span class="note small">{keeps}</span>
-            </div>
-            <div class="page-actions">
-                {(!pruned).then(|| view! { <PlanABuild selection=record.get_value() /> })}
-            </div>
-        </header>
-        {(r.latest_profile_version > r.profile.version)
-            .then(|| {
-                view! {
-                    <Message kind=MessageKind::NOTICE live=Live::Off>
-                        <p>
-                            {format!(
-                                "Version {} of this selection profile is available. This selection was made with version {}.",
-                                r.latest_profile_version,
-                                r.profile.version,
-                            )}
-                        </p>
-                        <button type="button" on:click=start_newer>
-                            {format!("Make a selection with version {}", r.latest_profile_version)}
-                        </button>
-                    </Message>
-                }
-            })}
-        {move || {
-            newer
-                .get()
-                .map(|outcome| match outcome {
-                    Ok(job) => view! { <JobOutcome job=job.id seed=job /> }.into_any(),
-                    Err(message) => view! { <Problem message /> }.into_any(),
-                })
-        }}
-
-        {pruned
-            .then(|| {
-                view! {
-                    <ul class="counts">
-                        <li class="count">
-                            <span class="n">{summary.groups}</span>
-                            <span class="what">"Game groups"</span>
-                        </li>
-                        // Only the summary's counts are kept, and a group can carry more than one of these flags,
-                        // so they show as flags, not as each group's one status.
-                        <StatusCount status=SelectionFlag::Unresolved>{summary.unresolved}</StatusCount>
-                        <StatusCount status=SelectionFlag::StaleChoice what="Stale choices">
-                            {summary.stale}
-                        </StatusCount>
-                        <StatusCount status=SelectionFlag::ConflictingChoice what="Conflicting choices">
-                            {summary.conflicting}
-                        </StatusCount>
-                    </ul>
-                    <p class="note">
-                        "This selection is pruned: only its summary is kept, so its list of games is gone."
-                    </p>
-                }
-            })}
-
-        {move || match data.get() {
-            None => view! { <Loading what="the game groups" /> }.into_any(),
-            Some(None) => ().into_any(),
-            Some(Some(Err(message))) => view! { <Problem message /> }.into_any(),
-            Some(Some(Ok(loaded))) => {
-                let audit = loaded.availability.audit;
-                view! {
-                    {audit.is_none().then(|| view! { <NotAudited reaudit /> })}
-                    <SelectionTabs loaded staged diff record />
-                    <StagedChoices record staged saved=Signal::derive(move || saved.get().and_then(Result::ok)) />
-                }
-                    .into_any()
-            }
-        }}
-        <Help summary="About this selection">
-            {facts}
-            {move || {
-                data.get()
-                    .flatten()
-                    .and_then(Result::ok)
-                    .and_then(|loaded| loaded.availability.audit)
-                    .map(|audit| view! { <AvailabilitySource audit /> })
-            }}
-        </Help>
     }
 }
 
@@ -1023,7 +1045,7 @@ fn SelectionTabs(
 
 /// Where what you have comes from.
 #[component]
-fn AvailabilitySource(audit: i64) -> impl IntoView {
+pub fn AvailabilitySource(audit: i64) -> impl IntoView {
     view! {
         <p>
             "What you have is from "
@@ -1036,7 +1058,7 @@ fn AvailabilitySource(audit: i64) -> impl IntoView {
 
 /// The offer to audit when no Audit says what you have.
 #[component]
-fn NotAudited(reaudit: ReAudit) -> impl IntoView {
+pub fn NotAudited(reaudit: ReAudit) -> impl IntoView {
     view! {
         <Message kind=MessageKind::NOTICE live=Live::Off>
             <p>"Not audited against this revision, so it is unknown which games you have."</p>
@@ -1049,13 +1071,18 @@ fn NotAudited(reaudit: ReAudit) -> impl IntoView {
 }
 
 /// The game groups: a strip of counts that narrows the list and confirms every unresolved pick at once, and the
-/// list, with the open group's releases beside it.
+/// list, with the open group's releases beside it. `actions` act on the checked game groups.
 #[component]
-fn Groups(
+pub fn Groups(
     loaded: Loaded,
     staged: RwSignal<Option<SelectionProfile>>,
     source_set: String,
+    #[prop(optional)] actions: Vec<ToolAction<GroupItem>>,
+    /// While true, your choices are held as they are: every control that stages one is disabled.
+    #[prop(optional, into)]
+    held: Option<Signal<bool>>,
 ) -> impl IntoView {
+    let held = Signal::derive(move || held.is_some_and(|h| h.get()));
     let index = loaded.index.clone();
     let flags = flags_now(Some(placements_now(source_set)));
     let shown: Vec<usize> = (0..index.selection.groups.len())
@@ -1065,10 +1092,7 @@ fn Groups(
         .iter()
         .map(|&i| GroupItem::new(&index.selection.groups[i], &loaded.availability))
         .collect();
-    let status_counts: Vec<(GroupStatus, usize)> = present(items.iter().map(|i| i.status))
-        .into_iter()
-        .map(|status| (status, items.iter().filter(|i| i.status == status).count()))
-        .collect();
+    let status_counts = status_counts(items.iter().map(|i| i.status));
     let availability_counts: Vec<(AvailabilityStatus, usize)> =
         present(items.iter().filter_map(|i| i.availability.kind()))
             .into_iter()
@@ -1172,6 +1196,7 @@ fn Groups(
                             claimed=a.claimed
                             flags=flags.get()
                             staged
+                            held
                             needs
                             arcade
                         />
@@ -1188,7 +1213,7 @@ fn Groups(
             return ().into_any();
         }
         view! {
-            <button type="button" disabled=move || open() == 0 on:click=confirm_all>
+            <button type="button" disabled=move || open() == 0 || held.get() on:click=confirm_all>
                 {move || match open() {
                     0 => "Every unresolved pick is confirmed".to_string(),
                     1 => "Apply to all: confirm the 1 unresolved pick".to_string(),
@@ -1229,8 +1254,10 @@ fn Groups(
                 label="Game groups"
                 rows
                 empty="This selection has no game groups."
-                placeholder="Filter by game group or game"
+                placeholder="Filter by game group, game or rule"
                 keep
+                actions
+                checks="game groups"
                 detail
                 legend=move || view! { <LegendStrip looks=legend_looks list="groups" /> }
             />
@@ -1343,9 +1370,12 @@ fn stale_detail(row: StaleRow) -> AnyView {
 
 /// Choices of yours for groups that are gone from this DAT Revision: stale, kept until you drop them.
 #[component]
-fn StaleGroups(
+pub fn StaleGroups(
     index: Arc<SelectionIndex>,
     staged: RwSignal<Option<SelectionProfile>>,
+    /// While true, your choices are held as they are.
+    #[prop(optional, into)]
+    held: Option<Signal<bool>>,
 ) -> impl IntoView {
     let stale = StoredValue::new(index.selection.stale_choices.clone());
     let system = StoredValue::new(index.selection.system.clone());
@@ -1372,7 +1402,15 @@ fn StaleGroups(
         })
     });
     let row_actions = Callback::new(move |row: StaleRow| {
-        if row.dropped {
+        if held.is_some_and(|h| h.get()) {
+            vec![RowAction::unavailable(
+                Glyph::CircleMinus,
+                format!(
+                    "Your choice for {} is held: stage your choices on this selection first",
+                    row.group
+                ),
+            )]
+        } else if row.dropped {
             vec![RowAction::unavailable(
                 Glyph::CircleMinus,
                 format!("Your choice for {} is dropped until you save", row.group),
@@ -1427,6 +1465,8 @@ fn GroupPanel(
     /// The review flags builds raised, to mark a release whose game needs review.
     flags: FlagsNow,
     staged: RwSignal<Option<SelectionProfile>>,
+    /// While true, your choices are held as they are.
+    held: Signal<bool>,
     /// Each Game kept, with the Dependencies it needs.
     needs: Vec<(String, Vec<Dependency>)>,
     /// An arcade Selection, whose include list is in the system's arcade settings.
@@ -1543,7 +1583,7 @@ fn GroupPanel(
                 }
             })}
         {needs_view}
-        <fieldset class="releases" disabled=move || !ready()>
+        <fieldset class="releases" disabled=move || !ready() || held.get()>
             <legend>"Versions: check the ones to keep"</legend>
             <ul class="plain">
                 {releases
@@ -1613,7 +1653,7 @@ fn GroupPanel(
                     view! {
                         <button
                             type="button"
-                            disabled=move || !ready() || has_choice()
+                            disabled=move || !ready() || has_choice() || held.get()
                             on:click=move |_| update(Box::new(confirm))
                         >
                             "Confirm these games"
@@ -1622,7 +1662,7 @@ fn GroupPanel(
                 })}
             <button
                 type="button"
-                disabled=move || !has_choice()
+                disabled=move || !has_choice() || held.get()
                 on:click=move |_| {
                     update(Box::new(|p, system, g| p.reset_choices(system, Some(&g.group))))
                 }
@@ -1689,13 +1729,18 @@ fn list_or_none(titles: &[String]) -> String {
     }
 }
 
-/// Your staged choices: how many, and the buttons to save or reset them.
+/// Your staged choices: how many, and the buttons to save or reset them. Saving sends the version `saved` holds, the
+/// one they were staged on, so the Service refuses it when another was saved since.
 #[component]
-fn StagedChoices(
+pub fn StagedChoices(
     record: StoredValue<SelectionRecord>,
     staged: RwSignal<Option<SelectionProfile>>,
     saved: Signal<Option<ProfileVersion>>,
+    /// While true, your choices are held as they are: saving, discarding and resetting are disabled.
+    #[prop(optional, into)]
+    held: Option<Signal<bool>>,
 ) -> impl IntoView {
+    let held = move || held.is_some_and(|h| h.get());
     let r = record.get_value();
     let system = StoredValue::new(r.system.clone());
     let count = Memo::new(move |_| {
@@ -1723,9 +1768,12 @@ fn StagedChoices(
             return;
         };
         let r = record.get_value();
+        let base = saved
+            .get_untracked()
+            .map_or(r.profile.version, |saved| saved.version);
         let request = SaveProfile {
             profile,
-            base_version: Some(r.profile.version),
+            base_version: Some(base),
             queue: vec![StartSelectionFor {
                 source_set: r.source_set.clone(),
                 revision: Some(r.dat_revision_sha256.clone()),
@@ -1744,7 +1792,8 @@ fn StagedChoices(
         }
         outcome.set(None);
     };
-    let next = r.profile.version + 1;
+    let next = Memo::new(move |_| saved.get().map_or(r.profile.version, |saved| saved.version) + 1);
+    let profile = StoredValue::new(r.profile.name.clone());
 
     view! {
         <section class="staged" aria-labelledby="staged-title">
@@ -1761,17 +1810,17 @@ fn StagedChoices(
                 <button
                     type="button"
                     class="primary"
-                    disabled=move || saving.get() || count.get().unwrap_or(0) == 0
+                    disabled=move || saving.get() || held() || count.get().unwrap_or(0) == 0
                     on:click=save
                 >
-                    {format!("Save as version {next} and make a selection")}
+                    {move || format!("Save as version {} and make a selection", next.get())}
                 </button>
-                <button type="button" disabled=move || count.get().unwrap_or(0) == 0 on:click=discard>
+                <button type="button" disabled=move || held() || count.get().unwrap_or(0) == 0 on:click=discard>
                     "Discard staged changes"
                 </button>
                 <button
                     type="button"
-                    disabled=move || choices_in(false) == 0
+                    disabled=move || held() || choices_in(false) == 0
                     on:click=move |_| {
                         staged
                             .update(|p| {
@@ -1785,7 +1834,7 @@ fn StagedChoices(
                 </button>
                 <button
                     type="button"
-                    disabled=move || choices_in(true) == 0
+                    disabled=move || held() || choices_in(true) == 0
                     on:click=move |_| {
                         staged
                             .update(|p| {
@@ -1798,6 +1847,7 @@ fn StagedChoices(
                     "Reset to default choices for the whole profile"
                 </button>
             </div>
+            <p class="note">{move || save_note(&profile.get_value(), next.get())}</p>
             {move || {
                 outcome
                     .get()

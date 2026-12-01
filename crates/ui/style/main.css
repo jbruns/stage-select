@@ -3099,6 +3099,32 @@ body:has(.shell) .footer {
   margin-top: var(--space-6);
 }
 
+/* A stage's head: its title, one line of what it shows, and its plain actions at the end. */
+.stage-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.stage-head h2 {
+  margin: 0;
+}
+
+.stage-head .sum {
+  color: var(--color-text-secondary);
+  font-size: var(--type-meta);
+}
+
+.stage-head .right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
 .game-entries > li + li {
   margin-top: var(--space-4);
 }

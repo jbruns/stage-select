@@ -105,6 +105,7 @@ struct Loaded {
     revisions: Vec<DatRevisionRecord>,
     failed: Vec<Job>,
     selection: Option<SelectionRecord>,
+    selections: Vec<SelectionRecord>,
 }
 
 async fn load(name: String) -> Result<Loaded, String> {
@@ -122,12 +123,13 @@ async fn load(name: String) -> Result<Loaded, String> {
     let failed: Vec<Job> = api::get("/failed-jobs").await?;
     let selections: Vec<SelectionRecord> =
         api::get(&format!("/selections?source_set={}", api::segment(&name))).await?;
-    let selection = selections.into_iter().max_by_key(|s| s.id);
+    let selection = selections.iter().max_by_key(|s| s.id).cloned();
     Ok(Loaded {
         summary,
         revisions,
         failed,
         selection,
+        selections,
     })
 }
 
@@ -204,6 +206,7 @@ fn Page(set: SourceSetRecord) -> impl IntoView {
             failed_audit: failed,
             repair,
             selection: loaded.selection,
+            selections: loaded.selections,
             folders,
             summary,
         })
@@ -252,6 +255,7 @@ fn Page(set: SourceSetRecord) -> impl IntoView {
         );
     });
 
+    let ready = Memo::new(move |_| facts.with(Option::is_some));
     let options = RwSignal::new(false);
     view! {
         <div class="system">
@@ -275,7 +279,9 @@ fn Page(set: SourceSetRecord) -> impl IntoView {
                     aria-labelledby=move || stage.get().map(|s| format!("stage-{}", s.slug()))
                 >
                     {move || {
-                        if facts.with(Option::is_none) {
+                        // Only whether the facts are in, not the facts themselves: a reload would otherwise mount
+                        // the open stage afresh, losing what it holds, such as an open drawer.
+                        if !ready.get() {
                             return ().into_any();
                         }
                         match stage.get() {
