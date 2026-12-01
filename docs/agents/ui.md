@@ -74,8 +74,8 @@ Approve is never below the list, and no paragraph sits above it.
   on a source set's, a library folder's and an ingest folder's Kept tab, under each additions set, and (without
   `place`) on Activity. Its pure parts (rows, the count and size, the "set aside by" link, the deletion's summary)
   are in `kept_model`. Deleting is planned from the folder's list and reviewed in place (the plan's id in the URL's
-  `kept-deletion`, or `{scope}-deletion`); so is restoring a source set's kept files (`kept-restore`, or
-  `{scope}-restore`).
+  `kept-deletion`, or `{scope}-deletion`); so is restoring a source set's or an ingest folder's kept files
+  (`kept-restore`, or `{scope}-restore`).
 - **One tab mechanism.** The current tab is always in the URL, so a reload and a shared link keep it. Never hold a
   tab in a signal alone.
 - **Drawer or page.** Creating or confirming something from a list opens a `Drawer`. Only the profile editor and

@@ -14,7 +14,9 @@ use stage_select_api::support::{SupportFileKind, SupportFileOrigin};
 use stage_select_api::{AuditEvidence, JobKind};
 use stage_select_store::{Error, Fault, Store, Workers};
 
-const WORKERS: Workers = Workers {
+mod restore;
+
+pub(super) const WORKERS: Workers = Workers {
     readers: 1,
     hashers: 1,
 };

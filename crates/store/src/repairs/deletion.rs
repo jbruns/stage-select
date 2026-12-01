@@ -27,7 +27,7 @@ use stage_select_engine::meter::Tally;
 /// Whose kept files: a Source Set's, kept by its repairs, an Additions Set's, kept as its additions retire, or an
 /// Ingest Folder's, kept by its plans.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Owner {
+pub(super) enum Owner {
     Source,
     Additions,
     Ingest,
@@ -35,7 +35,7 @@ enum Owner {
 
 impl Owner {
     /// `sql` with `{kept}`, `{owner}`, `{plan}`, `{build}` and `{deletions}` naming this owner's tables and columns.
-    fn sql(self, sql: &str) -> String {
+    pub(super) fn sql(self, sql: &str) -> String {
         let (kept, owner, plan, build, deletions) = match self {
             Owner::Source => (
                 "source_kept",
@@ -66,7 +66,7 @@ impl Owner {
             .replace("{deletions}", deletions)
     }
 
-    fn scope(self, set: i64) -> Scope {
+    pub(super) fn scope(self, set: i64) -> Scope {
         match self {
             Owner::Source => Scope::Source(set),
             Owner::Additions => Scope::Additions(set),
@@ -74,7 +74,7 @@ impl Owner {
         }
     }
 
-    fn what(self) -> &'static str {
+    pub(super) fn what(self) -> &'static str {
         match self {
             Owner::Source => "source set",
             Owner::Additions => "additions set",
@@ -84,7 +84,7 @@ impl Owner {
 
     /// The name `set` is registered under: a Source Set's name, an Additions Set's system or an Ingest Folder's Root;
     /// `None` once it is unregistered.
-    fn registered_name(self, c: &Connection, set: i64) -> Result<Option<String>> {
+    pub(super) fn registered_name(self, c: &Connection, set: i64) -> Result<Option<String>> {
         let sql = match self {
             Owner::Source => {
                 "SELECT name FROM source_sets WHERE id = ?1 AND unregistered_at IS NULL"
@@ -107,7 +107,7 @@ impl Owner {
     }
 
     /// Why each kept file that cannot be deleted now cannot, by its id.
-    fn reservations(self, c: &Connection) -> Result<HashMap<i64, String>> {
+    pub(super) fn reservations(self, c: &Connection) -> Result<HashMap<i64, String>> {
         match self {
             Owner::Source => source_kept_reservations(c),
             Owner::Additions => additions_kept_reservations(c),
@@ -116,17 +116,20 @@ impl Owner {
     }
 
     /// Why no deletion of the kept files of `set` can be approved now, or `None`.
-    fn busy(self, c: &Connection, set: i64) -> Result<Option<String>> {
+    pub(super) fn busy(self, c: &Connection, set: i64) -> Result<Option<String>> {
         if self == Owner::Source {
             return Ok(match repair_active(c, set)? {
                 Some(why) => Some(why),
                 None => crate::placements::placing_build(c, set)?,
             });
         }
-        if self == Owner::Ingest
-            && let Some(why) = crate::ingest::ingest_busy(c, set)?
-        {
-            return Ok(Some(why));
+        if self == Owner::Ingest {
+            if let Some(why) = crate::ingest::ingest_busy(c, set)? {
+                return Ok(Some(why));
+            }
+            if let Some(why) = crate::ingest::kept_restore_unfinished(c, set)? {
+                return Ok(Some(why));
+            }
         }
         let deletion: Option<i64> = c
             .query_row(
@@ -171,18 +174,18 @@ fn kept_from_row(r: &Row) -> rusqlite::Result<SourceKeptFile> {
     })
 }
 
-fn kept_of(c: &Connection, owner: Owner, set: i64, state: &str) -> Result<Vec<SourceKeptFile>> {
+pub(super) fn kept_of(
+    c: &Connection,
+    owner: Owner,
+    set: i64,
+    state: &str,
+) -> Result<Vec<SourceKeptFile>> {
     let mut stmt = c.prepare(&owner.sql(&format!(
         "{KEPT_QUERY} WHERE {{owner}} = ?1 AND state = ?2 ORDER BY generation DESC, id"
     )))?;
     Ok(stmt
         .query_map(params![set, state], kept_from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?)
-}
-
-/// The kept files of Source Set `set`, newest generation first.
-pub(super) fn kept_of_source(c: &Connection, set: i64) -> Result<Vec<SourceKeptFile>> {
-    kept_of(c, Owner::Source, set, "kept")
 }
 
 /// The kept files of Additions Set `set`, newest generation first.
@@ -458,7 +461,11 @@ impl Store {
     }
 
     /// Opens the folder of `owner`'s set `set`, which must be in place and this store's.
-    fn open_owner(&self, owner: Owner, set: i64) -> Result<std::result::Result<FolderDir, String>> {
+    pub(super) fn open_owner(
+        &self,
+        owner: Owner,
+        set: i64,
+    ) -> Result<std::result::Result<FolderDir, String>> {
         let roots = &*self.roots();
         match owner {
             Owner::Source => open_repairable(self, roots, set, MarkerRule::Required),

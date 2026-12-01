@@ -824,3 +824,165 @@ fn a_stored_audit_keeps_which_chd_counts_for_each_disk_and_a_delta_chds_parent()
     let clone = stored.games.iter().find(|g| g.name == "blasterj").unwrap();
     assert_eq!(clone.disks, ["blasterj.chd", "blasterj-alt.chd"]);
 }
+
+/// A store whose Ingest Folder `in` had the disk `blaster/blaster.chd` discarded, with an empty `blaster` folder left
+/// behind; with the restore of its kept file to plan.
+fn discarded_disk(chdman: PathBuf) -> (Env, stage_select_api::build::PlanKeptRestore, PathBuf) {
+    use stage_select_api::ingest::{IngestAction, PlanIngest};
+    let scratch = tempfile::tempdir().unwrap();
+    let sha1 = make_chd(&chdman, &scratch.path().join("blaster.chd"), 1, &[]);
+    let env = Env::new(chdman, &[("blaster", "", disk("blaster", &sha1))]);
+    let family = env.ingest_dir().join("blaster");
+    std::fs::create_dir_all(&family).unwrap();
+    std::fs::copy(
+        scratch.path().join("blaster.chd"),
+        family.join("blaster.chd"),
+    )
+    .unwrap();
+    env.scan();
+    let plan = env
+        .store
+        .plan_ingest(
+            "in",
+            &PlanIngest {
+                action: IngestAction::Discard,
+                items: vec![env.item("blaster/blaster.chd").id],
+                additions: Default::default(),
+            },
+        )
+        .unwrap();
+    env.store
+        .approve_ingest_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    let kept = env.store.ingest_kept_files("in").unwrap();
+    assert_eq!(kept.len(), 1, "{kept:#?}");
+    let restoring = stage_select_api::build::PlanKeptRestore {
+        ids: vec![kept[0].id],
+    };
+    (env, restoring, family)
+}
+
+fn approve_restore(
+    env: &Env,
+    restore: &stage_select_api::repair::SourceKeptRestore,
+) -> stage_select_api::repair::SourceKeptRestore {
+    env.store
+        .approve_ingest_kept_restore(
+            restore.id,
+            restore.content.source_set,
+            &restore.digest,
+            "Operator",
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_discarded_disk_goes_back_into_its_family_folder_made_again_unless_a_file_blocks_it() {
+    let Some(chdman) = chdman() else { return };
+    let (env, restoring, family) = discarded_disk(chdman);
+    let _ = std::fs::remove_dir(&family);
+    std::fs::write(&family, b"in the way").unwrap();
+
+    let refused = env
+        .store
+        .plan_ingest_kept_restore("in", &restoring)
+        .unwrap();
+
+    assert!(
+        matches!(&refused.content.refused[..], [r]
+            if r.why.contains("blaster") && r.why.contains("blocked by a file")),
+        "{refused:#?}"
+    );
+
+    // Blocked between plan and approval: left kept, and the restore still finishes.
+    std::fs::remove_file(&family).unwrap();
+    let restore = env
+        .store
+        .plan_ingest_kept_restore("in", &restoring)
+        .unwrap();
+    std::fs::write(&family, b"in the way").unwrap();
+    let approve = |restore| approve_restore(&env, restore);
+
+    let done = approve(&restore);
+
+    assert!(done.finished_at.is_some(), "{done:#?}");
+    assert!(
+        done.outcomes.iter().all(|o| !o.restored
+            && o.detail
+                .as_deref()
+                .is_some_and(|d| d.contains("blocked by a file"))),
+        "{:#?}",
+        done.outcomes
+    );
+    assert_eq!(env.store.ingest_kept_files("in").unwrap().len(), 1);
+
+    // With its folder gone, it is made again.
+    std::fs::remove_file(&family).unwrap();
+    let done = approve(
+        &env.store
+            .plan_ingest_kept_restore("in", &restoring)
+            .unwrap(),
+    );
+
+    assert!(done.outcomes.iter().all(|o| o.restored), "{done:#?}");
+    assert_eq!(files(&env.ingest_dir()), ["blaster/blaster.chd"]);
+    env.scan();
+    let items = env.store.ingest_items("in").unwrap();
+    let back = (items.iter().filter(|i| i.name == "blaster/blaster.chd"))
+        .max_by_key(|i| i.id)
+        .unwrap();
+    assert_eq!(
+        back.state,
+        ItemState::Assessed,
+        "the next scan assesses it again: {items:#?}"
+    );
+}
+
+#[test]
+fn a_disk_isnt_restored_into_a_folder_a_scan_would_skip_for_its_other_files() {
+    let Some(chdman) = chdman() else { return };
+    let (env, restoring, family) = discarded_disk(chdman);
+    std::fs::write(family.join("README.txt"), b"notes").unwrap();
+
+    let refused = env
+        .store
+        .plan_ingest_kept_restore("in", &restoring)
+        .unwrap();
+
+    assert!(
+        matches!(&refused.content.refused[..], [r]
+            if r.why.contains("README.txt") && r.why.contains("a scan would skip")),
+        "{refused:#?}"
+    );
+    let done = approve_restore(&env, &refused);
+    assert!(done.outcomes.iter().all(|o| !o.restored), "{done:#?}");
+    assert_eq!(
+        files(&env.ingest_dir()),
+        [
+            ".stage-select/retained/1/blaster.chd.kept",
+            "blaster/README.txt"
+        ]
+    );
+
+    // Made mixed between plan and approval: left kept, saying why.
+    std::fs::remove_file(family.join("README.txt")).unwrap();
+    let restore = env
+        .store
+        .plan_ingest_kept_restore("in", &restoring)
+        .unwrap();
+    assert!(restore.content.refused.is_empty(), "{restore:#?}");
+    std::fs::write(family.join("README.txt"), b"notes").unwrap();
+
+    let done = approve_restore(&env, &restore);
+
+    assert!(done.finished_at.is_some(), "{done:#?}");
+    assert!(
+        done.outcomes.iter().all(|o| !o.restored
+            && o.detail
+                .as_deref()
+                .is_some_and(|d| d.contains("README.txt") && d.contains("a scan would skip"))),
+        "{done:#?}"
+    );
+    assert_eq!(env.store.ingest_kept_files("in").unwrap().len(), 1);
+    assert!(!family.join("blaster.chd").exists());
+}

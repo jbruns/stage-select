@@ -246,6 +246,15 @@ pub fn router(state: AppState, auth: Arc<Auth>, ui: Option<&std::path::Path>) ->
             post(approve_ingest_kept_deletion),
         )
         .route(
+            "/ingest-folders/{root}/kept-restores",
+            post(plan_ingest_kept_restore),
+        )
+        .route("/ingest-kept-restores/{id}", get(ingest_kept_restore))
+        .route(
+            "/ingest-kept-restores/{id}/approval",
+            post(approve_ingest_kept_restore),
+        )
+        .route(
             "/ingest-folders/{root}/dismissals",
             post(dismiss_ingest_items),
         )
@@ -1384,6 +1393,49 @@ async fn approve_ingest_kept_deletion(
     Ok(Json(
         blocking(&state, move |store| {
             store.approve_ingest_kept_deletion(id, approve.owner, &approve.digest, &actor)
+        })
+        .await?,
+    ))
+}
+
+/// Plans restoring kept files of the Ingest Folder, each item back into it; nothing moves until the plan is approved.
+async fn plan_ingest_kept_restore(
+    State(state): State<AppState>,
+    root: Result<Path<String>, PathRejection>,
+    body: Result<Json<PlanKeptRestore>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<SourceKeptRestore>)> {
+    let Path(root) = root?;
+    let Json(request) = body?;
+    let plan = blocking(&state, move |store| {
+        store.plan_ingest_kept_restore(&root, &request)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(plan)))
+}
+
+async fn ingest_kept_restore(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<SourceKeptRestore>> {
+    let Path(id) = id?;
+    Ok(Json(
+        blocking(&state, move |store| store.ingest_kept_restore(id)).await?,
+    ))
+}
+
+/// Approves restoring kept files of an Ingest Folder with the digest you reviewed, and restores them before it
+/// answers; the next scan assesses each item that went back.
+async fn approve_ingest_kept_restore(
+    State(state): State<AppState>,
+    Extension(Actor(actor)): Extension<Actor>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<ApproveKeptRestore>, JsonRejection>,
+) -> ApiResult<Json<SourceKeptRestore>> {
+    let Path(id) = id?;
+    let Json(approve) = body?;
+    Ok(Json(
+        blocking(&state, move |store| {
+            store.approve_ingest_kept_restore(id, approve.owner, &approve.digest, &actor)
         })
         .await?,
     ))

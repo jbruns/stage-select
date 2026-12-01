@@ -987,10 +987,12 @@ impl Status for KeptDeletionKind {
     }
 }
 
-/// What restoring kept files does with each: puts it back where it was, or did, or left it kept, which leads.
+/// What restoring kept files does with each: puts it back where it was, or did, refuses to, or left it kept, which
+/// leads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeptRestoreKind {
     Left,
+    Refused,
     Restore,
     Restored,
 }
@@ -998,6 +1000,7 @@ pub enum KeptRestoreKind {
 impl Status for KeptRestoreKind {
     const ALL: &'static [Self] = &[
         KeptRestoreKind::Left,
+        KeptRestoreKind::Refused,
         KeptRestoreKind::Restore,
         KeptRestoreKind::Restored,
     ];
@@ -1010,6 +1013,12 @@ impl Status for KeptRestoreKind {
                 "Left kept",
                 "Not restored: it stays in the kept files, and the row says why.",
             ),
+            KeptRestoreKind::Refused => look(
+                Glyph::CircleX,
+                Tone::Failed,
+                "Refused",
+                "Skipped: it can't go back where it was, such as when that name is taken. The row says why.",
+            ),
             KeptRestoreKind::Restore => look(
                 Glyph::Undo2,
                 Tone::Review,
@@ -1020,7 +1029,7 @@ impl Status for KeptRestoreKind {
                 Glyph::CircleCheck,
                 Tone::Good,
                 "Restored",
-                "Back where it was, for your next audit to read.",
+                "Back where it was, for your next audit or scan to read.",
             ),
         }
     }

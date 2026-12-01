@@ -128,13 +128,24 @@ fn a_restore_onto_a_taken_name_changes_nothing_and_says_why() {
     env.run_queued_audit(&done);
     let before = env.listing();
 
-    let refused = plan(&env, vec![kept_id(&env, "Combat (USA).zip")]);
+    let combat = kept_id(&env, "Combat (USA).zip");
+    let refused = plan(&env, vec![combat]).unwrap();
 
-    match refused {
-        Err(Error::Refused(why)) => assert!(why.contains("Combat (USA).zip"), "{why}"),
-        other => panic!("{other:?}"),
-    }
+    assert!(
+        matches!(&refused.content.refused[..], [r] if r.id == combat
+            && r.why.contains("Combat (USA).zip") && r.why.contains("taken")),
+        "a taken name refuses that file, in the plan: {refused:#?}"
+    );
+    let done = approve(&env, &refused).unwrap();
+    assert!(
+        done.outcomes
+            .iter()
+            .all(|o| !o.restored
+                && o.detail.as_deref() == Some(refused.content.refused[0].why.as_str())),
+        "{done:#?}"
+    );
     assert_eq!(env.listing(), before);
+    assert_eq!(restored_stale(&env), None, "nothing was restored");
 
     // Taken between plan and approval.
     let restore = plan(&env, vec![kept_id(&env, "Yars (USA).a26")]).unwrap();
@@ -188,7 +199,7 @@ fn a_restore_waits_for_the_audit_its_repair_owes_and_holds_off_audits_until_it_e
         .audit_source_set("Alpha", None, AuditEvidence::Incremental);
     assert!(matches!(audit, Err(Error::Conflict(_))), "{audit:?}");
 
-    assert!(env.store.recover_source_kept_restores().unwrap().is_empty());
+    assert!(env.store.recover_kept_restores().unwrap().is_empty());
 
     let done = env.store.source_kept_restore(restore.id).unwrap();
     assert!(done.finished_at.is_some(), "{done:#?}");
@@ -375,15 +386,14 @@ fn a_file_in_the_way_of_its_folder_refuses_the_restore_or_leaves_it_kept_and_hol
     let id = kept_aside(&env, "extras/readme.txt");
     block_extras(&env);
 
-    let refused = plan(&env, vec![id]);
+    let refused = plan(&env, vec![id]).unwrap();
 
-    match refused {
-        Err(Error::Refused(why)) => assert!(
-            why.contains("extras") && why.contains("blocked by a file"),
-            "{why}"
-        ),
-        other => panic!("{other:?}"),
-    }
+    assert!(
+        matches!(&refused.content.refused[..], [r] if r.id == id
+            && r.why.contains("extras") && r.why.contains("blocked by a file")),
+        "{refused:#?}"
+    );
+    assert!(refused.content.reviewed.is_empty(), "{refused:#?}");
 
     // Blocked between plan and approval.
     std::fs::remove_file(env.set().join("extras")).unwrap();
@@ -423,7 +433,7 @@ fn a_restore_stopped_and_then_blocked_is_settled_on_restart_without_stopping_the
     .unwrap();
     block_extras(&env);
 
-    let left = env.store.recover_source_kept_restores().unwrap();
+    let left = env.store.recover_kept_restores().unwrap();
 
     assert!(left.is_empty(), "{left:?}");
     let done = env.store.source_kept_restore(restore.id).unwrap();

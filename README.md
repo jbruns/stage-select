@@ -2004,6 +2004,16 @@ and deleted only if it is still exactly what was copied. An original that change
 kept, and never deleted; the plan's outcome says which. Moves into kept files are always renames.
 A move cut off by a stop is finished when the service next starts, once the folder's root and marker check out.
 
+You can put a kept item back into the ingest folder by restoring it: pick it among the folder's kept files, review the
+plan and approve it. It goes back to where it was, by a rename that never replaces anything, and only while that name
+is free: an item whose name is taken is refused in the plan, its row saying why, while the rest of the plan stands,
+and a name taken after you planned leaves that item kept, its outcome saying why. A disk goes back into its game's
+folder only while that folder holds nothing but CHDs, since a scan skips a folder holding anything else and would
+never see it there; otherwise it is refused, or left kept, the same way. Neither planning nor approving reads the files: an item that changed
+since you planned stays kept. A restore waits while a plan of the folder is still moving items, and a plan or deletion
+of the folder waits while a restore is unfinished. Your next scan sees each item that came back as a new arrival and
+assesses it again.
+
 ### Repairs
 
 A repair changes a source set, and only through a plan you approve, separately from any build. Stage Select must be
@@ -2095,8 +2105,9 @@ with, the fill fails and both are left as they are. Audits never read `.stage-se
 
 To undo a repair, such as a conversion you don't want, you restore its kept files the same way: pick them, review the
 plan and approve it. Each goes back to where it was, beside what the repair wrote, by a rename that never replaces
-anything, and only while that name is free: a plan that picks a file whose name is taken is refused and says which,
-and a name taken after you planned leaves that file kept, its outcome saying why. Neither planning nor approving reads
+anything, and only while that name is free: a file whose name is taken, or a folder of whose path is a file, is
+refused in the plan, its row saying why, while the rest of the plan stands; a name taken after you planned leaves that
+file kept, its outcome saying why. Neither planning nor approving reads
 the files: a file that changed since you planned stays kept. A restore is refused when Stage Select may not change the
 source set, and, like a repair, while an audit, build or repair of it is queued or running, or a repair's audit is
 still owed. Once it puts any file back, the source set is stale until your next audit reads what came back.
@@ -2332,6 +2343,9 @@ What these versions promise you:
 | `POST /api/v1/ingest-folders/{root}/kept-deletions` | plan deleting kept files: `{"ids"?: [id], "all"?}`; `201`    |
 | `GET /api/v1/ingest-kept-deletions/{id}`           | a plan to delete an ingest folder's kept files               |
 | `POST /api/v1/ingest-kept-deletions/{id}/approval` | approve it: `{"digest", "owner"}`, `owner` the ingest folder's id; deletes them and answers with each outcome, `409` when they belong to another ingest folder |
+| `POST /api/v1/ingest-folders/{root}/kept-restores` | plan restoring kept files, each back into the folder: `{"ids": [id]}`; `201`, its `content.refused` listing each item it won't put back and why, such as a taken name |
+| `GET /api/v1/ingest-kept-restores/{id}`            | a plan to restore an ingest folder's kept files              |
+| `POST /api/v1/ingest-kept-restores/{id}/approval`  | approve it: `{"digest", "owner"}`, `owner` the ingest folder's id; restores them and answers with each outcome, `409` when they belong to another ingest folder or a plan of it is still moving items |
 | `POST /api/v1/ingest-folders/{root}/dismissals`    | dismiss several of its items until they change: `{"items": [id]}`; all of them or none |
 | `GET /api/v1/ingest-items/{id}`                    | one item                                                     |
 | `POST /api/v1/ingest-items/{id}/dismissal`         | dismiss it until it changes                                  |
@@ -2347,7 +2361,7 @@ What these versions promise you:
 | `POST /api/v1/source-sets/{name}/kept-deletions`   | plan deleting kept files: `{"ids"?: [id], "all"?}`; `201`     |
 | `GET /api/v1/source-kept-deletions/{id}`           | a plan to delete a source set's kept files                   |
 | `POST /api/v1/source-kept-deletions/{id}/approval` | approve it: `{"digest", "owner"}`, `owner` the source set's id; deletes them and answers with each outcome, `409` when they belong to another source set |
-| `POST /api/v1/source-sets/{name}/kept-restores`    | plan restoring kept files, each back where it was: `{"ids": [id]}`; `201`, `400` when a name is taken or Stage Select may not change the source set |
+| `POST /api/v1/source-sets/{name}/kept-restores`    | plan restoring kept files, each back where it was: `{"ids": [id]}`; `201`, its `content.refused` listing each file it won't put back and why, such as a taken name; `400` when Stage Select may not change the source set |
 | `GET /api/v1/source-kept-restores/{id}`            | a plan to restore a source set's kept files                  |
 | `POST /api/v1/source-kept-restores/{id}/approval`  | approve it: `{"digest", "owner"}`, `owner` the source set's id; restores them and answers with each outcome, `409` when they belong to another source set or anything reads the source set |
 | `GET /api/v1/plans/{id}`                           | a plan, with its digest, summary and changes                 |
@@ -2911,7 +2925,7 @@ Its screens:
   in place of the items as a list of each item and where it goes, with its reason and outcome when you open it; you
   approve it before anything moves. Dismissing moves nothing. While a plan you approved is moving items, the page says so and links to its job, and each item
   being moved shows as moving, then as done or with what went wrong, without reloading. The folder's kept files
-  are under the list.
+  are under the list, where you pick some and approve deleting them, or restoring them into the folder.
 - **Repair**, a source set's tab, also opened from an audit, proposes a repair of the source set and says it is
   making the plan while it waits, as a large source set can take a while. The plan's items count by kind (rename,
   repack, fill, set aside, convert), each kind a filter with an "apply to all" choice that starts at "no change";

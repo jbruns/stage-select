@@ -581,13 +581,26 @@ pub struct SourceKeptDeletion {
     pub recovery_error: Option<String>,
 }
 
-/// What restoring kept files of a Source Set covers: each file as the store recorded it, and as `fstat` showed it when
-/// the restore was planned. Each goes back to its `name` only while that name is free and it is still as reviewed.
+/// What restoring kept files of a Source Set, or of an Ingest Folder (`source_set` then its id), covers: each file
+/// picked as the store recorded it; as `fstat` showed each it will put back when the restore was planned; and each it
+/// refuses to, with why, such as its name being taken. Each goes back to its `name` only while that name is free and
+/// it is still as reviewed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceKeptRestoreContent {
     pub source_set: i64,
     pub files: Vec<SourceKeptFile>,
     pub reviewed: Vec<KeptFileReviewed>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<KeptRestoreRefusal>,
+}
+
+/// A kept file a restore was planned with but won't put back, by its id, and why: its name is taken, a folder of its
+/// path is blocked by a file, or a scan of its Ingest Folder couldn't see it there. Approving the restore leaves it
+/// kept, and its outcome says why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptRestoreRefusal {
+    pub id: i64,
+    pub why: String,
 }
 
 /// A plan to restore kept files of a Source Set, each back to where it was, carried out once you approve it with its

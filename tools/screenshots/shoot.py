@@ -39,7 +39,8 @@ target/screenshots/.work/<label>/:
 - the ingest folder `drop`, scanned, holding a file that a source set is missing and one nobody knows;
 - the root `additions`, of kind additions, with one Game Boy addition added from `drop` through an approved plan;
 - kept files: play/atari-2600-spare, built, then two strays set aside from it by an approved cleanup, with a plan to
-  delete them waiting for approval; and a file discarded from `drop` through an approved plan;
+  delete them waiting for approval; and a file discarded from `drop` through an approved plan, with a plan to
+  restore it waiting for approval;
 - removed games: play/atari-2600-removed, built, then one game set aside through an approved plan, so its overview
   lists it, and a plan to delete another waiting for approval;
 - a folder deletion: play/atari-2600-old, built, then given a file Stage Select didn't write, with a plan to delete
@@ -149,6 +150,7 @@ SCREENS = {
     "ingest": "/ingest",
     "ingest-folder": "/ingest/drop",
     "ingest-kept": "/ingest/drop?tab=kept",
+    "ingest-kept-restore": "/ingest/drop?tab=kept&kept-restore={ingest_restore}",
     "source-set-kept": "/systems/{findings_set}?tab=kept",
     "ingest-plan": "/ingest/drop?tab=plan",
     "ingest-addition-plan": "/ingest/drop?tab=plan&plan={addition_plan}",
@@ -939,6 +941,13 @@ def seed(api, data):
         raise RuntimeError("the discarded file wasn't kept")
 
     step("a file discarded from drop, kept", discard)
+
+    def ingest_restore():
+        kept = api.get("/ingest-folders/drop/kept-files")
+        restore = api.post("/ingest-folders/drop/kept-restores", {"ids": [k["id"] for k in kept]})
+        made["ingest_restore"] = restore["id"]
+
+    step("a restore of drop's kept file planned", ingest_restore)
 
     def removed_library():
         # Built, then one game set aside through an approved plan, and a plan to delete another left for review.

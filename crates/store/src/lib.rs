@@ -507,6 +507,9 @@ pub enum Fault {
     /// After the kept file of a Source Set with this id is moved back to where it was by a restore, before either
     /// folder is synced or the move recorded.
     SourceKeptRestoreMoved(i64),
+    /// After the kept file of an Ingest Folder with this id is moved back into the folder by a restore, before either
+    /// folder is synced or the move recorded.
+    IngestKeptRestoreMoved(i64),
     /// After both folders are synced when a stopped publish step with this sequence number, whose file was to be
     /// kept aside, finds it in neither place, before anything found there is recorded or the step ends.
     RepairFoundSynced(u32),
