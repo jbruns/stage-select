@@ -45,9 +45,9 @@ use crate::screens::storage::{
     set_layout_label,
 };
 use crate::settings_model::{
-    CadenceDraft, CeilingField, CeilingKey, Draft, Refreshed, archive_memory, at_pace, ceiling,
-    ceiling_curve, ceiling_keys, pace_label, refreshed, romm_check_lines, romm_platform_label,
-    secret_state, source_label,
+    CadenceDraft, CeilingField, CeilingKey, Draft, OwnCeilings, Refreshed, archive_memory, at_pace,
+    ceiling, ceiling_curve, ceiling_keys, own_ceilings, pace_label, refreshed, romm_check_lines,
+    romm_platform_label, romm_releases, secret_state, source_label,
 };
 use crate::settings_page_model::{
     Entry, Facts, Group, Overrides, RootSetting, SETTING, ceiling_overrides, changed, differs_line,
@@ -61,21 +61,35 @@ use crate::storage_model::{self as storage, Value};
 #[derive(Clone, Copy)]
 pub struct SettingsDrafts {
     saved: RwSignal<Option<SettingsView>>,
+    /// Each Root's own Ceilings as saved, from `/roots`: the settings show a Root's inherited readers as its own.
+    own: RwSignal<OwnCeilings>,
     draft: RwSignal<Option<Draft>>,
     /// Settings someone saved elsewhere while you had changes here, shown once you discard yours.
     newer: RwSignal<Option<SettingsView>>,
     saved_policy: RwSignal<Option<StoragePolicy>>,
     policy: RwSignal<Option<StoragePolicy>>,
+    /// Whether any change is unsaved, kept by the page. The drafts outlive the page, so the question before a reload
+    /// does too.
+    dirty: RwSignal<bool>,
 }
 
-/// Provides the drafts app-wide; the App calls it once.
+/// Provides the drafts app-wide; the App calls it once. A reload or closing the tab asks first while you have
+/// unsaved changes, on any page: the listener lives as long as the drafts.
 pub fn provide_settings_drafts() {
+    let dirty = RwSignal::new(false);
     provide_context(SettingsDrafts {
         saved: RwSignal::new(None),
+        own: RwSignal::new(OwnCeilings::new()),
         draft: RwSignal::new(None),
         newer: RwSignal::new(None),
         saved_policy: RwSignal::new(None),
         policy: RwSignal::new(None),
+        dirty,
+    });
+    let _ = window_event_listener(leptos::ev::beforeunload, move |ev| {
+        if dirty.try_get_untracked().unwrap_or(false) {
+            ev.prevent_default();
+        }
     });
 }
 
@@ -179,7 +193,11 @@ fn Page(group: Memo<Option<Group>>) -> impl IntoView {
         LocalResource::new(move || {
             live.settings.track();
             writes.track();
-            api::get::<SettingsView>("/settings")
+            async {
+                let settings = api::get::<SettingsView>("/settings").await?;
+                let roots = api::get::<Vec<Root>>("/roots").await?;
+                Ok::<_, String>((settings, own_ceilings(&roots)))
+            }
         })
     };
     let loaded_policy = {
@@ -208,8 +226,10 @@ fn Page(group: Memo<Option<Group>>) -> impl IntoView {
         };
         let (saved_policy, policy) = (d.saved_policy.get(), d.policy.get());
         let empty = StoragePolicy::default();
+        let own = d.own.get();
         changed(
             &saved,
+            &own,
             &draft,
             saved_policy.as_ref().unwrap_or(&empty),
             policy.as_ref().or(saved_policy.as_ref()).unwrap_or(&empty),
@@ -220,23 +240,27 @@ fn Page(group: Memo<Option<Group>>) -> impl IntoView {
     // The settings as the Service has them now: shown at once when you have no changes, kept aside when someone
     // changed what you are changing.
     Effect::new(move || {
-        let Some(Ok(now)) = loaded.get() else { return };
+        let Some(Ok((now, own))) = loaded.get() else {
+            return;
+        };
         if saving.get_untracked() {
             return;
         }
         let dirty = dirty.get_untracked();
         match d.saved.get_untracked() {
             None => {
-                d.draft.set(Some(Draft::of(&now)));
+                d.draft.set(Some(Draft::of(&now, &own)));
                 d.saved.set(Some(now));
+                d.own.set(own);
             }
-            Some(saved) => match refreshed(&saved, &now, dirty) {
-                Refreshed::Same => {}
-                Refreshed::Show => {
+            Some(saved) => match refreshed(&saved, &now, &own, dirty) {
+                Refreshed::Same if d.own.with_untracked(|o| *o == own) => {}
+                Refreshed::Same | Refreshed::Show => {
                     if !dirty {
-                        d.draft.set(Some(Draft::of(&now)));
+                        d.draft.set(Some(Draft::of(&now, &own)));
                     }
                     d.saved.set(Some(now));
+                    d.own.set(own);
                 }
                 Refreshed::Newer => d.newer.set(Some(now)),
             },
@@ -262,12 +286,7 @@ fn Page(group: Memo<Option<Group>>) -> impl IntoView {
             }
         }
     });
-    // A reload or closing the tab asks first while you have unsaved changes.
-    let _ = window_event_listener(leptos::ev::beforeunload, move |ev| {
-        if dirty.get_untracked() {
-            ev.prevent_default();
-        }
-    });
+    Effect::new(move || d.dirty.set(dirty.get()));
 
     let in_hand = Memo::new(move |_| {
         let setting = query.with(|q| q.get(SETTING));
@@ -298,7 +317,8 @@ fn Page(group: Memo<Option<Group>>) -> impl IntoView {
         let (Some(saved), Some(draft)) = (d.saved.get_untracked(), d.draft.get_untracked()) else {
             return;
         };
-        let update = match draft.update(&saved) {
+        let own = d.own.get_untracked();
+        let update = match draft.update(&saved, &own) {
             Ok(update) => update,
             Err(problem) => return said.set(Some(Err(problem))),
         };
@@ -326,10 +346,17 @@ fn Page(group: Memo<Option<Group>>) -> impl IntoView {
                 }
             }
             if problem.is_none() && update != SettingsUpdate::default() {
-                match api::patch::<_, SettingsView>("/settings", &update).await {
-                    Ok(now) => {
-                        d.draft.set(Some(Draft::of(&now)));
+                let patched = async {
+                    let now = api::patch::<_, SettingsView>("/settings", &update).await?;
+                    // A Root's own Ceilings are saved with the Root, so they are read again with it.
+                    let roots = api::get::<Vec<Root>>("/roots").await?;
+                    Ok::<_, String>((now, own_ceilings(&roots)))
+                };
+                match patched.await {
+                    Ok((now, own)) => {
+                        d.draft.set(Some(Draft::of(&now, &own)));
                         d.saved.set(Some(now));
+                        d.own.set(own);
                         d.newer.set(None);
                     }
                     Err(message) if storage.is_some() => {
@@ -351,7 +378,9 @@ fn Page(group: Memo<Option<Group>>) -> impl IntoView {
         if let Some(now) = d.newer.try_update(Option::take).flatten() {
             d.saved.set(Some(now));
         }
-        d.draft.set(d.saved.get_untracked().as_ref().map(Draft::of));
+        let own = d.own.get_untracked();
+        d.draft
+            .set(d.saved.get_untracked().as_ref().map(|s| Draft::of(s, &own)));
         d.policy.set(d.saved_policy.get_untracked());
         said.set(None);
     };
@@ -387,6 +416,11 @@ fn Page(group: Memo<Option<Group>>) -> impl IntoView {
                         </Message>
                     }
                 })
+        }}
+        // Before you save, what saving deletes in RomM.
+        {move || {
+            romm_release(d)
+                .map(|words| view! { <Message kind=MessageKind::NOTICE>{words}</Message> })
         }}
         <Said said />
         {move || match (loaded.get(), loaded_policy.get()) {
@@ -1128,9 +1162,10 @@ fn SystemOverrides(cx: Cx, scope: StorageScope, setting: storage::Setting) -> im
 fn CeilingOverrides(cx: Cx) -> impl IntoView {
     let d = cx.d;
     let rows = Memo::new(move |_| {
+        let own = d.own.get();
         d.saved.with(|s| {
             s.as_ref()
-                .map(|s| ceiling_overrides(s, &Draft::of(s).ceilings))
+                .map(|s| ceiling_overrides(s, &Draft::of(s, &own).ceilings))
                 .unwrap_or_default()
         })
     });
@@ -1163,7 +1198,8 @@ fn CeilingOverrides(cx: Cx) -> impl IntoView {
                     };
                     let keep = move |_| {
                         let root = root.get_value();
-                        let was = d.saved.with_untracked(|s| s.as_ref().map(|s| Draft::of(s).ceilings));
+                        let own = d.own.get_untracked();
+                        let was = d.saved.with_untracked(|s| s.as_ref().map(|s| Draft::of(s, &own).ceilings));
                         if let Some(was) = was {
                             cx.edit(|d| {
                                 for f in CeilingField::ROOT {
@@ -1293,6 +1329,15 @@ fn PermissionOverrides(cx: Cx) -> impl IntoView {
         }}
         <p class="text dim">"Leave a root's empty to use every root's, and every root's empty to keep the host's defaults."</p>
     }
+}
+
+/// What saving your changes deletes in RomM, if anything.
+fn romm_release(d: SettingsDrafts) -> Option<&'static str> {
+    d.saved.with(|s| {
+        let s = s.as_ref()?;
+        d.draft
+            .with(|draft| romm_releases(&s.romm, draft.as_ref()?))
+    })
 }
 
 /// RomM's connection, as the last test found it, and each library folder's RomM platform.

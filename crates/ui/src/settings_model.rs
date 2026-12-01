@@ -9,7 +9,7 @@ use stage_select_api::romm::{RommCheck, RommPlatform, RommUpdate, TESTED_RELEASE
 use stage_select_api::settings::{
     ArchiveLimits, Ceiling, CeilingSource, CeilingsUpdate, ChdTimeouts, FetchSettings,
     IngestCadence, JobsView, NotifyEvent, NotifyUpdate, Pace, PathTemplates, Retention,
-    SecretUpdate, SettingsUpdate, SettingsView, SourceSetChecks,
+    RootCeilingsUpdate, SecretUpdate, SettingsUpdate, SettingsView, SourceSetChecks,
 };
 
 use crate::parts::status::Tone;
@@ -97,6 +97,54 @@ pub fn ceiling<'a>(jobs: &'a JobsView, (root, field): &CeilingKey) -> Option<&'a
                 _ => None,
             }
         }
+    }
+}
+
+/// A Root's own Ceilings, as `/roots` has them: in the settings, a Root's readers are also what it inherits from the
+/// Host, so the settings alone can't say which are its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RootOwn {
+    pub readers: Option<u64>,
+    pub read_mib_per_s: Option<u64>,
+    pub write_mib_per_s: Option<u64>,
+}
+
+impl RootOwn {
+    fn of(self, field: CeilingField) -> Option<u64> {
+        match field {
+            CeilingField::Readers => self.readers,
+            CeilingField::ReadMibPerS => self.read_mib_per_s,
+            CeilingField::WriteMibPerS => self.write_mib_per_s,
+            _ => None,
+        }
+    }
+}
+
+/// Each Root's own Ceilings, by name.
+pub type OwnCeilings = BTreeMap<String, RootOwn>;
+
+/// The own Ceilings of each of `roots`.
+pub fn own_ceilings(roots: &[stage_select_api::roots::Root]) -> OwnCeilings {
+    roots
+        .iter()
+        .map(|r| {
+            (
+                r.name.clone(),
+                RootOwn {
+                    readers: r.readers,
+                    read_mib_per_s: r.read_mib_per_s,
+                    write_mib_per_s: r.write_mib_per_s,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The value saved for `key`: the Host's from the settings, a Root's from `own`.
+fn saved_ceiling(jobs: &JobsView, own: &OwnCeilings, key: &CeilingKey) -> Option<u64> {
+    match key {
+        (None, _) => ceiling(jobs, key).and_then(|c| c.yours),
+        (Some(root), field) => own.get(root).and_then(|o| o.of(*field)),
     }
 }
 
@@ -188,10 +236,15 @@ pub enum Refreshed {
     Newer,
 }
 
-pub fn refreshed(saved: &SettingsView, now: &SettingsView, dirty: bool) -> Refreshed {
+pub fn refreshed(
+    saved: &SettingsView,
+    now: &SettingsView,
+    own: &OwnCeilings,
+    dirty: bool,
+) -> Refreshed {
     if saved == now {
         Refreshed::Same
-    } else if !dirty || Draft::of(saved) == Draft::of(now) {
+    } else if !dirty || Draft::of(saved, own) == Draft::of(now, own) {
         Refreshed::Show
     } else {
         Refreshed::Newer
@@ -199,14 +252,14 @@ pub fn refreshed(saved: &SettingsView, now: &SettingsView, dirty: bool) -> Refre
 }
 
 impl Draft {
-    /// The settings as saved, untouched.
-    pub fn of(saved: &SettingsView) -> Draft {
+    /// The settings as saved, untouched, with each Root's own Ceilings from `own`.
+    pub fn of(saved: &SettingsView, own: &OwnCeilings) -> Draft {
         Draft {
             pace: saved.jobs.pace,
             ceilings: ceiling_keys(&saved.jobs)
                 .into_iter()
                 .map(|key| {
-                    let yours = ceiling(&saved.jobs, &key).and_then(|c| c.yours);
+                    let yours = saved_ceiling(&saved.jobs, own, &key);
                     (key, yours.map(|v| v.to_string()).unwrap_or_default())
                 })
                 .collect(),
@@ -275,28 +328,41 @@ impl Draft {
         }
     }
 
-    /// Your Ceilings as `PATCH /settings` takes them, all of them, when any differs from those saved.
-    fn ceilings_update(&self, jobs: &JobsView) -> Result<Option<CeilingsUpdate>, String> {
+    /// Your Ceilings as `PATCH /settings` takes them, when any differs from those saved: the Host's whole, as the
+    /// API replaces them, and only each Root whose own changed, with all of its own (none clears them), as the API
+    /// keeps a Root left out.
+    fn ceilings_update(
+        &self,
+        jobs: &JobsView,
+        own: &OwnCeilings,
+    ) -> Result<Option<CeilingsUpdate>, String> {
         let mut update = CeilingsUpdate::default();
         let mut changed = false;
+        let mut roots: BTreeMap<String, (bool, RootCeilingsUpdate)> = BTreeMap::new();
         for (key, text) in &self.ceilings {
-            let Some(saved) = ceiling(jobs, key) else {
+            if ceiling(jobs, key).is_none() {
                 continue;
-            };
+            }
             let value: Option<u64> = match text.trim() {
                 "" => None,
                 text => Some(whole(&ceiling_name(key), text)?),
             };
-            changed |= value != saved.yours;
-            let Some(value) = value else { continue };
-            let value = Some(serde_json::Value::from(value));
+            let differs = value != saved_ceiling(jobs, own, key);
+            let value = value.map(serde_json::Value::from);
             match key {
-                (None, CeilingField::Concurrent) => update.host.concurrent = value,
-                (None, CeilingField::Hashers) => update.host.hashers = value,
-                (None, CeilingField::HostReaders) => update.host.readers = value,
-                (None, CeilingField::ArchiveWorkers) => update.host.archive_workers = value,
+                (None, field) => {
+                    changed |= differs;
+                    match field {
+                        CeilingField::Concurrent => update.host.concurrent = value,
+                        CeilingField::Hashers => update.host.hashers = value,
+                        CeilingField::HostReaders => update.host.readers = value,
+                        CeilingField::ArchiveWorkers => update.host.archive_workers = value,
+                        _ => {}
+                    }
+                }
                 (Some(root), field) => {
-                    let r = update.roots.entry(root.clone()).or_default();
+                    let (root_changed, r) = roots.entry(root.clone()).or_default();
+                    *root_changed |= differs;
                     match field {
                         CeilingField::Readers => r.readers = value,
                         CeilingField::ReadMibPerS => r.read_mib_per_s = value,
@@ -304,7 +370,12 @@ impl Draft {
                         _ => {}
                     }
                 }
-                _ => {}
+            }
+        }
+        for (root, (root_changed, r)) in roots {
+            if root_changed {
+                changed = true;
+                update.roots.insert(root, r);
             }
         }
         Ok(changed.then_some(update))
@@ -312,7 +383,11 @@ impl Draft {
 
     /// The change that saves this draft over `saved`: only the sections that differ. A field that isn't a whole
     /// number, or a template that doesn't parse, refuses the save and says which.
-    pub fn update(&self, saved: &SettingsView) -> Result<SettingsUpdate, String> {
+    pub fn update(
+        &self,
+        saved: &SettingsView,
+        own: &OwnCeilings,
+    ) -> Result<SettingsUpdate, String> {
         let archive = ArchiveLimits {
             max_dictionary_mib: whole("The largest 7z dictionary", &self.max_dictionary_mib)?,
         };
@@ -378,7 +453,7 @@ impl Draft {
             || romm.root != saved.romm.root;
         Ok(SettingsUpdate {
             pace: (self.pace != saved.jobs.pace).then_some(self.pace),
-            ceilings: self.ceilings_update(&saved.jobs)?,
+            ceilings: self.ceilings_update(&saved.jobs, own)?,
             archive: (archive != saved.archive).then_some(archive),
             retention: (retention != saved.retention).then_some(retention),
             path_templates: (path_templates != saved.path_templates).then_some(path_templates),
@@ -391,6 +466,32 @@ impl Draft {
             permissions: (permissions != saved.permissions).then_some(permissions),
         })
     }
+}
+
+/// What saving deletes in RomM when it turns RomM off or changes its address.
+pub const ROMM_RELEASES: &str = "Saving turns RomM off or changes its address, so it deletes the Additions collection \
+     Stage Select keeps in RomM. Nothing else in RomM is removed.";
+
+/// Whether saving `draft` deletes the Additions collection Stage Select keeps in RomM: RomM was on, and the draft
+/// turns it off, by its switch or by leaving out its address, token or root, or changes its address. Saying so
+/// whether or not a collection was made yet is what the workbench can know.
+pub fn romm_releases(
+    saved: &stage_select_api::romm::RommView,
+    draft: &Draft,
+) -> Option<&'static str> {
+    let address = |a: &str| a.trim().trim_end_matches('/').to_owned();
+    let was_on =
+        saved.enabled && saved.base_url.is_some() && saved.token_set && saved.root.is_some();
+    let now_url = Some(address(&draft.romm_base_url)).filter(|a| !a.is_empty());
+    let token = match draft.romm_token {
+        SecretUpdate::Keep => saved.token_set,
+        SecretUpdate::Set(ref t) => !t.trim().is_empty(),
+        SecretUpdate::Clear => false,
+    };
+    let now_on =
+        draft.romm_enabled && now_url.is_some() && token && !draft.romm_root.trim().is_empty();
+    let moved = now_url != saved.base_url.as_deref().map(address);
+    (was_on && (!now_on || moved)).then_some(ROMM_RELEASES)
 }
 
 /// The most a 7z's header may take while it is read, beside its dictionary.
@@ -564,6 +665,130 @@ mod tests {
         }
     }
 
+    /// The Roots' own Ceilings as `/roots` has them: `sets` sets none.
+    fn own() -> OwnCeilings {
+        [("sets".to_owned(), RootOwn::default())].into()
+    }
+
+    /// Saving deletes the Additions collection Stage Select keeps in RomM when it turns RomM off, whether by the switch
+    /// or by clearing what RomM needs, or changes its address; never while RomM was off or stays on at its address.
+    #[test]
+    fn saving_says_when_it_deletes_romms_additions_collection() {
+        let mut on = saved();
+        on.romm.enabled = true;
+        let own = own();
+        let draft = Draft::of(&on, &own);
+        assert_eq!(romm_releases(&on.romm, &draft), None);
+        let releases = Some(ROMM_RELEASES);
+        let mut off = draft.clone();
+        off.romm_enabled = false;
+        assert_eq!(romm_releases(&on.romm, &off), releases);
+        let mut moved = draft.clone();
+        moved.romm_base_url = "http://other.example:8080".into();
+        moved.romm_token = SecretUpdate::Set("t".into());
+        assert_eq!(romm_releases(&on.romm, &moved), releases);
+        let mut slash = draft.clone();
+        slash.romm_base_url = "http://romm.example:8080/ ".into();
+        assert_eq!(romm_releases(&on.romm, &slash), None, "the same address");
+        let mut no_token = draft.clone();
+        no_token.romm_token = SecretUpdate::Clear;
+        assert_eq!(romm_releases(&on.romm, &no_token), releases);
+        let mut no_root = draft.clone();
+        no_root.romm_root = " ".into();
+        assert_eq!(romm_releases(&on.romm, &no_root), releases);
+        let was_off = saved();
+        assert_eq!(romm_releases(&was_off.romm, &off), None);
+    }
+
+    /// Two Roots inheriting the Host's 8 readers, and `play` writing at its own 100 MiB/s.
+    fn inheriting() -> (SettingsView, OwnCeilings) {
+        let mut saved = saved();
+        saved.jobs.host.readers = of(8, CeilingSource::Yours);
+        let root = |name: &str, write: Ceiling| RootCeilings {
+            root: name.into(),
+            readers: of(8, CeilingSource::Yours),
+            read_mib_per_s: none(),
+            write_mib_per_s: write,
+            observed_write_mib_per_s: None,
+        };
+        saved.jobs.roots = vec![
+            root("play", of(100, CeilingSource::Yours)),
+            root("sets", none()),
+        ];
+        let own = [
+            (
+                "play".to_owned(),
+                RootOwn {
+                    write_mib_per_s: Some(100),
+                    ..RootOwn::default()
+                },
+            ),
+            ("sets".to_owned(), RootOwn::default()),
+        ]
+        .into();
+        (saved, own)
+    }
+
+    /// A Root's readers in the settings are what it inherits from the Host too; the draft holds only its own, so
+    /// saving one Root's Ceiling never turns the Host's readers into every Root's own.
+    #[test]
+    fn a_root_inheriting_the_hosts_readers_keeps_inheriting_them_after_a_save() {
+        let (saved, own) = inheriting();
+        let mut draft = Draft::of(&saved, &own);
+        assert_eq!(
+            draft.ceilings[&(Some("sets".into()), CeilingField::Readers)],
+            ""
+        );
+        assert_eq!(
+            draft.ceilings[&(Some("play".into()), CeilingField::Readers)],
+            ""
+        );
+        assert_eq!(draft.update(&saved, &own), Ok(SettingsUpdate::default()));
+        draft.ceilings.insert(
+            (Some("sets".into()), CeilingField::WriteMibPerS),
+            "50".into(),
+        );
+        assert_eq!(
+            draft.update(&saved, &own).unwrap().ceilings,
+            Some(CeilingsUpdate {
+                host: HostCeilingsUpdate {
+                    hashers: Some(12.into()),
+                    readers: Some(8.into()),
+                    ..Default::default()
+                },
+                roots: [(
+                    "sets".to_owned(),
+                    RootCeilingsUpdate {
+                        write_mib_per_s: Some(50.into()),
+                        ..Default::default()
+                    }
+                )]
+                .into(),
+            }),
+            "only the Root that changed is sent, and its readers stay inherited"
+        );
+    }
+
+    /// Clearing a Root's last Ceiling sends the Root with none, which the API saves as none: a Root left out keeps
+    /// its own.
+    #[test]
+    fn resetting_a_roots_last_ceiling_sends_it_with_none() {
+        let (saved, own) = inheriting();
+        let mut draft = Draft::of(&saved, &own);
+        draft.ceilings.insert(
+            (Some("play".into()), CeilingField::WriteMibPerS),
+            String::new(),
+        );
+        assert_eq!(
+            draft
+                .update(&saved, &own)
+                .unwrap()
+                .ceilings
+                .map(|c| c.roots),
+            Some([("play".to_owned(), RootCeilingsUpdate::default())].into())
+        );
+    }
+
     fn saved() -> SettingsView {
         SettingsView {
             jobs: JobsView {
@@ -618,7 +843,7 @@ mod tests {
     fn an_untouched_draft_changes_nothing() {
         let saved = saved();
         assert_eq!(
-            Draft::of(&saved).update(&saved),
+            Draft::of(&saved, &own()).update(&saved, &own()),
             Ok(SettingsUpdate::default())
         );
     }
@@ -626,7 +851,7 @@ mod tests {
     #[test]
     fn only_the_sections_you_changed_are_sent() {
         let saved = saved();
-        let mut draft = Draft::of(&saved);
+        let mut draft = Draft::of(&saved, &own());
         draft.pace = Pace::Unthrottled;
         draft.audits_keep = " 5 ".into();
         draft
@@ -634,7 +859,7 @@ mod tests {
             .get_mut("drop")
             .unwrap()
             .scan_every_minutes = "30".into();
-        let update = draft.update(&saved).unwrap();
+        let update = draft.update(&saved, &own()).unwrap();
         assert_eq!(update.pace, Some(Pace::Unthrottled));
         assert_eq!(
             update.retention,
@@ -664,7 +889,7 @@ mod tests {
     #[test]
     fn your_ceilings_are_sent_all_together_when_one_changes() {
         let saved = saved();
-        let mut draft = Draft::of(&saved);
+        let mut draft = Draft::of(&saved, &own());
         assert_eq!(draft.ceilings[&(None, CeilingField::Hashers)], "12");
         draft.ceilings.insert(
             (Some("sets".into()), CeilingField::WriteMibPerS),
@@ -673,7 +898,7 @@ mod tests {
         draft
             .ceilings
             .insert((None, CeilingField::HostReaders), "9".into());
-        let update = draft.update(&saved).unwrap();
+        let update = draft.update(&saved, &own()).unwrap();
         assert_eq!(update.pace, None);
         assert_eq!(
             update.ceilings,
@@ -699,7 +924,7 @@ mod tests {
             .ceilings
             .insert((Some("sets".into()), CeilingField::Readers), "many".into());
         assert_eq!(
-            draft.update(&saved),
+            draft.update(&saved, &own()),
             Err("sets: Readers: enter a whole number.".into())
         );
     }
@@ -707,7 +932,7 @@ mod tests {
     #[test]
     fn the_largest_dictionary_shows_what_it_may_cost_with_the_archive_workers_you_typed() {
         let saved = saved();
-        let mut draft = Draft::of(&saved);
+        let mut draft = Draft::of(&saved, &own());
         assert_eq!(
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
@@ -728,7 +953,7 @@ mod tests {
         assert_eq!(archive_memory(&saved.jobs, &draft), None);
         draft.max_dictionary_mib = "1024".into();
         assert_eq!(
-            draft.update(&saved).unwrap().archive,
+            draft.update(&saved, &own()).unwrap().archive,
             Some(ArchiveLimits {
                 max_dictionary_mib: 1024
             })
@@ -757,18 +982,24 @@ mod tests {
         readers.measured = Some(9);
         readers.ceiling = Some(9);
         assert_eq!(
-            refreshed(&saved, &calibrated, true),
+            refreshed(&saved, &calibrated, &own(), true),
             Refreshed::Show,
             "nothing you can edit changed"
         );
-        assert_eq!(refreshed(&saved, &calibrated, false), Refreshed::Show);
-        assert_eq!(refreshed(&saved, &saved.clone(), true), Refreshed::Same);
+        assert_eq!(
+            refreshed(&saved, &calibrated, &own(), false),
+            Refreshed::Show
+        );
+        assert_eq!(
+            refreshed(&saved, &saved.clone(), &own(), true),
+            Refreshed::Same
+        );
         let mut edited = calibrated.clone();
         edited.retention.audits_keep += 1;
-        assert_eq!(refreshed(&saved, &edited, true), Refreshed::Newer);
+        assert_eq!(refreshed(&saved, &edited, &own(), true), Refreshed::Newer);
 
         // You typed hash workers, then use the latest measurements, which measure none: yours stay.
-        let mut draft = Draft::of(&saved);
+        let mut draft = Draft::of(&saved, &own());
         let hashers = (None, CeilingField::Hashers);
         draft.audits_keep = "7".into();
         draft.ceilings.insert(hashers.clone(), "2".into());
@@ -780,7 +1011,7 @@ mod tests {
     #[test]
     fn using_measured_values_clears_yours_that_were_measured_and_resetting_clears_all_of_yours() {
         let saved = saved();
-        let mut draft = Draft::of(&saved);
+        let mut draft = Draft::of(&saved, &own());
         draft
             .ceilings
             .insert((None, CeilingField::ArchiveWorkers), "4".into());
@@ -792,7 +1023,7 @@ mod tests {
             "nothing measures 7z archive workers"
         );
         assert_eq!(
-            draft.update(&saved).unwrap().ceilings,
+            draft.update(&saved, &own()).unwrap().ceilings,
             Some(CeilingsUpdate {
                 host: HostCeilingsUpdate {
                     archive_workers: Some(4.into()),
@@ -808,7 +1039,7 @@ mod tests {
             draft.ceilings
         );
         assert_eq!(
-            draft.update(&saved).unwrap().ceilings,
+            draft.update(&saved, &own()).unwrap().ceilings,
             Some(CeilingsUpdate::default())
         );
     }
@@ -834,10 +1065,10 @@ mod tests {
     #[test]
     fn the_webhook_is_sent_whole_but_its_secrets_only_when_replaced_or_cleared() {
         let saved = saved();
-        let mut draft = Draft::of(&saved);
+        let mut draft = Draft::of(&saved, &own());
         draft.set_event(NotifyEvent::JobFinished, false);
         draft.workbench_url = "https://ts.example/".into();
-        let notify = draft.update(&saved).unwrap().notify.unwrap();
+        let notify = draft.update(&saved, &own()).unwrap().notify.unwrap();
         assert_eq!(
             (notify.url, notify.secret),
             (SecretUpdate::Keep, SecretUpdate::Keep)
@@ -849,7 +1080,7 @@ mod tests {
         assert_eq!(draft.events, NotifyEvent::ALL, "back in their usual order");
         draft.secret = SecretUpdate::Clear;
         assert_eq!(
-            draft.update(&saved).unwrap().notify.unwrap().secret,
+            draft.update(&saved, &own()).unwrap().notify.unwrap().secret,
             SecretUpdate::Clear
         );
     }
@@ -857,17 +1088,17 @@ mod tests {
     #[test]
     fn a_field_that_isnt_a_whole_number_or_a_template_that_doesnt_parse_is_named() {
         let saved = saved();
-        let mut draft = Draft::of(&saved);
+        let mut draft = Draft::of(&saved, &own());
         draft.chd_seconds = "ten".into();
         assert_eq!(
-            draft.update(&saved),
+            draft.update(&saved, &own()),
             Err("Each chdman run's time limit: enter a whole number.".into())
         );
-        let mut draft = Draft::of(&saved);
+        let mut draft = Draft::of(&saved, &own());
         draft.source_set_template = "{nope}".into();
         assert!(
             draft
-                .update(&saved)
+                .update(&saved, &own())
                 .unwrap_err()
                 .starts_with("The source set path template: ")
         );
@@ -876,11 +1107,11 @@ mod tests {
     #[test]
     fn romm_is_sent_whole_when_changed_but_its_token_only_when_replaced_or_cleared() {
         let saved = saved();
-        let mut draft = Draft::of(&saved);
+        let mut draft = Draft::of(&saved, &own());
         draft.romm_enabled = true;
         draft.romm_base_url = " http://romm.example:8080/ ".into();
         assert_eq!(
-            draft.update(&saved).unwrap().romm,
+            draft.update(&saved, &own()).unwrap().romm,
             Some(RommUpdate {
                 enabled: true,
                 base_url: Some("http://romm.example:8080".into()),
@@ -889,10 +1120,10 @@ mod tests {
             })
         );
 
-        let mut draft = Draft::of(&saved);
+        let mut draft = Draft::of(&saved, &own());
         draft.romm_root = String::new();
         draft.romm_token = SecretUpdate::Set("rmm_new".into());
-        let romm = draft.update(&saved).unwrap().romm.unwrap();
+        let romm = draft.update(&saved, &own()).unwrap().romm.unwrap();
         assert_eq!(romm.root, None, "no root chosen");
         assert_eq!(romm.token, SecretUpdate::Set("rmm_new".into()));
     }

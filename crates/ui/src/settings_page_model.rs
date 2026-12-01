@@ -15,7 +15,7 @@ use stage_select_api::storage::{StoragePolicy, StorageScope};
 
 use crate::parts::tabs::LIST_KEYS;
 use crate::parts::url_state::{encode, query_string};
-use crate::settings_model::{CeilingField, Draft, ceiling};
+use crate::settings_model::{CeilingField, Draft, OwnCeilings, ceiling};
 use crate::storage_model::{self as storage, Against};
 
 /// A group of settings, in the order the page lists them.
@@ -491,16 +491,16 @@ impl Entry {
             Entry::IngestSettle => "Applies to items the folder's next scan finds.",
             Entry::IngestScan => "Applies from the folder's next scan.",
             Entry::UseRomm => {
-                "Applies to builds that finish after you save. Turning it off stops scan requests; nothing in RomM is removed."
+                "Applies to builds that finish after you save. Turning it off stops scan requests and deletes the Additions collection Stage Select keeps in RomM; nothing else in RomM is removed."
             }
             Entry::RommAddress => {
-                "Applies to requests after you save. Your saved token is sent only to the address it was saved with, so changing the address asks for the token again."
+                "Applies to requests after you save. Changing it deletes the Additions collection Stage Select kept at the old address, and asks for the token again, as your saved token is sent only to the address it was saved with."
             }
             Entry::RommToken => {
-                "Applies to requests after you save. Clearing it stops every request to RomM."
+                "Applies to requests after you save. Clearing it turns RomM off, which stops every request and deletes the Additions collection Stage Select keeps in RomM."
             }
             Entry::RommRoot => {
-                "Applies to builds that finish after you save: each library folder directly in this root is the platform its folder name gives."
+                "Applies to builds that finish after you save: each library folder directly in this root is the platform its folder name gives. Clearing it turns RomM off, which deletes the Additions collection Stage Select keeps in RomM."
             }
             Entry::RommConnection => "Testing changes nothing, in RomM or here.",
             Entry::WebhookUrl => {
@@ -822,11 +822,12 @@ pub fn root_overrides_line(count: usize) -> String {
 /// over `saved_policy` for the Storage Policy's, a changed default or a System's own value reset.
 pub fn changed(
     saved: &SettingsView,
+    own: &OwnCeilings,
     draft: &Draft,
     saved_policy: &StoragePolicy,
     policy: &StoragePolicy,
 ) -> BTreeSet<Entry> {
-    let was = Draft::of(saved);
+    let was = Draft::of(saved, own);
     let differs = |entry: Entry| -> bool {
         let (a, b) = (&was, draft);
         match entry {
@@ -922,9 +923,15 @@ pub fn landing(group: Option<&str>, pairs: &[(String, String)], hash: &str) -> O
     };
     match group {
         None => to(Group::Storage, pairs.to_vec()),
-        // A System's own storage settings are set on its page now; its old tab lands on your defaults.
-        Some("storage") if pairs.iter().any(|(k, _)| k == "tab") => {
-            to(Group::Storage, without(&["tab"]))
+        // A System's own storage settings are set on its page now; its old tab lands on your defaults, with the
+        // field its link named in hand.
+        Some("storage") => {
+            let tab = pairs.iter().any(|(k, _)| k == "tab");
+            match old_storage_field(hash) {
+                Some(entry) => to(Group::Storage, with_setting(without(&["tab"]), entry)),
+                None if tab => to(Group::Storage, without(&["tab"])),
+                None => None,
+            }
         }
         Some("operations") => {
             let calibration = pairs.iter().any(|(k, v)| k == "tab" && v == "calibration");
@@ -964,8 +971,32 @@ pub fn landing(group: Option<&str>, pairs: &[(String, String)], hash: &str) -> O
     }
 }
 
-/// The setting an anchor of the old Operations page named, by the id of its field.
+/// The setting an anchor of the old Storage policy page named, by the id of its field: `g-` on its global tab, `s-`
+/// on a System's.
+fn old_storage_field(anchor: &str) -> Option<Entry> {
+    let (scope, field) = anchor
+        .strip_prefix("g-")
+        .or_else(|| anchor.strip_prefix("s-"))?
+        .split_once('-')?;
+    Some(match (scope, field) {
+        ("source_sets", "format") => Entry::SourceSetFormat,
+        ("play_libraries", "format") => Entry::LibraryFormat,
+        ("source_sets", "delete") => Entry::SourceSetDeleteOriginals,
+        ("play_libraries", "delete") => Entry::LibraryDeleteOriginals,
+        ("source_sets", "set-layout") => Entry::SetLayout,
+        ("play_libraries", "layout") => Entry::DiscLayout,
+        ("play_libraries", "single-copy") => Entry::SingleCopy,
+        ("play_libraries", "place-converted") => Entry::PlaceConverted,
+        _ => return None,
+    })
+}
+
+/// The setting an anchor of the old Operations page named, by the id of its field; its ceilings table's rows were
+/// `ceiling-<root or host>-<field>`.
 fn old_field(anchor: &str) -> Option<Entry> {
+    if anchor.starts_with("ceiling-") {
+        return Some(Entry::Ceilings);
+    }
     Some(match anchor {
         "job-pace" => Entry::Pace,
         "max-dictionary" => Entry::ArchiveDictionary,
@@ -1222,6 +1253,20 @@ mod tests {
             Entry::Pace.effect(),
             "Reaches running jobs at each worker's next file. A lower pace never stops a running job."
         );
+        // Turning RomM off, by its switch or by clearing what it needs, or changing its address deletes the
+        // Additions collection in RomM: each of those settings says so.
+        for entry in [
+            Entry::UseRomm,
+            Entry::RommAddress,
+            Entry::RommToken,
+            Entry::RommRoot,
+        ] {
+            assert!(
+                entry.effect().contains("deletes the Additions collection"),
+                "{entry:?}: {}",
+                entry.effect()
+            );
+        }
         assert!(
             Entry::SourceSetFormat
                 .effect()
@@ -1422,7 +1467,16 @@ mod tests {
     #[test]
     fn the_settings_per_root_list_the_roots_that_set_their_own() {
         let s = settings();
-        let draft = crate::settings_model::Draft::of(&s);
+        let own: OwnCeilings = [(
+            "play".to_owned(),
+            crate::settings_model::RootOwn {
+                readers: Some(3),
+                read_mib_per_s: None,
+                write_mib_per_s: Some(100),
+            },
+        )]
+        .into();
+        let draft = crate::settings_model::Draft::of(&s, &own);
         assert_eq!(
             ceiling_overrides(&s, &draft.ceilings),
             [RootOverride {
@@ -1524,6 +1578,48 @@ mod tests {
                 "{anchor}"
             );
         }
+        // The old ceilings table named each row's field by its Root, or `host`.
+        for anchor in [
+            "#ceiling-host-Hashers",
+            "#ceiling-host-HostReaders",
+            "#ceiling-sets-Readers",
+            "#ceiling-my-root-WriteMibPerS",
+        ] {
+            assert_eq!(
+                landing(Some("operations"), &[], anchor).as_deref(),
+                Some("/settings/jobs?setting=ceilings"),
+                "{anchor}"
+            );
+        }
+        // The old storage policy's fields, on its global tab (`g-`) and on a system's tab (`s-`, with `?tab=`), land
+        // on your default of that setting.
+        let tab = pairs(&[("tab", "No-Intro/Nintendo - Game Boy")]);
+        for (anchor, on_tab, setting) in [
+            ("#g-source_sets-format", false, "source-set-format"),
+            ("#g-play_libraries-format", false, "library-format"),
+            ("#g-source_sets-set-layout", false, "set-layout"),
+            ("#g-play_libraries-layout", false, "disc-layout"),
+            ("#s-source_sets-format", true, "source-set-format"),
+            ("#s-play_libraries-format", true, "library-format"),
+            ("#s-source_sets-delete", true, "source-set-delete-originals"),
+            ("#s-play_libraries-delete", true, "library-delete-originals"),
+            ("#s-play_libraries-layout", true, "disc-layout"),
+            ("#s-source_sets-set-layout", true, "set-layout"),
+            ("#s-play_libraries-single-copy", true, "single-copy"),
+            ("#s-play_libraries-place-converted", true, "place-converted"),
+        ] {
+            let query: &[(String, String)] = if on_tab { &tab } else { &[] };
+            assert_eq!(
+                landing(Some("storage"), query, anchor),
+                Some(format!("/settings/storage?setting={setting}")),
+                "{anchor}"
+            );
+        }
+        assert_eq!(
+            landing(Some("storage"), &pairs(&[("setting", "sbi")]), ""),
+            None,
+            "a link to the group now stays"
+        );
         assert_eq!(
             landing(
                 Some("unregistered"),
@@ -1584,11 +1680,11 @@ mod tests {
     #[test]
     fn each_unsaved_change_counts_once_by_its_setting() {
         let s = settings();
-        let mut draft = Draft::of(&s);
+        let mut draft = Draft::of(&s, &OwnCeilings::new());
         let policy = StoragePolicy::default();
-        assert!(changed(&s, &draft, &policy, &policy).is_empty());
+        assert!(changed(&s, &OwnCeilings::new(), &draft, &policy, &policy).is_empty());
         draft.audits_keep = " 20 ".into();
-        assert!(changed(&s, &draft, &policy, &policy).is_empty());
+        assert!(changed(&s, &OwnCeilings::new(), &draft, &policy, &policy).is_empty());
         draft.audits_keep = "30".into();
         draft.romm_token = SecretUpdate::Set("t".into());
         draft.permissions.root_mut("sets").file_mode = "0600".into();
@@ -1609,7 +1705,7 @@ mod tests {
             storage::Setting::Sbi,
             None,
         );
-        let touched: Vec<Entry> = changed(&s, &draft, &saved_policy, &drafted)
+        let touched: Vec<Entry> = changed(&s, &OwnCeilings::new(), &draft, &saved_policy, &drafted)
             .into_iter()
             .collect();
         assert_eq!(
