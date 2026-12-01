@@ -2373,6 +2373,7 @@ What these versions promise you:
 | `POST /api/v1/additions-set/checks?system=`        | check it for drift; changes nothing                          |
 | `GET /api/v1/additions/{id}`                       | one addition                                                 |
 | `PATCH /api/v1/additions/{id}`                     | rename it or set its parent: `{"name"?, "parent"?: name \| null}` |
+| `GET /api/v1/additions/{id}/file`                  | its own file, byte for byte, as an attachment under its name in the additions set: the published file, or the kept one once retired; reads only; `409` while its file is written or moved, `410` when it has none or its file is gone or was replaced |
 | `POST /api/v1/additions/{id}/retirement`           | retire it: builds no longer read it, and its file is set aside |
 | `POST /api/v1/additions/{id}/restoration`          | restore a retired one: its file is moved back                |
 | `GET /api/v1/additions-set/kept-files?system=`     | the files of additions retired from it                       |

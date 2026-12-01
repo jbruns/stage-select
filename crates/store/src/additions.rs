@@ -907,14 +907,20 @@ fn still_published((dir, tally): (&FolderDir, &Tally), name: &str, p: &Published
         Ok(held) => held,
         Err(_) => return Ok(false),
     };
-    let st = rustix::fs::fstat(&held).map_err(|e| io(e.into()))?;
+    holds_published(&held, p, tally)
+}
+
+/// Whether `held`, a file opened through its folder without following a symlink, is still the file `p` records as
+/// published: the same file, its size and mtime unchanged, and, where its ctime moved, still hashing as recorded.
+fn holds_published(held: &std::fs::File, p: &Published, tally: &Tally) -> Result<bool> {
+    let st = rustix::fs::fstat(held).map_err(|e| io(e.into()))?;
     if Identity::of(&st) != p.identity || file_stat(&st) != p.file {
         return Ok(false);
     }
     if p.ctime_ns == Some(ctime_ns(&st)) {
         return Ok(true);
     }
-    let sha256 = still_sha256(&held, ctime_ns(&st), tally).map_err(io)?;
+    let sha256 = still_sha256(held, ctime_ns(&st), tally).map_err(io)?;
     Ok(sha256.as_deref() == Some(p.sha256.as_str()))
 }
 
@@ -1060,6 +1066,82 @@ impl Store {
 
     pub fn addition(&self, id: i64) -> Result<Addition> {
         self.read(|c| addition_by_id(c, id).map(|a| a.addition))
+    }
+
+    /// Opens addition `id`'s own file to read, changing nothing: the file it was published as in its Additions Set
+    /// while it is active, or its kept file once it is retired, each found through its folder without following a
+    /// symlink, and only while it is still the file recorded. `None` when that file is gone or something else is in
+    /// its place, or when it never had one. Refuses, as a conflict, an addition whose file is being written or moved.
+    pub fn open_addition_file(&self, id: i64) -> Result<(Addition, Option<std::fs::File>)> {
+        let row = self.read(|c| addition_by_id(c, id))?;
+        let file = match row.addition.state {
+            AdditionState::Pending => {
+                return Err(Error::Conflict(format!(
+                    "addition {id} is still being written into its additions set; download it once it is in use"
+                )));
+            }
+            AdditionState::Retiring | AdditionState::Restoring => {
+                return Err(Error::Conflict(format!(
+                    "the file of addition {id} is being moved; download it once that finishes"
+                )));
+            }
+            AdditionState::Failed => None,
+            AdditionState::Active => self.published_file(&row)?,
+            AdditionState::Retired => self.kept_file(&row)?,
+        };
+        Ok((row.addition, file))
+    }
+
+    /// The file active addition `row` was published as, while it still is that file.
+    fn published_file(&self, row: &AdditionRow) -> Result<Option<std::fs::File>> {
+        let Some(p) = &row.published else {
+            return Ok(None);
+        };
+        let set = self.read(|c| set_by_id(c, row.set_id))?;
+        let Ok((dir, _)) = self.found_set(&set)? else {
+            return Ok(None);
+        };
+        let Some(held) = one_name(&row.addition.file_name).and_then(|name| dir.pin(name, p.identity))
+        else {
+            return Ok(None);
+        };
+        let tally = Tally::of_this_thread(self.additions_root_name().as_deref());
+        if !holds_published(&held, p, &tally)? {
+            return Ok(None);
+        }
+        rewound(held).map(Some)
+    }
+
+    /// The kept file of retired addition `row`, while it still is the file kept.
+    fn kept_file(&self, row: &AdditionRow) -> Result<Option<std::fs::File>> {
+        let id = row.addition.id;
+        let Some(kept) = self.read(|c| kept_of(c, id, "kept"))? else {
+            return Ok(None);
+        };
+        let set = self.read(|c| set_by_id(c, row.set_id))?;
+        let Ok((dir, _)) = self.found_set(&set)? else {
+            return Ok(None);
+        };
+        let Ok(Some(area)) = open_retention(
+            self,
+            Scope::Additions(set.id),
+            &dir,
+            kept.generation as u64,
+            false,
+        )?
+        else {
+            return Ok(None);
+        };
+        let Some(held) =
+            one_name(&kept.kept_name).and_then(|name| area.generation.pin(name, kept.identity))
+        else {
+            return Ok(None);
+        };
+        let st = rustix::fs::fstat(&held).map_err(|e| io(e.into()))?;
+        if file_stat(&st) != kept.file {
+            return Ok(None);
+        }
+        rewound(held).map(Some)
     }
 
     /// Renames addition `id`, or sets or clears its parent Game. A new name is what the next build writes it as; its
@@ -1348,6 +1430,19 @@ impl Store {
     /// Opens the folder of Additions Set `set`, which must be in place: in the configured, writable Root `additions`,
     /// the directory recorded, with this store's marker for it.
     pub(crate) fn open_set(&self, set: &SetRow) -> Result<std::result::Result<FolderDir, String>> {
+        let (dir, expected) = match self.found_set(set)? {
+            Ok(found) => found,
+            Err(why) => return Ok(Err(why)),
+        };
+        Ok(dir.close_state(&expected).map(|()| dir))
+    }
+
+    /// Finds the folder of Additions Set `set` as [`Store::open_set`] does, with its marker, changing nothing: its
+    /// state folder is left open to others if it is, for a reader to close later.
+    fn found_set(
+        &self,
+        set: &SetRow,
+    ) -> Result<std::result::Result<(FolderDir, AdditionsMarker), String>> {
         let root = match self.additions_root() {
             Ok(root) => root,
             Err(why) => return Ok(Err(why)),
@@ -1389,7 +1484,7 @@ impl Store {
                 set.system
             )));
         }
-        Ok(dir.close_state(&expected).map(|()| dir))
+        Ok(Ok((dir, expected)))
     }
 
     /// Opens the folder of Additions Set `id`, which a build reads its Additions from.
@@ -2681,6 +2776,18 @@ fn kept_untrusted(c: &Connection, id: i64) -> Result<bool> {
 }
 
 /// The latest kept file of addition `id` in `state`.
+/// `name` when it is one plain file name in its folder, never a path out of it.
+fn one_name(name: &str) -> Option<&str> {
+    (!name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])).then_some(name)
+}
+
+/// `file`, read from its start again.
+fn rewound(mut file: std::fs::File) -> Result<std::fs::File> {
+    use std::io::Seek;
+    file.rewind().map_err(io)?;
+    Ok(file)
+}
+
 fn kept_of(c: &Connection, id: i64, state: &str) -> Result<Option<KeptRec>> {
     Ok(c.query_row(
         "SELECT id, generation, kept_name, dev, ino, size, mtime_ns, sha256 FROM additions_kept

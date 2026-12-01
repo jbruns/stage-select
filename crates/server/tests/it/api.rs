@@ -2488,6 +2488,31 @@ fn the_api_adds_an_ingest_item_as_an_addition_lists_edits_checks_and_retires_it(
     let check: AdditionsCheck = response.body_mut().read_json().unwrap();
     assert!(!check.drifted(), "{check:?}");
 
+    // Its own file downloads, byte for byte, under its name in the additions set.
+    let file = |id: i64| format!("/additions/{id}/file");
+    let published = std::fs::read(additions.join(SET).join("My Hack.zip")).unwrap();
+    let download = |id: i64| {
+        let mut response = client.get(&file(id)).call().unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.headers()["content-disposition"].to_str().unwrap(),
+            "attachment; filename=\"My Hack.zip\"; filename*=UTF-8''My%20Hack.zip"
+        );
+        assert_eq!(
+            response.headers()["content-type"].to_str().unwrap(),
+            "application/octet-stream"
+        );
+        response.body_mut().read_to_vec().unwrap()
+    };
+    assert_eq!(download(added.id), published);
+    assert_eq!(status_of(client.get(&file(added.id + 1000)).call()), 404);
+    assert_eq!(status_of(client.get("/additions/..%2Fmarker/file").call()), 400);
+    let anonymous = Client {
+        auth: None,
+        ..Client::new(&service)
+    };
+    assert_eq!(status_of(anonymous.get(&file(added.id)).call()), 401);
+
     let mut response = client
         .post(&format!("/additions/{}/retirement", added.id))
         .send_empty()
@@ -2499,6 +2524,11 @@ fn the_api_adds_an_ingest_item_as_an_addition_lists_edits_checks_and_retires_it(
     let set: AdditionsSet = client.json(&format!("/additions-set?{query}"));
     assert_eq!(set.additions[0].state, AdditionState::Retired);
     assert!(!additions.join(SET).join("My Hack.zip").exists());
+    assert_eq!(
+        download(added.id),
+        published,
+        "a retired addition's file downloads from its kept files"
+    );
     let kept: Vec<SourceKeptFile> = client.json(&format!("/additions-set/kept-files?{query}"));
     assert_eq!(kept.len(), 1);
     assert_eq!(set.kept, kept);
@@ -2545,6 +2575,10 @@ fn the_api_adds_an_ingest_item_as_an_addition_lists_edits_checks_and_retires_it(
             .json::<Vec<SourceKeptFile>>(&format!("/additions-set/kept-files?{query}"))
             .is_empty()
     );
+    let mut response = client.get(&file(added.id)).call().unwrap();
+    assert_eq!(response.status(), 410, "a deleted kept file is gone");
+    let body: ErrorBody = response.body_mut().read_json().unwrap();
+    assert!(body.error.contains("no file to download"), "{}", body.error);
     assert_eq!(
         status_of(client.get("/additions-set?system=No-Intro%2FNope").call()),
         404

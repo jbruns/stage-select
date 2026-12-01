@@ -301,6 +301,7 @@ pub fn router(state: AppState, auth: Arc<Auth>, ui: Option<&std::path::Path>) ->
         .route("/additions-set", get(additions_set))
         .route("/additions-set/checks", post(check_additions))
         .route("/additions/{id}", get(addition).patch(edit_addition))
+        .route("/additions/{id}/file", get(addition_file))
         .route("/additions/{id}/retirement", post(retire_addition))
         .route("/additions/{id}/restoration", post(restore_addition))
         .route("/additions-set/kept-files", get(additions_kept_files))
@@ -2255,6 +2256,29 @@ async fn cue_pack_file(
     };
     let name = safe_file_name(&record.file).unwrap_or_else(|| format!("{}.zip", record.sha256));
     Ok(stored_file(file, &name, "application/zip"))
+}
+
+/// An Addition's own file, byte for byte, saved under the name it has in its Additions Set: the published file while
+/// it is active, or its kept file once retired, and only while that is still the file recorded. It only reads.
+async fn addition_file(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Response> {
+    let Path(id) = id?;
+    let (addition, file) = blocking(&state, move |store| store.open_addition_file(id)).await?;
+    let Some(file) = file else {
+        return Err(ApiError(
+            StatusCode::GONE,
+            format!(
+                "addition {} has no file to download: it was never published, or its file is gone or was \
+                 replaced by something else",
+                addition.name
+            ),
+            None,
+        ));
+    };
+    let name = safe_file_name(&addition.file_name).unwrap_or_else(|| "addition".to_owned());
+    Ok(stored_file(file, &name, "application/octet-stream"))
 }
 
 /// `file` streamed as an attachment saved as `name`, of the media type `content_type`.
