@@ -33,6 +33,7 @@ pub mod rule_words;
 pub mod screens;
 pub mod selection_model;
 pub mod settings_model;
+pub mod settings_page_model;
 pub mod shell;
 pub mod source_set_model;
 pub mod storage_model;

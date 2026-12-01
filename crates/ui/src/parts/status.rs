@@ -1577,7 +1577,7 @@ impl Status for FetchState {
                 Glyph::CircleOff,
                 Tone::Neutral,
                 "Fetching off",
-                "Fetching from this provider is off until you turn it on under Settings, then Operations.",
+                "Fetching from this provider is off until you turn it on under Settings, then Fetching DATs.",
             ),
             FetchState::NotFetched => look(
                 Glyph::Clock,

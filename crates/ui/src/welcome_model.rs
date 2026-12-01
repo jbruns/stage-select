@@ -144,7 +144,7 @@ pub enum Fetching {
     /// No Source Set follows a DAT a DAT Provider fetches, so fetching has nothing to fetch: on an empty store, and
     /// until fetching's status loads. Your first DAT is one you import.
     NothingToFetch,
-    /// A Source Set follows a DAT a DAT Provider fetches, but fetching from it is off: turn it on under Operations.
+    /// A Source Set follows a DAT a DAT Provider fetches, but fetching from it is off: turn it on under Settings › Fetching DATs.
     Off,
     /// Fetching is on for a DAT a Source Set follows: the DATs screen shows where it stands and fetches now.
     On,

@@ -1,9 +1,11 @@
 //! The permission policy's form and the permissions view, as pure logic: what you typed read as a policy, and what a
 //! check found said in words.
 
+use std::collections::BTreeMap;
+
 use stage_select_api::permissions::{
-    Mode, PermissionCause, PermissionDifference, PermissionPolicy, PermissionsRestored,
-    files_and_folders,
+    Mode, PermissionCause, PermissionDifference, PermissionPolicy, PermissionSettings,
+    PermissionsRestored, files_and_folders,
 };
 
 /// A policy as typed: a file mode, a folder mode and a group, each as text. All empty is no policy.
@@ -103,6 +105,78 @@ impl PolicyField {
         }
     }
 }
+
+/// The permission policy as typed: one for every root, and each root's own in its place. A root left empty uses every
+/// root's. Two are equal when they say the same once read ([`PolicyDrafts::same_as`]).
+#[derive(Debug, Clone, Default)]
+pub struct PolicyDrafts {
+    pub every: PolicyDraft,
+    pub roots: BTreeMap<String, PolicyDraft>,
+}
+
+impl PolicyDrafts {
+    /// The saved settings, as the form shows them.
+    pub fn of(settings: &PermissionSettings) -> PolicyDrafts {
+        PolicyDrafts {
+            every: PolicyDraft::of(settings.global),
+            roots: settings
+                .roots
+                .iter()
+                .map(|(name, p)| (name.clone(), PolicyDraft::of(Some(*p))))
+                .collect(),
+        }
+    }
+
+    /// What Root `root` sets as typed; empty when it uses every root's.
+    pub fn root(&self, root: &str) -> PolicyDraft {
+        self.roots.get(root).cloned().unwrap_or_default()
+    }
+
+    /// What Root `root` sets, to type into.
+    pub fn root_mut(&mut self, root: &str) -> &mut PolicyDraft {
+        self.roots.entry(root.to_owned()).or_default()
+    }
+
+    /// Clears Root `root`'s own, so that it uses every root's.
+    pub fn reset(&mut self, root: &str) {
+        self.roots.remove(root);
+    }
+
+    /// The settings typed for every root and for each of `shown`, or what is wrong with them. A root's own policy
+    /// that the page doesn't show, as one unregistered since it loaded, is never saved.
+    pub fn read(&self, shown: &[String]) -> Result<PermissionSettings, String> {
+        let mut roots = BTreeMap::new();
+        for (name, draft) in self.roots.iter().filter(|(name, _)| shown.contains(name)) {
+            if let Some(policy) = draft.read(name)? {
+                roots.insert(name.clone(), policy);
+            }
+        }
+        Ok(PermissionSettings {
+            global: self.every.read("every root")?,
+            roots,
+        })
+    }
+
+    /// Whether it says the same as `other` once read: an empty root's draft and none are the same.
+    pub fn same_as(&self, other: &PolicyDrafts) -> bool {
+        let filled = |d: &PolicyDrafts| -> BTreeMap<String, PolicyDraft> {
+            d.roots
+                .iter()
+                .filter(|(_, p)| **p != PolicyDraft::default())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        };
+        self.every == other.every && filled(self) == filled(other)
+    }
+}
+
+impl PartialEq for PolicyDrafts {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_as(other)
+    }
+}
+
+impl Eq for PolicyDrafts {}
 
 /// A policy in words: "0660 files, 2770 folders, group 1000".
 pub fn policy_line(policy: &PermissionPolicy) -> String {
@@ -244,6 +318,34 @@ pub fn found_line(differing: usize, compared: u64) -> String {
 mod tests {
     use super::*;
     use stage_select_api::permissions::PermissionFailure;
+
+    /// A root's own policy is saved only for a root the page shows, and resetting it leaves every root's in its
+    /// place; an emptied root's draft is the same as none.
+    #[test]
+    fn a_roots_own_policy_is_saved_only_for_a_root_shown_and_resets_to_every_roots() {
+        let policy = PermissionPolicy {
+            file_mode: Mode(0o660),
+            folder_mode: Mode(0o2770),
+            group: None,
+        };
+        let saved = PermissionSettings {
+            global: None,
+            roots: [("gone".to_owned(), policy), ("sets".to_owned(), policy)].into(),
+        };
+        let mut drafts = PolicyDrafts::of(&saved);
+        let read = drafts.read(&["sets".to_owned()]).unwrap();
+        assert_eq!(read.roots.keys().collect::<Vec<_>>(), ["sets"]);
+
+        drafts.reset("sets");
+        assert_eq!(drafts.root("sets"), PolicyDraft::default());
+        assert!(drafts.read(&["sets".to_owned()]).unwrap().roots.is_empty());
+
+        let mut typed = PolicyDrafts::of(&PermissionSettings::default());
+        typed.root_mut("play");
+        assert!(typed.same_as(&PolicyDrafts::default()));
+        typed.root_mut("play").file_mode = "0644".into();
+        assert!(!typed.same_as(&PolicyDrafts::default()));
+    }
 
     #[test]
     fn after_a_restore_the_list_shows_what_it_restored_and_what_failed() {

@@ -78,7 +78,7 @@ async fn fetch(file: &'static str) -> Option<String> {
     response.text().await.ok()
 }
 
-/// Where selection comes from, how its default orders work, and the licences of Stage Select and of the projects
+/// Settings › About: where selection comes from, how its default orders work, and the licences of Stage Select and of the projects
 /// it is derived from.
 #[component]
 pub fn About() -> impl IntoView {
@@ -86,15 +86,14 @@ pub fn About() -> impl IntoView {
     request_animation_frame(move || hash.scroll());
     provide_context(hash);
     view! {
-        <h1>"About Stage Select"</h1>
-        <p class="lede">
+        <p>
             "Stage Select audits your source sets against DAT files and records exactly what was verified, and against which DAT revision."
         </p>
         <p>
             <A href="/welcome">"Set up Stage Select: the first-run steps"</A>
         </p>
         <section aria-labelledby="selection-title">
-            <h2 id="selection-title">"Where selection comes from"</h2>
+            <h3 id="selection-title">"Where selection comes from"</h3>
             <p>
                 "Selection is derived from " <a href=RETOOL>"Retool"</a>
                 ", with the community-maintained " <a href=CLONE_LISTS>"Retool clone lists and metadata"</a>
@@ -106,7 +105,7 @@ pub fn About() -> impl IntoView {
             </p>
         </section>
         <section id="support-files" aria-labelledby="support-files-title">
-            <h2 id="support-files-title">"MAME support files"</h2>
+            <h3 id="support-files-title">"MAME support files"</h3>
             <p>
                 "When you turn on fetching from MAME, Stage Select fetches catver.ini, languages.ini and bestgames.ini from "
                 <a href=PROGETTO_SNAPS>"progetto-SNAPS"</a>
@@ -116,14 +115,14 @@ pub fn About() -> impl IntoView {
             </p>
         </section>
         <section id="curated-list" aria-labelledby="curated-list-title">
-            <h2 id="curated-list-title">"The curated list of arcade games"</h2>
+            <h3 id="curated-list-title">"The curated list of arcade games"</h3>
             <p>
                 "An arcade selection can keep to " <a href=CURATED_LIST>"curated-mame-arcade-romset"</a>
                 ", a hand-picked list of arcade games: when you turn it on, your selection keeps only the families it names, and prefers the machine it names in each. Stage Select ships a pinned copy of the list, which its author has released into the public domain under the Unlicense, shown below. Our thanks to its author."
             </p>
         </section>
         <section id="default-orders" aria-labelledby="default-orders-title">
-            <h2 id="default-orders-title">"The default orders"</h2>
+            <h3 id="default-orders-title">"The default orders"</h3>
             <p>
                 "When you leave the region order or the video order of a selection profile empty, for the whole profile or for one system, selection uses the default order. Your selection profile lists it in full: open \"The default order\" under the setting."
             </p>
@@ -139,7 +138,7 @@ pub fn About() -> impl IntoView {
             </p>
         </section>
         <section aria-labelledby="licences-title">
-            <h2 id="licences-title">"Licences"</h2>
+            <h3 id="licences-title">"Licences"</h3>
             {LICENCES.iter().map(|licence| view! { <LicenceText licence /> }).collect_view()}
         </section>
     }
@@ -175,7 +174,7 @@ fn LicenceText(licence: &'static Licence) -> impl IntoView {
     });
     view! {
         <section class="licence" aria-label=licence.title>
-            <h3>{licence.title}</h3>
+            <h4>{licence.title}</h4>
             {move || match text.get() {
                 None => view! { <Loading what="the licence" /> }.into_any(),
                 Some(Some(text)) => view! { <pre class="licence-text">{text}</pre> }.into_any(),

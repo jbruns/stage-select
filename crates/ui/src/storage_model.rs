@@ -209,6 +209,89 @@ pub fn set_own(
     }
 }
 
+/// Every setting of the Storage Policy.
+pub const ALL: [Setting; 7] = [
+    Setting::Format,
+    Setting::DeleteOriginals,
+    Setting::SetLayout,
+    Setting::DiscLayout,
+    Setting::SingleCopy,
+    Setting::PlaceConverted,
+    Setting::Sbi,
+];
+
+/// Whether `draft` gives `setting` of `scope` another default than `saved`. SBI has none.
+pub fn default_changed(
+    saved: &StoragePolicy,
+    draft: &StoragePolicy,
+    scope: StorageScope,
+    setting: Setting,
+) -> bool {
+    let (s, d) = (saved.scope(scope), draft.scope(scope));
+    match setting {
+        Setting::Format => s.format != d.format,
+        Setting::DeleteOriginals => s.delete_originals != d.delete_originals,
+        Setting::SetLayout => s.set_layout != d.set_layout,
+        Setting::DiscLayout => s.layout != d.layout,
+        Setting::SingleCopy => s.single_copy != d.single_copy,
+        Setting::PlaceConverted => s.place_converted != d.place_converted,
+        Setting::Sbi => false,
+    }
+}
+
+/// The Systems whose own value of `setting` for `scope` `saved` holds and `draft` has reset.
+pub fn resets(
+    saved: &StoragePolicy,
+    draft: &StoragePolicy,
+    scope: StorageScope,
+    setting: Setting,
+) -> Vec<String> {
+    saved
+        .scope(scope)
+        .systems
+        .keys()
+        .filter(|system| {
+            own_of(saved, scope, system, setting).is_some()
+                && own_of(draft, scope, system, setting).is_none()
+        })
+        .cloned()
+        .collect()
+}
+
+/// Your changes in `draft`, made over `saved`, put onto `now`, the policy as the Service has it as you save: each
+/// default `draft` changed, and each System's own value `draft` reset. A System's value set since, on its page, stays.
+pub fn rebase(saved: &StoragePolicy, draft: &StoragePolicy, now: &StoragePolicy) -> StoragePolicy {
+    let mut next = now.clone();
+    for scope in [StorageScope::SourceSets, StorageScope::PlayLibraries] {
+        let (d, n) = (draft.scope(scope).clone(), scope_mut(&mut next, scope));
+        let s = saved.scope(scope);
+        if s.format != d.format {
+            n.format = d.format;
+        }
+        if s.delete_originals != d.delete_originals {
+            n.delete_originals = d.delete_originals;
+        }
+        if s.set_layout != d.set_layout {
+            n.set_layout = d.set_layout;
+        }
+        if s.layout != d.layout {
+            n.layout = d.layout;
+        }
+        if s.single_copy != d.single_copy {
+            n.single_copy = d.single_copy;
+        }
+        if s.place_converted != d.place_converted {
+            n.place_converted = d.place_converted;
+        }
+        for setting in ALL {
+            for system in resets(saved, draft, scope, setting) {
+                set_own(&mut next, scope, &system, setting, None);
+            }
+        }
+    }
+    next
+}
+
 /// The settings that apply to `system`'s folders of `scope`, in order. `arcade` says its Source Sets have a set
 /// layout: an arcade DAT's, or any System that has one set, so that you can clear it.
 pub fn settings(scope: StorageScope, system: &str, arcade: bool) -> Vec<Setting> {
@@ -561,6 +644,71 @@ mod tests {
         assert_eq!(
             saved_line(StorageScope::SourceSets, Setting::Format, true),
             "Reset format to your default for its source sets."
+        );
+    }
+
+    /// Your changes go onto the policy as the Service has it when you save: a changed default and a reset override
+    /// apply, and a System's value set meanwhile on its page stays, as does a default you didn't change.
+    #[test]
+    fn saving_puts_your_defaults_and_resets_onto_the_policy_as_it_is_now() {
+        let scope = StorageScope::PlayLibraries;
+        let mut saved = StoragePolicy::default();
+        set_own(
+            &mut saved,
+            scope,
+            CART,
+            Setting::SingleCopy,
+            Some(Value::On(true)),
+        );
+        set_own(
+            &mut saved,
+            scope,
+            DISC,
+            Setting::Format,
+            Some(Value::Format(StorageFormat::Chd)),
+        );
+        let mut draft = saved.clone();
+        draft.play_libraries.format = StorageFormat::Loose;
+        set_own(&mut draft, scope, CART, Setting::SingleCopy, None);
+        assert!(default_changed(&saved, &draft, scope, Setting::Format));
+        assert!(!default_changed(
+            &saved,
+            &draft,
+            StorageScope::SourceSets,
+            Setting::Format
+        ));
+        assert_eq!(resets(&saved, &draft, scope, Setting::SingleCopy), [CART]);
+        assert!(resets(&saved, &draft, scope, Setting::Format).is_empty());
+
+        let mut now = saved.clone();
+        set_own(
+            &mut now,
+            scope,
+            "No-Intro/Nintendo - NES",
+            Setting::DeleteOriginals,
+            Some(Value::On(true)),
+        );
+        now.source_sets.delete_originals = true;
+        let next = rebase(&saved, &draft, &now);
+        assert_eq!(next.play_libraries.format, StorageFormat::Loose);
+        assert!(
+            next.source_sets.delete_originals,
+            "a default you didn't change stays as it is now"
+        );
+        assert_eq!(own_of(&next, scope, CART, Setting::SingleCopy), None);
+        assert!(!next.play_libraries.systems.contains_key(CART));
+        assert_eq!(
+            own_of(&next, scope, DISC, Setting::Format),
+            Some(Value::Format(StorageFormat::Chd))
+        );
+        assert_eq!(
+            own_of(
+                &next,
+                scope,
+                "No-Intro/Nintendo - NES",
+                Setting::DeleteOriginals
+            ),
+            Some(Value::On(true))
         );
     }
 }

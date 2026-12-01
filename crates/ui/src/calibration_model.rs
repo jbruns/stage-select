@@ -1,4 +1,4 @@
-//! The calibration results on the Operations page: one row for the Host and one for each configured Root, and where
+//! The calibration results under Settings › Jobs: one row for the Host and one for each configured Root, and where
 //! a Calibration Job that hasn't ended stands.
 
 use stage_select_api::calibration::{Calibration, CalibrationStale, CurvePoint, Knee, RootOutcome};

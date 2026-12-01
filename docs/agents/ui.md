@@ -40,10 +40,11 @@ These screens depart from the shape by decision. A reviewer accepts the departur
 the shape; a departure not named here is a defect.
 
 - **Forms and steps**, because the Operator edits or follows them rather than scans rows: the Selection Profile
-  editor (see "Profiles" below), Settings › Storage policy, Settings › Operations (the plain tables inside its form included), and First
+  editor (see "Profiles" below), the Settings page's setting rows (the plain tables among them and in its setting
+  pane included, see "Settings page" below), and First
   run ("Set up Stage Select", `/welcome`). None has the shared list or a strip of counts.
 - **Prose**: About is prose by design, with no list.
-- **A list with no strip of counts**, because every row is one kind: Settings › Unregistered and Additions
+- **A list with no strip of counts**, because every row is one kind: Settings › Roots › Unregistered folders and Additions
   (`/additions` and Source Set › Additions). Activity › Kept files has a strip of the space kept
   per kind of place and in all, which doesn't filter: its filters are the "Kept in", "Set aside by" and "Older than"
   selects beside the filter text.
@@ -99,7 +100,7 @@ Approve is never below the list, and no paragraph sits above it.
 - **One tab mechanism.** The current tab is always in the URL, so a reload and a shared link keep it. Never hold a
   tab in a signal alone.
 - **Drawer or page.** Creating or confirming something from a list opens a `Drawer`. Only the profile editor and
-  the settings screens are pages of their own.
+  the Settings page are pages of their own.
 
 ## Shared parts
 
@@ -179,7 +180,7 @@ is told apart by colour alone. Vocabularies: `FindingStatus`, `GameStatus`, `Sou
 `IngestStatus`, `KeptDeletionKind` (a kept file in a deletion plan), `KeptRestoreKind` (a kept file in a restore
 plan), `KeptFileKind` (either, in Activity's review across places), `DirectKind` (a checked row in the review of a direct action: refused or going ahead), `JobState`, `CuePackStatus` (a
 row of the DATs screen's Cue packs view, and a DAT's Cue pack cell), `FetchState` (where fetching a DAT stands, on its Revisions view), `RootKind` (a row of Settings ›
-Roots, by kind), `SupportFileStatus` (an arcade selection's support files), `StepStatus`
+Roots' list, by kind), `SupportFileStatus` (an arcade selection's support files), `StepStatus`
 (a first-run step), `Outcome` (a game's selection outcome), `AvailabilityStatus` (what you have of a game, on claims or
 verified, `of(status, claimed)`), `ChoiceStatus`, `SelectionFlag` (a group's flags), `Derived` (an audit entry),
 `AdditionState`, `CheckFlag` (a folder check older than the build), `FileOutcome` (a folder check's file), build
@@ -514,10 +515,29 @@ you there. Two forms:
 - **A second row on a page**: `use_tab_keyed(key)` reads and links its own key, as the profile page's `uses` beside
   the editor's scope (`system`). Its links keep the other row's tab and drop only the scoped lists' state, so opening one leaves
   the other row, and a draft in it, in place.
-- **Child routes**: `RouteTabs` over a `ParentRoute`, as on Activity and Settings.
+- **Child routes**: `RouteTabs` over a `ParentRoute`, as on Activity. Settings keeps its group in the path instead
+  (`/settings/:group`), with a nav of links, not tabs.
 
 A page below a list starts with `Crumbs`: the list, any page between, then this page's name. A page head with no
 trail above it takes the class `top`, and a link that is the page's primary action takes `button primary`.
+
+### Settings page
+
+`screens::settings` is one page at `/settings/:group`, its pure logic `settings_page_model`: the groups' nav, the
+group's setting rows, and the setting pane for the setting in hand (`?setting=<key>`, `SETTING`). `Group::entries` is
+the one place that says which group holds a setting, tested against the README's "Operations settings" table and
+Storage policy section; each `Entry` has its label, help and fixed sentence (`effect`), and `glance` says how a group
+stands. `landing` redirects a path without a group and every old path (`storage?tab=`, `operations` with its tab and
+hashes, `unregistered` with its list keys moved into the `unregistered-` scope, `roots#permission-policy`); the page
+reads the group, query and hash from the router's one URL, as the route's params can lag the hash.
+
+The drafts live in `SettingsDrafts`, provided once in `App`, so a change survives moving between groups and pages;
+`beforeunload` asks before a reload loses one. One Save in the head writes the Storage Policy (rebased onto the
+policy as the Service has it, through `storage_model::rebase`) and then the settings. The page edits your defaults
+and resets overrides; a System's override is set on its page and a Root's ceilings on the ceilings table. The pane
+lists the Systems or Roots that set their own (`system_overrides`, `ceiling_overrides`, `permission_overrides`), each
+reset staged until Save. A selection profile keys Systems by the DAT header's system name, the Storage Policy by DAT
+name: the pane matches source sets by DAT. The RomM token and the webhook URL and secret stay write-only fields.
 
 ### System page
 

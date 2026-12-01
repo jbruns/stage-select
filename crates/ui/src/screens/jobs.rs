@@ -526,7 +526,7 @@ fn ThroughputStrip() -> impl IntoView {
                             </span>
                         }
                     })}
-                    <A href="/settings/operations">{format!("Pace: {pace}")}</A>
+                    <A href="/settings/jobs?setting=pace">{format!("Pace: {pace}")}</A>
                 </div>
             }
         })

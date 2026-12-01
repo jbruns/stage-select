@@ -1,4 +1,4 @@
-//! The Operations settings as the Operator edits them: a draft of every field, as typed, turned into the change
+//! The settings stored with `/settings` as the Operator edits them on the Settings page: a draft of every field, as typed, turned into the change
 //! `PATCH /settings` takes. Only the sections that changed are sent, so a save never touches a section someone else
 //! changed meanwhile, and the webhook's URL and secret and the RomM token are sent only when replaced or cleared.
 
@@ -13,6 +13,7 @@ use stage_select_api::settings::{
 };
 
 use crate::parts::status::Tone;
+use crate::permissions_model::PolicyDrafts;
 
 /// An Ingest Folder's cadence as typed: an empty `scan_every_minutes` scans only when asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,7 +145,7 @@ pub fn source_label(source: Option<CeilingSource>) -> &'static str {
     }
 }
 
-/// Every Operations setting as typed.
+/// Every setting stored with `/settings`, as typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     pub pace: Pace,
@@ -170,6 +171,8 @@ pub struct Draft {
     pub romm_token: SecretUpdate,
     /// The Root RomM's library is in, or empty for none.
     pub romm_root: String,
+    /// The permission policy, for every root and each root's own.
+    pub permissions: PolicyDrafts,
 }
 
 /// What the editor does with the settings fetched again while it shows `saved`, with your unsaved changes when
@@ -240,6 +243,7 @@ impl Draft {
             romm_base_url: saved.romm.base_url.clone().unwrap_or_default(),
             romm_token: SecretUpdate::Keep,
             romm_root: saved.romm.root.clone().unwrap_or_default(),
+            permissions: PolicyDrafts::of(&saved.permissions),
         }
     }
 
@@ -366,6 +370,8 @@ impl Draft {
                 .filter(|r| !r.is_empty())
                 .map(str::to_owned),
         };
+        let shown: Vec<String> = saved.jobs.roots.iter().map(|r| r.root.clone()).collect();
+        let permissions = self.permissions.read(&shown)?;
         let romm_changed = romm.token != SecretUpdate::Keep
             || romm.enabled != saved.romm.enabled
             || romm.base_url != saved.romm.base_url
@@ -382,8 +388,7 @@ impl Draft {
             ingest_folders: (!ingest_folders.is_empty()).then_some(ingest_folders),
             notify: notify_changed.then_some(notify),
             romm: romm_changed.then_some(romm),
-            // Saved from the roots page, on its own.
-            permissions: None,
+            permissions: (permissions != saved.permissions).then_some(permissions),
         })
     }
 }

@@ -54,7 +54,7 @@ impl Place {
 }
 
 /// Where you set the permission policy.
-const POLICY: &str = "/settings/roots#permission-policy";
+const POLICY: &str = "/settings/roots?setting=permission-policy";
 
 /// A file or folder that differs from the policy, with what the last restore did to it.
 #[derive(Debug, Clone, PartialEq, Eq)]

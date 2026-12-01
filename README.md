@@ -676,8 +676,9 @@ variable to fix, when it has no way to authenticate you, or when the auth settin
 
 ### Operations settings
 
-Settings, then Operations, in the workbench holds every other setting. Each applies as soon as you save it, without
-a restart, and is kept in the store, so a backup of the store keeps it too.
+The workbench's Settings page holds every other setting, each in its group: Source sets, Jobs, Fetching DATs, Ingest
+folders, RomM and Notifications, with the CHD time limits under Storage. Each applies as soon as you save it, without a restart, and is kept in the store, so
+a backup of the store keeps it too.
 
 | Setting | What it does | Default |
 | --- | --- | --- |
@@ -693,8 +694,7 @@ a restart, and is kept in the store, so a backup of the store keeps it too.
 | Webhook | the URL events are posted to, the secret they are signed with, which events, and your workbench's address for their links; see "Notifications and metrics" | off |
 | RomM | whether to use RomM, its address, a RomM token, and the root RomM's library is in; see "RomM" | off |
 
-Its Calibration tab starts a calibration and shows its results; see "Calibration". The Save button stays at the
-bottom of the window while you scroll the settings.
+Calibration, under Jobs, starts a calibration and shows its results; see "Calibration".
 
 The webhook's URL and secret are write-only: once saved, the workbench and the API say only whether each is set, and
 you can replace or clear it, but not read it.
@@ -709,7 +709,7 @@ until you turn it on, and a RomM that is down or refuses a request never stops a
 Stage Select is tested with RomM 5.4; another release may work, and testing the connection says
 when yours is untested. To set RomM up beside Stage Select, see "Using with RomM".
 
-Under Settings, then Operations, the RomM section holds:
+Under Settings, then RomM, you set:
 
 - **Address.** RomM's address, such as `http://<domain>:8080`, with no path after it. Use `https` unless RomM is on
   your own network: the token is sent with every request.
@@ -837,7 +837,7 @@ Its tokens are:
 A source set's path is proposed from its path template, by default `{provider}/{dat}`: the Atari 2600 DAT gives
 `No-Intro/Atari - Atari 2600`. The library folder template, by default `{platform}`, proposes the library folder a play
 library build writes to, in a writable root pointing at the front end's `roms/` folder: `atari2600`. You can change
-either default under Settings, then Operations, use another template when you register, or type the path yourself.
+either default under Settings, then Source sets, use another template when you register, or type the path yourself.
 
 The proposed path keeps every character of the provider and DAT name as it is. It must be relative to the root, not
 empty and without `..`, and registration refuses a path through a symlink (see "Roots"). Folders are separated with
@@ -1113,7 +1113,7 @@ Ceilings are the most work the service does at once, shared by every job running
 
 Each ceiling's value comes from the first of these that has one:
 
-1. **Yours:** the value you set under Settings, then Operations, then "Adjust ceilings"; for a root's, also with
+1. **Yours:** the value you set under Settings, then Jobs, then Ceilings; for a root's, also with
    `stage-select root edit` or with the root in the API.
 2. **The calibration:** the host's knee for `hashers`, each root's knee for its `readers`, and the throughput at that
    knee for its `read_mib_per_s`; see "Calibration".
@@ -1125,7 +1125,7 @@ calibration measured and whether that is stale. "Use measured values" clears you
 one; "reset to defaults" clears all of yours. A root with no write ceiling offers the write throughput its past jobs
 reached as a starting value. A ceiling you save applies at once, as a new pace does.
 
-The pace, which you choose under Settings, then Operations, uses a share of each ceiling, rounded down and never less
+The pace, which you choose under Settings, then Jobs, uses a share of each ceiling, rounded down and never less
 than 1:
 
 | Pace          | share of each ceiling | for                                                     |
@@ -1186,7 +1186,7 @@ number of selections your retention setting keeps are pruned to their summary; t
 ### Calibration
 
 A calibration measures what this computer and your roots can do, so you can see how many workers are worth running.
-It is a job of kind `calibration`, started from the workbench (Settings, then Operations, then Calibration), through
+It is a job of kind `calibration`, started from the workbench (Settings, then Jobs, then Calibration), through
 the API, or with:
 
 ```sh
@@ -1352,7 +1352,7 @@ with these differences, each described where it applies:
 - **No coverage**, as above.
 - **Selection.** Its selection is an arcade selection, which reads the MAME support files `catver.ini`,
   `languages.ini` and `bestgames.ini` when you have them (see "Selection"). With fetching from MAME on, under
-  Settings, then Operations, the service fetches them for you (see "Fetching DATs").
+  Settings, then Fetching DATs, the service fetches them for you (see "Fetching DATs").
 - **Play libraries.** A library folder of it holds each selected machine ready to play, for one MAME version (see
   "MAME library folders"). RomM needs its disk folders left out (see "Using with RomM").
 
@@ -1370,7 +1370,7 @@ only way to bring in No-Intro DATs. Stage Select never contacts No-Intro, not ev
 refuses any address there: download its DATs yourself and drop them in.
 
 **Fetching.** The service can fetch newer DAT revisions from Redump and from MAME's releases. Each provider is off
-until you turn it on under Settings, then Operations; it starts fetching within the hour. Then it fetches only
+until you turn it on under Settings, then Fetching DATs; it starts fetching within the hour. Then it fetches only
 for the systems a registered source set follows, and only those DATs:
 
 - **Redump**: the system's DAT, and its cue pack and SBI pack where Redump publishes them; nothing Redump doesn't
@@ -1495,7 +1495,7 @@ same CHD and isn't drift, but one whose data or track list changed is, and the c
 `--chdman` or `STAGE_SELECT_CHDMAN` names it, else as `chdman` on the `PATH`; the image ships its own and names it. It works in the store's `tmp/` folder, which needs free space for about the disc's raw size plus
 twice its CHD's size while it runs: it writes the tracks, makes the CHD, unpacks it again to check it, and copies it
 into place. It removes that work when the item ends or you cancel. chdman may run for 10 minutes plus 4 minutes for each
-GiB of the disc, set by the CHD time limits under Settings, then Operations; one that runs longer is stopped,
+GiB of the disc, set by the CHD time limits under Settings, then Storage; one that runs longer is stopped,
 and its disc fails. The discs of one game are put in place together: every disc is made and checked first, and if one
 fails, or you cancel before the last is checked, none is, and the game stays as it was. Once any file is set aside or
 put in place for them, the rest follow, even if you cancel or the service stops. If one disc can't be put in place, its
@@ -1928,7 +1928,7 @@ screen says when it is due. If a scan of the folder fails, the service tries aga
 its settle time at first and twice as long after each failure, up to 15 minutes. Follow-up scans are ordinary jobs,
 started by `follow-up`. When the service restarts, it works out again which follow-ups your arriving items need. Dotfiles and partial downloads (`.part`, `.!qB`, `.crdownload`, `.tmp`) are ignored. A new or
 changed item is arriving until its size, modification time and change time stay the same for its settle time, 60 seconds unless you set the folder's under Settings, then
-Operations; then it
+Ingest folders; then it
 is assessed: hashed once, and matched against the current DAT revision of every source set. Its hashes are reused
 while its device, inode, size, modification time and change time are unchanged, as an incremental audit reuses an
 entry's. A ZIP is opened, here and in audits, only in the canonical layout TorrentZip and mainstream ZIP writers
@@ -1944,7 +1944,7 @@ A 7z is read only here, in an ingest folder: in a source set or a library folder
 never opened, and Stage Select never writes one. A file is a 7z when it begins as one. Its members are read when it is
 compressed with LZMA, LZMA2 or zstd, with or without the usual executable filters, solid or not, within the same
 limits as a game's ZIP. Before any member is decoded, Stage Select reads from its header the dictionary it needs. One
-that needs more than the largest dictionary you allow (`max_dictionary_mib`, under Settings, then Operations, then 7z
+that needs more than the largest dictionary you allow (`max_dictionary_mib`, under Settings, then Jobs, then 7z
 archives) is unsupported, with "this 7z needs a <N> MiB dictionary, more than
 max_dictionary_mib (<M>); unpack it yourself or raise the limit"; it is read again on the next scan, so raising the
 limit takes effect without touching the file. Every zstd frame in a 7z is held to the same limit, counted with the
@@ -2585,7 +2585,7 @@ healthcheck: { test: ["CMD", "/stage-select", "health"] }
 So that you don't have to watch the workbench, the Service can post each event to a webhook, and serves metrics for
 Prometheus.
 
-**Webhook.** Under Settings, then Operations, set the webhook URL, an `http` or `https` URL, with a secret each event
+**Webhook.** Under Settings, then Notifications, set the webhook URL, an `http` or `https` URL, with a secret each event
 is signed with. The secret is trimmed of surrounding whitespace, and a URL without a secret, or an empty secret, is
 refused. Once saved, neither is shown again: the workbench says only whether each is set, and you can replace or clear
 it. Choose the events to send, all six by default; an event you don't choose is never sent. With your workbench's
@@ -2897,14 +2897,23 @@ Its screens:
   revision lacks, which open to list them. Its dependencies sum up in one line, "Your selected games need 3
   dependencies, all complete", and so does each selected game's in its game group; open the line to list them, each with what
   you have of it and the games that need it.
-- **Settings** (`/settings`) has three tabs. **Storage policy** sets how source sets and play libraries store games, TorrentZip, loose or loose folder, and whether a
-  conversion deletes each original once its converted file verifies, a disc system's disc layout and whether its
-  play libraries put SBI files beside its discs, a MAME system's set layout for its source sets (a line saying what
-  it is, which opens to explain each layout), whether play
-  libraries keep each game once under single copy and place games stored as CHD too, each with a note on what it trades, with a global settings tab and a tab per
-  system, as the selection profile editor has. Saving changes no file; each folder's next plan proposes its
-  conversions, and a build or repair plan says which format it follows and which games stay TorrentZip, and why.
-  **Roots** lists your roots, with a strip of counts by kind that filters the list: each one's kind, name, path, whether
+- **Settings** (`/settings/<group>`) is one page in three columns: its groups, the settings of the group you open,
+  and the setting in hand. Each group says how it stands at a glance, such as "TorrentZip; 2 systems differ" or "Off",
+  and is marked when it holds an unsaved change. Choosing a setting (`?setting=<key>`) shows in the third column what
+  it is, what changing it does, and, for a setting a system or a root can set for itself,
+  which ones do, each with its value and a reset. The page edits your defaults; a system's page sets its own. One
+  **Save** in the page's head saves every change at once, and **Discard changes** drops them; unsaved changes stay
+  while you move between groups and pages, and the browser asks before a reload loses them. A link to one of the
+  old Settings tabs lands on the group that now holds it. The groups:
+  **Storage** sets how source sets and play libraries store games, TorrentZip, loose or loose folder, and whether a
+  conversion deletes each original once its converted file verifies, a disc system's disc layout, a MAME system's set
+  layout for its source sets (a line saying what it is, which opens to explain each layout), whether play libraries
+  keep each game once under single copy and place games stored as CHD too, which systems put SBI files beside their
+  discs, and the CHD time limits. Saving changes no file; each folder's next plan proposes its conversions, and a
+  build or repair plan says which format it follows and which games stay TorrentZip, and why. **Source sets**,
+  **Jobs** (with the ceilings for the host and each root, and calibration), **Fetching DATs**, **Ingest folders**,
+  **RomM** (with a connection test and RomM's platforms) and **Notifications** hold the settings in "Operations
+  settings". **Roots** lists your roots, with a strip of counts by kind that filters the list: each one's kind, name, path, whether
   it's writable, which follows from its kind, how many source sets in a source sets root Stage Select may change, and
   when it last changed. Its detail adds those source sets, each linking to its page, its ceilings, and who changed it
   last; editing a source sets root lists them too.
@@ -2912,7 +2921,7 @@ Its screens:
   by default, and in its overview's **About it**, where turning it off lists the approved plans it voided. **Register a root** registers one, with **Browse…** beside its path to
   browse from `/` and **Create this folder** for a folder that doesn't exist yet. Each root's actions edit it, its
   name aside, or, under its ⋯ menu, unregister it after you confirm; a refusal says why, and an edit that voids approved plans lists them. Under them, **Permission policy** sets the file mode, folder mode and group for every root, and any root's own;
-  see "Permission policy". **About**, also linked
+  see "Permission policy". Under that, **Unregistered folders** lists what you unregistered (see below). **About**, also linked
   from every screen's footer, says where selection comes from, explains the default orders, and shows the licence
   texts of Stage Select, the selection engine and its clone lists and metadata, and the Lucide icons, served from
   the bundle's `licences/` folder.
@@ -2986,7 +2995,7 @@ Its screens:
   additions set's lists the additions it retires before you approve; a library folder's "Move…" shows where it goes
   before you approve. A selection profile's page retires or restores it; a retired profile isn't offered in the
   pickers.
-- **Unregistered** (`/settings/unregistered`) lists what you unregistered. Opening one shows its history, each audit,
+- **Unregistered folders** (`/settings/roots?setting=unregistered`) lists what you unregistered. Opening one shows its history, each audit,
   selection and build linked to its page, plans and approves deleting its kept files, and forgets it after you
   confirm.
 - **Activity** (`/activity`) has two tabs. **Jobs** counts the running, queued and failed jobs above a list of the

@@ -542,7 +542,7 @@ fn RevisionsView(fetching: Fetching, changed: RwSignal<u32>) -> impl IntoView {
                     legend=move || view! { <LegendStrip looks list="dats" /> }
                 />
             </ActionPending>
-            <Help summary="Each import of a DAT file is a DAT revision. Fetching from Redump and MAME is turned on under Settings, then Operations.">
+            <Help summary="Each import of a DAT file is a DAT revision. Fetching from Redump and MAME is turned on under Settings, then Fetching DATs.">
                 <p>
                     "Each DAT shows its newest revision; open it to see every revision, newest first, with what its \
                      header says. When the header doesn't show who publishes the DAT, its provider is unknown."
@@ -555,7 +555,7 @@ fn RevisionsView(fetching: Fetching, changed: RwSignal<u32>) -> impl IntoView {
                 </p>
                 <p>
                     "Turn fetching from each provider on or off under "
-                    <A href=super::fetching::FETCHING_SETTING>"Settings, then Operations"</A>
+                    <A href=super::fetching::FETCHING_SETTING>"Settings, then Fetching DATs"</A>
                     ". Choose what is fetched by following a source set's DAT on its page, under "
                     <A href=super::fetching::FOLLOWING>"Systems"</A> "."
                 </p>
