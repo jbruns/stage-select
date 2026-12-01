@@ -1017,6 +1017,7 @@ fn Items(
         })
     };
     let plan_label = move || match picked.with(Vec::len) {
+        0 => "Plan your decisions".to_string(),
         1 => "Plan 1 decision".to_string(),
         n => format!("Plan {n} decisions"),
     };
