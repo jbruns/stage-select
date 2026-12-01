@@ -249,6 +249,12 @@ fn ingest_folder_holds(c: &Connection, id: i64) -> Result<Vec<String>> {
          FROM ingest_moves WHERE folder_id = ?1 AND state NOT IN ('done', 'failed')",
         [id],
     )?);
+    holds.extend(strings(
+        c,
+        "SELECT 'restore ' || id || ' of its kept files is not finished; the service finishes it when it next starts'
+         FROM ingest_kept_restores WHERE folder_id = ?1 AND approved_at IS NOT NULL AND finished_at IS NULL",
+        [id],
+    )?);
     // An approved repair reserves each ingest item it fills a game from until that step ends.
     holds.extend(strings(
         c,

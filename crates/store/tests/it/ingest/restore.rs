@@ -218,7 +218,8 @@ fn a_restore_is_refused_once_its_digest_its_folder_or_its_kept_item_changed() {
 }
 
 #[test]
-fn a_stopped_restore_holds_off_the_folders_plans_until_the_next_start_finishes_it() {
+fn a_stopped_restore_holds_off_the_folders_plans_and_unregistering_it_until_the_next_start_finishes_it()
+ {
     let env = Env::new();
     discarded(
         &env,
@@ -260,7 +261,8 @@ fn a_stopped_restore_holds_off_the_folders_plans_until_the_next_start_finishes_i
             "Operator",
         )
         .map(|_| ());
-    for refused in [applied, deleted] {
+    let unregistered = env.store.unregister_ingest_folder("in").map(|_| ());
+    for refused in [applied, deleted, unregistered] {
         assert!(
             matches!(&refused, Err(Error::Conflict(why)) if why.contains("restore")),
             "{refused:?}"

@@ -52,6 +52,14 @@ impl Place {
         self.owner().sql(&sql.replace("{restores}", restores))
     }
 
+    /// The kind of folder its kept files are of, with its article: "a source set".
+    fn a_what(self) -> &'static str {
+        match self {
+            Place::Source => "a source set",
+            Place::Ingest => "an ingest folder",
+        }
+    }
+
     fn kind(self) -> RegistrationKind {
         match self {
             Place::Source => RegistrationKind::SourceSet,
@@ -118,8 +126,8 @@ fn restore_by_id(c: &Connection, place: Place, id: i64) -> Result<SourceKeptRest
         .optional()?
         .ok_or_else(|| {
             Error::NotFound(format!(
-                "no restore {id} of kept files of an {}",
-                place.owner().what()
+                "no restore {id} of kept files of {}",
+                place.a_what()
             ))
         })?;
     restore.owner = place
@@ -429,7 +437,8 @@ impl Store {
     }
 
     /// Finishes each approved restore of kept files of a Source Set or an Ingest Folder that a stop interrupted.
-    /// Returns each left unfinished: what kind of folder its kept files are of, its id, and why.
+    /// Returns each left unfinished: what kind of folder its kept files are of, with its article ("a source set"),
+    /// its id, and why.
     pub fn recover_kept_restores(&self) -> Result<Vec<(&'static str, i64, String)>> {
         let mut left = Vec::new();
         for place in Place::ALL {
@@ -443,7 +452,7 @@ impl Store {
             })?;
             for id in unfinished {
                 // Whatever stops one restore stays with it: the service starts, and the others are finished.
-                let what = place.owner().what();
+                let what = place.a_what();
                 match self.carry_out_kept_restore(place, id) {
                     Ok(Ok(())) => {}
                     Ok(Err(why)) => left.push((what, id, why)),

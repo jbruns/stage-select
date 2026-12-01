@@ -212,7 +212,7 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
     }
     for (what, restore, reason) in store.recover_kept_restores()? {
         eprintln!(
-            "stage-select: restore {restore} of kept files of an {what} stopped and was not finished: {reason}. \
+            "stage-select: restore {restore} of kept files of {what} stopped and was not finished: {reason}. \
              It is finished when the service next starts"
         );
     }

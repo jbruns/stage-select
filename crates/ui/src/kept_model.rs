@@ -115,7 +115,7 @@ impl KeptPlace {
                 "Once any file is back, the source set is stale until your next audit reads what came back.",
             ),
             KeptPlace::IngestFolder(_) => {
-                Some("Your next scan assesses each file that is back again, as a new arrival.")
+                Some("Your next scan assesses each item that is back again, as a new arrival.")
             }
             KeptPlace::LibraryFolder { .. } | KeptPlace::AdditionsSet(_) => None,
         }
