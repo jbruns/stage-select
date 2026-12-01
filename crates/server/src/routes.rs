@@ -62,6 +62,7 @@ use crate::jobs::Jobs;
 use crate::selections::{Previews, UNAVAILABLE};
 
 pub(crate) mod coverage;
+pub(crate) mod kept;
 mod lifecycle;
 pub(crate) mod plannings;
 
@@ -82,6 +83,8 @@ pub struct AppState {
     pub coverage: Arc<coverage::Tallies>,
     /// The repair and build plans being made in the background.
     pub plannings: Arc<plannings::Plannings>,
+    /// The plans of kept files of several places being made in the background.
+    pub kept_plannings: Arc<kept::KeptPlannings>,
     /// The mount points whose folders are suggested as Roots.
     pub mount_points: Arc<[std::path::PathBuf]>,
 }
@@ -321,6 +324,7 @@ pub fn router(state: AppState, auth: Arc<Auth>, ui: Option<&std::path::Path>) ->
         .merge(lifecycle::routes())
         .merge(coverage::routes())
         .merge(plannings::routes())
+        .merge(kept::routes())
         .layer(middleware::from_fn_with_state(auth, require_operator));
     let api = Router::new()
         .route("/health", get(health))
@@ -2952,6 +2956,7 @@ mod tests {
             ))),
             coverage: Arc::default(),
             plannings: Arc::default(),
+            kept_plannings: Arc::default(),
             mount_points: Arc::new([]),
         }
     }

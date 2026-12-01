@@ -66,6 +66,7 @@ pub(crate) fn kind_label(kind: JobKind) -> &'static str {
         JobKind::Additions => "Additions",
         JobKind::StatWalk => "Check for changes",
         JobKind::Calibration => "Calibration",
+        JobKind::KeptFiles => "Kept files",
     }
 }
 

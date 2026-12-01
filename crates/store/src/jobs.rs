@@ -466,9 +466,12 @@ impl Store {
                         || kind == JobKind::IngestScan.as_str()
                         || kind == JobKind::StatWalk.as_str()
                         || kind == JobKind::Calibration.as_str()
+                        || kind == JobKind::KeptFiles.as_str()
                     {
                         let why = if kind == JobKind::Check.as_str() {
                             CHECK_INTERRUPTED
+                        } else if kind == JobKind::KeptFiles.as_str() {
+                            crate::kept_jobs::INTERRUPTED
                         } else if kind == JobKind::StatWalk.as_str() {
                             crate::stale::WALK_INTERRUPTED
                         } else if kind == JobKind::Calibration.as_str() {

@@ -231,6 +231,7 @@ pub fn what(job: &Job) -> String {
         },
         JobKind::StatWalk => format!("the check of {set} for changes"),
         JobKind::Calibration => "the calibration".to_string(),
+        JobKind::KeptFiles => "deleting and restoring kept files".to_string(),
     }
 }
 

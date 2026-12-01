@@ -20,6 +20,7 @@ use super::deletion::{Owner, all_still_kept, kept_of};
 use super::reserved;
 use crate::folder_dir::{FolderDir, Identity, ctime_ns, file_stat, parent_made};
 use crate::kept::{Generations, review_kept};
+use crate::kept_jobs::{CANCELLED_FILE, Steps};
 use crate::plans::{json, to_json};
 use crate::sets::set_by_name;
 use crate::{Error, Fault, Result, Store, now};
@@ -28,7 +29,7 @@ use stage_select_api::lifecycle::RegistrationKind;
 /// Whose kept files a restore puts back: a Source Set's, kept by its repairs, or an Ingest Folder's, kept by its
 /// plans.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub(crate) enum Place {
     Source,
     Ingest,
 }
@@ -37,7 +38,7 @@ impl Place {
     const ALL: [Place; 2] = [Place::Source, Place::Ingest];
 
     /// The same kept files, as a deletion knows them.
-    fn owner(self) -> Owner {
+    pub(crate) fn owner(self) -> Owner {
         match self {
             Place::Source => Owner::Source,
             Place::Ingest => Owner::Ingest,
@@ -373,6 +374,38 @@ impl Store {
         digest_reviewed: &str,
         actor: &str,
     ) -> Result<SourceKeptRestore> {
+        self.record_kept_restore_of(place, id, owner_reviewed, digest_reviewed, actor)?;
+        if let Err(why) = self.carry_out_kept_restore(place, id, Steps::NONE)? {
+            return Err(Error::Refused(why));
+        }
+        self.read(|c| restore_by_id(c, place, id))
+    }
+
+    /// The restore of kept files of `place` by `id`.
+    pub(crate) fn kept_restore_of(&self, place: Place, id: i64) -> Result<SourceKeptRestore> {
+        self.read(|c| restore_by_id(c, place, id))
+    }
+
+    /// Carries out restore `id`, approved. `steps` is told of each file, and may stop it between two. `Err` says why
+    /// it was left unfinished.
+    pub(crate) fn finish_kept_restore_of(
+        &self,
+        place: Place,
+        id: i64,
+        steps: Steps,
+    ) -> Result<std::result::Result<(), String>> {
+        self.carry_out_kept_restore(place, id, steps)
+    }
+
+    /// Records your approval of restore `id`, as [`Store::approve_source_kept_restore`] does, without carrying it out.
+    pub(crate) fn record_kept_restore_of(
+        &self,
+        place: Place,
+        id: i64,
+        owner_reviewed: i64,
+        digest_reviewed: &str,
+        actor: &str,
+    ) -> Result<()> {
         let owner = place.owner();
         let plan = self.read(|c| restore_by_id(c, place, id))?;
         if plan.approval.is_some() {
@@ -391,6 +424,13 @@ impl Store {
                 owner.what()
             )));
         }
+        // Only the files it puts back are its to restore: one planning refused stays kept as it is, whatever has
+        // become of it since.
+        let refused: BTreeSet<i64> = content.refused.iter().map(|r| r.id).collect();
+        let restoring: Vec<SourceKeptFile> = (content.files.iter())
+            .filter(|f| !refused.contains(&f.id))
+            .cloned()
+            .collect();
         let roots = self.roots();
         self.open_owner(owner, set)?.map_err(Error::Refused)?;
         let lifecycle = self.lock_roots_unchanged(&roots)?;
@@ -400,10 +440,10 @@ impl Store {
                 return Err(Error::Conflict(busy));
             }
             let reservations = owner.reservations(tx)?;
-            if let Some(why) = content.files.iter().find_map(|f| reservations.get(&f.id)) {
+            if let Some(why) = restoring.iter().find_map(|f| reservations.get(&f.id)) {
                 return Err(Error::Conflict(why.clone()));
             }
-            if !all_still_kept(&kept_of(tx, owner, set, "kept")?, &content.files) {
+            if !all_still_kept(&kept_of(tx, owner, set, "kept")?, &restoring) {
                 return Err(Error::Conflict(format!(
                     "the kept files changed since you reviewed restore {id}; plan it again"
                 )));
@@ -434,9 +474,7 @@ impl Store {
                     params![id, audit],
                 )?;
             }
-            // Only the files it puts back are its to restore: one it refused stays kept as it is.
-            let refused: BTreeSet<i64> = content.refused.iter().map(|r| r.id).collect();
-            for file in content.files.iter().filter(|f| !refused.contains(&f.id)) {
+            for file in &restoring {
                 tx.execute(
                     &place.sql(
                         "UPDATE {kept} SET restore_id = ?2, error = NULL WHERE id = ?1 AND state = 'kept'",
@@ -447,10 +485,7 @@ impl Store {
             Ok(())
         })?;
         drop(lifecycle);
-        if let Err(why) = self.carry_out_kept_restore(place, id)? {
-            return Err(Error::Refused(why));
-        }
-        self.read(|c| restore_by_id(c, place, id))
+        Ok(())
     }
 
     /// Finishes each approved restore of kept files of a Source Set or an Ingest Folder that a stop interrupted.
@@ -470,7 +505,7 @@ impl Store {
             for id in unfinished {
                 // Whatever stops one restore stays with it: the service starts, and the others are finished.
                 let what = place.a_what();
-                match self.carry_out_kept_restore(place, id) {
+                match self.carry_out_kept_restore(place, id, Steps::NONE) {
                     Ok(Ok(())) => {}
                     Ok(Err(why)) => left.push((what, id, why)),
                     Err(e) => left.push((what, id, e.to_string())),
@@ -497,8 +532,9 @@ impl Store {
         &self,
         place: Place,
         id: i64,
+        steps: Steps,
     ) -> Result<std::result::Result<(), String>> {
-        match self.carry_out_kept_restore_files(place, id) {
+        match self.carry_out_kept_restore_files(place, id, steps) {
             Err(e) => {
                 // Left unfinished, saying why, for the next start to try again; nothing else waits on it.
                 let why = e.to_string();
@@ -514,6 +550,7 @@ impl Store {
         &self,
         place: Place,
         id: i64,
+        steps: Steps,
     ) -> Result<std::result::Result<(), String>> {
         let owner = place.owner();
         let plan = self.read(|c| restore_by_id(c, place, id))?;
@@ -545,9 +582,17 @@ impl Store {
         let mut outcomes = Vec::new();
         for file in &plan.content.files {
             if let Some(why) = refused.get(&file.id) {
+                let _step = steps.step();
                 outcomes.push(outcome(file, false, Some((*why).to_owned())));
                 continue;
             }
+            let untouched =
+                matches!(states.get(&file.id), Some((state, None, None)) if state == "kept");
+            if untouched && steps.stopped() {
+                outcomes.push(self.left_kept(place, file, CANCELLED_FILE.into())?);
+                continue;
+            }
+            let _step = steps.step();
             let done = match states.get(&file.id) {
                 Some((_, Some(_), _)) => outcome(file, true, None),
                 Some((state, None, Some(why))) if state == "kept" => {

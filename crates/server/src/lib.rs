@@ -142,6 +142,11 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
                 "stage-select: check job {} was interrupted by a stop; check the folder again",
                 job.id
             ),
+            None if job.kind == JobKind::KeptFiles => eprintln!(
+                "stage-select: kept files job {} was interrupted by a stop; the place it was carrying out is \
+                 finished now, and the places it hadn't reached were left as they were. Approve them again",
+                job.id
+            ),
             None if job.kind == JobKind::Calibration => eprintln!(
                 "stage-select: calibration job {} was interrupted by a stop; it kept what it measured. Calibrate \
                  again to measure the rest",
@@ -266,6 +271,7 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
         )),
         coverage: Arc::default(),
         plannings: Arc::default(),
+        kept_plannings: Arc::default(),
         mount_points: mount_points
             .unwrap_or_else(|| {
                 stage_select_store::roots::MOUNT_POINTS

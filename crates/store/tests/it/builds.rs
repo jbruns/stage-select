@@ -8447,6 +8447,7 @@ fn a_built_file_recorded_before_its_identity_was_is_read_once_and_then_trusted_u
          ALTER TABLE ingest_kept DROP COLUMN restore_id;
          ALTER TABLE ingest_kept DROP COLUMN restored_at;
          DROP TABLE ingest_kept_restores;
+         DROP TABLE kept_files_job_places;
          PRAGMA user_version = 13;",
     )
     .unwrap();
