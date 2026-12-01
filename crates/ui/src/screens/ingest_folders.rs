@@ -523,7 +523,7 @@ fn FolderView(
             }
             FolderTab::Kept => {
                 let root = lifecycle.with_value(|(r, _)| r.clone());
-                view! { <KeptFiles place=KeptPlace::IngestFolder(root) refresh /> }.into_any()
+                view! { <KeptFiles place=KeptPlace::IngestFolder(root) /> }.into_any()
             }
         }}
     }

@@ -1276,7 +1276,7 @@ fn FolderPage(
             }
             FolderTab::Kept => {
                 let path = folder.with_value(crate::library_model::location);
-                view! { <KeptFiles place=KeptPlace::LibraryFolder { id, path } busy refresh /> }.into_any()
+                view! { <KeptFiles place=KeptPlace::LibraryFolder { id, path } /> }.into_any()
             }
             FolderTab::Romm => view! { <RommTab folder=id /> }.into_any(),
             FolderTab::Permissions => view! {

@@ -458,7 +458,7 @@ struct Held {
 }
 
 /// The outcome of Job `job`, live. `seed`, the Job a request returned, goes into the live book so the screen knows of
-/// it before its event arrives. `cancel` offers to cancel a Build or a Repair while it runs.
+/// it before its event arrives. `cancel` offers to cancel a Build, a Repair or a Kept Files Job while it runs.
 #[component]
 pub fn JobOutcome(
     job: i64,
@@ -586,17 +586,22 @@ pub fn JobOutcome(
         {move || {
             shown.get().map(|(s, j)| {
                 let running = j.state == JobState::Running;
-                let control = (cancel && running && matches!(j.kind, JobKind::Build | JobKind::Repair)).then(|| {
+                let control = (cancel && running && matches!(j.kind, JobKind::Build | JobKind::Repair | JobKind::KeptFiles)).then(|| {
                     if j.cancel_requested_at.is_some() {
-                        let note = if j.kind == JobKind::Build {
-                            " You cancelled it: the file it is writing finishes, files already in place stay, and \
-                             the rest are left for a new plan."
-                        } else {
-                            " You cancelled it: the change it started finishes, and the rest are skipped."
+                        let note = match j.kind {
+                            JobKind::Build => " You cancelled it: the file it is writing finishes, files already in \
+                                               place stay, and the rest are left for a new plan.",
+                            JobKind::KeptFiles => " You cancelled it: the file it is on finishes, and every file it \
+                                                   hasn't reached stays kept.",
+                            _ => " You cancelled it: the change it started finishes, and the rest are skipped.",
                         };
                         view! { <span class="note">{note}</span> }.into_any()
                     } else {
-                        let label = if j.kind == JobKind::Build { "Cancel the build" } else { "Cancel the repair" };
+                        let label = match j.kind {
+                            JobKind::Build => "Cancel the build",
+                            JobKind::KeptFiles => "Cancel deleting and restoring",
+                            _ => "Cancel the repair",
+                        };
                         view! {
                             " "
                             <button type="button" disabled=move || cancelling.get() on:click=ask_cancel>

@@ -2986,11 +2986,17 @@ Its screens:
   snapshot, which also arrives after a reconnect. **Kept files** (`/activity/kept`) lists the kept files of every
   library folder, ingest folder, source set and additions set, most recently kept first, with the space kept in each
   kind of place and in all. Filter them by place (`?place=`), by what set them aside (`?by=`) and by age (`?age=`, in
-  days). Check files from any places and choose **Delete…**, or choose one place and **Delete every kept file
-  here…**: you review one plan for each place, approved together, and each file's outcome shows under its place. A
-  place that refuses says why and doesn't stop the others. A deleted kept file is gone for good. A library folder's
-  and an additions set's own kept files tab links here, filtered to it; a source set's and an ingest folder's kept
-  files tabs also restore their files.
+  days). Check files from any places and choose **Restore…** or **Delete…**, or choose one place and **Delete every
+  kept file here…**: you review one plan for each place, then approve them together as one job, which shows its
+  progress where you started it and which you can cancel. Each file's outcome shows under its place. A place that
+  refuses says why and doesn't stop the others, and a file the job didn't reach stays kept. A deleted kept file is
+  gone for good. Restoring puts a file back only while its name is free, and each place's line in the review says
+  what it does there: a source set's file goes back in place of what the repair wrote, and the source set is stale
+  until your next audit; an ingest folder's goes back to be assessed again at your next scan. A library folder's file
+  goes back through its cleanup, and an additions set's by restoring its addition: the review lists those apart, with
+  **Plan the cleanup** and a link to each addition. Restore is refused, saying why, when none of the files you
+  checked can go back, such as when Stage Select may not change their source set. Each place's own kept files tab
+  links here, filtered to it.
 
 Every table is virtualized, sorts by its column headers and works from the keyboard: Tab to the table, then the arrow
 keys, Page Up, Page Down, Home and End move the selected row, Enter opens it and Escape clears it. Each screen's
