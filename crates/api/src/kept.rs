@@ -33,11 +33,6 @@ impl KeptPlace {
         .into_iter()
         .find(|p| p.as_str() == s)
     }
-
-    /// Whether its kept files can be restored: a Source Set's and an Ingest Folder's can.
-    pub fn restores(self) -> bool {
-        matches!(self, KeptPlace::SourceSet | KeptPlace::IngestFolder)
-    }
 }
 
 /// What a plan does with the kept files it picks.
@@ -141,7 +136,8 @@ pub enum KeptPlaceState {
     Unfinished,
     /// Not approved: `why` says why. Nothing of it was changed.
     Refused,
-    /// The Job ended before it reached this place. Nothing of it was changed.
+    /// The Job ended before it reached this place, because you cancelled it (`why` says so) or the service stopped.
+    /// Nothing of it was changed.
     NotReached,
 }
 

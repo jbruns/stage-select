@@ -35,7 +35,7 @@ pub(super) fn routes() -> Router<AppState> {
 }
 
 /// How long the plans made can still be read.
-const KEPT: Duration = Duration::from_secs(10 * 60);
+const READABLE_FOR: Duration = Duration::from_secs(10 * 60);
 
 struct Task {
     id: u64,
@@ -76,7 +76,7 @@ impl Task {
     fn ended_before(&self, now: Instant) -> bool {
         self.ended
             .get()
-            .is_some_and(|at| now.duration_since(*at) > KEPT)
+            .is_some_and(|at| now.duration_since(*at) > READABLE_FOR)
     }
 }
 
@@ -149,7 +149,7 @@ impl KeptPlannings {
 fn no_planning(id: u64) -> ApiError {
     ApiError(
         StatusCode::NOT_FOUND,
-        format!("no plans of kept files {id} are being made, or were made lately"),
+        format!("no planning {id} of kept files is being made, or was made lately"),
         None,
     )
 }

@@ -283,7 +283,7 @@ fn cancelling_the_job_stops_it_between_files_and_reports_what_was_done() {
             .is_some_and(|d| d.contains("cancelled")),
         "{second:#?}"
     );
-    assert_eq!(never.state, KeptPlaceState::Refused, "{never:#?}");
+    assert_eq!(never.state, KeptPlaceState::NotReached, "{never:#?}");
     assert!(
         never
             .why
@@ -496,4 +496,66 @@ fn a_deletion_recovery_cant_finish_stays_with_that_deletion_and_the_service_star
     let own = env.store.source_kept_deletion(deletion.plan).unwrap();
     assert!(own.finished_at.is_none(), "{own:#?}");
     assert!(own.recovery_error.is_some(), "{own:#?}");
+}
+
+#[test]
+fn cancelling_a_restore_stops_it_between_files_and_leaves_the_rest_kept() {
+    let env = Env::new();
+    kept_in_alpha(&env, &["notes.txt", "readme.txt"]);
+    let restore = planned(
+        &env,
+        (KeptOperation::Restore, KeptPlace::SourceSet, alpha_id(&env)),
+        alpha_kept(&env),
+    );
+    let job = enqueue(&env, vec![restore]);
+    let progress = |p: Progress| {
+        if p.files_done == 1 {
+            env.store.cancel_job(job.id).unwrap();
+        }
+    };
+
+    let ended = env
+        .store
+        .run_kept_files_job(job.id, Some(&progress))
+        .unwrap();
+    let approval = env.store.kept_approval(job.id).unwrap();
+
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:#?}");
+    let [first, second] = &approval.places[0].outcomes[..] else {
+        panic!("{approval:#?}")
+    };
+    assert!(first.done, "{first:#?}");
+    assert!(
+        !second.done
+            && second
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("cancelled")),
+        "{second:#?}"
+    );
+    assert_eq!(alpha_kept(&env), [second.id]);
+}
+
+#[test]
+fn a_cancel_that_comes_once_every_place_is_done_stops_nothing() {
+    let env = Env::new();
+    kept_in_alpha(&env, &["readme.txt"]);
+    let deletion = planned(
+        &env,
+        (KeptOperation::Delete, KeptPlace::SourceSet, alpha_id(&env)),
+        alpha_kept(&env),
+    );
+    let job = enqueue(&env, vec![deletion]);
+    let progress = |p: Progress| {
+        if p.files_done == p.files_total && p.files_total > 0 {
+            env.store.cancel_job(job.id).unwrap();
+        }
+    };
+
+    let ended = env
+        .store
+        .run_kept_files_job(job.id, Some(&progress))
+        .unwrap();
+
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:#?}");
 }

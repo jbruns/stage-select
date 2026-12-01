@@ -144,7 +144,8 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
             ),
             None if job.kind == JobKind::KeptFiles => eprintln!(
                 "stage-select: kept files job {} was interrupted by a stop; the place it was carrying out is \
-                 finished now, and the places it hadn't reached were left as they were. Approve them again",
+                 finished as the service starts, and the places it hadn't reached were left as they were. Approve \
+                 them again",
                 job.id
             ),
             None if job.kind == JobKind::Calibration => eprintln!(

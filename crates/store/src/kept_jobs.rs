@@ -26,6 +26,8 @@ use crate::{Error, Result, Store, now};
 /// A file a Kept Files Job hadn't reached when you cancelled it.
 pub(crate) const CANCELLED_FILE: &str =
     "you cancelled the job before it got to this file, so it was left kept";
+/// As [`CANCELLED_FILE`], for an outcome that goes on to say it was left as it is.
+pub(crate) const CANCELLED_BEFORE: &str = "you cancelled the job before it got to this file";
 /// A place a Kept Files Job hadn't reached when you cancelled it.
 const CANCELLED_PLACE: &str =
     "you cancelled the job before it got to this place; nothing of it was changed";
@@ -124,6 +126,15 @@ struct JobPlace {
     error: Option<String>,
 }
 
+/// A column holding what no Kept Files Job writes.
+fn unknown(column: usize, value: &str) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(
+        column,
+        rusqlite::types::Type::Text,
+        format!("unknown {value} in a kept files job's place").into(),
+    )
+}
+
 fn job_places(c: &rusqlite::Connection, job: i64) -> Result<Vec<JobPlace>> {
     let mut stmt = c.prepare(
         "SELECT position, operation, place, place_id, plan_id, digest, state, refusal, error
@@ -135,8 +146,9 @@ fn job_places(c: &rusqlite::Connection, job: i64) -> Result<Vec<JobPlace>> {
         Ok(JobPlace {
             position: r.get(0)?,
             approve: KeptApprove {
-                operation: KeptOperation::parse(&operation).unwrap_or(KeptOperation::Delete),
-                place: KeptPlace::parse(&place).unwrap_or(KeptPlace::LibraryFolder),
+                operation: KeptOperation::parse(&operation)
+                    .ok_or_else(|| unknown(1, &operation))?,
+                place: KeptPlace::parse(&place).ok_or_else(|| unknown(2, &place))?,
                 id: r.get(3)?,
                 plan: r.get(4)?,
                 digest: r.get(5)?,
@@ -243,7 +255,10 @@ impl Store {
             if !named.insert((a.operation, a.place, a.plan)) {
                 return Err(Error::Refused(format!(
                     "you named {} plan {} of {} more than once",
-                    a.operation.as_str(),
+                    match a.operation {
+                        KeptOperation::Delete => "deletion",
+                        KeptOperation::Restore => "restore",
+                    },
                     a.plan,
                     a_what(a.place)
                 )));
@@ -314,13 +329,20 @@ impl Store {
             done.set(done.get() + 1);
             report();
         };
-        let cancelled = || self.cancel_requested(id).unwrap_or(false);
+        // Whether it stopped for your cancel: one that comes once every place is done stops nothing.
+        let stopped = Cell::new(false);
+        let cancelled = || {
+            let asked = self.cancel_requested(id).unwrap_or(false);
+            stopped.set(stopped.get() || asked);
+            asked
+        };
         report();
         let mut approved = false;
         for (place, files) in places.iter().zip(files) {
             let position = place.position;
             if cancelled() {
-                self.set_job_place(id, position, "refused", Some(CANCELLED_PLACE))?;
+                // Never reached: it stays waiting, saying why, and nothing of it changes.
+                self.set_job_place(id, position, "waiting", Some(CANCELLED_PLACE))?;
                 continue;
             }
             self.set_job_place(id, position, "approving", None)?;
@@ -351,7 +373,7 @@ impl Store {
                 })?;
             }
         }
-        let (state, error) = if cancelled() {
+        let (state, error) = if stopped.get() {
             (JobState::Interrupted, Some(CANCELLED_JOB))
         } else if approved {
             (JobState::Succeeded, None)
@@ -470,7 +492,7 @@ impl Store {
             let stands = self.plan_stands(a);
             let (state, why, outcomes) = match place.state.as_str() {
                 "refused" => (KeptPlaceState::Refused, place.refusal, Vec::new()),
-                "waiting" if ended => (KeptPlaceState::NotReached, None, Vec::new()),
+                "waiting" if ended => (KeptPlaceState::NotReached, place.refusal, Vec::new()),
                 "waiting" => (KeptPlaceState::Waiting, None, Vec::new()),
                 // Approving or approved: its own plan says how it went.
                 _ => match stands {

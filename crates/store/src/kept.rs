@@ -1832,7 +1832,7 @@ impl Store {
         let mut outcomes = Vec::new();
         for file in &content.files {
             if steps.stopped() {
-                outcomes.push(left(file, crate::kept_jobs::CANCELLED_FILE.into()));
+                outcomes.push(left(file, crate::kept_jobs::CANCELLED_BEFORE.into()));
                 continue;
             }
             let _step = steps.step();
