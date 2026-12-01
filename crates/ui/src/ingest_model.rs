@@ -716,7 +716,7 @@ mod tests {
             repair_link(IngestStatus::MatchesSourceSet, &fill(1)),
             Some((
                 "Repair Atari".to_string(),
-                "/source-sets/Atari?tab=repair".to_string()
+                "/systems/Atari?tab=repair".to_string()
             ))
         );
         assert_eq!(repair_link(IngestStatus::Moving, &fill(1)), None);

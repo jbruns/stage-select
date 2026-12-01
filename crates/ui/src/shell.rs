@@ -25,16 +25,15 @@ pub fn waiting_on_decision(folders: &[IngestFolder]) -> u64 {
         .sum()
 }
 
-/// How many Jobs are Running, plus those that Failed and the Operator hasn't seen. `jobs` are the live Jobs, whose
-/// failures may be newer than `failed`, the server's list of every Failed Job's ID.
+/// How many Jobs Failed and the Operator hasn't seen: the Activity badge's count. Running Jobs don't count; the live
+/// indicator shows them. `jobs` are the live Jobs, whose failures may be newer than `failed`, the server's list of
+/// every Failed Job's ID.
 pub fn needing_attention<'a>(
     jobs: impl IntoIterator<Item = &'a Job>,
     failed: impl IntoIterator<Item = i64>,
     seen: &SeenJobs,
 ) -> u64 {
-    let jobs: Vec<&Job> = jobs.into_iter().collect();
-    let running = jobs.iter().filter(|j| j.state == JobState::Running).count();
-    (running + unseen_failures(jobs, failed, seen).len()) as u64
+    unseen_failures(jobs, failed, seen).len() as u64
 }
 
 /// The IDs of the Failed Jobs the Operator hasn't seen: among the live `jobs` and `failed`, the server's list.
@@ -192,7 +191,7 @@ mod tests {
     }
 
     #[test]
-    fn running_and_unseen_failed_jobs_need_attention() {
+    fn only_unseen_failed_jobs_need_attention_not_running_ones() {
         let jobs = [
             job(3, JobState::Running),
             job(4, JobState::Queued),
@@ -201,9 +200,13 @@ mod tests {
             job(8, JobState::Failed),
         ];
         let mut seen = SeenJobs::default();
-        assert_eq!(needing_attention(&jobs, [1, 2], &seen), 4);
-        seen.mark(2);
         assert_eq!(needing_attention(&jobs, [1, 2], &seen), 3);
+        seen.mark(2);
+        assert_eq!(needing_attention(&jobs, [1, 2], &seen), 2);
+        assert_eq!(
+            needing_attention(&[job(3, JobState::Running)], [], &seen),
+            0
+        );
     }
 
     #[test]

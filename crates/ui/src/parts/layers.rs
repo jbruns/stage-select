@@ -213,6 +213,11 @@ mod page {
         apply_inert();
     }
 
+    /// Whether a modal overlay is open, so the page beneath it should take no keys.
+    pub fn modal_open() -> bool {
+        STACK.with_borrow(|s| s.live().is_some())
+    }
+
     /// An overlay's layer for as long as the current owner lives, rooted at `root` once it renders.
     pub fn layer<E>(close: Callback<()>, modal: bool, root: NodeRef<E>) -> LayerId
     where

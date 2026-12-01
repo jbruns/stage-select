@@ -45,6 +45,8 @@ target/screenshots/.work/<label>/:
 - a folder deletion: play/atari-2600-old, built, then given a file Stage Select didn't write, with a plan to delete
   the folder waiting for approval.
 
+- 36 more source sets, each of a DAT the platform table lists (so each has a short code) with three invented games,
+  every third audited, so the systems panel holds 40 systems;
 - two disc DATs from Redump, each game a track and its cue sheet: Test - Disc Console, with a cue pack imported, and
   Test - CD Player, with none, so the DATs screen's Cue packs tab lists it as needing one.
 
@@ -55,7 +57,7 @@ stream, and the Service never sees it. A step the Service
 refuses (as an older ref may) is reported and skipped, and so is any screen whose route needs what it would have
 made.
 
-Nine screens aren't a route alone. library-remove checks two of play/atari-2600-removed's built files and opens
+Eleven screens aren't a route alone. library-remove checks two of play/atari-2600-removed's built files and opens
 the drawer that removes their games, with Delete chosen. library-delete opens play/atari-2600-old's lifecycle fold
 and asks to delete the folder. root-register and source-set-register open the Register drawer of Roots and of
 Source sets, the latter with "Only some regions" chosen, and capture the drawer whole; root-edit opens the root
@@ -63,8 +65,17 @@ sets' row and its Edit drawer, and source-set-about opens the "About it" fold of
 only. row-states checks the DATs list's fourth row, then
 opens, checks, puts the keyboard cursor on and hovers its second row, and captures the list and its detail. It fails
 the run if its cursor row's brackets (their computed background-image) are missing while the grid has keyboard
-focus. messages sets every Repack item of the repair plan to Leave, a draft that changes nothing in the store, and
+focus. systems-filtered presses the systems panel's
+"Waiting on you" chip. systems-rail-end opens the panel's last system and collapses it, and asserts the open
+system's mark shows in the rail; systems-keys-in-dialog opens Change DAT, presses Alt+Down and [ in its dropdown, and
+asserts the system stays open and the panel shown. systems-cells, systems-list and systems-rail set the panel's view, or collapse it, in local
+storage before capturing; every other screen clears those keys, so the panel picks tiles for 40 systems. messages sets every Repack item of the repair plan to Leave, a draft that changes nothing in the store, and
 captures the page down to that notice. folder-picker opens the source set form's folder picker in the root `sets`.
+
+Layout assertions run on the systems screens (LAYOUT_SCREENS) in each theme and width, and the run prints each as PASS
+or FAIL and exits non-zero if any fails: no horizontal page scroll at 1440 and 1000 wide, and, at 1440 x 900, the
+panel opening in tiles with at least 40 systems, neither it nor the page scrolling vertically. Later slices add theirs to LAYOUT_SCREENS and
+`layout`.
 """
 
 import argparse
@@ -102,9 +113,17 @@ HEIGHT = 900
 # screen in RUNNING also shows a job running (see RUN).
 SCREENS = {
     "home": "/",
-    "source-sets": "/source-sets",
-    "source-set": "/source-sets/{findings_set}",
-    "source-set-repair": "/source-sets/{findings_set}?tab=repair",
+    "systems": "/systems/{findings_set}",
+    "systems-cells": "/systems/{findings_set}",
+    "systems-list": "/systems/{findings_set}",
+    "systems-rail": "/systems/{findings_set}",
+    "systems-filtered": "/systems/{findings_set}",
+    "systems-rail-end": "/systems/{findings_set}",
+    "systems-keys-in-dialog": "/systems/{findings_set}",
+    "source-sets": "/systems",
+    "old-source-set-link": "/source-sets/{findings_set}?tab=repair",
+    "source-set": "/systems/{findings_set}",
+    "source-set-repair": "/systems/{findings_set}?tab=repair",
     "dats": "/dats",
     "audit": "/audits/{audit}",
     "profiles": "/profiles",
@@ -126,14 +145,14 @@ SCREENS = {
     "library-delete": "/libraries/{deleting_library}",
     "build": "/builds/{build}",
     "additions": "/additions",
-    "source-set-additions": "/source-sets/{additions_set}?tab=additions",
+    "source-set-additions": "/systems/{additions_set}?tab=additions",
     "ingest": "/ingest",
     "ingest-folder": "/ingest/drop",
     "ingest-kept": "/ingest/drop?tab=kept",
-    "source-set-kept": "/source-sets/{findings_set}?tab=kept",
+    "source-set-kept": "/systems/{findings_set}?tab=kept",
     "ingest-plan": "/ingest/drop?tab=plan",
     "ingest-addition-plan": "/ingest/drop?tab=plan&plan={addition_plan}",
-    "source-set-no-repair": "/source-sets/{incomplete_set}?tab=repair",
+    "source-set-no-repair": "/systems/{incomplete_set}?tab=repair",
     "activity": "/activity",
     "activity-kept": "/activity/kept",
     "activity-running": "/activity",
@@ -147,13 +166,151 @@ SCREENS = {
     "row-states": "/dats",
     "dats-cue-packs": "/dats?tab=cue-packs",
     "dats-fetching": "/dats?tab=fetching",
-    "messages": "/source-sets/{findings_set}?tab=repair",
+    "messages": "/systems/{findings_set}?tab=repair",
     "root-register": "/settings/roots",
     "root-edit": "/settings/roots?row=sets",
-    "source-set-register": "/source-sets",
-    "folder-picker": "/source-sets",
-    "source-set-about": "/source-sets/{findings_set}",
+    "source-set-register": "/systems",
+    "folder-picker": "/systems",
+    "source-set-about": "/systems/{findings_set}",
 }
+
+# Screens that need the systems panel in a view other than the one it picks: local storage keys the screen sets before
+# it is captured. Every other screen has these keys cleared, so the panel picks its own view: tiles, above 12 systems.
+PANEL_KEYS = ("stage-select.systems.view", "stage-select.systems.collapsed")
+STORAGE = {
+    "systems-cells": {"stage-select.systems.view": "cells"},
+    "systems-list": {"stage-select.systems.view": "list"},
+    "systems-rail": {"stage-select.systems.collapsed": "true"},
+}
+
+# Sets the panel's keys to `want`, clearing the rest of them; true when that changed anything, so the page reloads.
+SET_STORAGE = """
+([keys, want]) => {
+  let changed = false;
+  for (const k of keys) {
+    const v = want[k] ?? null;
+    if (localStorage.getItem(k) !== v) {
+      if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v);
+      changed = true;
+    }
+  }
+  return changed;
+}
+"""
+
+
+# What the layout assertions measure: the page's horizontal scroll, and the systems panel's view and scroll.
+MEASURE = """
+() => {
+  const doc = document.documentElement;
+  const panel = document.querySelector('.systems-panel');
+  const body = panel?.querySelector('.panel-body');
+  return {
+    pageScrollWidth: doc.scrollWidth, pageClientWidth: doc.clientWidth,
+    panelClass: panel?.className ?? null,
+    systems: body ? body.querySelectorAll('a.sys').length : 0,
+    pageScrollHeight: doc.scrollHeight, pageClientHeight: doc.clientHeight,
+    bodyScrollHeight: body?.scrollHeight ?? 0, bodyClientHeight: body?.clientHeight ?? 0,
+    // How far down the body its last system ends, with its bottom padding: what it needs, however tall it is.
+    bodyNeeds: body ? Math.ceil(Math.max(0, ...[...body.querySelectorAll('a.sys')].map(
+      (a) => a.getBoundingClientRect().bottom)) - body.getBoundingClientRect().top + body.scrollTop
+      + parseFloat(getComputedStyle(body).paddingBottom)) : 0,
+  };
+}
+"""
+
+# The screens the layout assertions measure. Later slices add theirs.
+LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "systems-filtered", "source-sets",
+                  "source-set", "old-source-set-link", "systems-rail-end", "systems-keys-in-dialog"}
+# At least this many systems fit the tiles view at 1440 x 900 without scrolling.
+TILES_FIT = 40
+
+
+def layout(page, name, width):
+    """The layout assertions for `name` at `width`, each as (passed, line)."""
+    m = page.evaluate(MEASURE)
+    results = [(
+        m["pageScrollWidth"] <= m["pageClientWidth"],
+        f"{name} at {width}: no horizontal page scroll ({m['pageScrollWidth']} <= {m['pageClientWidth']})",
+    )]
+    if name == "systems" and width == 1440:
+        results.append((
+            "view-tiles" in (m["panelClass"] or ""),
+            f"{name} at {width}: the panel opens in tiles with {m['systems']} systems ({m['panelClass']})",
+        ))
+        results.append((
+            m["systems"] >= TILES_FIT and m["bodyScrollHeight"] <= m["bodyClientHeight"]
+            and m["bodyNeeds"] <= m["bodyClientHeight"],
+            f"{name} at {width}x{HEIGHT}: {m['systems']} tiles (at least {TILES_FIT}) without vertical scroll "
+            f"(they need {m['bodyNeeds']}px of the panel's {m['bodyClientHeight']}px)",
+        ))
+        results.append((
+            m["pageScrollHeight"] <= m["pageClientHeight"],
+            f"{name} at {width}x{HEIGHT}: no vertical page scroll ({m['pageScrollHeight']} <= {m['pageClientHeight']})",
+        ))
+    return results
+
+
+# What the driven screens found, as (passed, line); `capture` takes them with the layout assertions.
+DRIVEN_CHECKS = []
+
+# Whether the open system's mark shows inside the panel's scroller, and where.
+CURRENT_SHOWS = """
+() => {
+  const body = document.querySelector('.systems-panel .panel-body');
+  const mark = body?.querySelector("a.sys[aria-current='true']");
+  if (!mark) return {shows: false, top: null, bottom: null, viewTop: null, viewBottom: null};
+  const b = body.getBoundingClientRect(), m = mark.getBoundingClientRect();
+  return {shows: m.top >= b.top && m.bottom <= b.bottom, top: Math.round(m.top), bottom: Math.round(m.bottom),
+          viewTop: Math.round(b.top), viewBottom: Math.round(b.bottom)};
+}
+"""
+
+
+def rail_end(page):
+    """The panel collapsed to its rail after opening its last system: the open system's mark scrolls into view."""
+    page.locator(".systems-panel a.sys").last.click()
+    page.wait_for_timeout(500)
+    page.locator(".systems-panel .collapse").click()
+    page.wait_for_timeout(500)
+    m = page.evaluate(CURRENT_SHOWS)
+    DRIVEN_CHECKS.append((
+        m["shows"],
+        f"systems-rail-end: the open system's mark shows in the rail after collapsing "
+        f"({m['top']}..{m['bottom']} within {m['viewTop']}..{m['viewBottom']})",
+    ))
+    return page
+
+
+def keys_in_dialog(page):
+    """The Change DAT drawer, its dropdown focused: Alt with Down and `[` stay with the dropdown, so the panel
+    neither opens another system nor collapses."""
+    before = page.url
+    page.get_by_role("button", name="More actions").click()
+    page.get_by_role("menuitem", name="Change DAT…").click()
+    select = page.locator(".drawer select").first
+    select.wait_for()
+    select.focus()
+    page.keyboard.press("Alt+ArrowDown")
+    page.keyboard.press("[")
+    page.wait_for_timeout(500)
+    stayed = page.url == before
+    expanded = page.locator(".systems-panel .collapse").get_attribute("aria-expanded")
+    open_drawer = page.locator(".drawer").count() > 0
+    DRIVEN_CHECKS.append((
+        stayed and expanded == "true" and open_drawer,
+        f"systems-keys-in-dialog: Alt+Down and [ in the Change DAT dropdown leave the system open and the panel shown "
+        f"(url {'kept' if stayed else 'changed'}, panel expanded {expanded}, drawer {'open' if open_drawer else 'gone'})",
+    ))
+    return Drawer(page) if open_drawer else page
+
+
+def filtered(page):
+    """The panel filtered to what waits on you, by its status chip."""
+    page.locator(".chip").filter(has_text="Waiting on you").click()
+    page.wait_for_timeout(300)
+    return page
+
 
 # Screens that show a list in a state the route alone can't: each is driven by the pointer and keyboard and captured
 # as the list alone, not the full page, so the pointer stays where it was put. They are captured wide only: below
@@ -297,6 +454,9 @@ def library_delete(page):
 
 
 DRIVEN = {
+    "systems-filtered": filtered,
+    "systems-rail-end": rail_end,
+    "systems-keys-in-dialog": keys_in_dialog,
     "library-remove": library_remove,
     "library-delete": library_delete,
     "row-states": row_states,
@@ -391,6 +551,25 @@ SYSTEMS = {
         ("Paper Kingdom (Japan)", None),
     ]),
 }
+
+# More systems, so the panel holds 40: DATs the platform table lists, so each has a short code, each of three invented
+# games. Every third is audited; each one audited after the first two lacks one game. The rest are never audited.
+MORE = [
+    "Atari - Atari 5200", "Atari - Atari 7800", "Atari - Atari Jaguar", "Atari - Atari Lynx", "Bandai - WonderSwan",
+    "Bandai - WonderSwan Color", "Coleco - ColecoVision", "Commodore - Amiga", "Commodore - Commodore 64",
+    "Commodore - VIC-20", "Emerson - Arcadia 2001", "Fairchild - Channel F", "GCE - Vectrex", "Magnavox - Odyssey 2",
+    "Mattel - Intellivision", "Microsoft - MSX", "Microsoft - MSX2", "NEC - PC Engine SuperGrafx",
+    "Nintendo - Family Computer Disk System", "Nintendo - Game Boy Advance", "Nintendo - Game Boy Color",
+    "Nintendo - Nintendo 64", "Nintendo - Nintendo DS", "Nintendo - Nintendo Entertainment System",
+    "Nintendo - Pokemon Mini", "Nintendo - Super Nintendo Entertainment System", "Nintendo - Virtual Boy",
+    "Sega - 32X", "Sega - Game Gear", "Sega - Master System - Mark III", "Sega - SG-1000", "SNK - NeoGeo Pocket",
+    "SNK - NeoGeo Pocket Color", "Tiger - Game.com", "Watara - SuperVision", "Welback - Mega Duck",
+]
+MORE_AUDITED = MORE[::3]
+for _n, _system in enumerate(MORE):
+    SYSTEMS[_system] = (".bin", [(f"{title} ({_n})", None) for title in ("Amber Relay", "Brass Orchard", "Cinder Atlas")])
+# A missing game in each audited system after the first two, so their meters show one.
+MORE_MISSING = {(s, f"Cinder Atlas ({MORE.index(s)})") for s in MORE_AUDITED[2:]}
 
 # The Game Boy source set's flaws, and the Mega Drive one's missing games.
 GB_MISNAMED = "Tile Tumbler (World)"
@@ -489,7 +668,7 @@ def write_set(folder, system):
         rom = roms(system, game)[0]
         if (system, game) in ((GAME_BOY, GB_MISSING), (GAME_BOY, GB_LACKED)) or (
             system == MEGA_DRIVE and game in MD_MISSING
-        ):
+        ) or (system, game) in MORE_MISSING:
             continue
         content, name = payload(rom), game
         if (system, game) == (GAME_BOY, GB_MISNAMED):
@@ -603,6 +782,8 @@ def seed(api, data):
             raise RuntimeError(f"the audit {job['state']}")
         return job
 
+    for system in MORE_AUDITED:
+        step(f"audit {system}", lambda s=system: audit(s))
     for system in (ATARI, MEGA_DRIVE, PC_ENGINE):
         if step(f"audit {system}", lambda s=system: audit(s)) and system == MEGA_DRIVE:
             made["incomplete_set"] = urllib.parse.quote(MEGA_DRIVE)
@@ -931,6 +1112,7 @@ def capture(url, screens, label, work):
     out.mkdir(parents=True, exist_ok=True)
     origin = urllib.parse.urlsplit(url).netloc
     foreign = set()
+    checks = []
 
     def request(r):
         u = urllib.parse.urlsplit(r.url)
@@ -950,6 +1132,8 @@ def capture(url, screens, label, work):
                     if name in WIDE_ONLY and width < 1100:
                         continue
                     page.goto(url + route, wait_until="load")
+                    if page.evaluate(SET_STORAGE, [list(PANEL_KEYS), STORAGE.get(name, {})]):
+                        page.reload(wait_until="load")
                     page.evaluate(MASK, [str(work), SHOWN_AS])
                     try:
                         page.wait_for_function(SETTLED, timeout=15000)
@@ -963,13 +1147,22 @@ def capture(url, screens, label, work):
                     page.evaluate(MASK, [str(work), SHOWN_AS])
                     path = inside(out / f"{name}-{theme}-{width}.png", OUT)
                     if name in DRIVEN:
-                        DRIVEN[name](page).screenshot(path=str(path))
+                        shot = DRIVEN[name](page)
+                    else:
+                        shot = None
+                    if name in LAYOUT_SCREENS:
+                        page.wait_for_timeout(300)
+                        for passed, line in layout(page, name, width) + DRIVEN_CHECKS:
+                            checks.append((passed, f"{theme}: {line}"))
+                    DRIVEN_CHECKS.clear()
+                    if shot is not None:
+                        shot.screenshot(path=str(path))
                     else:
                         page.screenshot(path=str(path), full_page=True)
                     print(path.relative_to(ROOT), flush=True)
                 context.close()
         browser.close()
-    return foreign
+    return foreign, checks
 
 
 def main():
@@ -1032,11 +1225,18 @@ def main():
                 routes[name] = route.format(**made)
             except KeyError as e:
                 print(f"capture: skipped {name}: the seed made no {e}", file=sys.stderr)
-        foreign = capture(url, routes, label, work)
+        foreign, checks = capture(url, routes, label, work)
+    if checks:
+        print("Layout assertions:")
+        for passed, line in checks:
+            print(f"  {'PASS' if passed else 'FAIL'} {line}")
     if failures:
         print(f"seed: {len(failures)} step(s) skipped: {', '.join(failures)}", file=sys.stderr)
     if foreign:
         print("The workbench requested another origin:", *sorted(foreign), sep="\n  ", file=sys.stderr)
+        sys.exit(1)
+    if not all(passed for passed, _ in checks):
+        print("A layout assertion failed.", file=sys.stderr)
         sys.exit(1)
 
 

@@ -293,6 +293,81 @@ mod tests {
         }
     }
 
+    /// The shell's surfaces, navy in both themes: the top bar and the panel (night), a system at rest (deck) and
+    /// under the pointer or pressed (deck raised).
+    const SHELL_SURFACES: [&str; 3] = ["--shell-night", "--shell-deck", "--shell-deck-raised"];
+
+    /// The shell's text, its secondary text, its status tones and the badges' sky meet text contrast (4.5:1) on
+    /// every shell surface, in both themes: a tone on the shell is its light-on-dark value, never the light theme's.
+    #[test]
+    fn shell_text_and_tones_meet_contrast_in_both_themes() {
+        let map = properties();
+        let get = |name: &str, dark: bool| resolve(&map, &map[name], dark);
+        for dark in [false, true] {
+            for bg in SHELL_SURFACES {
+                for fg in [
+                    "--shell-text",
+                    "--shell-dim",
+                    "--shell-on-fill",
+                    "--shell-cursor",
+                    "--shell-good",
+                    "--shell-review",
+                    "--shell-failed",
+                    "--shell-active",
+                    "--shell-neutral",
+                ] {
+                    let ratio = contrast(get(fg, dark), get(bg, dark));
+                    assert!(
+                        ratio >= 4.5,
+                        "{fg} on {bg} is {ratio:.2}:1 in the {} theme",
+                        if dark { "dark" } else { "light" }
+                    );
+                }
+            }
+        }
+    }
+
+    /// The shell's state marks meet the 3:1 a control's edge needs: the sky brackets, focus ring and pressed
+    /// underline on every shell surface, and the cobalt of the open system's border and the meter's complete
+    /// segments on the night and on a system at rest.
+    #[test]
+    fn shell_state_marks_meet_non_text_contrast_in_both_themes() {
+        let map = properties();
+        let get = |name: &str, dark: bool| resolve(&map, &map[name], dark);
+        let marks = [
+            ("--shell-cursor", &SHELL_SURFACES[..]),
+            ("--shell-cobalt", &SHELL_SURFACES[..2]),
+        ];
+        for dark in [false, true] {
+            for (mark, surfaces) in marks {
+                for bg in surfaces {
+                    let ratio = contrast(get(mark, dark), get(bg, dark));
+                    assert!(
+                        ratio >= 3.0,
+                        "{mark} on {bg} is {ratio:.2}:1 in the {} theme",
+                        if dark { "dark" } else { "light" }
+                    );
+                }
+            }
+        }
+    }
+
+    /// The shell is navy in both themes: its surfaces stay dark whatever the work area does.
+    #[test]
+    fn the_shell_is_navy_in_both_themes() {
+        let map = properties();
+        for dark in [false, true] {
+            for bg in SHELL_SURFACES {
+                let colour = resolve(&map, &map[bg], dark);
+                assert!(
+                    colour.luminance() < 0.05,
+                    "{bg} is {colour:?} in the {} theme",
+                    if dark { "dark" } else { "light" }
+                );
+            }
+        }
+    }
+
     /// The declarations of the stylesheet's rule for `selector`.
     fn rule<'a>(css: &'a str, selector: &str) -> &'a str {
         let start = css

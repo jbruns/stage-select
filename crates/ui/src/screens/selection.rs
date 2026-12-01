@@ -432,7 +432,7 @@ pub fn NewSelection() -> impl IntoView {
     let given = |key: &'static str| query.read_untracked().get(key).filter(|v| !v.is_empty());
     let back = match (given("profile"), given("source_set")) {
         (Some(p), _) => Some((format!("/profiles/{}", api::segment(&p)), p)),
-        (None, Some(s)) => Some((format!("/source-sets/{}", api::segment(&s)), s)),
+        (None, Some(s)) => Some((format!("/systems/{}", api::segment(&s)), s)),
         (None, None) => None,
     };
     view! {
@@ -782,12 +782,12 @@ fn SelectionView(record: SelectionRecord) -> impl IntoView {
         });
     };
     let summary = r.summary;
-    let set_href = format!("/source-sets/{}", api::segment(&r.source_set));
+    let set_href = format!("/systems/{}", api::segment(&r.source_set));
     let profile_href = format!("/profiles/{}", api::segment(&r.profile.name));
     let preview = r.library_folders.is_empty();
 
     let trail = vec![
-        ("/source-sets".to_string(), "Source sets".to_string()),
+        ("/systems".to_string(), "Systems".to_string()),
         (set_href, r.source_set.clone()),
     ];
     let status = selection_status(&summary);

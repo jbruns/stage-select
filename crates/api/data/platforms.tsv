@@ -11,87 +11,91 @@
 # its slug is chosen. Systems ES-DE has no folder for are left out, so their DATs have no `{platform}`.
 #
 # DAT names are header names without dump-format qualifiers such as "(Headered)" or "(Decrypted)", which a lookup
-# ignores. Each line is: provider, a tab, DAT name, a tab, folder name. Every provider and DAT name pair is unique.
+# ignores. Each line is: provider, a tab, DAT name, a tab, folder name, a tab, short code. Every provider and DAT name
+# pair is unique.
+#
+# The short code names the system in the workbench's collapsed systems panel. It is authored here, never derived from
+# a name: one to four capitals and digits, and no two alike. A DAT outside the table has none.
 #
 # MAME's ListXML is the one MAME DAT here: its Library Folder holds arcade machines, which ES-DE's and RomM's `arcade`
 # reads. A MAME software list has no folder, as it can't be built yet.
 
-No-Intro	Atari - Atari 2600	atari2600
-No-Intro	Atari - Atari 5200	atari5200
-No-Intro	Atari - Atari 7800	atari7800
-No-Intro	Atari - Atari Jaguar	atarijaguar
-No-Intro	Atari - Atari Lynx	atarilynx
-No-Intro	Atari - Atari ST	atarist
-No-Intro	Bandai - WonderSwan	wonderswan
-No-Intro	Bandai - WonderSwan Color	wonderswancolor
-No-Intro	Bit Corporation - Gamate	gamate
-No-Intro	Casio - PV-1000	pv1000
-No-Intro	Coleco - ColecoVision	colecovision
-No-Intro	Commodore - Amiga	amiga
-No-Intro	Commodore - Commodore 64	c64
-No-Intro	Commodore - VIC-20	vic20
-No-Intro	Emerson - Arcadia 2001	arcadia
-No-Intro	Epoch - Super Cassette Vision	scv
-No-Intro	Fairchild - Channel F	channelf
-No-Intro	Funtech - Super Acan	supracan
-No-Intro	GCE - Vectrex	vectrex
-No-Intro	Hartung - Game Master	gmaster
-No-Intro	Magnavox - Odyssey 2	odyssey2
-No-Intro	Mattel - Intellivision	intellivision
-No-Intro	Microsoft - MSX	msx
-No-Intro	Microsoft - MSX2	msx2
-No-Intro	NEC - PC Engine - TurboGrafx-16	pcengine
-No-Intro	NEC - PC Engine SuperGrafx	supergrafx
-No-Intro	Nintendo - Family Computer Disk System	fds
-No-Intro	Nintendo - Game & Watch	gameandwatch
-No-Intro	Nintendo - Game Boy	gb
-No-Intro	Nintendo - Game Boy Advance	gba
-No-Intro	Nintendo - Game Boy Color	gbc
-No-Intro	Nintendo - Nintendo 3DS	n3ds
-No-Intro	Nintendo - Nintendo 64	n64
-No-Intro	Nintendo - Nintendo 64DD	n64dd
-No-Intro	Nintendo - Nintendo DS	nds
-No-Intro	Nintendo - Nintendo Entertainment System	nes
-No-Intro	Nintendo - Pokemon Mini	pokemini
-No-Intro	Nintendo - Satellaview	satellaview
-No-Intro	Nintendo - Sufami Turbo	sufami
-No-Intro	Nintendo - Super Nintendo Entertainment System	snes
-No-Intro	Nintendo - Virtual Boy	virtualboy
-No-Intro	Nokia - N-Gage	ngage
-No-Intro	Sega - 32X	sega32x
-No-Intro	Sega - Game Gear	gamegear
-No-Intro	Sega - Master System - Mark III	mastersystem
-No-Intro	Sega - Mega Drive - Genesis	genesis
-No-Intro	Sega - SG-1000	sg-1000
-No-Intro	SNK - NeoGeo Pocket	ngp
-No-Intro	SNK - NeoGeo Pocket Color	ngpc
-No-Intro	Tiger - Game.com	gamecom
-No-Intro	VTech - CreatiVision	crvision
-No-Intro	VTech - V.Smile	vsmile
-No-Intro	Watara - SuperVision	supervision
-No-Intro	Welback - Mega Duck	megaduck
-Redump	Apple - Macintosh	macintosh
-Redump	Atari - Jaguar CD Interactive Multimedia System	atarijaguarcd
-Redump	Commodore - Amiga CD32	amigacd32
-Redump	Fujitsu - FM-Towns	fmtowns
-Redump	Microsoft - Xbox	xbox
-Redump	Microsoft - Xbox 360	xbox360
-Redump	Microsoft - Xbox One	xboxone
-Redump	NEC - PC Engine CD & TurboGrafx CD	pcenginecd
-Redump	NEC - PC-98 series	pc98
-Redump	NEC - PC-FX & PC-FXGA	pcfx
-Redump	Nintendo - GameCube	gc
-Redump	Nintendo - Wii	wii
-Redump	Nintendo - Wii U	wiiu
-Redump	Panasonic - 3DO Interactive Multiplayer	3do
-Redump	Philips - CD-i	cdimono1
-Redump	Sega - Dreamcast	dreamcast
-Redump	Sega - Mega CD & Sega CD	segacd
-Redump	Sega - Saturn	saturn
-Redump	SNK - Neo Geo CD	neogeocd
-Redump	Sony - PlayStation	psx
-Redump	Sony - PlayStation 2	ps2
-Redump	Sony - PlayStation 3	ps3
-Redump	Sony - PlayStation 4	ps4
-Redump	Sony - PlayStation Portable	psp
-MAME	MAME	arcade
+No-Intro	Atari - Atari 2600	atari2600	2600
+No-Intro	Atari - Atari 5200	atari5200	5200
+No-Intro	Atari - Atari 7800	atari7800	7800
+No-Intro	Atari - Atari Jaguar	atarijaguar	JAG
+No-Intro	Atari - Atari Lynx	atarilynx	LYNX
+No-Intro	Atari - Atari ST	atarist	ST
+No-Intro	Bandai - WonderSwan	wonderswan	WS
+No-Intro	Bandai - WonderSwan Color	wonderswancolor	WSC
+No-Intro	Bit Corporation - Gamate	gamate	GMT
+No-Intro	Casio - PV-1000	pv1000	PV1K
+No-Intro	Coleco - ColecoVision	colecovision	COL
+No-Intro	Commodore - Amiga	amiga	AMI
+No-Intro	Commodore - Commodore 64	c64	C64
+No-Intro	Commodore - VIC-20	vic20	VIC
+No-Intro	Emerson - Arcadia 2001	arcadia	ARC
+No-Intro	Epoch - Super Cassette Vision	scv	SCV
+No-Intro	Fairchild - Channel F	channelf	CHF
+No-Intro	Funtech - Super Acan	supracan	SACN
+No-Intro	GCE - Vectrex	vectrex	VEC
+No-Intro	Hartung - Game Master	gmaster	GMST
+No-Intro	Magnavox - Odyssey 2	odyssey2	ODY2
+No-Intro	Mattel - Intellivision	intellivision	INTV
+No-Intro	Microsoft - MSX	msx	MSX
+No-Intro	Microsoft - MSX2	msx2	MSX2
+No-Intro	NEC - PC Engine - TurboGrafx-16	pcengine	PCE
+No-Intro	NEC - PC Engine SuperGrafx	supergrafx	SGX
+No-Intro	Nintendo - Family Computer Disk System	fds	FDS
+No-Intro	Nintendo - Game & Watch	gameandwatch	GW
+No-Intro	Nintendo - Game Boy	gb	GB
+No-Intro	Nintendo - Game Boy Advance	gba	GBA
+No-Intro	Nintendo - Game Boy Color	gbc	GBC
+No-Intro	Nintendo - Nintendo 3DS	n3ds	3DS
+No-Intro	Nintendo - Nintendo 64	n64	N64
+No-Intro	Nintendo - Nintendo 64DD	n64dd	64DD
+No-Intro	Nintendo - Nintendo DS	nds	NDS
+No-Intro	Nintendo - Nintendo Entertainment System	nes	NES
+No-Intro	Nintendo - Pokemon Mini	pokemini	MINI
+No-Intro	Nintendo - Satellaview	satellaview	BSX
+No-Intro	Nintendo - Sufami Turbo	sufami	SUFA
+No-Intro	Nintendo - Super Nintendo Entertainment System	snes	SNES
+No-Intro	Nintendo - Virtual Boy	virtualboy	VB
+No-Intro	Nokia - N-Gage	ngage	NGAG
+No-Intro	Sega - 32X	sega32x	32X
+No-Intro	Sega - Game Gear	gamegear	GG
+No-Intro	Sega - Master System - Mark III	mastersystem	SMS
+No-Intro	Sega - Mega Drive - Genesis	genesis	MD
+No-Intro	Sega - SG-1000	sg-1000	SG1K
+No-Intro	SNK - NeoGeo Pocket	ngp	NGP
+No-Intro	SNK - NeoGeo Pocket Color	ngpc	NGPC
+No-Intro	Tiger - Game.com	gamecom	GCOM
+No-Intro	VTech - CreatiVision	crvision	CRV
+No-Intro	VTech - V.Smile	vsmile	VSML
+No-Intro	Watara - SuperVision	supervision	SV
+No-Intro	Welback - Mega Duck	megaduck	DUCK
+Redump	Apple - Macintosh	macintosh	MAC
+Redump	Atari - Jaguar CD Interactive Multimedia System	atarijaguarcd	JGCD
+Redump	Commodore - Amiga CD32	amigacd32	CD32
+Redump	Fujitsu - FM-Towns	fmtowns	FMT
+Redump	Microsoft - Xbox	xbox	XBOX
+Redump	Microsoft - Xbox 360	xbox360	X360
+Redump	Microsoft - Xbox One	xboxone	XB1
+Redump	NEC - PC Engine CD & TurboGrafx CD	pcenginecd	PCCD
+Redump	NEC - PC-98 series	pc98	PC98
+Redump	NEC - PC-FX & PC-FXGA	pcfx	PCFX
+Redump	Nintendo - GameCube	gc	GC
+Redump	Nintendo - Wii	wii	WII
+Redump	Nintendo - Wii U	wiiu	WIIU
+Redump	Panasonic - 3DO Interactive Multiplayer	3do	3DO
+Redump	Philips - CD-i	cdimono1	CDI
+Redump	Sega - Dreamcast	dreamcast	DC
+Redump	Sega - Mega CD & Sega CD	segacd	SCD
+Redump	Sega - Saturn	saturn	SAT
+Redump	SNK - Neo Geo CD	neogeocd	NGCD
+Redump	Sony - PlayStation	psx	PS1
+Redump	Sony - PlayStation 2	ps2	PS2
+Redump	Sony - PlayStation 3	ps3	PS3
+Redump	Sony - PlayStation 4	ps4	PS4
+Redump	Sony - PlayStation Portable	psp	PSP
+MAME	MAME	arcade	MAME

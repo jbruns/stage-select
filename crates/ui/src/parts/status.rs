@@ -426,7 +426,7 @@ impl Status for SourceSetStatus {
             ),
             SourceSetStatus::RepairOpen => look(
                 Glyph::Wrench,
-                Tone::Active,
+                Tone::Review,
                 "Repair open",
                 "A repair is planned or under way.",
             ),
@@ -572,7 +572,7 @@ impl Status for LibraryStatus {
             ),
             LibraryStatus::PlanOpen => look(
                 Glyph::ClipboardList,
-                Tone::Active,
+                Tone::Review,
                 "Plan open",
                 "A build is planned or under way.",
             ),
@@ -2590,6 +2590,22 @@ pub(crate) mod tests {
             ..unusable
         };
         assert_eq!(LibraryStatus::of(running), LibraryStatus::Running);
+    }
+
+    #[test]
+    fn an_open_repair_or_build_plan_waits_on_you() {
+        assert_eq!(SourceSetStatus::RepairOpen.look().tone, Tone::Review);
+        assert_eq!(LibraryStatus::PlanOpen.look().tone, Tone::Review);
+        assert!(needs_a_look(SourceSetStatus::RepairOpen));
+        assert!(needs_a_look(LibraryStatus::PlanOpen));
+        assert_eq!(
+            needing_a_look([
+                SourceSetStatus::RepairOpen,
+                SourceSetStatus::Running,
+                SourceSetStatus::Verified
+            ]),
+            1
+        );
     }
 
     #[test]

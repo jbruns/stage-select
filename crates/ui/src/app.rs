@@ -4,16 +4,15 @@ use leptos_router::components::{A, ParentRoute, Redirect, Route, Router, Routes}
 use leptos_router::hooks::use_navigate;
 use leptos_router::{NavigateOptions, path};
 use leptos_use::storage::use_local_storage;
-use stage_select_api::build::LibraryFolder;
 use stage_select_api::ingest::IngestFolder;
 use stage_select_api::settings::{Pace, SettingsView};
-use stage_select_api::{Job, JobState, SourceSetSummary};
+use stage_select_api::{Job, JobState};
 
 use crate::api;
 use crate::events::{Stream, provide_live, use_live};
-use crate::parts::icon::{Glyph, LabelledIcon, Svg};
+use crate::parts::icon::{Glyph, Svg};
 use crate::parts::overlay::Tooltip;
-use crate::parts::status::{StatusIcon, needing_a_look};
+use crate::parts::status::StatusIcon;
 use crate::parts::tabs::RouteTabs;
 use crate::parts::theme::ThemeToggle;
 #[cfg(feature = "bench")]
@@ -21,12 +20,11 @@ use crate::screens::Bench;
 use crate::screens::{
     About, Activity, Additions, AuditScreen, BuildScreen, DatRevisions, Home, IngestFolderScreen,
     IngestFolders, Jobs, KeptFiles, Libraries, LibrariesPages, LibraryFolderScreen,
-    NewLibraryFolder, NewProfile, NewSelection, Operations, ProfileScreen, Profiles, Roots,
-    SelectionScreen, SourceSet, SourceSets, StoragePolicyScreen, Unregistered, Welcome,
-    provide_planner, use_planner,
+    NewLibraryFolder, NewProfile, NewSelection, OldSourceSetLink, Operations, ProfileScreen,
+    Profiles, Roots, SelectionScreen, SourceSet, SourceSets, StoragePolicyScreen, SystemsShell,
+    Unregistered, Welcome, provide_planner,
 };
 use crate::shell::{SeenJobs, needing_attention, waiting_on_decision};
-use crate::{library_model, source_set_model};
 
 /// Without the `bench` feature, `/bench` is not a screen.
 #[cfg(not(feature = "bench"))]
@@ -43,7 +41,7 @@ pub fn App() -> impl IntoView {
         <Router>
             <a class="skip" href="#main">"Skip to content"</a>
             <header class="bar">
-                <a class="brand" href="/">
+                <a class="brand" href="/" aria-label="Stage Select">
                     <img src="/stage-select-emblem-small.svg" alt="" width="24" height="24" />
                     <span class="brand-name">"Stage Select"</span>
                 </a>
@@ -56,8 +54,13 @@ pub fn App() -> impl IntoView {
                 <Routes fallback=|| view! { <NotFound /> }>
                     <Route path=path!("/") view=Home />
                     <Route path=path!("/welcome") view=Welcome />
-                    <Route path=path!("/source-sets") view=SourceSets />
-                    <Route path=path!("/source-sets/:name") view=SourceSet />
+                    <ParentRoute path=path!("/systems") view=SystemsShell>
+                        <Route path=path!("") view=SourceSets />
+                        <Route path=path!(":name") view=SourceSet />
+                    </ParentRoute>
+                    // Old links land on the system, their query kept.
+                    <Route path=path!("/source-sets") view=OldSourceSetLink />
+                    <Route path=path!("/source-sets/:name") view=OldSourceSetLink />
                     <Route path=path!("/dats") view=DatRevisions />
                     <Route path=path!("/audits/:id") view=AuditScreen />
                     <Route path=path!("/profiles") view=Profiles />
@@ -97,14 +100,13 @@ pub fn App() -> impl IntoView {
     }
 }
 
-/// The top navigation, with a badge on Source sets and Library folders for the rows whose status needs a look, on
-/// Ingest for the items waiting on a decision, and on Activity for the Jobs running or failed and not yet seen.
+/// The top navigation: the six pages, with a badge on Ingest for the items waiting on a decision, and on Activity
+/// for the failed Jobs not yet seen.
 #[component]
 fn Nav() -> impl IntoView {
     let live = use_live();
     let seen = use_seen_jobs();
     let ingest_changed = use_ingest_changed();
-    let planner = use_planner();
     let folders = LocalResource::new(move || {
         live.settled.track();
         ingest_changed.track();
@@ -136,53 +138,6 @@ fn Nav() -> impl IntoView {
             .and_then(Result::ok)
             .map_or(0, |f| waiting_on_decision(&f))
     });
-    let jobs = Memo::new(move |_| {
-        live.book.with(|b| {
-            b.newest_first()
-                .into_iter()
-                .map(|l| l.job)
-                .collect::<Vec<Job>>()
-        })
-    });
-    let writes = api::writes();
-    let summaries = LocalResource::new({
-        let writes = writes.clone();
-        move || {
-            live.settled.track();
-            writes.track();
-            api::get::<Vec<SourceSetSummary>>("/source-set-summaries")
-        }
-    });
-    let libraries = LocalResource::new(move || {
-        live.settled.track();
-        writes.track();
-        planner.track();
-        api::get::<Vec<LibraryFolder>>("/libraries")
-    });
-    // Counted from the same statuses, in the same way, as the lists the badges lead to.
-    let sets_to_look_at = Signal::derive(move || {
-        let Some(Ok(summaries)) = summaries.get() else {
-            return 0;
-        };
-        let running = jobs.with(|j| source_set_model::running(j));
-        needing_a_look(
-            source_set_model::checked_in(&summaries, &running)
-                .into_iter()
-                .map(|(s, _)| s),
-        )
-    });
-    let folders_to_look_at = Signal::derive(move || {
-        let Some(Ok(folders)) = libraries.get() else {
-            return 0;
-        };
-        jobs.with(|j| {
-            needing_a_look(
-                library_model::checked_in(&folders, j)
-                    .into_iter()
-                    .map(|(s, _)| s),
-            )
-        })
-    });
     let attention = Signal::derive(move || {
         let failed = failed.get().and_then(Result::ok).unwrap_or_default();
         let failed = failed.iter().map(|j| j.id);
@@ -192,53 +147,37 @@ fn Nav() -> impl IntoView {
     });
     view! {
         <nav aria-label="Workbench">
-            <NavLink
-                href="/source-sets"
-                glyph=Glyph::Database
-                label="Source sets"
-                badge=sets_to_look_at
-                badge_label=|n| format!("{n} for you to look at (needs review, stale or on claims)")
-            />
-            <NavLink
-                href="/libraries"
-                glyph=Glyph::Library
-                label="Library folders"
-                badge=folders_to_look_at
-                badge_label=|n| format!("{n} for you to look at (drift, incomplete or stale)")
-            />
+            <NavLink href="/systems" label="Systems" />
             <NavLink
                 href="/ingest"
-                glyph=Glyph::FolderInput
                 label="Ingest"
                 badge=waiting
                 badge_label=|n| format!("{n} waiting on your decision")
             />
-            <NavLink href="/dats" glyph=Glyph::FileText label="DATs" />
-            <NavLink href="/profiles" glyph=Glyph::SlidersHorizontal label="Profiles" />
             <NavLink
                 href="/activity"
-                glyph=Glyph::Activity
                 label="Activity"
                 badge=attention
-                badge_label=|n| format!("{n} running or failed and not yet seen")
+                badge_label=|n| format!("{n} failed and not yet seen")
             />
-            <NavLink href="/settings" glyph=Glyph::Settings label="Settings" />
+            <NavLink href="/profiles" label="Profiles" />
+            <NavLink href="/dats" label="DATs" />
+            <NavLink href="/settings" label="Settings" />
         </nav>
     }
 }
 
-/// A screen in the top navigation, with an optional count of waiting work shown when it isn't zero.
+/// A page in the top navigation, with an optional count of waiting work shown when it isn't zero.
 #[component]
 fn NavLink(
     href: &'static str,
-    glyph: Glyph,
     label: &'static str,
     #[prop(optional, into)] badge: Option<Signal<u64>>,
     #[prop(optional)] badge_label: Option<fn(u64) -> String>,
 ) -> impl IntoView {
     let count = move || badge.map_or(0, |b| b.get());
     let words = move |n: u64| badge_label.map(|f| f(n)).unwrap_or_default();
-    // Below 48rem the label is hidden, so the tooltip names the screen; the link stays the only tab stop.
+    // The tooltip names the count in words; the link is its one tab stop, so the keyboard reaches it too.
     let tip = Signal::derive(move || match count() {
         0 => label.to_string(),
         n => format!("{label}: {}", words(n)),
@@ -246,13 +185,13 @@ fn NavLink(
     view! {
         <Tooltip label=tip>
         <A href=href>
-            <LabelledIcon glyph label />
+            <span class="nav-label">{label}</span>
             {move || {
                 let n = count();
                 (n > 0)
                     .then(|| {
                         view! {
-                            <span class="nav-badge" aria-hidden="true">{n}</span>
+                            <span class="nav-badge data" aria-hidden="true">{n}</span>
                             <span class="visually-hidden">{format!(", {}", words(n))}</span>
                         }
                     })

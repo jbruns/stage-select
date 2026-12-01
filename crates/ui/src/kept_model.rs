@@ -59,9 +59,7 @@ impl KeptPlace {
             KeptPlace::IngestFolder(root) => {
                 tab_href(&format!("/ingest/{}", encode(root)), [], kept)
             }
-            KeptPlace::SourceSet(name) => {
-                tab_href(&format!("/source-sets/{}", encode(name)), [], kept)
-            }
+            KeptPlace::SourceSet(name) => tab_href(&format!("/systems/{}", encode(name)), [], kept),
             KeptPlace::AdditionsSet(_) => "/additions".to_string(),
         }
     }
@@ -147,7 +145,7 @@ impl SetAsideBy {
             SetAsideBy::Repair { source_set, plan } => format!(
                 "{}&plan={plan}",
                 tab_href(
-                    &format!("/source-sets/{}", encode(source_set)),
+                    &format!("/systems/{}", encode(source_set)),
                     [],
                     Some("repair")
                 )
@@ -754,7 +752,7 @@ mod tests {
             [
                 Some((
                     "Repair #7".into(),
-                    "/source-sets/Atari%202600?tab=repair&plan=7".into()
+                    "/systems/Atari%202600?tab=repair&plan=7".into()
                 )),
                 Some(("Build #30".into(), "/builds/30".into())),
                 Some(("Addition #8".into(), "/additions?row=8".into())),
@@ -783,7 +781,7 @@ mod tests {
                 (
                     "source-set-1".into(),
                     "Atari 2600".into(),
-                    "/source-sets/Atari%202600?tab=kept".into()
+                    "/systems/Atari%202600?tab=kept".into()
                 ),
                 (
                     "additions-set-1".into(),
@@ -1052,7 +1050,7 @@ mod tests {
         assert!(!set.belongs_to(&named("Atari 7800")));
         assert_eq!(
             set.owner_href(&named("Atari 7800")).as_deref(),
-            Some("/source-sets/Atari%202600?tab=kept")
+            Some("/systems/Atari%202600?tab=kept")
         );
 
         let mut forgotten = source_deletion(false, vec![]);
@@ -1185,7 +1183,7 @@ mod tests {
         assert_eq!(restore.owner_id, 4);
         assert_eq!(
             restore.owner_href().as_deref(),
-            Some("/source-sets/Atari%202600?tab=kept")
+            Some("/systems/Atari%202600?tab=kept")
         );
         let mut forgotten = source_restore(false, vec![]);
         forgotten.owner = None;

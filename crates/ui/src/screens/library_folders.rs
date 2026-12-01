@@ -135,7 +135,7 @@ pub fn tab_href(id: i64, tab: FolderTab) -> String {
 }
 
 fn set_href(name: &str) -> String {
-    format!("/source-sets/{}", api::segment(name))
+    format!("/systems/{}", api::segment(name))
 }
 
 /// Why the folder has its status, beyond its status alone: one line each. `full` adds what it lacks, by reason, and
@@ -801,7 +801,7 @@ pub fn NewLibraryFolder() -> impl IntoView {
         query.with_untracked(|q| q.get("selection").and_then(|s| s.parse::<i64>().ok()));
     let trail = match &from_set {
         Some(name) => vec![
-            ("/source-sets".to_string(), "Source sets".to_string()),
+            ("/systems".to_string(), "Systems".to_string()),
             (set_href(name), name.clone()),
         ],
         None => vec![("/libraries".to_string(), "Library folders".to_string())],

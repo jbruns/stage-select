@@ -56,6 +56,26 @@
   --tone-active: light-dark(var(--stage-select-deep-cobalt), var(--stage-select-sky));
   --tone-neutral: var(--color-text-secondary);
 
+  /* The shell: the top bar and the systems panel, navy in both themes (DESIGN.md, "The Navy Shell Rule"). The
+     dark theme deepens the night so the shell still sits behind the work area's canvas. Its status tones are the
+     light-on-dark values in both themes ("The Tone Pair Rule"). */
+  --shell-night: light-dark(var(--stage-select-night), #070b1c);
+  --shell-deck: var(--stage-select-deck);
+  --shell-deck-raised: var(--stage-select-deck-raised);
+  --shell-cell-line: #2a3f8f;
+  --shell-line: #2b376b;
+  --shell-text: #e8ecfa;
+  --shell-dim: var(--stage-select-mist);
+  --shell-on-fill: var(--stage-select-white);
+  --shell-cobalt: var(--stage-select-cobalt);
+  --shell-cursor: var(--stage-select-sky);
+  --shell-marker: var(--stage-select-yellow);
+  --shell-good: #6fcf97;
+  --shell-review: #e3b341;
+  --shell-failed: #ff8f85;
+  --shell-active: var(--stage-select-sky);
+  --shell-neutral: var(--stage-select-mist);
+
   /* Type. Font files are not in the kit; serve them with the product, never from another origin. A product that
      serves a subset of IBM Plex names it Stage Sans or Stage Mono, as the workbench does: Plex is a reserved font
      name, and a subset is a modified version. */

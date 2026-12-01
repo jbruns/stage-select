@@ -92,14 +92,18 @@ audit. You can skip any of them and come back later.
 
 The top bar takes you to each part of your collection:
 
-- **Source sets:** each source set with its status and latest audit. From here you audit, check for changes,
-  propose a repair, preview a selection or make a library folder.
-- **Library folders:** the play libraries Stage Select builds, with any drift from what was built.
+- **Systems:** each source set as a system in a panel beside it, with what waits on you first: a status that needs
+  review or failed, or a repair or build plan open. Open a system to audit, check for changes, propose a repair,
+  preview a selection or make a library folder. `[` hides the panel to a rail of short codes, and Alt with Up or Down
+  steps from one system to the next.
 - **Ingest:** the files arriving in your ingest folders, each assessed against your DATs, waiting on your decision.
-- **DATs:** every DAT revision you've imported or fetched.
+- **Activity:** every job, live, with what failed and why. Its count is the failures you haven't opened yet.
 - **Profiles:** your selection profiles.
-- **Activity:** every job, live, with what failed and why.
+- **DATs:** every DAT revision you've imported or fetched.
 - **Settings:** your roots, storage policy and operations settings.
+
+Library folders no longer have a place in the top bar; a library folder's page is still at its link, and each one is
+listed on its source set's page.
 
 Most lists have a strip of counts that filter them, and a row opens with its reasons beside it. Nothing that changes a
 file happens until you approve a change plan that lists every change. The workbench follows your system's light or
@@ -2668,18 +2672,31 @@ groups:
 The workbench is your browser interface to the Service: a Leptos app compiled to WebAssembly that uses only the
 `/api/v1` JSON API, from the same origin.
 
-The top bar holds the navigation: **Source sets · Library folders · Ingest · DATs · Profiles · Activity · Settings**, with
-the stream's status and the theme button. Source sets and Library folders show a badge counting the rows whose
-status needs a look: source sets that need review, are stale or rest on claims, and library folders with drift, an
-incomplete or failed build, or a stale one. Ingest shows a badge counting the items in your ingest folders that wait
-on your decision: assessed, already held, unreadable or unsupported, until you plan them out or dismiss them.
-Activity shows a badge counting the jobs running and the failed jobs you haven't opened yet, however old. Activity
-lists every failed job beside the latest jobs; opening a failed job's row marks it seen in that browser, and **Mark
-all failures seen** in its toolbar marks every failure seen at once (**Mark seen** marks the failed jobs you checked). Every badge follows `/api/v1/events`, and the
-Source sets, Library folders and Ingest badges also count again after each change you make, such as proposing a
-repair or opening a plan. In the strip of counts above a list, the status you filter on stays, at zero, even when no
-rows are left, so you can always turn the filter off. On a narrow screen the bar shows only
-the icons; hover over or focus one to see its name.
+The top bar holds the navigation: **Systems · Ingest · Activity · Profiles · DATs · Settings**, with the stream's
+status and the theme button. Ingest shows a badge counting the items in your ingest folders that wait on your
+decision: assessed, already held, unreadable or unsupported, until you plan them out or dismiss them. Activity shows a
+badge counting the failed jobs you haven't opened yet, however old; the jobs running show beside the stream's status.
+Activity lists every failed job beside the latest jobs; opening a failed job's row marks it seen in that browser, and
+**Mark all failures seen** in its toolbar marks every failure seen at once (**Mark seen** marks the failed jobs you
+checked). Every badge follows `/api/v1/events`, and the Ingest badge also counts again after each change you make. In
+the strip of counts above a list, the status you filter on stays, at zero, even when no rows are left, so you can
+always turn the filter off. A library folder's page and the list of every library folder are still at their links
+(`/libraries/<id>`, `/libraries`), though the top bar no longer lists them.
+
+**Systems** (`/systems`) shows each source set as a system in a panel on the left, and the open system beside it.
+Each system shows its status as an icon and a word: the most urgent of its source set's status and its library
+folders' statuses, failed first, then needs review (a repair or build plan open counts here, as it waits on you),
+then running, verified and not started. The panel puts what waits on you first, then what is running, then what isn't
+started, then what is verified, and shows them three ways, which you switch at its top: **cells** (status, maker,
+name, a meter of complete, incomplete and missing games, and the counts), **tiles** (every system on one screen, the
+view it opens in above twelve systems) and a **list** grouped by status. Type in its filter to find a system by name,
+status or short code, and choose a status chip to see only that group. `[` hides the panel to a rail of each system's
+short code and status icon (a system whose DAT has no short code shows its icon alone, with its name on hover and on
+focus); press it again, or the button at the top, to bring it back. The panel is one tab stop: the arrow keys move
+through it, Enter opens a system, and Alt with Up or Down steps to the next system from anywhere. Corner brackets
+mark the open system. The panel's view and whether it is hidden are remembered in your browser; the address carries
+the open system. Until the system page lands, an open system shows its source set's page, and `/systems` alone the
+source sets list. An old link to `/source-sets` or a source set's page lands on its system, keeping its tab.
 
 Once jobs have run, a strip at the top of Activity shows how fast the service reads and writes, against the byte-rate
 caps in force ("312 MiB/s of 400 MiB/s cap"; just the rate where nothing caps it), files per second, its CPU use where
@@ -2691,13 +2708,13 @@ finished job shows what it read and wrote and its average.
 Its screens:
 
 - **Set up**, at `/welcome`, is where the workbench opens while you have no roots; once you have one, it opens on
-  Source sets. It takes you to your first audit in steps, each saying what it does: register a root, choosing from
+  Systems. It takes you to your first audit in steps, each saying what it does: register a root, choosing from
   the folders the service can see (see "Roots") or typing a path; import a DAT (fetching only brings newer revisions
   of DATs your source sets follow, so the step links to fetching once there is one to fetch); register a
   source set in a source sets root; audit it; and, once you have a play library root, make a library folder. Each step
   waits for the one it needs, and you can skip any of them and take it later from the screen it names. Settings, then
   About, links back to these steps.
-- **Source sets** lists each source set with its status (running, repair open, needs review, stale, resting on
+- **Source sets** (`/systems`, beside the systems panel) lists each source set with its status (running, repair open, needs review, stale, resting on
   claims, verified or never audited), in that order and then by name unless you sort by a column, under a strip of
   counts by status, each showing only those rows when you choose it; a stale status carries an icon for each cause, files changed or a newer DAT
   revision, and a set whose latest audit matched entries only on claims
@@ -2713,7 +2730,7 @@ Its screens:
   the DAT, with a live preview of the folder it names; change the template, or type over the path and use "Use the
   proposed path" to go back. When the DAT has no `{platform}`, the preview says so and you type the path.
   **Browse…** beside the path opens the folder browser in the root you chose (see "Browsing for a folder").
-- **A source set** (`/source-sets/<name>`) is one page in tabs, each linkable as `?tab=`. **Overview** shows the
+- **A source set** (`/systems/<name>`, beside the systems panel) is one page in tabs, each linkable as `?tab=`. **Overview** shows the
   latest audit's game statuses and how many entries need review, a badge per finding that opens the entries with
   that finding, its facts with its evidence coverage (how many entries rest on payloads read and how many on
   claims) and how many games may not play without their header, and why it is stale, downloads a fixdat or have/miss

@@ -279,7 +279,7 @@ fn EditCoverage(
 
 /// Where you edit the coverage of the source set `name`: its page, with the drawer open.
 pub fn edit_href(name: &str) -> String {
-    format!("/source-sets/{}?edit=coverage", api::segment(name))
+    format!("/systems/{}?edit=coverage", api::segment(name))
 }
 
 /// The coverage a library folder inherits from its source set `name`, read-only, with a link to edit it there.

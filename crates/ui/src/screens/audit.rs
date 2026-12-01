@@ -196,7 +196,7 @@ fn AuditView(audit: AuditSummary) -> impl IntoView {
             })
             .collect::<Vec<_>>()
     });
-    let set_href = format!("/source-sets/{}", api::segment(&audit.source_set));
+    let set_href = format!("/systems/{}", api::segment(&audit.source_set));
     let rule = audit.header_rule.as_ref().and_then(|r| r.rule);
     let header_rule = audit.header_rule.as_ref().map(|named| {
         view! {
@@ -219,7 +219,7 @@ fn AuditView(audit: AuditSummary) -> impl IntoView {
     let (started, finished) = (when(&audit.started_at), when(&audit.finished_at));
 
     let trail = vec![
-        ("/source-sets".to_string(), "Source sets".to_string()),
+        ("/systems".to_string(), "Systems".to_string()),
         (set_href.clone(), audit.source_set.clone()),
     ];
     view! {

@@ -989,7 +989,7 @@ fn Blockers(blockers: Vec<DeletionBlocker>) -> impl IntoView {
                             .into_iter()
                             .enumerate()
                             .map(|(i, name)| {
-                                let href = format!("/source-sets/{}", api::segment(&name));
+                                let href = format!("/systems/{}", api::segment(&name));
                                 view! {
                                     <A href=href>{name}</A>
                                     {(i + 1 < n).then_some(", ")}

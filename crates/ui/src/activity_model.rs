@@ -231,7 +231,7 @@ mod tests {
         assert_eq!(Subject::of(&additions).href(), "/additions");
 
         let audit = job(4, JobState::Succeeded);
-        assert_eq!(Subject::of(&audit).href(), "/source-sets/Atari%202600");
+        assert_eq!(Subject::of(&audit).href(), "/systems/Atari%202600");
     }
 
     #[test]
@@ -253,7 +253,7 @@ mod tests {
         repair.repair = Some(9);
         assert_eq!(
             Outcome::of(&repair).unwrap().href(),
-            "/source-sets/Atari%202600?tab=repair&plan=9"
+            "/systems/Atari%202600?tab=repair&plan=9"
         );
 
         assert_eq!(Outcome::of(&job(4, JobState::Queued)), None);

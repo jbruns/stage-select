@@ -42,8 +42,7 @@ impl Step {
         match self {
             Step::Root => "Settings, then Roots",
             Step::Dat => "DATs",
-            Step::SourceSet | Step::Audit => "Source sets",
-            Step::Library => "Library folders",
+            Step::SourceSet | Step::Audit | Step::Library => "Systems",
         }
     }
 }

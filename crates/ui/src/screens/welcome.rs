@@ -41,7 +41,7 @@ pub fn Home() -> impl IntoView {
             Ok(roots) if roots.is_empty() => {
                 view! { <Redirect path="/welcome" options=replace() /> }.into_any()
             }
-            _ => view! { <Redirect path="/source-sets" options=replace() /> }.into_any(),
+            _ => view! { <Redirect path="/systems" options=replace() /> }.into_any(),
         })
     }
 }
@@ -134,7 +134,7 @@ pub fn Welcome() -> impl IntoView {
         </Help>
         {move || {
             last.with(|h| h.as_ref().is_some_and(|h| !h.sets.is_empty()))
-                .then(|| view! { <p><A href="/source-sets">"Go to your source sets"</A></p> })
+                .then(|| view! { <p><A href="/systems">"Go to your systems"</A></p> })
         }}
     }
 }
