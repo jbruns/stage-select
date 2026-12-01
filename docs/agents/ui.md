@@ -552,9 +552,13 @@ names none. Its game groups are the selection page's `screens::selection::Groups
 checked groups' kept games exported through the routes the Audit stage uses. Choices are staged per source set and
 profile while the workbench is open (`screens::system::select`'s `STAGED`, as the profile editor keeps its drafts), so
 opening another profile, stage or system and coming back keeps them, and the picker marks a profile with some
-"unsaved"; choices staged on an older profile version than the selection shown are held with a notice, never dropped
-(`reseed`), and the browser asks before a reload drops them. Every selection of the system is
-listed below, scoped `selections`. A list of game groups (here and on a selection's page) always counts chosen,
+"unsaved". A draft is bound to the selection it was staged on (`DraftOn`: its profile version and DAT revision).
+Shown another of a different version or revision, it is held read-only with a notice (`reseed`, `held_notice`), never
+dropped or saved there: "Stage them on this selection" applies only what you changed onto the version shown
+(`selection_model::restage`), or you discard them. From the first time the stage opens, the browser asks before a
+reload drops unsaved choices, wherever you are. The picker's links (`profile_href`) and a change of the selection
+shown clear the checked game groups, which belong to the selection they were checked in. Every selection of the
+system is listed below, scoped `selections`. A list of game groups (here and on a selection's page) always counts chosen,
 unresolved and left out, at zero too (`selection_model::status_counts`), as #451 asks.
 
 A failed audit is `SourceSetStatus::AuditFailed`, derived in the workbench (`system_model::failed_audit`) from

@@ -23,26 +23,30 @@ use crate::parts::message::{Live, Message, MessageKind, Problem};
 use crate::parts::overlay::Drawer;
 use crate::parts::status::GroupStatus;
 use crate::parts::tabs::{Tab, Tabs, use_tab_keyed};
-use crate::profiles_model::scoped_profile_href;
+use crate::parts::url_state::use_list_query;
 use crate::screens::audit::ReAudit;
 use crate::screens::selection::{
     AvailabilitySource, GroupItem, Groups, NewerVersion, NotAudited, SelectionForm, StagedChoices,
     StaleGroups, load, selection_facts,
 };
 use crate::screens::source_sets::new_library_href;
-use crate::selection_model::staged_changes;
+use crate::selection_model::{restage, staged_changes};
 use crate::source_set_model as set_model;
 use crate::system_model::audit::attachment_name;
 use crate::system_model::select::{
-    PROFILE_KEY, Reseed, Shown, ShownKey, export_games, export_refusal, held_notice, profile_tab,
-    reseed, shown,
+    DraftOn, PROFILE_KEY, Reseed, Shown, ShownKey, export_games, export_refusal, held_notice,
+    profile_href, profile_tab, reseed, shown,
 };
+use leptos_router::hooks::{use_location, use_query_map};
 
 /// One profile's staged choices for one source set, and the version they were staged on.
 #[derive(Clone)]
 struct Staged {
     staged: ArcRwSignal<Option<SelectionProfile>>,
+    /// The version they were staged on.
     base: ArcRwSignal<Option<ProfileVersion>>,
+    /// The Selection they were staged on.
+    on: ArcRwSignal<Option<DraftOn>>,
     /// The System the choices are for: the shown Selection's.
     system: ArcRwSignal<String>,
 }
@@ -58,6 +62,7 @@ thread_local! {
 pub struct Slot {
     pub staged: RwSignal<Option<SelectionProfile>>,
     pub base: RwSignal<Option<ProfileVersion>>,
+    pub on: RwSignal<Option<DraftOn>>,
     pub system: RwSignal<String>,
 }
 
@@ -71,6 +76,7 @@ fn slot(set: &str, profile: &str) -> Slot {
             let staged = Staged {
                 staged: ArcRwSignal::new(None),
                 base: ArcRwSignal::new(None),
+                on: ArcRwSignal::new(None),
                 system: ArcRwSignal::new(String::new()),
             };
             all.update(|m| {
@@ -82,6 +88,7 @@ fn slot(set: &str, profile: &str) -> Slot {
     Slot {
         staged: staged.staged.into(),
         base: staged.base.into(),
+        on: staged.on.into(),
         system: staged.system.into(),
     }
 }
@@ -128,16 +135,30 @@ fn any_unsaved() -> bool {
     })
 }
 
-#[component]
-pub fn Pane(cx: SystemContext) -> impl IntoView {
-    // A reload or a closed tab would drop staged choices: the browser asks first while any are unsaved.
-    let guard = window_event_listener(leptos::ev::beforeunload, |ev| {
+thread_local! {
+    static GUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A reload or a closed tab would drop staged choices: from the first time the stage opens, the browser asks first
+/// while any are unsaved, wherever you are in the workbench. Registered once, and never removed, as the choices
+/// outlive the stage.
+fn guard_unload() {
+    if GUARDED.with(|g| g.replace(true)) {
+        return;
+    }
+    let _ = window_event_listener(leptos::ev::beforeunload, |ev| {
         if any_unsaved() {
             ev.prevent_default();
         }
     });
-    on_cleanup(move || guard.remove());
+}
+
+#[component]
+pub fn Pane(cx: SystemContext) -> impl IntoView {
+    guard_unload();
     let tab = use_tab_keyed(PROFILE_KEY);
+    let path = use_location().pathname;
+    let query = use_query_map();
     let now = Memo::new(move |_| {
         let wanted = tab.current();
         cx.facts
@@ -147,19 +168,29 @@ pub fn Pane(cx: SystemContext) -> impl IntoView {
         Memo::new(move |_| now.with(|n| n.as_ref().map(|(c, _)| c.clone()).unwrap_or_default()));
     // What the body shows, by identity: a reload that leaves it the same keeps the list, its open row and checks.
     let key = Memo::new(move |_| now.with(|n| n.as_ref().map(|(_, s)| s.key())));
+    // Checked game groups belong to the Selection shown: once another shows, they are cleared.
+    let (list_query, set_list_query) = use_list_query();
+    Effect::new(move |before: Option<Option<ShownKey>>| {
+        let shown = key.get();
+        if let Some(Some(before)) = before
+            && shown.as_ref() != Some(&before)
+        {
+            let mut q = list_query.get_untracked();
+            if q.checked != Default::default() {
+                q.checked = Default::default();
+                set_list_query.run(q);
+            }
+        }
+        shown
+    });
     let record = move || {
         now.with_untracked(|n| match n.as_ref().map(|(_, s)| s) {
             Some(Shown::Selection(s)) => Some((**s).clone()),
             _ => None,
         })
     };
-    let profile = Memo::new(move |_| {
-        now.with(|n| match n.as_ref().map(|(_, s)| s) {
-            Some(Shown::Selection(s)) => Some((s.profile.name.clone(), Some(s.system.clone()))),
-            Some(Shown::NoSelection { profile }) => Some((profile.clone(), None)),
-            _ => None,
-        })
-    });
+    // The profile shown, and its editor's link, scoped to the system it files choices under.
+    let profile = Memo::new(move |_| now.with(|n| n.as_ref().and_then(|(_, s)| s.profile_link())));
     let previewing = RwSignal::new(false);
     let tabs = Signal::derive(move || {
         choices.with(|choices| {
@@ -172,12 +203,12 @@ pub fn Pane(cx: SystemContext) -> impl IntoView {
                     } else {
                         c.name.clone()
                     };
-                    Tab::new(
-                        tab.href(profile_tab(choices, &c.name)),
-                        label,
-                        open.as_deref() == Some(c.name.as_str()),
-                    )
-                    .status((c.unresolved > 0).then_some(GroupStatus::Unresolved))
+                    let href = query.with(|q| {
+                        let pairs = q.latest_values().map(|(k, v)| (k.as_ref(), v));
+                        profile_href(&path.get(), pairs, profile_tab(choices, &c.name))
+                    });
+                    Tab::new(href, label, open.as_deref() == Some(c.name.as_str()))
+                        .status((c.unresolved > 0).then_some(GroupStatus::Unresolved))
                 })
                 .collect::<Vec<_>>()
         })
@@ -191,8 +222,7 @@ pub fn Pane(cx: SystemContext) -> impl IntoView {
     view! {
         <header class="stage-head">
             <h2>{title}</h2>
-            {move || profile.get().map(|(name, system)| {
-                let href = scoped_profile_href(&name, system.as_deref());
+            {move || profile.get().map(|(name, href)| {
                 view! {
                     <span class="sum">
                         "Profile " <A href=href.clone()>{name.clone()}</A>
@@ -204,8 +234,8 @@ pub fn Pane(cx: SystemContext) -> impl IntoView {
                 }
             })}
             <div class="right">
-                {move || profile.get().map(|(name, system)| view! {
-                    <A href=scoped_profile_href(&name, system.as_deref()) attr:class="button">
+                {move || profile.get().map(|(_, href)| view! {
+                    <A href=href attr:class="button">
                         "Edit the selection profile"
                     </A>
                 })}
@@ -249,6 +279,24 @@ pub fn Pane(cx: SystemContext) -> impl IntoView {
 /// A profile a folder uses that has no Selection yet: make one.
 #[component]
 fn NoSelection(cx: SystemContext, profile: String) -> impl IntoView {
+    let label = format!("Make a selection with {profile}");
+    view! {
+        <NextAction line=format!(
+            "No selection is made with {profile} yet, so make one to see which version of each game group it keeps.",
+        )>
+            <MakeSelection cx profile label primary=true />
+        </NextAction>
+    }
+}
+
+/// A button that makes a Selection of the system with `profile`'s newest version; its job shows under the page's head.
+#[component]
+fn MakeSelection(
+    cx: SystemContext,
+    profile: String,
+    #[prop(into)] label: String,
+    #[prop(optional)] primary: bool,
+) -> impl IntoView {
     let busy = RwSignal::new(false);
     let profile = StoredValue::new(profile);
     let make = move |_| {
@@ -267,14 +315,9 @@ fn NoSelection(cx: SystemContext, profile: String) -> impl IntoView {
         });
     };
     view! {
-        <NextAction line=format!(
-            "No selection is made with {} yet, so make one to see which version of each game group it keeps.",
-            profile.get_value(),
-        )>
-            <button type="button" class="primary" disabled=move || busy.get() on:click=make>
-                {format!("Make a selection with {}", profile.get_value())}
-            </button>
-        </NextAction>
+        <button type="button" class:primary=primary disabled=move || busy.get() on:click=make>
+            {label}
+        </button>
     }
 }
 
@@ -297,12 +340,13 @@ fn SelectionBody(cx: SystemContext, record: SelectionRecord) -> impl IntoView {
         async move { api::get::<ProfileVersion>(&path).await }
     });
     let loaded_version = Memo::new(move |_| saved.get().and_then(Result::ok));
-    // Seed the slot from the version this Selection was made with, unless that would drop choices staged on another.
+    let shown_on = StoredValue::new(DraftOn::of(&record));
+    // Seed the slot from this Selection, unless that would drop choices staged on another version or DAT revision.
     Effect::new(move || {
         let Some(loaded) = loaded_version.get() else {
             return;
         };
-        // Only unsaved changes can be lost: with none, what the slot holds is its own saved version.
+        let shown = shown_on.get_value();
         let unsaved = untrack(|| slot.changes());
         let lost = if unsaved == 0 {
             0
@@ -314,22 +358,43 @@ fn SelectionBody(cx: SystemContext, record: SelectionRecord) -> impl IntoView {
                 })
             })
         };
-        let base = slot.base.with_untracked(|b| b.as_ref().map(|b| b.version));
-        if reseed(base, lost, loaded.version) == Reseed::Seed {
-            slot.staged.set(Some(loaded.profile.clone()));
-            slot.base.set(Some(loaded));
+        match reseed(slot.on.get_untracked().as_ref(), unsaved, lost, &shown) {
+            Reseed::Seed => {
+                slot.staged.set(Some(loaded.profile.clone()));
+                slot.base.set(Some(loaded));
+                slot.on.set(Some(shown));
+            }
+            Reseed::Keep => slot.on.set(Some(shown)),
+            Reseed::Hold => {}
         }
     });
+    // Held: staged on another version or DAT revision, so read-only here until staged on this Selection.
     let held = Memo::new(move |_| {
-        let loaded = loaded_version.get()?;
-        let base = slot.base.with(|b| b.as_ref().map(|b| b.version))?;
+        let on = slot.on.get()?;
+        let shown = shown_on.get_value();
         let changes = slot.changes();
-        (base != loaded.version && changes > 0).then(|| held_notice(base, loaded.version, changes))
+        (!on.same_ground(&shown) && changes > 0).then(|| held_notice(&on, &shown, changes))
     });
+    let is_held = Signal::derive(move || held.with(Option::is_some));
+    let stage_here = move |_| {
+        let Some(loaded) = loaded_version.get_untracked() else {
+            return;
+        };
+        let restaged = slot.base.with_untracked(|base| {
+            slot.staged.with_untracked(|staged| match (base, staged) {
+                (Some(base), Some(staged)) => restage(&base.profile, staged, &loaded.profile),
+                _ => loaded.profile.clone(),
+            })
+        });
+        slot.staged.set(Some(restaged));
+        slot.base.set(Some(loaded));
+        slot.on.set(Some(shown_on.get_value()));
+    };
     let discard_held = move |_| {
         if let Some(loaded) = loaded_version.get_untracked() {
             slot.staged.set(Some(loaded.profile.clone()));
             slot.base.set(Some(loaded));
+            slot.on.set(Some(shown_on.get_value()));
         }
     };
 
@@ -392,13 +457,17 @@ fn SelectionBody(cx: SystemContext, record: SelectionRecord) -> impl IntoView {
         {move || held.get().map(|line| view! {
             <Message kind=MessageKind::NOTICE>
                 <p>{line}</p>
-                <button type="button" on:click=discard_held>"Discard them"</button>
+                <div class="actions">
+                    <button type="button" on:click=stage_here>"Stage them on this selection"</button>
+                    <button type="button" on:click=discard_held>"Discard them"</button>
+                </div>
             </Message>
         })}
         {pruned.then(|| view! {
             <Message kind=MessageKind::NOTICE live=Live::Off>
-                <p>"This selection is pruned: only its summary is kept, so its game groups are gone. Make a \
-                    selection again to choose from them."</p>
+                <p>"This selection is pruned: only its summary is kept, so its game groups are gone. Make it \
+                    again to choose from them."</p>
+                <MakeSelection cx profile=record.get_value().profile.name label="Make this selection again" />
             </Message>
         })}
         {move || problem.get().map(|message| view! { <Problem message /> })}
@@ -416,9 +485,15 @@ fn SelectionBody(cx: SystemContext, record: SelectionRecord) -> impl IntoView {
                         staged=slot.staged
                         source_set=record.get_value().source_set
                         actions=actions()
+                        held=is_held
                     />
-                    <StaleGroups index staged=slot.staged />
-                    <StagedChoices record staged=slot.staged saved=Signal::derive(move || slot.base.get()) />
+                    <StaleGroups index staged=slot.staged held=is_held />
+                    <StagedChoices
+                        record
+                        staged=slot.staged
+                        saved=Signal::derive(move || slot.base.get())
+                        held=is_held
+                    />
                     {audit.map(|audit| view! {
                         <Help summary="Where what you have comes from">
                             <AvailabilitySource audit />

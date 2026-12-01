@@ -255,6 +255,7 @@ fn Page(set: SourceSetRecord) -> impl IntoView {
         );
     });
 
+    let ready = Memo::new(move |_| facts.with(Option::is_some));
     let options = RwSignal::new(false);
     view! {
         <div class="system">
@@ -278,7 +279,9 @@ fn Page(set: SourceSetRecord) -> impl IntoView {
                     aria-labelledby=move || stage.get().map(|s| format!("stage-{}", s.slug()))
                 >
                     {move || {
-                        if facts.with(Option::is_none) {
+                        // Only whether the facts are in, not the facts themselves: a reload would otherwise mount
+                        // the open stage afresh, losing what it holds, such as an open drawer.
+                        if !ready.get() {
                             return ().into_any();
                         }
                         match stage.get() {

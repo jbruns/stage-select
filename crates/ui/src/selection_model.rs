@@ -638,16 +638,87 @@ pub fn status_counts(statuses: impl IntoIterator<Item = GroupStatus>) -> Vec<(Gr
         .collect()
 }
 
-/// The rule that decided a game group, for its row: the rule that kept its first kept game, or else why its first
-/// game was left out.
+/// The rule that decided a game group, for its row: your choice where it applies (leaving every version out
+/// included), else the rule that kept its first kept game, or else why its first game was left out.
 pub fn group_rule(group: &SelectionGroup) -> String {
-    if let Some(kept) = group.kept.first() {
+    let chose = group
+        .choice
+        .as_ref()
+        .is_some_and(|c| c.status == ChoiceStatus::Applied);
+    if chose && group.kept.is_empty() {
+        "Your choice: none kept".to_string()
+    } else if chose {
+        "Your choice".to_string()
+    } else if let Some(kept) = group.kept.first() {
         rule_text(&kept.rule)
     } else if let Some(left_out) = group.left_out.first() {
         left_out_text(left_out)
     } else {
         String::new()
     }
+}
+
+/// Your staged choices, made on `base`, applied to `onto`: each setting, system's settings and game group's choice
+/// you changed from `base` takes your value, and everything else stays as `onto` has it. This stages a draft held on
+/// another version or DAT revision on the one shown, without undoing what that version changed.
+pub fn restage(
+    base: &SelectionProfile,
+    staged: &SelectionProfile,
+    onto: &SelectionProfile,
+) -> SelectionProfile {
+    fn merge<K: Ord + Clone, V: PartialEq + Clone>(
+        base: &BTreeMap<K, V>,
+        staged: &BTreeMap<K, V>,
+        onto: &mut BTreeMap<K, V>,
+    ) {
+        for key in base.keys().chain(staged.keys()) {
+            match (base.get(key), staged.get(key)) {
+                (b, s) if b == s => {}
+                (_, Some(value)) => {
+                    onto.insert(key.clone(), value.clone());
+                }
+                (_, None) => {
+                    onto.remove(key);
+                }
+            }
+        }
+    }
+    let mut out = onto.clone();
+    macro_rules! take_changed {
+        ($($field:ident),*) => {$(
+            if staged.$field != base.$field {
+                out.$field = staged.$field.clone();
+            }
+        )*};
+    }
+    take_changed!(
+        region_order,
+        language_order,
+        localization_order,
+        video_order,
+        exclude,
+        options,
+        overrides,
+        post_filters,
+        arcade
+    );
+    merge(&base.systems, &staged.systems, &mut out.systems);
+    let empty = BTreeMap::new();
+    let systems: BTreeSet<&String> = base.choices.keys().chain(staged.choices.keys()).collect();
+    for system in systems {
+        let mut groups = out.choices.get(system).cloned().unwrap_or_default();
+        merge(
+            base.choices.get(system).unwrap_or(&empty),
+            staged.choices.get(system).unwrap_or(&empty),
+            &mut groups,
+        );
+        if groups.is_empty() {
+            out.choices.remove(system);
+        } else {
+            out.choices.insert(system.clone(), groups);
+        }
+    }
+    out
 }
 
 /// What saving staged choices does beyond this system, said before you save: a new version of the profile, which every
@@ -1013,6 +1084,68 @@ mod tests {
             "{}",
             group_rule(&left)
         );
+    }
+
+    #[test]
+    fn leaving_every_version_out_by_your_choice_shows_your_choice_as_the_rule() {
+        let mut group = group("demo", "Demo (USA)", &[], &["Demo (Europe)"]);
+        group.kept.clear();
+        group.choice = Some(GroupChoice {
+            checked: BTreeSet::new(),
+            status: ChoiceStatus::Applied,
+            picks: vec!["Demo (USA)".into()],
+            engine_unresolved: false,
+            problems: vec![],
+        });
+        assert_eq!(group_rule(&group), "Your choice: none kept");
+        group.kept.push(KeptGame {
+            title: "Demo (Europe)".into(),
+            rule: rule(),
+            unresolved: false,
+        });
+        assert_eq!(group_rule(&group), "Your choice");
+        // A choice that doesn't apply leaves the engine's rule.
+        group.choice.as_mut().unwrap().status = ChoiceStatus::Stale;
+        assert_eq!(group_rule(&group), rule_text(&rule()));
+    }
+
+    #[test]
+    fn restaging_applies_only_what_you_changed_onto_the_newer_version() {
+        let pick = |t: &str| BTreeSet::from([t.to_string()]);
+        let mut base = SelectionProfile::default();
+        base.choices.insert(
+            "NES".into(),
+            BTreeMap::from([("pong".to_string(), pick("Pong (USA)"))]),
+        );
+        let mut staged = base.clone();
+        // You chose a version for saga, dropped your choice for pong, and changed the region order.
+        staged
+            .choices
+            .get_mut("NES")
+            .unwrap()
+            .insert("saga".into(), pick("Saga (Europe)"));
+        staged.choices.get_mut("NES").unwrap().remove("pong");
+        staged.region_order = vec!["Europe".into()];
+        // Meanwhile the newer version set a language order and a choice for another group.
+        let mut onto = base.clone();
+        onto.language_order = vec!["En".into()];
+        onto.choices
+            .get_mut("NES")
+            .unwrap()
+            .insert("tetris".into(), pick("Tetris (Japan)"));
+
+        let out = restage(&base, &staged, &onto);
+        assert_eq!(out.region_order, ["Europe"]);
+        assert_eq!(out.language_order, ["En"]);
+        assert_eq!(
+            out.choices["NES"],
+            BTreeMap::from([
+                ("saga".to_string(), pick("Saga (Europe)")),
+                ("tetris".to_string(), pick("Tetris (Japan)")),
+            ])
+        );
+        // Nothing staged: the newer version as it is.
+        assert_eq!(restage(&base, &base, &onto), onto);
     }
 
     #[test]

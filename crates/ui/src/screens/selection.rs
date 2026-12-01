@@ -1078,7 +1078,11 @@ pub fn Groups(
     staged: RwSignal<Option<SelectionProfile>>,
     source_set: String,
     #[prop(optional)] actions: Vec<ToolAction<GroupItem>>,
+    /// While true, your choices are held as they are: every control that stages one is disabled.
+    #[prop(optional, into)]
+    held: Option<Signal<bool>>,
 ) -> impl IntoView {
+    let held = Signal::derive(move || held.is_some_and(|h| h.get()));
     let index = loaded.index.clone();
     let flags = flags_now(Some(placements_now(source_set)));
     let shown: Vec<usize> = (0..index.selection.groups.len())
@@ -1192,6 +1196,7 @@ pub fn Groups(
                             claimed=a.claimed
                             flags=flags.get()
                             staged
+                            held
                             needs
                             arcade
                         />
@@ -1208,7 +1213,7 @@ pub fn Groups(
             return ().into_any();
         }
         view! {
-            <button type="button" disabled=move || open() == 0 on:click=confirm_all>
+            <button type="button" disabled=move || open() == 0 || held.get() on:click=confirm_all>
                 {move || match open() {
                     0 => "Every unresolved pick is confirmed".to_string(),
                     1 => "Apply to all: confirm the 1 unresolved pick".to_string(),
@@ -1368,6 +1373,9 @@ fn stale_detail(row: StaleRow) -> AnyView {
 pub fn StaleGroups(
     index: Arc<SelectionIndex>,
     staged: RwSignal<Option<SelectionProfile>>,
+    /// While true, your choices are held as they are.
+    #[prop(optional, into)]
+    held: Option<Signal<bool>>,
 ) -> impl IntoView {
     let stale = StoredValue::new(index.selection.stale_choices.clone());
     let system = StoredValue::new(index.selection.system.clone());
@@ -1394,7 +1402,15 @@ pub fn StaleGroups(
         })
     });
     let row_actions = Callback::new(move |row: StaleRow| {
-        if row.dropped {
+        if held.is_some_and(|h| h.get()) {
+            vec![RowAction::unavailable(
+                Glyph::CircleMinus,
+                format!(
+                    "Your choice for {} is held: stage your choices on this selection first",
+                    row.group
+                ),
+            )]
+        } else if row.dropped {
             vec![RowAction::unavailable(
                 Glyph::CircleMinus,
                 format!("Your choice for {} is dropped until you save", row.group),
@@ -1449,6 +1465,8 @@ fn GroupPanel(
     /// The review flags builds raised, to mark a release whose game needs review.
     flags: FlagsNow,
     staged: RwSignal<Option<SelectionProfile>>,
+    /// While true, your choices are held as they are.
+    held: Signal<bool>,
     /// Each Game kept, with the Dependencies it needs.
     needs: Vec<(String, Vec<Dependency>)>,
     /// An arcade Selection, whose include list is in the system's arcade settings.
@@ -1565,7 +1583,7 @@ fn GroupPanel(
                 }
             })}
         {needs_view}
-        <fieldset class="releases" disabled=move || !ready()>
+        <fieldset class="releases" disabled=move || !ready() || held.get()>
             <legend>"Versions: check the ones to keep"</legend>
             <ul class="plain">
                 {releases
@@ -1635,7 +1653,7 @@ fn GroupPanel(
                     view! {
                         <button
                             type="button"
-                            disabled=move || !ready() || has_choice()
+                            disabled=move || !ready() || has_choice() || held.get()
                             on:click=move |_| update(Box::new(confirm))
                         >
                             "Confirm these games"
@@ -1644,7 +1662,7 @@ fn GroupPanel(
                 })}
             <button
                 type="button"
-                disabled=move || !has_choice()
+                disabled=move || !has_choice() || held.get()
                 on:click=move |_| {
                     update(Box::new(|p, system, g| p.reset_choices(system, Some(&g.group))))
                 }
@@ -1718,7 +1736,11 @@ pub fn StagedChoices(
     record: StoredValue<SelectionRecord>,
     staged: RwSignal<Option<SelectionProfile>>,
     saved: Signal<Option<ProfileVersion>>,
+    /// While true, your choices are held as they are: saving, discarding and resetting are disabled.
+    #[prop(optional, into)]
+    held: Option<Signal<bool>>,
 ) -> impl IntoView {
+    let held = move || held.is_some_and(|h| h.get());
     let r = record.get_value();
     let system = StoredValue::new(r.system.clone());
     let count = Memo::new(move |_| {
@@ -1788,17 +1810,17 @@ pub fn StagedChoices(
                 <button
                     type="button"
                     class="primary"
-                    disabled=move || saving.get() || count.get().unwrap_or(0) == 0
+                    disabled=move || saving.get() || held() || count.get().unwrap_or(0) == 0
                     on:click=save
                 >
                     {move || format!("Save as version {} and make a selection", next.get())}
                 </button>
-                <button type="button" disabled=move || count.get().unwrap_or(0) == 0 on:click=discard>
+                <button type="button" disabled=move || held() || count.get().unwrap_or(0) == 0 on:click=discard>
                     "Discard staged changes"
                 </button>
                 <button
                     type="button"
-                    disabled=move || choices_in(false) == 0
+                    disabled=move || held() || choices_in(false) == 0
                     on:click=move |_| {
                         staged
                             .update(|p| {
@@ -1812,7 +1834,7 @@ pub fn StagedChoices(
                 </button>
                 <button
                     type="button"
-                    disabled=move || choices_in(true) == 0
+                    disabled=move || held() || choices_in(true) == 0
                     on:click=move |_| {
                         staged
                             .update(|p| {

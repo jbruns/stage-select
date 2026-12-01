@@ -82,6 +82,25 @@ impl Shown {
     }
 }
 
+impl Shown {
+    /// The profile shown, and the link that edits it: scoped to the System a Profile files its settings and choices
+    /// under, the shown Selection's (the name the engine derives from the DAT header, not the DAT's name), or
+    /// unscoped where no Selection says it.
+    pub fn profile_link(&self) -> Option<(String, String)> {
+        match self {
+            Shown::NoFolder => None,
+            Shown::NoSelection { profile } => Some((
+                profile.clone(),
+                crate::profiles_model::scoped_profile_href(profile, None),
+            )),
+            Shown::Selection(s) => Some((
+                s.profile.name.clone(),
+                crate::profiles_model::scoped_profile_href(&s.profile.name, Some(&s.system)),
+            )),
+        }
+    }
+}
+
 /// The profiles the picker offers, and what the stage shows for the profile `wanted`.
 pub fn shown(facts: &SystemFacts, wanted: Option<&str>) -> (Vec<ProfileChoice>, Shown) {
     let profiles = folder_profiles(facts);
@@ -113,41 +132,89 @@ pub fn profile_tab<'a>(choices: &[ProfileChoice], name: &'a str) -> Option<&'a s
     (choices.first().map(|c| c.name.as_str()) != Some(name)).then_some(name)
 }
 
-/// What becomes of the choices staged for a profile when its shown Selection's profile `version` loads, given the
-/// version they were staged on (`base`) and how many unsaved `changes` set them apart from the loaded version: zero
-/// when nothing is staged since `base`, whatever the loaded version holds.
+/// What a draft of staged choices was staged on: a Selection, the profile version it was made with, and its DAT
+/// revision. Choices staged on one apply unchanged to another of the same version and revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftOn {
+    pub selection: i64,
+    pub version: u32,
+    pub revision: String,
+}
+
+impl DraftOn {
+    pub fn of(record: &SelectionRecord) -> Self {
+        DraftOn {
+            selection: record.id,
+            version: record.profile.version,
+            revision: record.dat_revision_sha256.clone(),
+        }
+    }
+
+    /// Whether choices staged on this apply unchanged to `other`.
+    pub fn same_ground(&self, other: &DraftOn) -> bool {
+        self.version == other.version && self.revision == other.revision
+    }
+}
+
+/// What becomes of a profile's draft when the Selection `shown` loads, given what it was staged `on`, how many
+/// changes it holds that aren't saved (`unsaved`), and how many of those the loaded version lacks (`lost`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reseed {
-    /// Start from the loaded version: nothing was staged, or the loaded version already holds what was staged, as
-    /// once they are saved.
+    /// Start from the shown Selection: nothing is staged, or its version already holds what was, as once saved.
     Seed,
-    /// Keep them: they were staged on this version.
+    /// Keep it, editable: it was staged on the same version and DAT revision.
     Keep,
-    /// Keep them on their older version, and say a save is refused until you discard them: never drop them.
+    /// Keep it, read-only: it was staged on another version or DAT revision, so saving it here would be refused or
+    /// wrong. You stage it on the shown Selection, or discard it: it is never dropped.
     Hold,
 }
 
-pub fn reseed(base: Option<u32>, changes: usize, version: u32) -> Reseed {
-    match base {
+pub fn reseed(on: Option<&DraftOn>, unsaved: usize, lost: usize, shown: &DraftOn) -> Reseed {
+    match on {
         None => Reseed::Seed,
-        Some(base) if base == version => Reseed::Keep,
-        Some(_) if changes == 0 => Reseed::Seed,
+        Some(_) if unsaved == 0 => Reseed::Seed,
+        Some(on) if on.same_ground(shown) => Reseed::Keep,
+        Some(_) if lost == 0 => Reseed::Seed,
         Some(_) => Reseed::Hold,
     }
 }
 
-/// The notice over choices held on an older version than the shown Selection's.
-pub fn held_notice(base: u32, version: u32, changes: usize) -> String {
+/// The notice over a draft held because it was staged `on` another version or DAT revision than the `shown`
+/// Selection's.
+pub fn held_notice(on: &DraftOn, shown: &DraftOn, changes: usize) -> String {
+    let what = if changes == 1 {
+        "change is"
+    } else {
+        "changes are"
+    };
+    let ground = if on.version != shown.version {
+        format!(
+            "version {} of this profile, and this selection is of version {}",
+            on.version, shown.version
+        )
+    } else {
+        format!(
+            "selection #{}, of another DAT revision than this one",
+            on.selection
+        )
+    };
     format!(
-        "Your {} {} staged on version {base} of this profile, and this selection is of version {version}. Saving \
-         them is refused: discard them to stage your choices on version {version}.",
-        changes,
-        if changes == 1 {
-            "change is"
-        } else {
-            "changes are"
-        },
+        "Your {changes} {what} staged on {ground}. Stage them on this selection to save them, or discard them."
     )
+}
+
+/// The picker's link to the profile `profile` (`None` for the first) from the page at `path` with the query
+/// `pairs`: as the page's second row of tabs, and without the checked game groups, which belong to the Selection
+/// shown before.
+pub fn profile_href<'a>(
+    path: &str,
+    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+    profile: Option<&str>,
+) -> String {
+    let kept = pairs
+        .into_iter()
+        .filter(|(k, _)| !matches!(*k, "sel" | "all"));
+    crate::parts::tabs::keyed_tab_href(path, kept, PROFILE_KEY, profile)
 }
 
 /// The Games an export of the checked game groups lists: those each keeps, each once, in order.
@@ -392,18 +459,95 @@ mod tests {
         assert_eq!(b.second, "2 selections made, 1 unresolved");
     }
 
+    fn on(selection: i64, version: u32, revision: &str) -> DraftOn {
+        DraftOn {
+            selection,
+            version,
+            revision: revision.into(),
+        }
+    }
+
     #[test]
-    fn staged_choices_follow_a_new_version_only_when_none_would_be_lost() {
-        assert_eq!(reseed(None, 0, 3), Reseed::Seed);
-        assert_eq!(reseed(Some(3), 2, 3), Reseed::Keep);
-        // Saved as version 4: what was staged on 3 is what 4 holds, so nothing sets them apart.
-        assert_eq!(reseed(Some(3), 0, 4), Reseed::Seed);
-        // Another version arrived while choices were staged: they stay, held.
-        assert_eq!(reseed(Some(3), 2, 4), Reseed::Hold);
+    fn a_draft_follows_a_new_selection_only_when_none_of_it_would_be_lost_or_misapplied() {
+        let shown = on(5, 3, "a");
+        assert_eq!(reseed(None, 0, 0, &shown), Reseed::Seed);
+        // Nothing unsaved: start from what is shown, whatever it was staged on.
+        assert_eq!(reseed(Some(&on(2, 2, "b")), 0, 4, &shown), Reseed::Seed);
+        // Another selection of the same version and revision, such as a preview: the choices apply unchanged.
+        assert_eq!(reseed(Some(&on(4, 3, "a")), 2, 2, &shown), Reseed::Keep);
+        // Saved as version 3: what was staged on 2 is what 3 holds.
+        assert_eq!(reseed(Some(&on(4, 2, "a")), 2, 0, &shown), Reseed::Seed);
+        // Another version arrived meanwhile: held.
+        assert_eq!(reseed(Some(&on(4, 2, "a")), 2, 2, &shown), Reseed::Hold);
+        // Staged on DAT revision b, shown on a: held, never saved against a.
+        assert_eq!(reseed(Some(&on(4, 3, "b")), 1, 1, &shown), Reseed::Hold);
+    }
+
+    #[test]
+    fn a_held_draft_says_what_it_was_staged_on_and_how_to_go_on() {
         assert_eq!(
-            held_notice(3, 4, 1),
-            "Your 1 change is staged on version 3 of this profile, and this selection is of version 4. Saving them \
-             is refused: discard them to stage your choices on version 4."
+            held_notice(&on(4, 2, "a"), &on(5, 3, "a"), 1),
+            "Your 1 change is staged on version 2 of this profile, and this selection is of version 3. Stage them \
+             on this selection to save them, or discard them."
+        );
+        assert_eq!(
+            held_notice(&on(4, 3, "b"), &on(5, 3, "a"), 2),
+            "Your 2 changes are staged on selection #4, of another DAT revision than this one. Stage them on this \
+             selection to save them, or discard them."
+        );
+    }
+
+    #[test]
+    fn editing_the_profile_opens_the_system_it_files_choices_under_not_the_dat() {
+        let mut f = with_folders(&["Everyday"]);
+        // The source set's DAT is "No-Intro/Nintendo - Game Boy"; the profile keys its settings by the header's name.
+        f.summary.set.dat = "No-Intro/Nintendo - Game Boy".into();
+        let mut record = selection_of(1, "Everyday", 0);
+        record.system = "Nintendo - Game Boy (No-Intro)".into();
+        f.selections = vec![record];
+        let (_, shown) = shown(&f, None);
+        assert_eq!(
+            shown.profile_link(),
+            Some((
+                "Everyday".to_string(),
+                crate::profiles_model::scoped_profile_href(
+                    "Everyday",
+                    Some("Nintendo - Game Boy (No-Intro)")
+                )
+            ))
+        );
+        assert_eq!(
+            shown.profile_link().unwrap().1,
+            "/profiles/Everyday?system=Nintendo%20-%20Game%20Boy%20%28No-Intro%29"
+        );
+        // No selection says which system: the link is unscoped.
+        let (_, none) = super::shown(&with_folders(&["Everyday"]), None);
+        assert_eq!(
+            none.profile_link(),
+            Some((
+                "Everyday".to_string(),
+                crate::profiles_model::scoped_profile_href("Everyday", None)
+            ))
+        );
+        assert_eq!(Shown::NoFolder.profile_link(), None);
+    }
+
+    #[test]
+    fn the_picker_leaves_the_checked_game_groups_behind() {
+        let pairs = [
+            ("profile", "Everyday"),
+            ("sel", "pong"),
+            ("all", "1"),
+            ("q", "po"),
+            ("selections-q", "x"),
+        ];
+        assert_eq!(
+            profile_href("/systems/NES/select", pairs, Some("Handheld")),
+            "/systems/NES/select?q=po&profile=Handheld"
+        );
+        assert_eq!(
+            profile_href("/systems/NES/select", pairs, None),
+            "/systems/NES/select?q=po"
         );
     }
 
