@@ -33,10 +33,10 @@ use crate::parts::planning::MakingPlan;
 use crate::parts::status::{ItemOutcome, PlanKind, Status, StatusIcon};
 use crate::parts::url_state::use_query_edit;
 use crate::repair_model::{
-    ChangeMark, LoadTicket, Loads, also_kind, apply_to_keys, apply_to_kind, choices_for, chosen,
-    current, fetch_after, fills_cell, follow_up_audit, item_outcome, kind_choices, may_propose,
-    place, plan_line, proposed, repair_to_show, requested, steps_by_item, suggested_addition,
-    to_add, unfinished_note, unplanned,
+    ChangeMark, LoadTicket, Loads, apply_to_keys, apply_to_kind, choices_for, chosen, current,
+    fetch_after, fills_cell, follow_up_audit, item_outcome, kind_choices, may_propose, place,
+    plan_line, proposed, repair_to_show, requested, steps_by_item, suggested_addition, to_add,
+    unfinished_note, unplanned,
 };
 use crate::screens::additions::AdditionFields;
 use crate::screens::source_sets::tab_href;
@@ -450,10 +450,6 @@ impl PlanRow for RepairRow {
     type Kind = PlanKind;
     fn kind(&self) -> PlanKind {
         PlanKind::from(self.item.kind)
-    }
-
-    fn also(&self) -> Option<PlanKind> {
-        also_kind(&self.item)
     }
 
     fn part(col: RepairCol) -> PlanPart {
