@@ -1,5 +1,5 @@
-//! Additions: each system's additions set, the additions in it, and the fields every plan that adds one
-//! asks for.
+//! Additions: the managed list of additions the Ingest page's Additions lens shows, each system's additions set, and
+//! the fields every plan that adds one asks for.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -7,23 +7,26 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
-use leptos_router::components::A;
-use leptos_router::hooks::use_query_map;
 use stage_select_api::Dat;
 use stage_select_api::additions::{
     Addition, AdditionState, AdditionsCheck, AdditionsFinding, AdditionsSet, EditAddition,
     NewAddition,
 };
+use wasm_bindgen::JsCast;
 
+use crate::additions_model::{self, Change};
 use crate::api;
-use crate::app::Loading;
-use crate::events::use_live;
+use crate::ingest_model;
 use crate::kept_model::KeptPlace;
 use crate::model::{short_sha, when};
-use crate::parts::help::Help;
+use crate::parts::icon::Glyph;
 use crate::parts::legend::{LegendStrip, present_looks};
-use crate::parts::list::{Clip, Column, List, ListRow, Width, last_good_rows};
+use crate::parts::list::{
+    Clip, Column, Keep, List, ListRow, RowAction, Selected, ToolAction, Width,
+};
 use crate::parts::message::{Live, Problem};
+use crate::parts::plan::{KindCounts, use_status_filter};
+use crate::parts::review::direct_review;
 use crate::parts::status::{Status, StatusBadge, StatusIcon};
 use crate::screens::kept::KeptFiles;
 use crate::screens::lifecycle::{
@@ -139,82 +142,23 @@ pub fn in_system(wanted: Option<&str>, system: &str) -> bool {
     wanted.is_none_or(|w| w == system)
 }
 
-/// Every additions set: every addition in one list, then each set's check and kept files. The URL's `system` narrows
-/// both to one system's.
-#[component]
-pub fn Additions() -> impl IntoView {
-    let query = use_query_map();
-    let wanted = Memo::new(move |_| query.with(|q| q.get(SYSTEM)));
-    let live = use_live();
-    let refresh = RwSignal::new(0u64);
-    let sets = LocalResource::new(move || {
-        live.settled.track();
-        refresh.track();
-        async { api::get::<Vec<AdditionsSet>>("/additions-sets").await }
-    });
-    let additions = last_good_rows(move || {
-        let wanted = wanted.get();
-        sets.get().map(|r| {
-            r.map(|sets| {
-                sets.into_iter()
-                    .flat_map(|s| s.additions)
-                    .filter(|a| in_system(wanted.as_deref(), &a.system))
-                    .collect()
-            })
-        })
-    });
-    let narrowed = move || {
-        wanted.get().map(|system| {
-            view! {
-                <p>
-                    "Showing the additions of " {system} ". "
-                    <A href="/additions">"Show every system's additions"</A>
-                </p>
-            }
-        })
-    };
-    view! {
-        <h1>"Additions"</h1>
-        {move || match sets.get() {
-            None => view! { <Loading what="the additions sets" /> }.into_any(),
-            Some(Err(message)) => view! { <Problem message /> }.into_any(),
-            Some(Ok(_)) => ().into_any(),
-        }}
-        {narrowed}
-        <AdditionsList additions refresh />
-        <Help summary="Files no DAT knows that you chose to keep, in an additions set per system">
-            <p>
-                "Each addition is known by its own hashes and a name you give it. A selection profile that opts in \
-                for a system builds them alongside the source set. Add one from an ingest folder, a repair of a \
-                source set or a cleanup of a library folder. An additions job publishes each one after you approve \
-                it, and moves the file of one you retire into the additions set's kept files."
-            </p>
-        </Help>
-        {move || {
-            sets.get()
-                .and_then(Result::ok)
-                .map(|sets| {
-                    let wanted = wanted.get();
-                    sets.into_iter()
-                        .filter(|set| in_system(wanted.as_deref(), &set.system))
-                        .map(|set| view! { <SetView set refresh /> })
-                        .collect_view()
-                })
-        }}
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AdditionCol {
     State,
     Name,
     System,
-    Parent,
-    Approved,
+    From,
+    Size,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct AdditionRow(Addition);
+
+impl AdditionRow {
+    fn size(&self) -> Option<u64> {
+        self.0.rom.as_ref().map(|r| r.size)
+    }
+}
 
 impl ListRow for AdditionRow {
     type Col = AdditionCol;
@@ -222,8 +166,8 @@ impl ListRow for AdditionRow {
         AdditionCol::State,
         AdditionCol::Name,
         AdditionCol::System,
-        AdditionCol::Parent,
-        AdditionCol::Approved,
+        AdditionCol::From,
+        AdditionCol::Size,
     ];
 
     fn column(col: AdditionCol) -> Column {
@@ -233,7 +177,7 @@ impl ListRow for AdditionRow {
                 .hint("Whether builds use it"),
             AdditionCol::Name => Column::new(
                 "name",
-                "Name",
+                "Addition",
                 Width::Flex {
                     min: 12.0,
                     share: 3,
@@ -249,14 +193,12 @@ impl ListRow for AdditionRow {
                 },
             )
             .sortable(),
-            AdditionCol::Parent => {
-                Column::new("parent", "Version of", Width::Flex { min: 8.0, share: 2 })
-                    .sortable()
-                    .hint("The game it is a version of, if any")
-            }
-            AdditionCol::Approved => {
-                Column::new("approved", "Approved", Width::Fixed(11.0)).sortable()
-            }
+            AdditionCol::From => Column::new("from", "From", Width::Flex { min: 8.0, share: 2 })
+                .sortable()
+                .hint("What it was added from"),
+            AdditionCol::Size => Column::new("size", "Size", Width::Fixed(7.0))
+                .sortable()
+                .numeric(),
         }
     }
 
@@ -286,12 +228,8 @@ impl ListRow for AdditionRow {
             AdditionCol::State => view! { <StatusIcon status=a.state tab_stop=false /> }.into_any(),
             AdditionCol::Name => view! { <Clip text=a.name.clone() /> }.into_any(),
             AdditionCol::System => view! { <Clip text=a.system.clone() /> }.into_any(),
-            AdditionCol::Parent => a
-                .parent
-                .clone()
-                .map(|p| view! { <Clip text=p /> })
-                .into_any(),
-            AdditionCol::Approved => view! { <Clip text=when(&a.created_at) /> }.into_any(),
+            AdditionCol::From => view! { <Clip text=a.origin.clone() /> }.into_any(),
+            AdditionCol::Size => self.size().map(ingest_model::size).into_any(),
         }
     }
 
@@ -301,8 +239,8 @@ impl ListRow for AdditionRow {
             AdditionCol::State => a.state.rank().cmp(&b.state.rank()),
             AdditionCol::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
             AdditionCol::System => a.system.cmp(&b.system),
-            AdditionCol::Parent => a.parent.cmp(&b.parent),
-            AdditionCol::Approved => a.created_at.cmp(&b.created_at),
+            AdditionCol::From => a.origin.cmp(&b.origin),
+            AdditionCol::Size => self.size().cmp(&other.size()),
         }
     }
 }
@@ -341,6 +279,9 @@ impl Drafts {
     }
 }
 
+/// Every addition in `additions` as a managed list: counts by state that filter it, and a bar that downloads the one
+/// checked addition's file, or retires or restores the checked ones through a review of each, with an outcome per
+/// addition. Its detail holds its facts and the form to rename it or set its parent game.
 #[component]
 pub fn AdditionsList(
     #[prop(into)] additions: Signal<Arc<Vec<Addition>>>,
@@ -352,16 +293,136 @@ pub fn AdditionsList(
     let looks =
         Signal::derive(move || rows.with(|rows| present_looks(rows.iter().map(|r| r.0.state))));
     let drafts = RwSignal::new(Drafts::default());
-    view! {
-        <List
-            id="additions"
-            label="Additions"
-            rows
-            empty="You have no additions yet."
-            placeholder="Filter by name, system, game or where it came from"
-            detail=Callback::new(move |row: AdditionRow| view! { <AdditionDetail addition=row.0 drafts refresh /> }.into_any())
-            legend=move || view! { <LegendStrip looks list="additions" /> }
-        />
+    let (only, show_only) = use_status_filter::<AdditionState>(additions_model::STATE);
+    let counts =
+        Signal::derive(move || additions.with(|a| additions_model::state_counts(a.as_slice())));
+    let keep: Signal<Keep<AdditionRow>> = Signal::derive(move || {
+        let only = only.get();
+        Some(
+            Arc::new(move |row: &AdditionRow| additions_model::shown(only, row.0.state))
+                as Arc<dyn Fn(&AdditionRow) -> bool + Send + Sync>,
+        )
+    });
+    // The review open in the list's place: the change, and the additions you saw checked when you chose it.
+    let review = RwSignal::new(None::<(Change, Vec<Addition>)>);
+    let open = Callback::new(move |(change, rows): (Change, Vec<Addition>)| {
+        review.set(Some((change, rows)))
+    });
+    let back = Callback::new(move |()| {
+        review.set(None);
+        refresh.update(|n| *n += 1);
+    });
+    let unchecked = |rows: Vec<AdditionRow>| rows.into_iter().map(|r| r.0).collect::<Vec<_>>();
+    let actions = vec![
+        ToolAction::checked(
+            Glyph::Download,
+            "Download",
+            move |chosen: Selected<AdditionRow>| {
+                if let [one] = chosen.rows.as_slice() {
+                    download(&api::url(&additions_model::file_path(one.0.id)));
+                }
+            },
+        )
+        .refused_when(|rows: &[AdditionRow]| {
+            additions_model::download_refused(&rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>())
+        }),
+        ToolAction::checked(
+            Glyph::Undo2,
+            Change::Restore.label(),
+            move |chosen: Selected<AdditionRow>| {
+                open.run((Change::Restore, unchecked(chosen.rows)))
+            },
+        )
+        .refused_when(|rows: &[AdditionRow]| {
+            Change::Restore.refused(&rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>())
+        }),
+        ToolAction::checked(
+            Glyph::Archive,
+            Change::Retire.label(),
+            move |chosen: Selected<AdditionRow>| open.run((Change::Retire, unchecked(chosen.rows))),
+        )
+        .refused_when(|rows: &[AdditionRow]| {
+            Change::Retire.refused(&rows.iter().map(|r| r.0.clone()).collect::<Vec<_>>())
+        }),
+    ];
+    let actions = StoredValue::new(actions);
+    let row_actions = Callback::new(move |row: AdditionRow| {
+        let a = row.0;
+        let download = match additions_model::why_no_download(&a) {
+            None => RowAction::download(
+                Glyph::Download,
+                format!("Download the file of {}", a.name),
+                api::url(&additions_model::file_path(a.id)),
+            ),
+            Some(why) => RowAction::unavailable(Glyph::Download, format!("Download: {why}")),
+        };
+        let mut actions = vec![download];
+        for change in [Change::Restore, Change::Retire] {
+            if change.refusal(&a).is_none() {
+                let one = a.clone();
+                actions.push(RowAction::destructive(
+                    match change {
+                        Change::Retire => Glyph::Archive,
+                        Change::Restore => Glyph::Undo2,
+                    },
+                    format!("{} {}", change.label().trim_end_matches('…'), a.name) + "…",
+                    move || open.run((change, vec![one.clone()])),
+                ));
+            }
+        }
+        actions
+    });
+    let detail = Callback::new(move |row: AdditionRow| {
+        view! { <AdditionDetail addition=row.0 drafts refresh /> }.into_any()
+    });
+    move || match review.get() {
+        Some((change, rows)) => direct_review(
+            "additions-review",
+            change.heading().to_string(),
+            change.review(&rows),
+            rows.into_iter().map(AdditionRow).collect(),
+            detail,
+            move |row: AdditionRow| async move {
+                api::post::<_, Addition>(&change.path(row.0.id), &())
+                    .await
+                    .map(|_| ())
+            },
+            Some(change.note().to_string()),
+            back,
+            None,
+        )
+        .into_any(),
+        None => view! {
+            <KindCounts counts active=only on_filter=show_only label="Additions by state" />
+            <List
+                id="additions"
+                label="Additions"
+                rows
+                empty="You have no additions yet."
+                placeholder="Filter by name, system, game or where it came from"
+                actions=actions.get_value()
+                row_actions
+                detail
+                keep
+                checks="additions"
+                legend=move || view! { <LegendStrip looks list="additions" /> }
+            />
+        }
+        .into_any(),
+    }
+}
+
+/// Saves the file at `url` as the browser does a link's download.
+fn download(url: &str) {
+    let Some(document) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    if let Ok(link) = document.create_element("a") {
+        let _ = link.set_attribute("href", url);
+        let _ = link.set_attribute("download", "");
+        if let Ok(link) = link.dyn_into::<web_sys::HtmlElement>() {
+            link.click();
+        }
     }
 }
 
@@ -471,7 +532,8 @@ pub fn SetView(set: AdditionsSet, refresh: RwSignal<u64>) -> impl IntoView {
     }
 }
 
-/// An addition's facts, and the form to rename it, retire it or restore it.
+/// An addition's facts, and the form to rename it or set its parent game. Downloading, retiring and restoring it are its
+/// row's actions, which the detail lists above it.
 #[component]
 fn AdditionDetail(
     addition: Addition,
@@ -502,8 +564,6 @@ fn AdditionDetail(
         addition.state,
         AdditionState::Active | AdditionState::Pending
     );
-    let retirable = addition.state == AdditionState::Active;
-    let restorable = addition.state == AdditionState::Retired;
     let save = move |_| {
         let (name, parent) = untrack(draft);
         let body = EditAddition {
@@ -517,22 +577,6 @@ fn AdditionDetail(
                     drafts.update(|d| d.saved(id));
                     refresh.update(|n| *n += 1);
                 }
-                Err(message) => problem.set(Some(message)),
-            }
-        });
-    };
-    let retire = move |_| {
-        leptos::task::spawn_local(async move {
-            match api::post::<_, Addition>(&format!("/additions/{id}/retirement"), &()).await {
-                Ok(_) => refresh.update(|n| *n += 1),
-                Err(message) => problem.set(Some(message)),
-            }
-        });
-    };
-    let restore = move |_| {
-        leptos::task::spawn_local(async move {
-            match api::post::<_, Addition>(&format!("/additions/{id}/restoration"), &()).await {
-                Ok(_) => refresh.update(|n| *n += 1),
                 Err(message) => problem.set(Some(message)),
             }
         });
@@ -588,14 +632,6 @@ fn AdditionDetail(
                     />
                 </label>
                 <button type="button" on:click=save>"Save the name and parent"</button>
-                {retirable.then(|| view! {
-                    <button type="button" on:click=retire>"Retire it from builds"</button>
-                })}
-            </div>
-        })}
-        {restorable.then(|| view! {
-            <div class="form">
-                <button type="button" on:click=restore>"Restore it to builds"</button>
             </div>
         })}
         {move || problem.get().map(|message| view! { <Problem message /> })}

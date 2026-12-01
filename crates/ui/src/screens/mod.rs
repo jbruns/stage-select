@@ -7,7 +7,7 @@ mod bench;
 pub mod coverage;
 mod dats;
 mod fetching;
-mod ingest_folders;
+mod ingest;
 mod ingest_plan;
 mod jobs;
 pub mod kept;
@@ -28,12 +28,11 @@ pub mod system;
 pub mod systems;
 mod welcome;
 
-pub use additions::Additions;
 pub use audit::AuditScreen;
 #[cfg(feature = "bench")]
 pub use bench::Bench;
 pub use dats::DatRevisions;
-pub use ingest_folders::{IngestFolderScreen, IngestFolders};
+pub use ingest::{Ingest, OldAdditionsLink, OldFolderLink};
 pub use jobs::{Activity, Jobs};
 pub use kept::KeptFiles;
 pub use library_folders::{

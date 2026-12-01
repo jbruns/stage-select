@@ -2506,7 +2506,10 @@ fn the_api_adds_an_ingest_item_as_an_addition_lists_edits_checks_and_retires_it(
     };
     assert_eq!(download(added.id), published);
     assert_eq!(status_of(client.get(&file(added.id + 1000)).call()), 404);
-    assert_eq!(status_of(client.get("/additions/..%2Fmarker/file").call()), 400);
+    assert_eq!(
+        status_of(client.get("/additions/..%2Fmarker/file").call()),
+        400
+    );
     let anonymous = Client {
         auth: None,
         ..Client::new(&service)

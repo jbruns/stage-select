@@ -562,14 +562,8 @@ pub fn made_link(
 /// The additions set of `system`, or every additions set.
 fn additions_link(system: Option<&String>) -> Link {
     match system {
-        Some(system) => Link::new(
-            format!(
-                "/additions{}",
-                query_string(&[(crate::screens::additions::SYSTEM.into(), system.clone())])
-            ),
-            "Open the additions set",
-        ),
-        None => Link::new("/additions", "Open the additions"),
+        Some(system) => Link::new(additions_href(Some(system)), "Open the additions set"),
+        None => Link::new(additions_href(None), "Open the additions"),
     }
 }
 
@@ -597,7 +591,6 @@ pub fn plan_made_link(plan: &IngestPlan) -> Option<Link> {
         _ => additions_link(None),
     })
 }
-
 
 /// The `folder` URL value: the one Ingest Folder the Items lens shows, by its Root's name.
 pub const FOLDER: &str = "folder";
@@ -693,9 +686,7 @@ pub fn asks(picks: &[(i64, Decision)], rows: &[FolderItem], choices: &Choices) -
     }
     for folder in folders {
         for decision in Decision::ALL {
-            let Some((_, _, items)) = going
-                .iter()
-                .find(|(f, d, _)| f == folder && *d == decision)
+            let Some((_, _, items)) = going.iter().find(|(f, d, _)| f == folder && *d == decision)
             else {
                 continue;
             };
@@ -764,6 +755,18 @@ pub fn ingest_href(folder: Option<&str>) -> String {
         .into_iter()
         .collect();
     format!("/ingest{}", query_string(&pairs))
+}
+
+/// The Additions lens, filtered to `system`'s additions when one is given.
+pub fn additions_href(system: Option<&str>) -> String {
+    let mut pairs = vec![("tab".to_string(), "additions".to_string())];
+    pairs.extend(system.map(|s| (crate::screens::additions::SYSTEM.to_string(), s.to_string())));
+    format!("/ingest{}", query_string(&pairs))
+}
+
+/// The Additions lens with addition `id` open.
+pub fn addition_href(id: i64) -> String {
+    format!("/ingest?tab=additions&row={id}")
 }
 
 /// The review of ingest plan `plan` of `folder`, in the Items lens's list's place.
@@ -1320,14 +1323,14 @@ mod tests {
         assert_eq!(
             made_link(IngestAction::Addition, Some(&atari), &ended(true, None)),
             Some(Link::new(
-                "/additions?system=No-Intro%2FAtari%202600",
+                "/ingest?tab=additions&system=No-Intro%2FAtari%202600",
                 "Open the additions set"
             )),
             "an addition opens its system's additions set"
         );
         assert_eq!(
             made_link(IngestAction::Addition, None, &ended(true, None)),
-            Some(Link::new("/additions", "Open the additions"))
+            Some(Link::new("/ingest?tab=additions", "Open the additions"))
         );
         assert_eq!(
             made_link(IngestAction::Addition, Some(&atari), &ended(false, None)),
@@ -1386,13 +1389,13 @@ mod tests {
         assert_eq!(
             plan_made_link(&plan_of(&["Atari", "Atari"])),
             Some(Link::new(
-                "/additions?system=Atari",
+                "/ingest?tab=additions&system=Atari",
                 "Open the additions set"
             ))
         );
         assert_eq!(
             plan_made_link(&plan_of(&["Atari", "NES"])),
-            Some(Link::new("/additions", "Open the additions"))
+            Some(Link::new("/ingest?tab=additions", "Open the additions"))
         );
     }
 
@@ -1514,8 +1517,14 @@ mod tests {
 
     fn folders() -> Vec<(String, Vec<IngestItem>)> {
         vec![
-            ("drop".to_string(), vec![homebrew(1, Some("Atari")), duplicate(2)]),
-            ("downloads".to_string(), vec![homebrew(3, Some("Atari")), fill(4)]),
+            (
+                "drop".to_string(),
+                vec![homebrew(1, Some("Atari")), duplicate(2)],
+            ),
+            (
+                "downloads".to_string(),
+                vec![homebrew(3, Some("Atari")), fill(4)],
+            ),
         ]
     }
 
@@ -1611,7 +1620,12 @@ mod tests {
             .asks
             .iter()
             .map(|a| match &a.ask {
-                Ask::Plan(p) => (a.folder.as_str(), a.decision, Some(p.action), p.items.clone()),
+                Ask::Plan(p) => (
+                    a.folder.as_str(),
+                    a.decision,
+                    Some(p.action),
+                    p.items.clone(),
+                ),
                 Ask::Dismiss(items) => (a.folder.as_str(), a.decision, None, items.clone()),
             })
             .collect();
@@ -1619,8 +1633,18 @@ mod tests {
             shown,
             [
                 ("drop", Decision::Add, Some(IngestAction::Addition), vec![1]),
-                ("drop", Decision::Discard, Some(IngestAction::Discard), vec![2]),
-                ("downloads", Decision::Discard, Some(IngestAction::Discard), vec![3]),
+                (
+                    "drop",
+                    Decision::Discard,
+                    Some(IngestAction::Discard),
+                    vec![2]
+                ),
+                (
+                    "downloads",
+                    Decision::Discard,
+                    Some(IngestAction::Discard),
+                    vec![3]
+                ),
                 ("downloads", Decision::Dismiss, None, vec![4]),
             ],
             "folders in the list's order, each folder's decisions in their own order"
@@ -1643,7 +1667,9 @@ mod tests {
     #[test]
     fn an_old_link_to_an_ingest_folder_opens_the_ingest_page_filtered_to_it() {
         let pairs = |p: &[(&str, &str)]| -> Vec<(String, String)> {
-            p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+            p.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
         };
         assert_eq!(folder_redirect("drop", &[]), "/ingest?folder=drop");
         assert_eq!(
@@ -1669,7 +1695,9 @@ mod tests {
     #[test]
     fn an_old_link_to_the_additions_opens_the_additions_lens() {
         let pairs = |p: &[(&str, &str)]| -> Vec<(String, String)> {
-            p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+            p.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
         };
         assert_eq!(additions_redirect(&[]), "/ingest?tab=additions");
         assert_eq!(
@@ -1685,11 +1713,21 @@ mod tests {
     #[test]
     fn each_lens_keeps_only_its_own_filter() {
         let pairs = |p: &[(&str, &str)]| -> Vec<(String, String)> {
-            p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+            p.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
         };
-        let now = pairs(&[("folder", "drop"), ("system", "A"), ("status", "done"), ("view", "kept")]);
+        let now = pairs(&[
+            ("folder", "drop"),
+            ("system", "A"),
+            ("status", "done"),
+            ("view", "kept"),
+        ]);
         assert_eq!(lens_href(Lens::Items, &now), "/ingest?folder=drop");
-        assert_eq!(lens_href(Lens::Additions, &now), "/ingest?tab=additions&system=A");
+        assert_eq!(
+            lens_href(Lens::Additions, &now),
+            "/ingest?tab=additions&system=A"
+        );
         assert_eq!(Lens::parse(Some("additions")), Lens::Additions);
         assert_eq!(Lens::parse(None), Lens::Items);
         assert_eq!(Lens::parse(Some("plan")), Lens::Items);

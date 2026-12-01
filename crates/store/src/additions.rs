@@ -1101,7 +1101,8 @@ impl Store {
         let Ok((dir, _)) = self.found_set(&set)? else {
             return Ok(None);
         };
-        let Some(held) = one_name(&row.addition.file_name).and_then(|name| dir.pin(name, p.identity))
+        let Some(held) =
+            one_name(&row.addition.file_name).and_then(|name| dir.pin(name, p.identity))
         else {
             return Ok(None);
         };
@@ -2778,7 +2779,8 @@ fn kept_untrusted(c: &Connection, id: i64) -> Result<bool> {
 /// The latest kept file of addition `id` in `state`.
 /// `name` when it is one plain file name in its folder, never a path out of it.
 fn one_name(name: &str) -> Option<&str> {
-    (!name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0'])).then_some(name)
+    (!name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0']))
+        .then_some(name)
 }
 
 /// `file`, read from its start again.

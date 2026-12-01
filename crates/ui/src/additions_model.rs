@@ -17,8 +17,12 @@ pub fn why_not_retired(a: &Addition) -> Option<String> {
         AdditionState::Pending => Some("it is still being published".into()),
         AdditionState::Retiring => Some("it is being retired already".into()),
         AdditionState::Retired => Some("it is retired already".into()),
-        AdditionState::Restoring => Some("it is being restored; retire it once that finishes".into()),
-        AdditionState::Failed => Some("it was never published, so there is nothing to retire".into()),
+        AdditionState::Restoring => {
+            Some("it is being restored; retire it once that finishes".into())
+        }
+        AdditionState::Failed => {
+            Some("it was never published, so there is nothing to retire".into())
+        }
     }
 }
 
@@ -27,9 +31,13 @@ pub fn why_not_restored(a: &Addition) -> Option<String> {
     match a.state {
         AdditionState::Retired => None,
         AdditionState::Active | AdditionState::Pending => Some("it is in use, not retired".into()),
-        AdditionState::Retiring => Some("it is still being retired; restore it once that finishes".into()),
+        AdditionState::Retiring => {
+            Some("it is still being retired; restore it once that finishes".into())
+        }
         AdditionState::Restoring => Some("it is being restored already".into()),
-        AdditionState::Failed => Some("it was never published, so there is nothing to restore".into()),
+        AdditionState::Failed => {
+            Some("it was never published, so there is nothing to restore".into())
+        }
     }
 }
 
@@ -275,12 +283,19 @@ mod tests {
         let active = addition(1, AdditionState::Active);
         let retired = addition(2, AdditionState::Retired);
         assert_eq!(
-            Change::Retire.refused(std::slice::from_ref(&retired)).as_deref(),
+            Change::Retire
+                .refused(std::slice::from_ref(&retired))
+                .as_deref(),
             Some("None of these is in use")
         );
-        assert_eq!(Change::Retire.refused(&[retired.clone(), active.clone()]), None);
         assert_eq!(
-            Change::Restore.refused(std::slice::from_ref(&active)).as_deref(),
+            Change::Retire.refused(&[retired.clone(), active.clone()]),
+            None
+        );
+        assert_eq!(
+            Change::Restore
+                .refused(std::slice::from_ref(&active))
+                .as_deref(),
             Some("None of these is retired")
         );
         assert_eq!(Change::parse("retire"), Some(Change::Retire));
@@ -289,8 +304,14 @@ mod tests {
 
     #[test]
     fn one_addition_with_its_file_in_place_downloads() {
-        assert_eq!(download_refused(&[addition(1, AdditionState::Active)]), None);
-        assert_eq!(download_refused(&[addition(1, AdditionState::Retired)]), None);
+        assert_eq!(
+            download_refused(&[addition(1, AdditionState::Active)]),
+            None
+        );
+        assert_eq!(
+            download_refused(&[addition(1, AdditionState::Retired)]),
+            None
+        );
         assert_eq!(
             download_refused(&[addition(1, AdditionState::Retiring)]).as_deref(),
             Some("Its file is being moved; download it once that finishes")

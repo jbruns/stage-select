@@ -111,9 +111,9 @@ impl KeptPlace {
     pub fn href(&self) -> String {
         match self {
             KeptPlace::LibraryFolder { id, .. } => crate::system_model::build::folder_link(*id),
-            KeptPlace::IngestFolder(root) => format!("/ingest/{}", encode(root)),
+            KeptPlace::IngestFolder(root) => crate::ingest_model::ingest_href(Some(root)),
             KeptPlace::SourceSet(name) => format!("/systems/{}", encode(name)),
-            KeptPlace::AdditionsSet(_) => "/additions".to_string(),
+            KeptPlace::AdditionsSet(system) => crate::ingest_model::additions_href(Some(system)),
         }
     }
 
@@ -199,11 +199,8 @@ impl SetAsideBy {
                     Some("repair")
                 )
             ),
-            SetAsideBy::Retired(id) => format!("/additions?row={id}"),
-            SetAsideBy::IngestPlan { root, plan } => format!(
-                "{}&plan={plan}",
-                tab_href(&format!("/ingest/{}", encode(root)), [], Some("plan"))
-            ),
+            SetAsideBy::Retired(id) => crate::ingest_model::addition_href(*id),
+            SetAsideBy::IngestPlan { root, plan } => crate::ingest_model::plan_href(root, *plan),
         }
     }
 }
@@ -1961,8 +1958,11 @@ mod tests {
                     "/systems/Atari%202600?tab=repair&plan=7".into()
                 )),
                 Some(("Build #30".into(), "/builds/30".into())),
-                Some(("Addition #8".into(), "/additions?row=8".into())),
-                Some(("Plan #6".into(), "/ingest/My%20Drop?tab=plan&plan=6".into())),
+                Some(("Addition #8".into(), "/ingest?tab=additions&row=8".into())),
+                Some((
+                    "Plan #6".into(),
+                    "/ingest?folder=My%20Drop&view=plan&plan=6".into()
+                )),
                 None,
             ]
         );
@@ -1992,7 +1992,7 @@ mod tests {
                 (
                     "additions-set-1".into(),
                     "No-Intro/Atari - 2600".into(),
-                    "/additions".into()
+                    "/ingest?tab=additions&system=No-Intro%2FAtari%20-%202600".into()
                 ),
                 (
                     "library-folder-1".into(),
@@ -2002,7 +2002,7 @@ mod tests {
                 (
                     "ingest-folder-1".into(),
                     "My Drop".into(),
-                    "/ingest/My%20Drop".into()
+                    "/ingest?folder=My%20Drop".into()
                 ),
             ]
         );
