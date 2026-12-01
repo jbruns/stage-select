@@ -207,6 +207,8 @@ pub struct SystemFacts {
     pub repair: Option<PlanState>,
     /// Its latest Selection, if any.
     pub selection: Option<SelectionRecord>,
+    /// Every Selection made of it, previews included: the Select stage picks each profile's current one.
+    pub selections: Vec<SelectionRecord>,
     /// The live status of each Library Folder built from it.
     pub folders: Vec<LibraryStatus>,
 }
@@ -438,6 +440,7 @@ pub(crate) mod tests {
             failed_audit: None,
             repair: None,
             selection: None,
+            selections: vec![],
             folders: vec![],
         }
     }

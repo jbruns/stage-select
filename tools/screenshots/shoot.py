@@ -31,6 +31,8 @@ target/screenshots/.work/<label>/:
   folder removed and audited again, so Activity lists a failed job;
 - a selection profile, Everyday, with a selection of the Atari and the Game Boy source sets, and a choice for a game
   group the Atari DAT lacks, so the Atari selection has a stale choice;
+- a second selection profile, Handheld, with a selection of the Game Boy source set and the library folder
+  play/game-boy-handheld, never planned, so the Game Boy's folders use two profiles;
 - four library folders: play/atari-2600, its plan approved and built (so READY shows), then one built file changed and
   a stray file added and the folder checked, so its drift tab has drift; play/game-boy, its plan waiting for
   approval; play/game-boy-built, built, so its overview lists the games its source set lacks; and
@@ -101,6 +103,10 @@ system screen the settings column sits beside the stage, 348px wide, at 1440, an
 cut off. system-settings gives the Game Boy's DAT a second source set in the page's own reading of /source-sets (the
 store is untouched) and asserts the column's storage override names it, its storage settings say how they compare
 with your default, and change DAT, set aside and unregister are named in words, in view and coloured as any button.
+The Select stage's screens assert its counts for chosen, unresolved and left out, its game groups with both exports on
+their bar, and its head's links (system-select, one profile, no picker); the picker offering both of the Game Boy's
+profiles with the URL's open (system-select-profiles); and, for a system with no library folder, the empty state
+offering a new folder and a preview (system-select-none).
 On the DATs screen (dats, dats-cue-packs,
 dats-fetching, dats-delete-refused, dats-deletion, cue-removal): dats-fetching asserts an old link to the Fetching tab
 opens the Revisions list; dats-delete-refused checks the Game Boy DAT and asserts the bar refuses Delete the DAT…,
@@ -172,6 +178,8 @@ SCREENS = {
     "system-repair-none": "/systems/{incomplete_set}/repair",
     "system-repair-read-only": "/systems/{failed_set}/repair",
     "system-select": "/systems/{selected_set}/select",
+    "system-select-profiles": "/systems/{handheld_set}/select?profile=Handheld",
+    "system-select-none": "/systems/{no_folder_set}/select",
     "system-build": "/systems/{selected_set}/build",
     "dats": "/dats",
     "audit": "/audits/{audit}",
@@ -308,6 +316,7 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "system-audit-failed", "system-repair", "system-repair-none", "system-repair-read-only",
                   "system-select", "system-build",
                   "system-audit-unmatched", "system-keys", "system-settings",
+                  "system-select-profiles", "system-select-none",
                   "dats", "dats-cue-packs", "dats-fetching", "dats-delete-refused", "dats-deletion", "cue-removal",
                   "dats-revision-link"}
 
@@ -328,6 +337,8 @@ LANDS_ON = {
     "system-repair-none": "repair",
     "system-repair-read-only": "repair",
     "system-select": "select",
+    "system-select-profiles": "select",
+    "system-select-none": "select",
     "system-build": "build",
 }
 
@@ -372,6 +383,26 @@ REPAIR_MEASURE = """
       const a = pane?.querySelector('a[href$="#may-change"]');
       return a && document.querySelector('.settings-column #may-change') ? a.textContent : null;
     })(),
+  };
+}
+"""
+
+# The Select stage: its counts, its profile picker, its game groups and their selection bar, and its empty state.
+SELECT_MEASURE = """
+() => {
+  const pane = document.querySelector('.stage-pane');
+  const counts = [...pane.querySelectorAll('.kind-counts[aria-label="Game groups by status"] .kind-filter')]
+    .map((b) => b.textContent.trim());
+  const picker = pane.querySelector('nav[aria-label="Selection profiles of this system"]');
+  const grid = pane.querySelector('[role=grid][aria-label="Game groups"]');
+  return {
+    counts,
+    profiles: picker ? [...picker.querySelectorAll('a')].map((a) => a.textContent.trim()) : [],
+    current: picker?.querySelector('[aria-current=page]')?.textContent.trim() ?? null,
+    head: pane.querySelector('.stage-head')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
+    rows: grid ? grid.querySelectorAll('.list-row').length : 0,
+    exports: [...pane.querySelectorAll('button')].filter((b) => b.textContent.includes('Export as')).length,
+    empty: pane.querySelector('.stage-empty')?.textContent.replace(/\\s+/g, ' ').trim() ?? '',
   };
 }
 """
@@ -535,6 +566,8 @@ def layout(page, name, width):
             ))
     if name in ("system-repair", "system-repair-none", "system-repair-read-only"):
         results.extend(repair_layout(page, name, width))
+    if name in ("system-select", "system-select-profiles", "system-select-none"):
+        results.extend(select_layout(page, name, width))
     if name == "systems" and width == 1440:
         results.append((
             "view-tiles" in (m["panelClass"] or ""),
@@ -576,6 +609,43 @@ def column_layout(page, name, width):
             f"{m['widest']:.0f} <= {column['right']:.0f} <= {m['clientWidth']})",
         ),
     ]
+
+
+def select_layout(page, name, width):
+    """The Select stage's assertions for `name` at `width`."""
+    page.wait_for_timeout(300)
+    m = page.evaluate(SELECT_MEASURE)
+    if name == "system-select-none":
+        return [(
+            "No library folder" in m["empty"] and "New library folder" in m["empty"]
+            and "Preview a selection" in m["empty"],
+            f"{name} at {width}: without a library folder it says so and offers a new one and a preview "
+            f"({m['empty'][:90]!r})",
+        )]
+    results = [
+        (
+            all(any(c.startswith(word) for c in m["counts"]) for word in ("Unresolved", "Chosen", "Left out")),
+            f"{name} at {width}: counts for chosen, unresolved and left out filter the game groups ({m['counts']})",
+        ),
+        (
+            m["rows"] > 0 and m["exports"] == 2,
+            f"{name} at {width}: the game groups are listed with the two exports on their bar "
+            f"({m['rows']} rows, {m['exports']} exports)",
+        ),
+    ]
+    if name == "system-select":
+        results.append((
+            not m["profiles"] and "Edit the selection profile" in m["head"] and "Preview another" in m["head"],
+            f"{name} at {width}: one profile, so no picker; the head links to its profile and a preview "
+            f"({m['head'][:90]!r})",
+        ))
+    else:
+        results.append((
+            len(m["profiles"]) == 2 and (m["current"] or "").startswith("Handheld") and "Handheld" in m["head"],
+            f"{name} at {width}: the picker offers both profiles with the URL's open ({m['profiles']}, "
+            f"{m['current']!r})",
+        ))
+    return results
 
 
 # The Profiles screens. profile-system opens the editor on the Game Boy's system (its DAT's name, GAME_BOY), the
@@ -1463,6 +1533,23 @@ def seed(api, data):
     lacking = step("library folder play/game-boy-built, built", lambda: library(GAME_BOY, "game-boy-built", True))
     if lacking:
         made["no_source_library"] = lacking[0]
+
+    def handheld():
+        saved = api.post("/profiles/Handheld/versions", {
+            "profile": {}, "base_version": None, "queue": [{"source_set": GAME_BOY, "revision": None}],
+        })
+        for job in saved["jobs"]:
+            job = api.follow(job)
+            if job["state"] != "succeeded":
+                raise RuntimeError(f"selection job {job['id']} {job['state']}")
+        api.post("/libraries", {"root": "play", "path": "game-boy-handheld", "source_set": GAME_BOY,
+                                "profile": "Handheld"})
+        return True
+
+    if step("selection profile Handheld, its selection and play/game-boy-handheld", handheld) is not None:
+        made["handheld_set"] = urllib.parse.quote(GAME_BOY)
+    # Mega Drive has no library folder, so its Select stage has no selection to show.
+    made["no_folder_set"] = urllib.parse.quote(MEGA_DRIVE)
 
     def cleanup():
         folder, _ = library(ATARI, "atari-2600-cleanup", True)

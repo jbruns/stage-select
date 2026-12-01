@@ -546,6 +546,17 @@ found that a repair could change (each count a link to the Audit stage's games f
 repair"; or, when Stage Select may not change the source set, that it may not, with a link to that setting
 (`may_change_href`) and no proposal.
 
+The Select stage shows the current selection of each profile the system's library folders use, the latest made
+with it, one at a time: `profile` in the URL picks it (`system_model::select::shown`), and the first profile's link
+names none. Its game groups are the selection page's `screens::selection::Groups`, keyed by group name, with the
+checked groups' kept games exported through the routes the Audit stage uses. Choices are staged per source set and
+profile while the workbench is open (`screens::system::select`'s `STAGED`, as the profile editor keeps its drafts), so
+opening another profile, stage or system and coming back keeps them, and the picker marks a profile with some
+"unsaved"; choices staged on an older profile version than the selection shown are held with a notice, never dropped
+(`reseed`), and the browser asks before a reload drops them. Every selection of the system is
+listed below, scoped `selections`. A list of game groups (here and on a selection's page) always counts chosen,
+unresolved and left out, at zero too (`selection_model::status_counts`), as #451 asks.
+
 A failed audit is `SourceSetStatus::AuditFailed`, derived in the workbench (`system_model::failed_audit`) from
 `/failed-jobs`: the latest final audit job of the source set failed, and no audit has finished since.
 

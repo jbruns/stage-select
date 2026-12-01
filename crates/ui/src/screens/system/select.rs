@@ -1,74 +1,470 @@
-//! The Select stage: the selections made for the source set, newest first, each a link to its page, and a way to
-//! preview another. Choosing between releases stays on the selection's page until #451.
+//! The Select stage: the current Selection of one profile a Library Folder uses, as one list of game groups, with
+//! counts that filter it, your choices staged and saved as a new profile version, and the checked groups' games
+//! exported. A picker by profile, in the URL's `profile`, shows each profile's Selection when the folders use more
+//! than one. Every Selection made of the system stays listed below, each a link to its page.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use leptos_router::components::A;
-use stage_select_api::SelectionRecord;
+use stage_select_api::selection::SelectionProfile;
+use stage_select_api::{ExportGames, Job, ProfileVersion, SelectionRecord, StartSelection};
 
 use super::{NextAction, SystemContext};
 use crate::api;
 use crate::app::Loading;
-use crate::events::use_live;
 use crate::model::when;
-use crate::parts::list::{Column, List, ListRow, Width, last_good_rows};
-use crate::parts::message::Problem;
-use crate::screens::source_sets::preview_href;
+use crate::parts::help::Help;
+use crate::parts::icon::Glyph;
+use crate::parts::list::{Column, List, ListRow, Selected, ToolAction, Width, last_good_rows};
+use crate::parts::message::{Live, Message, MessageKind, Problem};
+use crate::parts::overlay::Drawer;
+use crate::parts::status::GroupStatus;
+use crate::parts::tabs::{Tab, Tabs, use_tab_keyed};
+use crate::profiles_model::scoped_profile_href;
+use crate::screens::audit::ReAudit;
+use crate::screens::selection::{
+    AvailabilitySource, GroupItem, Groups, NewerVersion, NotAudited, SelectionForm, StagedChoices,
+    StaleGroups, load, selection_facts,
+};
+use crate::screens::source_sets::new_library_href;
+use crate::selection_model::staged_changes;
+use crate::source_set_model as set_model;
+use crate::system_model::audit::attachment_name;
+use crate::system_model::select::{
+    PROFILE_KEY, Reseed, Shown, ShownKey, export_games, export_refusal, held_notice, profile_tab,
+    reseed, shown,
+};
+
+/// One profile's staged choices for one source set, and the version they were staged on.
+#[derive(Clone)]
+struct Staged {
+    staged: ArcRwSignal<Option<SelectionProfile>>,
+    base: ArcRwSignal<Option<ProfileVersion>>,
+    /// The System the choices are for: the shown Selection's.
+    system: ArcRwSignal<String>,
+}
+
+thread_local! {
+    /// The choices staged in the Select stage, by source set and profile, while the workbench is open: opening another
+    /// profile, stage or system and coming back keeps them. Gone on a reload.
+    static STAGED: ArcRwSignal<HashMap<(String, String), Staged>> = ArcRwSignal::new(HashMap::new());
+}
+
+/// One profile's staged choices for one source set, as the Selection's parts take them.
+#[derive(Clone, Copy)]
+pub struct Slot {
+    pub staged: RwSignal<Option<SelectionProfile>>,
+    pub base: RwSignal<Option<ProfileVersion>>,
+    pub system: RwSignal<String>,
+}
+
+/// The slot of `profile` for the source set `set`, made on first use.
+fn slot(set: &str, profile: &str) -> Slot {
+    let all = STAGED.with(Clone::clone);
+    let key = (set.to_string(), profile.to_string());
+    let staged = match all.with_untracked(|m| m.get(&key).cloned()) {
+        Some(staged) => staged,
+        None => {
+            let staged = Staged {
+                staged: ArcRwSignal::new(None),
+                base: ArcRwSignal::new(None),
+                system: ArcRwSignal::new(String::new()),
+            };
+            all.update(|m| {
+                m.insert(key, staged.clone());
+            });
+            staged
+        }
+    };
+    Slot {
+        staged: staged.staged.into(),
+        base: staged.base.into(),
+        system: staged.system.into(),
+    }
+}
+
+/// How many changes are staged and not saved for `profile` of the source set `set`.
+fn unsaved(set: &str, profile: &str) -> usize {
+    let all = STAGED.with(Clone::clone);
+    let key = (set.to_string(), profile.to_string());
+    all.with(|m| m.get(&key).cloned()).map_or(0, |s| {
+        changes(&s.base.get(), &s.staged.get(), &s.system.get())
+    })
+}
+
+/// How many changes `staged` holds against `base`, the version it was staged on, for `system`.
+fn changes(
+    base: &Option<ProfileVersion>,
+    staged: &Option<SelectionProfile>,
+    system: &str,
+) -> usize {
+    match (base, staged) {
+        (Some(base), Some(staged)) => staged_changes(&base.profile, staged, system),
+        _ => 0,
+    }
+}
+
+impl Slot {
+    /// How many changes are staged and not saved.
+    pub fn changes(&self) -> usize {
+        changes(&self.base.get(), &self.staged.get(), &self.system.get())
+    }
+}
+
+/// Whether any profile of any source set holds staged changes not saved.
+fn any_unsaved() -> bool {
+    let all = STAGED.with(Clone::clone);
+    all.with_untracked(|m| {
+        m.values().any(|s| {
+            changes(
+                &s.base.get_untracked(),
+                &s.staged.get_untracked(),
+                &s.system.get_untracked(),
+            ) > 0
+        })
+    })
+}
 
 #[component]
 pub fn Pane(cx: SystemContext) -> impl IntoView {
-    let live = use_live();
-    let name = StoredValue::new(cx.name());
-    let selections = LocalResource::new(move || {
-        live.settled.track();
-        let path = format!("/selections?source_set={}", api::segment(&name.get_value()));
-        async move { api::get::<Vec<SelectionRecord>>(&path).await }
+    // A reload or a closed tab would drop staged choices: the browser asks first while any are unsaved.
+    let guard = window_event_listener(leptos::ev::beforeunload, |ev| {
+        if any_unsaved() {
+            ev.prevent_default();
+        }
     });
+    on_cleanup(move || guard.remove());
+    let tab = use_tab_keyed(PROFILE_KEY);
+    let now = Memo::new(move |_| {
+        let wanted = tab.current();
+        cx.facts
+            .with(|f| f.as_ref().map(|f| shown(f, wanted.as_deref())))
+    });
+    let choices =
+        Memo::new(move |_| now.with(|n| n.as_ref().map(|(c, _)| c.clone()).unwrap_or_default()));
+    // What the body shows, by identity: a reload that leaves it the same keeps the list, its open row and checks.
+    let key = Memo::new(move |_| now.with(|n| n.as_ref().map(|(_, s)| s.key())));
+    let record = move || {
+        now.with_untracked(|n| match n.as_ref().map(|(_, s)| s) {
+            Some(Shown::Selection(s)) => Some((**s).clone()),
+            _ => None,
+        })
+    };
+    let profile = Memo::new(move |_| {
+        now.with(|n| match n.as_ref().map(|(_, s)| s) {
+            Some(Shown::Selection(s)) => Some((s.profile.name.clone(), Some(s.system.clone()))),
+            Some(Shown::NoSelection { profile }) => Some((profile.clone(), None)),
+            _ => None,
+        })
+    });
+    let previewing = RwSignal::new(false);
+    let tabs = Signal::derive(move || {
+        choices.with(|choices| {
+            let open = profile.with(|p| p.as_ref().map(|(name, _)| name.clone()));
+            choices
+                .iter()
+                .map(|c| {
+                    let label = if unsaved(&cx.name(), &c.name) > 0 {
+                        format!("{}, unsaved", c.name)
+                    } else {
+                        c.name.clone()
+                    };
+                    Tab::new(
+                        tab.href(profile_tab(choices, &c.name)),
+                        label,
+                        open.as_deref() == Some(c.name.as_str()),
+                    )
+                    .status((c.unresolved > 0).then_some(GroupStatus::Unresolved))
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    let title = move || {
+        now.with(|n| match n.as_ref().map(|(_, s)| s) {
+            Some(Shown::Selection(s)) => format!("Selection #{}", s.id),
+            _ => "Selection".to_string(),
+        })
+    };
+    view! {
+        <header class="stage-head">
+            <h2>{title}</h2>
+            {move || profile.get().map(|(name, system)| {
+                let href = scoped_profile_href(&name, system.as_deref());
+                view! {
+                    <span class="sum">
+                        "Profile " <A href=href.clone()>{name.clone()}</A>
+                        {move || now.with(|n| match n.as_ref().map(|(_, s)| s) {
+                            Some(Shown::Selection(s)) => format!(" version {}.", s.profile.version),
+                            _ => ".".to_string(),
+                        })}
+                    </span>
+                }
+            })}
+            <div class="right">
+                {move || profile.get().map(|(name, system)| view! {
+                    <A href=scoped_profile_href(&name, system.as_deref()) attr:class="button">
+                        "Edit the selection profile"
+                    </A>
+                })}
+                <button type="button" on:click=move |_| previewing.set(true)>
+                    "Preview another"
+                </button>
+            </div>
+        </header>
+        <Show when=move || choices.with(|c| c.len() > 1)>
+            <Tabs label="Selection profiles of this system" tabs />
+        </Show>
+        {move || match key.get() {
+            None => ().into_any(),
+            Some(ShownKey::NoFolder) => view! {
+                <NextAction line="No library folder is made from this source set yet, so make one to choose its \
+                    selection profile, or preview a profile, which needs neither a folder nor an audit."
+                    .to_string()>
+                    <A href=new_library_href(&cx.name()) attr:class="button primary">"New library folder"</A>
+                    <button type="button" on:click=move |_| previewing.set(true)>"Preview a selection"</button>
+                </NextAction>
+            }
+            .into_any(),
+            _ => match record() {
+                Some(record) => view! { <SelectionBody cx record /> }.into_any(),
+                None => match profile.get_untracked() {
+                    Some((name, _)) => view! { <NoSelection cx profile=name /> }.into_any(),
+                    None => ().into_any(),
+                },
+            },
+        }}
+        <Every cx />
+        <Drawer open=previewing title="Preview a selection">
+            // Mounted as it opens, so each opening starts afresh.
+            {move || previewing.get().then(|| view! {
+                <SelectionForm profile=None source_set=Some(cx.name()) />
+            })}
+        </Drawer>
+    }
+}
+
+/// A profile a folder uses that has no Selection yet: make one.
+#[component]
+fn NoSelection(cx: SystemContext, profile: String) -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let profile = StoredValue::new(profile);
+    let make = move |_| {
+        let request = StartSelection {
+            source_set: cx.name(),
+            revision: None,
+            profile: profile.get_value(),
+            version: None,
+        };
+        busy.set(true);
+        cx.reports.clear();
+        leptos::task::spawn_local(async move {
+            let started = api::post::<_, Job>("/selections", &request).await;
+            busy.set(false);
+            cx.reports.started(started, "Couldn't make a selection");
+        });
+    };
+    view! {
+        <NextAction line=format!(
+            "No selection is made with {} yet, so make one to see which version of each game group it keeps.",
+            profile.get_value(),
+        )>
+            <button type="button" class="primary" disabled=move || busy.get() on:click=make>
+                {format!("Make a selection with {}", profile.get_value())}
+            </button>
+        </NextAction>
+    }
+}
+
+/// The shown Selection: its game groups, your staged choices, and what it was made of.
+#[component]
+fn SelectionBody(cx: SystemContext, record: SelectionRecord) -> impl IntoView {
+    let id = record.id;
+    let pruned = record.pruned;
+    let slot = slot(&record.source_set, &record.profile.name);
+    slot.system.set(record.system.clone());
+    let data =
+        LocalResource::new(move || async move { if pruned { None } else { Some(load(id).await) } });
+    let version_path = format!(
+        "/profiles/{}/versions/{}",
+        api::segment(&record.profile.name),
+        record.profile.version
+    );
+    let saved = LocalResource::new(move || {
+        let path = version_path.clone();
+        async move { api::get::<ProfileVersion>(&path).await }
+    });
+    let loaded_version = Memo::new(move |_| saved.get().and_then(Result::ok));
+    // Seed the slot from the version this Selection was made with, unless that would drop choices staged on another.
+    Effect::new(move || {
+        let Some(loaded) = loaded_version.get() else {
+            return;
+        };
+        // Only unsaved changes can be lost: with none, what the slot holds is its own saved version.
+        let unsaved = untrack(|| slot.changes());
+        let lost = if unsaved == 0 {
+            0
+        } else {
+            slot.staged.with_untracked(|staged| {
+                staged.as_ref().map_or(0, |staged| {
+                    slot.system
+                        .with_untracked(|system| staged_changes(&loaded.profile, staged, system))
+                })
+            })
+        };
+        let base = slot.base.with_untracked(|b| b.as_ref().map(|b| b.version));
+        if reseed(base, lost, loaded.version) == Reseed::Seed {
+            slot.staged.set(Some(loaded.profile.clone()));
+            slot.base.set(Some(loaded));
+        }
+    });
+    let held = Memo::new(move |_| {
+        let loaded = loaded_version.get()?;
+        let base = slot.base.with(|b| b.as_ref().map(|b| b.version))?;
+        let changes = slot.changes();
+        (base != loaded.version && changes > 0).then(|| held_notice(base, loaded.version, changes))
+    });
+    let discard_held = move |_| {
+        if let Some(loaded) = loaded_version.get_untracked() {
+            slot.staged.set(Some(loaded.profile.clone()));
+            slot.base.set(Some(loaded));
+        }
+    };
+
+    let revision = StoredValue::new(record.dat_revision_sha256.clone());
+    let exporting = RwSignal::new(false);
+    let problem = RwSignal::new(None::<String>);
+    let export = move |file: &'static str| {
+        let name = cx.name();
+        move |chosen: Selected<GroupItem>| {
+            let games = export_games(chosen.rows.iter().map(|r| r.kept.as_slice()));
+            let path = set_model::api_path(&name, Some(file));
+            exporting.set(true);
+            problem.set(None);
+            leptos::task::spawn_local(async move {
+                let saved = api::download(&path, &ExportGames { games }, attachment_name).await;
+                exporting.set(false);
+                if let Err(message) = saved {
+                    problem.set(Some(format!(
+                        "Couldn't export the game groups you checked: {message}"
+                    )));
+                }
+            });
+        }
+    };
+    let refusal = move |rows: &[GroupItem]| {
+        let latest = cx.facts.with_untracked(|f| {
+            f.as_ref()
+                .and_then(|f| f.summary.latest.as_ref())
+                .map(|a| a.dat_revision_sha256.clone())
+        });
+        export_refusal(
+            latest.as_deref(),
+            &revision.get_value(),
+            rows.iter().any(|r| !r.kept.is_empty()),
+        )
+        .map(str::to_string)
+    };
+    let held_while = Signal::derive(move || exporting.get());
+    let actions = move || {
+        vec![
+            ToolAction::checked(Glyph::Download, "Export as a fixdat", export("fixdat"))
+                .refused_when(refusal)
+                .held_while(held_while),
+            ToolAction::checked(Glyph::Download, "Export as CSV", export("have-miss.csv"))
+                .refused_when(refusal)
+                .held_while(held_while),
+        ]
+    };
+
+    let audit_outcome = RwSignal::new(None::<Result<Job, String>>);
+    let reaudit = ReAudit::new(
+        record.source_set.clone(),
+        record.dat_revision_sha256.clone(),
+        audit_outcome,
+    );
+    let facts = selection_facts(record.clone());
+    let record = StoredValue::new(record);
+    view! {
+        <NewerVersion record=record.get_value() />
+        {move || held.get().map(|line| view! {
+            <Message kind=MessageKind::NOTICE>
+                <p>{line}</p>
+                <button type="button" on:click=discard_held>"Discard them"</button>
+            </Message>
+        })}
+        {pruned.then(|| view! {
+            <Message kind=MessageKind::NOTICE live=Live::Off>
+                <p>"This selection is pruned: only its summary is kept, so its game groups are gone. Make a \
+                    selection again to choose from them."</p>
+            </Message>
+        })}
+        {move || problem.get().map(|message| view! { <Problem message /> })}
+        {move || match data.get() {
+            None => view! { <Loading what="the game groups" /> }.into_any(),
+            Some(None) => ().into_any(),
+            Some(Some(Err(message))) => view! { <Problem message /> }.into_any(),
+            Some(Some(Ok(loaded))) => {
+                let audit = loaded.availability.audit;
+                let index = loaded.index.clone();
+                view! {
+                    {audit.is_none().then(|| view! { <NotAudited reaudit /> })}
+                    <Groups
+                        loaded
+                        staged=slot.staged
+                        source_set=record.get_value().source_set
+                        actions=actions()
+                    />
+                    <StaleGroups index staged=slot.staged />
+                    <StagedChoices record staged=slot.staged saved=Signal::derive(move || slot.base.get()) />
+                    {audit.map(|audit| view! {
+                        <Help summary="Where what you have comes from">
+                            <AvailabilitySource audit />
+                        </Help>
+                    })}
+                }
+                .into_any()
+            }
+        }}
+        <Help summary="About this selection">
+            <p>"What it leaves out stays in your source set."</p>
+            {facts}
+        </Help>
+    }
+}
+
+/// Every Selection made of the system, newest first, each a link to its page: earlier ones and previews too.
+#[component]
+fn Every(cx: SystemContext) -> impl IntoView {
     let rows = last_good_rows(move || {
-        selections.get().map(|loaded| {
-            loaded.map(|mut records| {
+        cx.facts.with(|f| {
+            f.as_ref().map(|f| {
+                let mut records = f.selections.clone();
                 records.sort_by_key(|r| std::cmp::Reverse(r.id));
-                records.into_iter().map(SelectionLine).collect::<Vec<_>>()
+                Ok::<_, String>(records.into_iter().map(SelectionLine).collect::<Vec<_>>())
             })
         })
     });
     view! {
-        {move || match selections.get() {
-            None => view! { <Loading what="its selections" /> }.into_any(),
-            Some(Err(message)) => view! { <Problem message /> }.into_any(),
-            Some(Ok(records)) if records.is_empty() => view! {
-                <NextAction line="No selection made yet. Preview one to see which release of each game group a \
-                    selection profile keeps; a preview needs no audit."
-                    .to_string()>
-                    <A href=preview_href(&name.get_value()) attr:class="button primary">
-                        "Preview a selection"
-                    </A>
-                </NextAction>
-            }
-            .into_any(),
-            Some(Ok(_)) => view! {
-                <p class="stage-sub">
-                    <A href=preview_href(&name.get_value())>"Preview a selection"</A>
-                </p>
-            }
-            .into_any(),
-        }}
         <Show when=move || rows.with(|r| !r.is_empty())>
-            <List
-                id="set-selections"
-                label="Selections"
-                rows
-                empty="No selection made yet."
-                placeholder="Filter by profile"
-                detail=Callback::new(|row: SelectionLine| row.detail())
-            />
+            <Help summary="Every selection of this system">
+                <List
+                    id="set-selections"
+                    label="Selections"
+                    rows
+                    scope="selections"
+                    empty="No selection made yet."
+                    placeholder="Filter by profile"
+                    detail=Callback::new(|row: SelectionLine| row.detail())
+                />
+            </Help>
         </Show>
     }
 }
 
-/// A selection made for the source set.
+/// A selection made of the source set.
 #[derive(Clone, PartialEq)]
 struct SelectionLine(SelectionRecord);
 
@@ -84,12 +480,12 @@ impl SelectionLine {
     fn detail(&self) -> AnyView {
         let s = &self.0;
         let used = if s.library_folders.is_empty() {
-            "No library folder uses it.".to_string()
+            "A preview: no library folder is built from it.".to_string()
         } else {
             crate::system_model::count(
                 s.library_folders.len(),
-                "library folder uses it",
-                "library folders use it",
+                "library folder is built from it",
+                "library folders are built from it",
             )
         };
         view! {
@@ -104,7 +500,6 @@ impl SelectionLine {
                 <dd>{when(&s.created_at)}</dd>
             </dl>
             <p class="note">{used}</p>
-            <p><A href=format!("/selections/{}", s.id)>{format!("Open selection #{}", s.id)}</A></p>
         }
         .into_any()
     }
@@ -133,7 +528,7 @@ impl ListRow for SelectionLine {
             SelectionCol::Kept => Column::new("kept", "Kept", Width::Fixed(6.0))
                 .sortable()
                 .numeric()
-                .hint("How many game groups it keeps a release of"),
+                .hint("How many game groups it keeps a version of"),
             SelectionCol::Unresolved => Column::new("unresolved", "Unresolved", Width::Fixed(7.0))
                 .sortable()
                 .numeric()

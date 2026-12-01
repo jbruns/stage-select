@@ -611,6 +611,54 @@ pub fn group_counts(groups: &[SelectionGroup]) -> GroupCounts {
     counts
 }
 
+/// The statuses a list of game groups always counts, even at zero: what was chosen, what waits on your choice, and
+/// what was left out.
+pub const ALWAYS_COUNTED: [GroupStatus; 3] = [
+    GroupStatus::Chosen,
+    GroupStatus::Unresolved,
+    GroupStatus::Excluded,
+];
+
+/// The strip of counts over a list of game groups, one per row's status: chosen, unresolved and left out always, and
+/// the others when a row has them, in the vocabulary's order.
+pub fn status_counts(statuses: impl IntoIterator<Item = GroupStatus>) -> Vec<(GroupStatus, usize)> {
+    use crate::parts::status::Status;
+    let mut counts: BTreeMap<usize, usize> = BTreeMap::new();
+    let rank = |s: GroupStatus| GroupStatus::ALL.iter().position(|a| *a == s).unwrap_or(0);
+    for status in statuses {
+        *counts.entry(rank(status)).or_default() += 1;
+    }
+    GroupStatus::ALL
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &status)| {
+            let n = counts.get(&i).copied().unwrap_or(0);
+            (n > 0 || ALWAYS_COUNTED.contains(&status)).then_some((status, n))
+        })
+        .collect()
+}
+
+/// The rule that decided a game group, for its row: the rule that kept its first kept game, or else why its first
+/// game was left out.
+pub fn group_rule(group: &SelectionGroup) -> String {
+    if let Some(kept) = group.kept.first() {
+        rule_text(&kept.rule)
+    } else if let Some(left_out) = group.left_out.first() {
+        left_out_text(left_out)
+    } else {
+        String::new()
+    }
+}
+
+/// What saving staged choices does beyond this system, said before you save: a new version of the profile, which every
+/// library folder that uses it builds from next.
+pub fn save_note(profile: &str, next: u32) -> String {
+    format!(
+        "Saving makes version {next} of {profile}. Every library folder that uses {profile} builds from it next, here \
+         and in other systems."
+    )
+}
+
 /// Confirms the engine's pick, or your checked releases, in every unresolved group you haven't staged a choice
 /// for, and says how many it confirmed.
 pub fn confirm_unresolved(
@@ -926,6 +974,54 @@ mod tests {
             choice: None,
             drift: false,
         }
+    }
+
+    #[test]
+    fn chosen_unresolved_and_left_out_are_always_counted_and_the_rest_when_present() {
+        assert_eq!(
+            status_counts([GroupStatus::Chosen, GroupStatus::Chosen]),
+            [
+                (GroupStatus::Unresolved, 0),
+                (GroupStatus::Chosen, 2),
+                (GroupStatus::Excluded, 0)
+            ]
+        );
+        assert_eq!(
+            status_counts([
+                GroupStatus::Excluded,
+                GroupStatus::YourChoice,
+                GroupStatus::Unresolved
+            ]),
+            [
+                (GroupStatus::Unresolved, 1),
+                (GroupStatus::YourChoice, 1),
+                (GroupStatus::Chosen, 0),
+                (GroupStatus::Excluded, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_groups_rule_is_the_one_that_kept_it_or_else_why_it_was_left_out() {
+        let kept = group("pong", "Pong (USA)", &[], &[]);
+        assert_eq!(group_rule(&kept), rule_text(&rule()));
+        let mut left = group("demo", "Demo (USA)", &[], &["Demo (USA)"]);
+        left.kept.clear();
+        assert_eq!(group_rule(&left), left_out_text(&left.left_out[0]));
+        assert!(
+            group_rule(&left).starts_with("Demo"),
+            "{}",
+            group_rule(&left)
+        );
+    }
+
+    #[test]
+    fn saving_says_it_changes_every_folder_that_uses_the_profile() {
+        assert_eq!(
+            save_note("Everyday", 4),
+            "Saving makes version 4 of Everyday. Every library folder that uses Everyday builds from it next, here \
+             and in other systems."
+        );
     }
 
     #[test]

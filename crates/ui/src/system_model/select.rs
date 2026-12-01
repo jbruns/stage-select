@@ -1,50 +1,247 @@
-//! The Select stage's block: the latest Selection, and its unresolved Game Groups.
+//! The Select stage: which Selection it shows, and its block.
+//!
+//! A Selection Profile is bound to a Library Folder, so the system has one current Selection per profile its folders
+//! use: the latest made with that profile, a preview included, since resolving makes one before any folder builds it.
+//! The stage shows one at a time, picked by profile in the URL's `profile`.
+
+use stage_select_api::SelectionRecord;
 
 use super::{NO_FIGURE, StageBlock, SystemFacts, count};
 use crate::parts::status::StageState;
 
-/// Waits on you while the latest Selection leaves a Game Group unresolved. Off until there is an audit to select from.
-pub fn block(facts: &SystemFacts) -> StageBlock {
-    let Some(selection) = &facts.selection else {
-        return StageBlock::new(StageState::NoSelection, NO_FIGURE)
-            .facts("No selection yet", "Preview one from its profile")
-            .off(!facts.audited());
+/// The URL key of the profile whose Selection the stage shows.
+pub const PROFILE_KEY: &str = "profile";
+
+/// The profiles the system's Library Folders use, in name order, each once.
+pub fn folder_profiles(facts: &SystemFacts) -> Vec<String> {
+    let mut profiles: Vec<String> = facts
+        .summary
+        .library_folders
+        .iter()
+        .map(|f| f.profile.clone())
+        .collect();
+    profiles.sort();
+    profiles.dedup();
+    profiles
+}
+
+/// The current Selection of `profile` among the source set's `selections`: the latest made with it.
+pub fn current<'a>(
+    selections: &'a [SelectionRecord],
+    profile: &str,
+) -> Option<&'a SelectionRecord> {
+    selections
+        .iter()
+        .filter(|s| s.profile.name == profile)
+        .max_by_key(|s| s.id)
+}
+
+/// The profile the stage shows: the one `wanted` names when a folder uses it, else the first.
+pub fn picked<'a>(profiles: &'a [String], wanted: Option<&str>) -> Option<&'a str> {
+    wanted
+        .and_then(|w| profiles.iter().find(|p| *p == w))
+        .or_else(|| profiles.first())
+        .map(String::as_str)
+}
+
+/// One profile a folder uses, as the picker offers it: its current Selection's id and unresolved Game Groups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileChoice {
+    pub name: String,
+    /// Its current Selection, when one is made.
+    pub selection: Option<i64>,
+    pub unresolved: usize,
+}
+
+/// What the stage shows.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shown {
+    /// No Library Folder, so no Selection: make one, or preview a profile.
+    NoFolder,
+    /// A folder uses `profile`, but no Selection is made with it yet.
+    NoSelection { profile: String },
+    /// The current Selection of the profile picked.
+    Selection(Box<SelectionRecord>),
+}
+
+/// What the stage shows, by identity: a reload that leaves it the same keeps the list, its open row and checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShownKey {
+    NoFolder,
+    NoSelection(String),
+    Selection(i64),
+}
+
+impl Shown {
+    pub fn key(&self) -> ShownKey {
+        match self {
+            Shown::NoFolder => ShownKey::NoFolder,
+            Shown::NoSelection { profile } => ShownKey::NoSelection(profile.clone()),
+            Shown::Selection(s) => ShownKey::Selection(s.id),
+        }
+    }
+}
+
+/// The profiles the picker offers, and what the stage shows for the profile `wanted`.
+pub fn shown(facts: &SystemFacts, wanted: Option<&str>) -> (Vec<ProfileChoice>, Shown) {
+    let profiles = folder_profiles(facts);
+    let choices = profiles
+        .iter()
+        .map(|name| {
+            let selection = current(&facts.selections, name);
+            ProfileChoice {
+                name: name.clone(),
+                selection: selection.map(|s| s.id),
+                unresolved: selection.map_or(0, |s| s.summary.unresolved),
+            }
+        })
+        .collect();
+    let shown = match picked(&profiles, wanted) {
+        None => Shown::NoFolder,
+        Some(profile) => match current(&facts.selections, profile) {
+            Some(s) => Shown::Selection(Box::new(s.clone())),
+            None => Shown::NoSelection {
+                profile: profile.to_string(),
+            },
+        },
     };
-    let summary = &selection.summary;
-    let state = if summary.unresolved > 0 {
+    (choices, shown)
+}
+
+/// The link the picker gives the profile `name`: none for the first, which the stage shows without one.
+pub fn profile_tab<'a>(choices: &[ProfileChoice], name: &'a str) -> Option<&'a str> {
+    (choices.first().map(|c| c.name.as_str()) != Some(name)).then_some(name)
+}
+
+/// What becomes of the choices staged for a profile when its shown Selection's profile `version` loads, given the
+/// version they were staged on (`base`) and how many unsaved `changes` set them apart from the loaded version: zero
+/// when nothing is staged since `base`, whatever the loaded version holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reseed {
+    /// Start from the loaded version: nothing was staged, or the loaded version already holds what was staged, as
+    /// once they are saved.
+    Seed,
+    /// Keep them: they were staged on this version.
+    Keep,
+    /// Keep them on their older version, and say a save is refused until you discard them: never drop them.
+    Hold,
+}
+
+pub fn reseed(base: Option<u32>, changes: usize, version: u32) -> Reseed {
+    match base {
+        None => Reseed::Seed,
+        Some(base) if base == version => Reseed::Keep,
+        Some(_) if changes == 0 => Reseed::Seed,
+        Some(_) => Reseed::Hold,
+    }
+}
+
+/// The notice over choices held on an older version than the shown Selection's.
+pub fn held_notice(base: u32, version: u32, changes: usize) -> String {
+    format!(
+        "Your {} {} staged on version {base} of this profile, and this selection is of version {version}. Saving \
+         them is refused: discard them to stage your choices on version {version}.",
+        changes,
+        if changes == 1 {
+            "change is"
+        } else {
+            "changes are"
+        },
+    )
+}
+
+/// The Games an export of the checked game groups lists: those each keeps, each once, in order.
+pub fn export_games<'a>(kept: impl IntoIterator<Item = &'a [String]>) -> Vec<String> {
+    let mut games: Vec<String> = Vec::new();
+    for title in kept.into_iter().flatten() {
+        if !games.contains(title) {
+            games.push(title.clone());
+        }
+    }
+    games
+}
+
+/// Why the checked game groups can't be exported: an export lists what the latest audit says you have, so it needs
+/// an audit of the Selection's DAT revision, and a game to list.
+pub fn export_refusal(
+    latest_audit_revision: Option<&str>,
+    selection_revision: &str,
+    keeps_a_game: bool,
+) -> Option<&'static str> {
+    match latest_audit_revision {
+        None => Some("No audit says what you have: audit this system first"),
+        Some(revision) if revision != selection_revision => {
+            Some("The latest audit is of another DAT revision than this selection")
+        }
+        _ if !keeps_a_game => Some("The game groups you checked keep no game"),
+        _ => None,
+    }
+}
+
+/// Waits on you while the current Selection of a profile a Library Folder uses leaves a Game Group unresolved. Off
+/// without a Library Folder, as there is no Selection then; a preview needs neither a folder nor an audit.
+pub fn block(facts: &SystemFacts) -> StageBlock {
+    let (choices, _) = shown(facts, None);
+    if choices.is_empty() {
+        return StageBlock::new(StageState::NoFolder, NO_FIGURE)
+            .facts("No library folder", "Preview a profile meanwhile")
+            .off(true);
+    }
+    let unresolved: usize = choices.iter().map(|c| c.unresolved).sum();
+    let made: Vec<&SelectionRecord> = choices
+        .iter()
+        .filter_map(|c| current(&facts.selections, &c.name))
+        .collect();
+    let state = if unresolved > 0 {
         StageState::Unresolved
+    } else if made.len() < choices.len() {
+        StageState::NoSelection
     } else {
         StageState::Selected
     };
-    StageBlock::new(state, summary.kept.to_string())
-        .facts(
+    let block = match (choices.as_slice(), made.as_slice()) {
+        ([choice], []) => StageBlock::new(state, NO_FIGURE)
+            .facts("No selection yet", format!("Profile {}", choice.name)),
+        ([_], [selection]) => {
+            let summary = &selection.summary;
+            StageBlock::new(state, summary.kept.to_string()).facts(
+                format!(
+                    "Keeps {} of {}",
+                    summary.kept,
+                    count(summary.groups, "game group", "game groups")
+                ),
+                format!(
+                    "{} v{}, {} unresolved",
+                    selection.profile.name, selection.profile.version, summary.unresolved
+                ),
+            )
+        }
+        _ => StageBlock::new(state, choices.len().to_string()).facts(
+            count(choices.len(), "profile", "profiles"),
             format!(
-                "Keeps {} of {}",
-                summary.kept,
-                count(summary.groups, "game group", "game groups")
+                "{} made, {} unresolved",
+                count(made.len(), "selection", "selections"),
+                unresolved
             ),
-            format!(
-                "Selection #{}, {} unresolved",
-                selection.id, summary.unresolved
-            ),
-        )
-        .waits(summary.unresolved > 0)
+        ),
+    };
+    block.waits(unresolved > 0)
 }
 
 #[cfg(test)]
 mod tests {
-    use stage_select_api::SelectionRecord;
+    use stage_select_api::{BoundFolder, SelectionRecord};
 
     use super::super::tests::{facts, verified};
     use super::*;
 
-    pub(crate) fn selection(unresolved: usize) -> SelectionRecord {
+    pub(crate) fn selection_of(id: i64, profile: &str, unresolved: usize) -> SelectionRecord {
         serde_json::from_value(serde_json::json!({
-            "id": 2,
+            "id": id,
             "source_set": "NES",
             "dat_revision_sha256": "abc",
             "dat_revision_version": "20260101",
-            "profile": { "name": "Everyday", "version": 1 },
+            "profile": { "name": profile, "version": 1 },
             "latest_profile_version": 1,
             "job": null,
             "system": "Nintendo - NES",
@@ -58,21 +255,179 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn the_select_stage_waits_while_a_game_group_is_unresolved() {
-        assert!(block(&facts()).off);
-        assert!(!block(&verified()).off);
+    fn folder(id: i64, profile: &str) -> BoundFolder {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "root": "play",
+            "path": format!("nes-{id}"),
+            "profile": profile,
+            "status": "current",
+        }))
+        .unwrap()
+    }
 
+    fn with_folders(profiles: &[&str]) -> SystemFacts {
         let mut f = verified();
-        f.selection = Some(selection(0));
+        f.summary.library_folders = profiles
+            .iter()
+            .enumerate()
+            .map(|(i, p)| folder(i as i64 + 1, p))
+            .collect();
+        f
+    }
+
+    #[test]
+    fn each_profile_a_folder_uses_shows_its_latest_selection() {
+        let selections = vec![
+            selection_of(1, "Everyday", 0),
+            selection_of(4, "Handheld", 0),
+            selection_of(3, "Everyday", 2),
+            selection_of(2, "Handheld", 1),
+        ];
+        assert_eq!(current(&selections, "Everyday").map(|s| s.id), Some(3));
+        assert_eq!(current(&selections, "Handheld").map(|s| s.id), Some(4));
+        assert_eq!(current(&selections, "Other"), None);
+
+        let mut f = with_folders(&["Handheld", "Everyday", "Everyday"]);
+        f.selections = selections;
+        assert_eq!(folder_profiles(&f), ["Everyday", "Handheld"]);
+        let (choices, shown) = shown(&f, None);
+        assert_eq!(
+            choices,
+            [
+                ProfileChoice {
+                    name: "Everyday".into(),
+                    selection: Some(3),
+                    unresolved: 2
+                },
+                ProfileChoice {
+                    name: "Handheld".into(),
+                    selection: Some(4),
+                    unresolved: 0
+                },
+            ]
+        );
+        assert!(matches!(shown, Shown::Selection(s) if s.id == 3));
+    }
+
+    #[test]
+    fn the_profile_in_the_url_picks_the_selection_shown() {
+        let profiles = vec!["Everyday".to_string(), "Handheld".to_string()];
+        assert_eq!(picked(&profiles, Some("Handheld")), Some("Handheld"));
+        assert_eq!(picked(&profiles, None), Some("Everyday"));
+        // A profile no folder here uses falls back to the first.
+        assert_eq!(picked(&profiles, Some("Gone")), Some("Everyday"));
+        assert_eq!(picked(&[], Some("Everyday")), None);
+
+        let mut f = with_folders(&["Everyday", "Handheld"]);
+        f.selections = vec![
+            selection_of(1, "Everyday", 0),
+            selection_of(2, "Handheld", 0),
+        ];
+        let (choices, shown) = shown(&f, Some("Handheld"));
+        assert!(matches!(shown, Shown::Selection(s) if s.id == 2));
+        // The first profile's link names none, so the stage's own link opens on it.
+        assert_eq!(profile_tab(&choices, "Everyday"), None);
+        assert_eq!(profile_tab(&choices, "Handheld"), Some("Handheld"));
+    }
+
+    #[test]
+    fn without_a_library_folder_there_is_no_selection_to_show() {
+        let mut f = verified();
+        // A preview is a selection too, but no folder makes it current.
+        f.selections = vec![selection_of(1, "Everyday", 3)];
+        assert_eq!(shown(&f, Some("Everyday")), (vec![], Shown::NoFolder));
+        let b = block(&f);
+        assert!(b.off && !b.waits);
+        assert_eq!(b.first, "No library folder");
+
+        let f = with_folders(&["Everyday"]);
+        assert_eq!(
+            shown(&f, None).1,
+            Shown::NoSelection {
+                profile: "Everyday".into()
+            }
+        );
+        let b = block(&f);
+        assert!(!b.off && !b.waits);
+        assert_eq!(b.state.label, "No selection");
+        assert_eq!(b.second, "Profile Everyday");
+    }
+
+    #[test]
+    fn the_select_stage_waits_while_a_current_selection_leaves_a_game_group_unresolved() {
+        assert!(block(&facts()).off);
+
+        let mut f = with_folders(&["Everyday"]);
+        f.selections = vec![selection_of(1, "Everyday", 0)];
         let b = block(&f);
         assert!(!b.waits);
         assert_eq!(b.figure, "7");
         assert_eq!(b.first, "Keeps 7 of 8 game groups");
+        assert_eq!(b.second, "Everyday v1, 0 unresolved");
 
-        f.selection = Some(selection(2));
+        f.selections.push(selection_of(2, "Everyday", 2));
         let b = block(&f);
         assert!(b.waits);
         assert_eq!(b.state.label, "Unresolved");
+
+        // An older selection's unresolved groups don't count once a newer one resolves them.
+        f.selections.push(selection_of(3, "Everyday", 0));
+        assert!(!block(&f).waits);
+
+        // Nor does a preview of a profile no folder uses.
+        f.selections.push(selection_of(4, "Preview", 5));
+        assert!(!block(&f).waits);
+
+        // Any profile a folder uses counts.
+        let mut two = with_folders(&["Everyday", "Handheld"]);
+        two.selections = vec![
+            selection_of(1, "Everyday", 0),
+            selection_of(2, "Handheld", 1),
+        ];
+        let b = block(&two);
+        assert!(b.waits);
+        assert_eq!(b.figure, "2");
+        assert_eq!(b.first, "2 profiles");
+        assert_eq!(b.second, "2 selections made, 1 unresolved");
+    }
+
+    #[test]
+    fn staged_choices_follow_a_new_version_only_when_none_would_be_lost() {
+        assert_eq!(reseed(None, 0, 3), Reseed::Seed);
+        assert_eq!(reseed(Some(3), 2, 3), Reseed::Keep);
+        // Saved as version 4: what was staged on 3 is what 4 holds, so nothing sets them apart.
+        assert_eq!(reseed(Some(3), 0, 4), Reseed::Seed);
+        // Another version arrived while choices were staged: they stay, held.
+        assert_eq!(reseed(Some(3), 2, 4), Reseed::Hold);
+        assert_eq!(
+            held_notice(3, 4, 1),
+            "Your 1 change is staged on version 3 of this profile, and this selection is of version 4. Saving them \
+             is refused: discard them to stage your choices on version 4."
+        );
+    }
+
+    #[test]
+    fn an_export_lists_the_games_the_checked_groups_keep_from_an_audit_of_their_revision() {
+        let a = vec!["Saga (Disc 1)".to_string(), "Saga (Disc 2)".to_string()];
+        let b: Vec<String> = vec![];
+        let c = vec!["Pong (USA)".to_string(), "Saga (Disc 1)".to_string()];
+        assert_eq!(
+            export_games([a.as_slice(), b.as_slice(), c.as_slice()]),
+            ["Saga (Disc 1)", "Saga (Disc 2)", "Pong (USA)"]
+        );
+        assert_eq!(export_refusal(Some("abc"), "abc", true), None);
+        assert_eq!(
+            export_refusal(None, "abc", true),
+            Some("No audit says what you have: audit this system first")
+        );
+        assert_eq!(
+            export_refusal(Some("def"), "abc", true),
+            Some("The latest audit is of another DAT revision than this selection")
+        );
+        assert_eq!(
+            export_refusal(Some("abc"), "abc", false),
+            Some("The game groups you checked keep no game")
+        );
     }
 }
