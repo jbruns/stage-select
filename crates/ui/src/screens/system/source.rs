@@ -1,5 +1,5 @@
 //! The Source stage: the Source Set itself. Where it is, its DAT, its Evidence and when it was registered; its kept
-//! files and its DAT's additions, each a count and a link to their view; its permissions and its history; and, until
+//! files and its DAT's additions, each a count and a link (kept files to Activity's list, filtered to this set); its permissions and its history; and, until
 //! #449, its settings at the foot. An unusable folder shows what is wrong and how to recover first.
 
 use std::cmp::Ordering;
@@ -59,7 +59,7 @@ fn Kept(cx: SystemContext) -> impl IntoView {
     view! {
         {back(cx)}
         <h2>"Kept files"</h2>
-        <KeptFiles place=KeptPlace::SourceSet(cx.name()) refresh=cx.refresh />
+        <KeptFiles place=KeptPlace::SourceSet(cx.name()) />
     }
 }
 
@@ -170,7 +170,11 @@ fn Main(cx: SystemContext) -> impl IntoView {
                     {move || match counts.get() {
                         None => "…".into_any(),
                         Some(Err(message)) => view! { <Problem message /> }.into_any(),
-                        Some(Ok((kept, _))) => link(VIEW_KEPT, kept, "kept file", "kept files").into_any(),
+                        // Listed, deleted and restored in Activity's kept files, filtered to this source set.
+                        Some(Ok((kept, _))) => {
+                            let href = KeptPlace::SourceSet(name.get_value()).kept_href();
+                            view! { <A href=href>{count(kept, "kept file", "kept files")}</A> }.into_any()
+                        }
                     }}
                 </dd>
                 <dt>"Additions"</dt>

@@ -75,6 +75,9 @@ captures the page down to that notice. folder-picker opens the source set form's
 kept-across checks every row of Activity's kept files, of play/atari-2600-spare and `drop`, chooses Delete…, and
 asserts the review shows files of two places, one line for each place's plan, and Approve above the files saying a
 deleted kept file is gone for good. It plans those deletions in the scratch store, once per theme and width.
+kept-restore-across chooses Restore… instead, and asserts Approve above the files saying nothing is overwritten,
+the ingest folder's line saying what a restore does there, and the library folder's listed apart with "Plan the
+cleanup". It plans the ingest folder's restore in the scratch store, and approves nothing.
 
 Layout assertions run on the systems, Profiles and kept-files screens (LAYOUT_SCREENS) in each theme and width, and
 the run prints each as PASS or FAIL and exits non-zero if any fails: no horizontal page scroll at 1440 and 1000 wide,
@@ -83,8 +86,11 @@ On the Profiles screens (profile, profile-system, which opens the editor scoped 
 new-profile): the profiles, the editor and the preview side by side at 1440, the profiles 240px and the preview 420px
 wide, and stacked below 1100px; and the editor's scope the one the URL names. On Activity's kept files (activity-kept,
 activity-kept-place) they assert the selection bar sits above the rows saying what checking allows, and that deleting
-every kept file of a place is refused until one place is chosen; kept-deletion-old-link asserts a saved link to a
-library folder's own deletion review lands on that review in Activity. On the system page (the system-* screens and
+every kept file of a place is refused until one place is chosen; kept-deletion-old-link and kept-restore-old-link
+assert a saved link to a library folder's own deletion review, or to an ingest folder's own restore review, lands on
+that review in Activity; kept-restore asserts the restore's review puts Approve above the files and says what a
+restore does for the ingest folder; and ingest-kept and source-set-kept assert a place's own kept files are a link
+into Activity, with no list of their own. On the system page (the system-* screens and
 the old source-set ones), the pipeline shows five stages with the path's stage the one selected and no `tab` left in
 the query, each lands on the stage LANDS_ON names (an old `?tab=` link redirects to its stage), system-audit-failed
 says what failed and offers "Audit again", system-audit-no-game lists the entries of no game, and
@@ -176,7 +182,8 @@ SCREENS = {
     "ingest": "/ingest",
     "ingest-folder": "/ingest/drop",
     "ingest-kept": "/ingest/drop?tab=kept",
-    "ingest-kept-restore": "/ingest/drop?tab=kept&kept-restore={ingest_restore}",
+    "kept-restore": "/activity/kept?restoring=ingest-folder-{ingest_restore}",
+    "kept-restore-old-link": "/ingest/drop?tab=kept&kept-restore={ingest_restore}",
     "source-set-kept": "/systems/{findings_set}?tab=kept",
     "ingest-plan": "/ingest/drop?tab=plan",
     "ingest-addition-plan": "/ingest/drop?tab=plan&plan={addition_plan}",
@@ -185,6 +192,7 @@ SCREENS = {
     "activity-kept": "/activity/kept",
     "activity-kept-place": "/activity/kept?place=library-folder:{kept_library}",
     "kept-across": "/activity/kept",
+    "kept-restore-across": "/activity/kept",
     "activity-running": "/activity",
     "welcome": "/welcome",
     "roots": "/settings/roots",
@@ -271,7 +279,8 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "source-set", "old-source-set-link", "systems-rail-end", "systems-keys-in-dialog",
                   "profile", "profile-system", "new-profile",
                   "activity-kept", "activity-kept-place", "kept-across", "kept-deletion", "library-kept",
-                  "kept-deletion-old-link",
+                  "kept-deletion-old-link", "kept-restore", "kept-restore-old-link", "kept-restore-across",
+                  "ingest-kept",
                   "source-set-repair", "source-set-kept", "system-source", "system-audit", "system-audit-no-game",
                   "system-audit-failed", "system-repair", "system-select", "system-build",
                   "system-audit-unmatched", "system-keys"}
@@ -332,6 +341,37 @@ def layout(page, name, width):
             refused == (name == "activity-kept"),
             f"{name} at {width}: deleting every kept file of a place is refused until one place is chosen "
             f"(refused: {refused})",
+        ))
+    if name == "kept-restore-old-link":
+        here = urllib.parse.urlsplit(page.url)
+        query = urllib.parse.parse_qs(here.query)
+        results.append((
+            here.path == "/activity/kept" and query.get("restoring", [""])[0].startswith("ingest-folder-"),
+            f"{name} at {width}: a saved link to an ingest folder's restore reopens it in Activity "
+            f"({here.path}?{here.query})",
+        ))
+    if name == "kept-restore":
+        k = page.evaluate(KEPT_MEASURE)
+        results.append((
+            k["approve"] is not None and k["grid"] is not None and k["approve"] < k["grid"]
+            and k["nothingOverwritten"] and "assesses it again" in k["linesText"],
+            f"{name} at {width}: Approve sits above the files ({k['approve']} < {k['grid']}), says nothing is "
+            f"overwritten ({k['nothingOverwritten']}), and the ingest folder's line says what a restore does there "
+            f"({k['linesText']!r})",
+        ))
+    if name in ("ingest-kept", "source-set-kept"):
+        k = page.evaluate(KEPT_MEASURE)
+        results.append((
+            k["grid"] is None and k["openInActivity"],
+            f"{name} at {width}: the place's kept files are a link into Activity, with no list or restore of its own "
+            f"(grid {k['grid']}, link {k['openInActivity']})",
+        ))
+    if name == "system-source":
+        hrefs = page.evaluate("[...document.querySelectorAll('main a')].map(a => a.getAttribute('href'))")
+        kept = [h for h in hrefs if h and h.startswith("/activity/kept?place=source-set")]
+        results.append((
+            bool(kept),
+            f"{name} at {width}: the source set's kept files link into Activity's list, filtered to it ({kept})",
         ))
     if name == "kept-deletion-old-link":
         here = urllib.parse.urlsplit(page.url)
@@ -656,6 +696,10 @@ KEPT_MEASURE = """
   return {
     grid: top(grid), bar: top(bar), barText: bar?.textContent.trim() ?? null, approve: top(approve),
     goneForGood: document.body.textContent.includes('A deleted kept file is gone for good'),
+    nothingOverwritten: document.body.textContent.includes('Nothing is overwritten'),
+    linesText: [...document.querySelectorAll('.place-lines li')].map((l) => l.textContent.trim()).join(' | '),
+    planCleanup: [...document.querySelectorAll('.place-lines button')].some((b) => b.textContent.includes('Plan the cleanup')),
+    openInActivity: [...document.querySelectorAll('a')].some((a) => a.textContent.includes("Open these in Activity's kept files")),
     places: [...new Set(places.filter(Boolean))],
     placeLines: document.querySelectorAll('.place-lines li').length,
     refusedAction: [...document.querySelectorAll('.list-toolbar button.refused')].map((b) => b.textContent.trim()),
@@ -685,8 +729,42 @@ def kept_across(page):
     return page
 
 
+def kept_restore_across(page):
+    """Activity's kept files with every row checked, of play/atari-2600-spare and `drop`, and Restore… chosen: the
+    ingest folder's restore planned and approved here, the library folder's files listed apart to go back through its
+    cleanup, and Approve above the files."""
+    page.locator(".list-head input[type=checkbox]").click()
+    page.locator(".list-bar").get_by_role("button", name="Restore…").click()
+    page.locator(".place-lines").first.wait_for(timeout=15000)
+    page.wait_for_timeout(500)
+    m = page.evaluate(KEPT_MEASURE)
+    DRIVEN_CHECKS.append((
+        m["approve"] is not None and m["grid"] is not None and m["approve"] < m["grid"] and m["nothingOverwritten"],
+        f"kept-restore-across: Approve sits above the files ({m['approve']} < {m['grid']}) and says nothing is "
+        f"overwritten ({m['nothingOverwritten']})",
+    ))
+    DRIVEN_CHECKS.append((
+        m["planCleanup"] and "assesses it again" in m["linesText"] and "through its cleanup" in m["linesText"],
+        f"kept-restore-across: each place's line says what a restore does there, the library folder's offering "
+        f"Plan the cleanup ({m['planCleanup']}): {m['linesText']!r}",
+    ))
+    # The files no plan covers are in the URL: loading it again, as coming back to it does, rebuilds the hand-off.
+    files = urllib.parse.parse_qs(urllib.parse.urlsplit(page.url).query).get("files", [""])[0]
+    page.reload()
+    page.locator(".place-lines").first.wait_for(timeout=15000)
+    page.wait_for_timeout(1000)
+    again = page.evaluate(KEPT_MEASURE)
+    DRIVEN_CHECKS.append((
+        "library-folder-" in files and again["planCleanup"] and "through its cleanup" in again["linesText"],
+        f"kept-restore-across: the library folder's files are in the URL's files ({files!r}) and loading it again "
+        f"still offers Plan the cleanup ({again['planCleanup']})",
+    ))
+    return page
+
+
 DRIVEN = {
     "kept-across": kept_across,
+    "kept-restore-across": kept_restore_across,
     "systems-filtered": filtered,
     "systems-rail-end": rail_end,
     "systems-keys-in-dialog": keys_in_dialog,

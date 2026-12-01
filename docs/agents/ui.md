@@ -42,8 +42,8 @@ the shape; a departure not named here is a defect.
   editor (see "Profiles" below), Settings › Storage policy, Settings › Operations (the plain tables inside its form included), and First
   run ("Set up Stage Select", `/welcome`). None has the shared list or a strip of counts.
 - **Prose**: About is prose by design, with no list.
-- **A list with no strip of counts**, because every row is one kind: Settings › Unregistered, a source set's Kept files
-  tab and Additions (`/additions` and Source Set › Additions). Activity › Kept files has a strip of the space kept
+- **A list with no strip of counts**, because every row is one kind: Settings › Unregistered and Additions
+  (`/additions` and Source Set › Additions). Activity › Kept files has a strip of the space kept
   per kind of place and in all, which doesn't filter: its filters are the "Kept in", "Set aside by" and "Older than"
   selects beside the filter text.
 - **A table inside a page**: Source Set › Overview's "By region" stays a plain table of counts by region, not rows
@@ -75,16 +75,23 @@ Approve is never below the list, and no paragraph sits above it.
 - **One kept-files list**: Activity › Kept files, `screens::kept::KeptFiles` without `place`, lists every place's kept
   files (library folders, ingest folders, source sets, additions sets), filtered by place (`place`: a kind's slug,
   `source-set`, or one place's, `source-set:<name>`, `library-folder:<id>`), by what set a file aside (`by`) and by
-  age (`age`, in days), with the space kept per kind of place and in total. Its bar deletes the checked files, and
-  its toolbar every kept file of the one place filtered to, as one deletion per place through each place's own
-  routes, reviewed together in the list's place while the URL's `deleting` names them (`source-set-5,
-  library-folder-9`), and approved place by place in one action: a place that refuses says why under the Approve
-  bar and doesn't stop the others, and each file's outcome shows under its place. Its pure parts (rows, filters,
-  space, splitting by place, `Deletions`) are in `kept_model`. A place's Kept tab (`KeptFiles { place }`, on a
-  library folder and under each additions set) is a link into that list filtered to the place
-  (`KeptPlace::kept_href`). A place whose kept files can be restored (a source set's or an ingest folder's) keeps its own list too, with
-  deleting and restoring planned and reviewed in place (`kept-deletion` and `kept-restore`, or `{scope}-…`), until
-  restoring moves to Activity's list.
+  age (`age`, in days), with the space kept per kind of place and in total. Its bar restores or deletes the checked
+  files, and its toolbar deletes every kept file of the one place filtered to. Either plans one plan per place in one
+  request (`POST /kept-plannings`, polled until made), reviewed together in the list's place while the URL's
+  `deleting` or `restoring` names them (`source-set-5,library-folder-9`), and approved in one action as one Kept files
+  job (`POST /kept-approvals`), its id in the URL's `approval`. The checked files no plan covers (refused, of a place
+  planning made no plan for, or going back their own way) go in the URL's `files` (`kept_model::files_token`), so
+  the review rebuilds them when you come back (`unnamed`); a Kept files job's row in Activity links to `?approval=`
+  alone, which rebuilds the review from its report (`kept_model::reviewed`). The job shows where it was started, with
+  its meter and cancel, queued or running, named for what it does (`JobOutcome { cancel_label }`), and `GET /kept-approvals/{job}` gives each file its outcome under its place: a place that
+  refuses or isn't reached says why and leaves its files kept, without stopping the others. Restore is refused in the
+  bar only when no checked file can go back (`kept_model::restore_refusal`); the review lists each file that can't,
+  with why, and each place's line says what a restore does there (`KeptPlace::restore_does`). A library folder's
+  kept files go back through its cleanup and an additions set's by restoring each addition, so the review lists those
+  places apart, with "Plan the cleanup" and a link to each addition, not under the one approval. Its pure parts (rows,
+  filters, space, `split`, `made`, `KeptPlans` and the job's report) are in `kept_model`. A place's Kept tab
+  (`KeptFiles { place }`) is a link into that list filtered to the place (`KeptPlace::kept_href`), and an old link to
+  a place's own review of a deletion or a restore redirects to that review in Activity.
 - **One tab mechanism.** The current tab is always in the URL, so a reload and a shared link keep it. Never hold a
   tab in a signal alone.
 - **Drawer or page.** Creating or confirming something from a list opens a `Drawer`. Only the profile editor and
@@ -166,7 +173,7 @@ nothing is fetched at runtime. The licence ships at `/licences/lucide.txt` and i
 is told apart by colour alone. Vocabularies: `FindingStatus`, `GameStatus`, `SourceSetStatus`, `LibraryStatus`,
 `PlanKind` (repair plans, `From<RepairKind>`), `BuildKind` (build plans, builds and cleanups, `From<ItemKind>`),
 `IngestStatus`, `KeptDeletionKind` (a kept file in a deletion plan), `KeptRestoreKind` (a kept file in a restore
-plan), `DirectKind` (a checked row in the review of a direct action: refused or going ahead), `JobState`, `DatFileStatus`, `CuePackStatus` (a
+plan), `KeptFileKind` (either, in Activity's review across places), `DirectKind` (a checked row in the review of a direct action: refused or going ahead), `JobState`, `DatFileStatus`, `CuePackStatus` (a
 row of the DATs screen's Cue packs tab), `FetchState` (a row of its Fetching tab), `RootKind` (a row of Settings ›
 Roots, by kind), `SupportFileStatus` (an arcade selection's support files), `StepStatus`
 (a first-run step), `Outcome` (a game's selection outcome), `AvailabilityStatus` (what you have of a game, on claims or
@@ -246,7 +253,8 @@ own `.message` rules are the only ones that may set colour, border or background
 
 Wherever a job starts, `parts::outcome::JobOutcome` shows it until it ends, then links onward: never "follow it in
 Activity" and never a hand-built link. Pass the started `Job` as `seed` so it shows at once; it follows the job
-through the live book after that, and `cancel=true` offers cancelling a running build or repair. Without a seed it
+through the live book after that, and `cancel=true` offers cancelling a queued or running build, repair or kept files
+job, its button named by `cancel_label` where the kind alone doesn't say what it cancels. Without a seed it
 fetches the job, and fetches it again when a resync drops it before its ending arrived (`needs_fetch`); a failed
 fetch shows with "Try again". Mount it once, outside closures that read the live book, and keep `Reports` outside a
 subtree that reloads when jobs settle, or the outcome is lost, or made again without knowing it watched the ending.
@@ -451,8 +459,8 @@ page. It is the one `List`, used this way:
    is `RowAction::unavailable`, its label saying why.
 3. **Actions open a review, never a confirm.** A label that ends in "…" opens a review in the plan shape, in the
    list's place, its id in the URL. Where the Service has a plan for the action (a Change Plan, a kept deletion),
-   that plan is reviewed, one per place; several places' plans are reviewed and approved together, as Activity's
-   kept files do (`kept_model::Deletions`). Where the Service acts directly, `parts::review::direct_review` shows the
+   that plan is reviewed, one per place; several places' plans are reviewed together and approved as one job, as
+   Activity's kept files do (`kept_model::KeptPlans`). Where the Service acts directly, `parts::review::direct_review` shows the
    same review over a `review_model::DirectReview`: the checked rows, each going ahead or refused with its reason
    (`DirectKind`), Approve counting what goes ahead, then each row's outcome as the Service answers, one row after
    another, a failure keeping its reason and stopping none of the rest. No plan kind is added for it.

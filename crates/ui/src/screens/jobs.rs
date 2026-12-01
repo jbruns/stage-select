@@ -97,6 +97,7 @@ impl JobRow {
                 .cloned()
                 .unwrap_or_else(|| format!("Library folder #{id}")),
             Subject::AdditionsSet(system) => format!("Additions of {system}"),
+            Subject::KeptFiles(_) => "Kept files of its plans".to_string(),
         };
         JobRow {
             live,
@@ -117,6 +118,7 @@ impl JobRow {
             Subject::LibraryFolder(_) => (Glyph::Library, format!("Open library folder {name}")),
             Subject::IngestFolder(_) => (Glyph::FolderInput, format!("Open ingest folder {name}")),
             Subject::AdditionsSet(_) => (Glyph::CirclePlus, format!("Open the {name}")),
+            Subject::KeptFiles(_) => (Glyph::Archive, "Open the results".to_string()),
         }
     }
 }

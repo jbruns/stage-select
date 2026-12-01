@@ -1197,6 +1197,33 @@ impl Status for KeptRestoreKind {
     }
 }
 
+/// A kept file in a plan of Activity's kept files, which deletes or restores: its deletion's or its restore's own
+/// status, so one review shows either.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeptFileKind {
+    Deletion(KeptDeletionKind),
+    Restore(KeptRestoreKind),
+}
+
+impl Status for KeptFileKind {
+    const ALL: &'static [Self] = &[
+        KeptFileKind::Deletion(KeptDeletionKind::Left),
+        KeptFileKind::Restore(KeptRestoreKind::Left),
+        KeptFileKind::Restore(KeptRestoreKind::Refused),
+        KeptFileKind::Deletion(KeptDeletionKind::Delete),
+        KeptFileKind::Restore(KeptRestoreKind::Restore),
+        KeptFileKind::Deletion(KeptDeletionKind::Deleted),
+        KeptFileKind::Restore(KeptRestoreKind::Restored),
+    ];
+
+    fn look(self) -> Look {
+        match self {
+            KeptFileKind::Deletion(kind) => kind.look(),
+            KeptFileKind::Restore(kind) => kind.look(),
+        }
+    }
+}
+
 /// What recreating a library folder does with each thing it lists: gives up a placed game, which leads, forgets a
 /// record, or creates a folder or the marker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

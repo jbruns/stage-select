@@ -20,22 +20,26 @@ use super::url_state::encode;
 use crate::api;
 use crate::build_model::{self, publishing};
 use crate::events::use_live;
+use crate::kept_model::approval_href;
 use crate::library_model::{FolderTab, build_finished};
 use crate::source_set_model::PageTab;
 
-/// What a Job works on: the Ingest Folder it scans, the Library Folder it builds or checks, the Additions Set it
-/// works on, or else its Source Set.
+/// What a Job works on: the plans of kept files a Kept Files Job approves, by its own ID; the Ingest Folder it scans,
+/// the Library Folder it builds or checks, the Additions Set it works on, or else its Source Set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subject {
     SourceSet(String),
     LibraryFolder(i64),
     IngestFolder(String),
     AdditionsSet(String),
+    KeptFiles(i64),
 }
 
 impl Subject {
     pub fn of(job: &Job) -> Subject {
-        if let Some(root) = &job.ingest_folder {
+        if job.kind == JobKind::KeptFiles {
+            Subject::KeptFiles(job.id)
+        } else if let Some(root) = &job.ingest_folder {
             Subject::IngestFolder(root.clone())
         } else if let Some(folder) = job.library_folder {
             Subject::LibraryFolder(folder)
@@ -52,6 +56,7 @@ impl Subject {
             Subject::LibraryFolder(id) => format!("/libraries/{id}"),
             Subject::IngestFolder(root) => format!("/ingest/{}", encode(root)),
             Subject::AdditionsSet(_) => "/additions".to_string(),
+            Subject::KeptFiles(job) => approval_href(*job),
         }
     }
 }
@@ -273,6 +278,8 @@ fn onward(job: &Job) -> Option<Link> {
         (_, subject @ Subject::AdditionsSet(_)) => {
             Some(Link::new(subject.href(), "Open the additions"))
         }
+        // Its outcome shows in the review that approved it, each file's under its place: no link back to it.
+        (_, Subject::KeptFiles(_)) => None,
         (_, Subject::SourceSet(name)) if name.is_empty() => None,
         (_, subject @ Subject::SourceSet(_)) => {
             Some(Link::new(subject.href(), "Open the source set"))
@@ -458,12 +465,14 @@ struct Held {
 }
 
 /// The outcome of Job `job`, live. `seed`, the Job a request returned, goes into the live book so the screen knows of
-/// it before its event arrives. `cancel` offers to cancel a Build or a Repair while it runs.
+/// it before its event arrives. `cancel` offers to cancel a Build, a Repair or a Kept Files Job while it is queued or
+/// runs; `cancel_label` names what is cancelled when the kind alone doesn't ("Cancel restoring").
 #[component]
 pub fn JobOutcome(
     job: i64,
     #[prop(optional)] seed: Option<Job>,
     #[prop(optional)] cancel: bool,
+    #[prop(optional)] cancel_label: Option<&'static str>,
 ) -> impl IntoView {
     let live = use_live();
     if let Some(seed) = seed.clone() {
@@ -586,25 +595,15 @@ pub fn JobOutcome(
         {move || {
             shown.get().map(|(s, j)| {
                 let running = j.state == JobState::Running;
-                let control = (cancel && running && matches!(j.kind, JobKind::Build | JobKind::Repair)).then(|| {
-                    if j.cancel_requested_at.is_some() {
-                        let note = if j.kind == JobKind::Build {
-                            " You cancelled it: the file it is writing finishes, files already in place stay, and \
-                             the rest are left for a new plan."
-                        } else {
-                            " You cancelled it: the change it started finishes, and the rest are skipped."
-                        };
-                        view! { <span class="note">{note}</span> }.into_any()
-                    } else {
-                        let label = if j.kind == JobKind::Build { "Cancel the build" } else { "Cancel the repair" };
-                        view! {
-                            " "
-                            <button type="button" disabled=move || cancelling.get() on:click=ask_cancel>
-                                {label}
-                            </button>
-                        }
-                        .into_any()
+                let control = cancel_offer(&j, cancel, cancel_label).map(|offer| match offer {
+                    Offer::Asked(note) => view! { <span class="note">{note}</span> }.into_any(),
+                    Offer::Ask(label) => view! {
+                        " "
+                        <button type="button" disabled=move || cancelling.get() on:click=ask_cancel>
+                            {label}
+                        </button>
                     }
+                    .into_any(),
                 });
                 let meter = running.then(|| {
                     let unit = unit(j.kind);
@@ -653,6 +652,45 @@ pub fn JobOutcome(
     }
 }
 
+/// What a Job's cancel control shows.
+#[derive(Debug, PartialEq, Eq)]
+enum Offer {
+    /// The button, and what it says.
+    Ask(&'static str),
+    /// Cancelled already: what happens now.
+    Asked(&'static str),
+}
+
+/// The cancel control for `job`, when `cancel` asks for one: a Build, a Repair or a Kept Files Job that hasn't ended,
+/// queued or running. `label` overrides the button's words.
+fn cancel_offer(job: &Job, cancel: bool, label: Option<&'static str>) -> Option<Offer> {
+    let cancellable = matches!(
+        job.kind,
+        JobKind::Build | JobKind::Repair | JobKind::KeptFiles
+    );
+    if !cancel || !cancellable || job.state.is_final() {
+        return None;
+    }
+    Some(if job.cancel_requested_at.is_some() {
+        Offer::Asked(match job.kind {
+            JobKind::Build => {
+                " You cancelled it: the file it is writing finishes, files already in place stay, and the rest are \
+                 left for a new plan."
+            }
+            JobKind::KeptFiles => {
+                " You cancelled it: the file it is on finishes, and every file it hasn't reached stays kept."
+            }
+            _ => " You cancelled it: the change it started finishes, and the rest are skipped.",
+        })
+    } else {
+        Offer::Ask(label.unwrap_or(match job.kind {
+            JobKind::Build => "Cancel the build",
+            JobKind::KeptFiles => "Cancel the kept files job",
+            _ => "Cancel the repair",
+        }))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use stage_select_api::build::{BuildItem, BuildState, BuildSummary};
@@ -673,6 +711,35 @@ mod tests {
             "version": 1,
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn cancel_is_offered_while_a_cancellable_job_is_queued_or_running() {
+        for state in [JobState::Queued, JobState::Running] {
+            let kept = job(JobKind::KeptFiles, state);
+            assert_eq!(
+                cancel_offer(&kept, true, Some("Cancel restoring")),
+                Some(Offer::Ask("Cancel restoring"))
+            );
+            assert_eq!(
+                cancel_offer(&job(JobKind::Build, state), true, None),
+                Some(Offer::Ask("Cancel the build"))
+            );
+            assert_eq!(cancel_offer(&kept, false, None), None);
+            assert_eq!(cancel_offer(&job(JobKind::Audit, state), true, None), None);
+        }
+        for state in [JobState::Succeeded, JobState::Failed, JobState::Interrupted] {
+            assert_eq!(
+                cancel_offer(&job(JobKind::KeptFiles, state), true, None),
+                None
+            );
+        }
+        let mut asked = job(JobKind::KeptFiles, JobState::Running);
+        asked.cancel_requested_at = Some("2025-01-01T00:01:00Z".into());
+        assert!(matches!(
+            cancel_offer(&asked, true, Some("Cancel deleting")),
+            Some(Offer::Asked(note)) if note.contains("stays kept")
+        ));
     }
 
     #[test]
@@ -731,6 +798,9 @@ mod tests {
             s.link,
             Some(Link::new("/ingest/My%20Drop", "Open the ingest folder"))
         );
+        let mut kept = job(JobKind::KeptFiles, JobState::Succeeded);
+        kept.source_set = String::new();
+        assert_eq!(shown(&kept, None, None, true).link, None);
         let mut calibration = job(JobKind::Calibration, JobState::Succeeded);
         calibration.source_set = String::new();
         assert_eq!(shown(&calibration, None, None, true).link, None);

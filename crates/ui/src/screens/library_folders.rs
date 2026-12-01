@@ -30,11 +30,11 @@ use crate::build_model::{
 use crate::events::{Live, use_live};
 use crate::kept_model::KeptPlace;
 use crate::library_model::{
-    BUILT_FOR_NOTE, ChosenGames, FolderTab, Pick, ROMM_AFTER_SETTING, ROMM_BEFORE_SETTING,
-    ROMM_PER_PLATFORM, Replan, Replans, built_for, checked_in, drifted, folder_problem_line, fresh,
-    is_generated_playlist, live_status, location, no_coverage, pick, plan_state, removal_label,
-    removal_refusal, removal_result, removed_label, romm_exclusions, selection_under_way,
-    stale_label,
+    BUILT_FOR_NOTE, ChosenGames, FolderTab, PLAN_KEY, Pick, ROMM_AFTER_SETTING,
+    ROMM_BEFORE_SETTING, ROMM_PER_PLATFORM, Replan, Replans, built_for, checked_in, drifted,
+    folder_problem_line, fresh, is_generated_playlist, live_status, location, no_coverage, pick,
+    plan_state, removal_label, removal_refusal, removal_result, removed_label, romm_exclusions,
+    selection_under_way, shown_plan, stale_label,
 };
 use crate::model::{age, earlier, when};
 use crate::parts::choice::Choice;
@@ -1223,7 +1223,9 @@ fn FolderPage(
             })
             .collect::<Vec<_>>()
     });
-    let latest = folder.latest_plan;
+    // A plan you just asked for elsewhere, as Activity's kept files does for a cleanup, or else the latest.
+    let latest = use_query_map()
+        .with_untracked(|q| shown_plan(q.get(PLAN_KEY).as_deref(), folder.latest_plan));
     let folder = StoredValue::new(folder);
     view! {
         <Crumbs trail here=title.clone() />
@@ -1276,7 +1278,7 @@ fn FolderPage(
             }
             FolderTab::Kept => {
                 let path = folder.with_value(crate::library_model::location);
-                view! { <KeptFiles place=KeptPlace::LibraryFolder { id, path } busy refresh /> }.into_any()
+                view! { <KeptFiles place=KeptPlace::LibraryFolder { id, path } /> }.into_any()
             }
             FolderTab::Romm => view! { <RommTab folder=id /> }.into_any(),
             FolderTab::Permissions => view! {
