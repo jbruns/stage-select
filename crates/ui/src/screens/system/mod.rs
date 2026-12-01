@@ -1,5 +1,5 @@
 //! A system's page (ADR 0034): one Source Set and everything built from it, as its head, a pipeline of five stages and
-//! the open stage beside the slot of its settings column. The stage is the path's last segment,
+//! the open stage beside its settings column. The stage is the path's last segment,
 //! `/systems/<name>/<stage>`; `/systems/<name>` lands on the first stage that waits on you, else Audit, or on the stage
 //! an old link's `tab` names.
 //!
@@ -24,8 +24,8 @@ use leptos_router::NavigateOptions;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_navigate, use_params_map, use_query_map};
 use stage_select_api::{
-    AuditEvidence, AuditSummary, Dat, DatChange, DatRevisionRecord, Job, SelectionRecord, SetDat,
-    SourceSetRecord, SourceSetSummary, StartAudit,
+    AuditEvidence, AuditSummary, Dat, DatRevisionRecord, Job, SelectionRecord, SourceSetRecord,
+    SourceSetSummary, StartAudit,
 };
 use wasm_bindgen::JsCast;
 
@@ -253,10 +253,9 @@ fn Page(set: SourceSetRecord) -> impl IntoView {
     });
 
     let options = RwSignal::new(false);
-    let changing_dat = RwSignal::new(false);
     view! {
         <div class="system">
-            <Head cx stage options changing_dat />
+            <Head cx stage options />
             {move || match loaded.get() {
                 Some(Err(message)) if good.with(Option::is_none) => {
                     view! { <Problem message /> }.into_any()
@@ -292,16 +291,6 @@ fn Page(set: SourceSetRecord) -> impl IntoView {
                 <settings::Column cx />
             </div>
         </div>
-        <Drawer open=changing_dat title="Change DAT">
-            // Mounted as it opens, so each opening previews afresh.
-            {move || {
-                changing_dat.get().then(|| {
-                    cx.summary().map(|s| {
-                        view! { <ChangeDat set=s.set open=changing_dat refresh said=cx.said /> }
-                    })
-                })
-            }}
-        </Drawer>
         <Drawer open=options title="Audit with options">
             // Read once as it opens: a job settling while it's open keeps the form, and the outcome under it.
             {move || {
@@ -324,12 +313,7 @@ fn Page(set: SourceSetRecord) -> impl IntoView {
 /// The system's head: its name, its status, at most one primary action (only one that leads to another stage than
 /// the open one), auditing, and the rarer actions under a menu; then what the page's actions started.
 #[component]
-fn Head(
-    cx: SystemContext,
-    stage: Memo<Option<Stage>>,
-    options: RwSignal<bool>,
-    changing_dat: RwSignal<bool>,
-) -> impl IntoView {
+fn Head(cx: SystemContext, stage: Memo<Option<Stage>>, options: RwSignal<bool>) -> impl IntoView {
     let live = use_live();
     let navigate = navigator();
     let proposal = Proposal::new();
@@ -417,10 +401,6 @@ fn Head(
                 <MenuItem
                     label="New library folder"
                     on_select=Callback::new(move |()| navigate.run(new_library_href(&name.get_value())))
-                />
-                <MenuItem
-                    label="Change DAT…"
-                    on_select=Callback::new(move |()| changing_dat.set(true))
                 />
             </Menu>
         </div>
@@ -550,115 +530,6 @@ fn StageLink(
             <span class="f1" aria-hidden="true">{read(|b| b.first.clone())}</span>
             <span class="f2" aria-hidden="true">{read(|b| b.second.clone())}</span>
         </a>
-    }
-}
-
-/// Binding the source set to another DAT of its format: a choice of DAT, what the change would do or why it's
-/// refused, and a confirmation.
-#[component]
-fn ChangeDat(
-    set: SourceSetRecord,
-    open: RwSignal<bool>,
-    refresh: RwSignal<u64>,
-    said: RwSignal<Option<Result<String, String>>>,
-) -> impl IntoView {
-    let name = StoredValue::new(set.name.clone());
-    let current = set.dat.clone();
-    let dats = LocalResource::new(|| api::get::<Vec<Dat>>("/dats"));
-    let choices = Memo::new(move |_| {
-        dats.get()
-            .and_then(Result::ok)
-            .map(|dats| set_model::dat_choices(&dats, &current))
-    });
-    let chosen = RwSignal::new(String::new());
-    Effect::new(move || {
-        if chosen.get_untracked().is_empty()
-            && let Some(first) = choices.get().and_then(|c| c.into_iter().next())
-        {
-            chosen.set(first);
-        }
-    });
-    let preview = LocalResource::new(move || {
-        let dat = chosen.get();
-        let path = format!(
-            "{}?dat={}",
-            set_model::api_path(&name.get_value(), Some("dat-change")),
-            api::segment(&dat)
-        );
-        async move {
-            if dat.is_empty() {
-                return None;
-            }
-            Some(api::get::<DatChange>(&path).await)
-        }
-    });
-    let busy = RwSignal::new(false);
-    let problem = RwSignal::new(None::<String>);
-    let confirm = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        let request = SetDat {
-            dat: chosen.get_untracked(),
-        };
-        busy.set(true);
-        problem.set(None);
-        leptos::task::spawn_local(async move {
-            let path = set_model::api_path(&name.get_value(), Some("dat"));
-            let changed = api::put::<_, DatChange>(&path, &request).await;
-            busy.set(false);
-            match changed {
-                Ok(change) => {
-                    said.set(Some(Ok(set_model::dat_changed_said(&change))));
-                    refresh.update(|n| *n += 1);
-                    open.set(false);
-                }
-                Err(message) => problem.set(Some(format!("Couldn't change its DAT: {message}"))),
-            }
-        });
-    };
-    view! {
-        <p>{format!("Bound to {}.", set.dat)}</p>
-        {move || match choices.get() {
-            None => view! { <Loading what="the DATs" /> }.into_any(),
-            Some(choices) if choices.is_empty() => view! {
-                <p class="note">"No other DAT of its DAT format is imported. Import the DAT you want first."</p>
-            }
-            .into_any(),
-            Some(choices) => view! {
-                <form class="form" on:submit=confirm>
-                    <label>
-                        "Bind it to"
-                        <select required prop:value=chosen on:change=move |ev| chosen.set(event_target_value(&ev))>
-                            {choices
-                                .into_iter()
-                                .map(|d| view! { <option value=d.clone()>{d.clone()}</option> })
-                                .collect_view()}
-                        </select>
-                    </label>
-                    {move || match preview.get().flatten() {
-                        None => view! { <p class="note">"Checking what it would change…"</p> }.into_any(),
-                        Some(Err(message)) => view! { <Problem message /> }.into_any(),
-                        Some(Ok(change)) => view! {
-                            <ul>
-                                {set_model::dat_change_lines(&change)
-                                    .into_iter()
-                                    .map(|line| view! { <li>{line}</li> })
-                                    .collect_view()}
-                            </ul>
-                        }
-                        .into_any(),
-                    }}
-                    <button
-                        type="submit"
-                        class="primary"
-                        disabled=move || busy.get() || !matches!(preview.get().flatten(), Some(Ok(_)))
-                    >
-                        "Change DAT"
-                    </button>
-                </form>
-            }
-            .into_any(),
-        }}
-        {move || problem.get().map(|message| view! { <Problem message /> })}
     }
 }
 

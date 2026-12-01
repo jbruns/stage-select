@@ -9,6 +9,7 @@ pub mod audit;
 pub mod build;
 pub mod repair;
 pub mod select;
+pub mod settings;
 pub mod source;
 
 use stage_select_api::{

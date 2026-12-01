@@ -63,13 +63,13 @@ Twelve screens aren't a route alone. library-remove checks two of play/atari-260
 the drawer that removes their games, with Delete chosen. library-delete opens play/atari-2600-old's lifecycle fold
 and asks to delete the folder. root-register and source-set-register open the Register drawer of Roots and of
 Source sets, the latter with "Only some regions" chosen, and capture the drawer whole; root-edit opens the root
-sets' row and its Edit drawer, and source-set-about opens the "About it" fold at the foot of a system's Source stage. Three are captured at 1440px
+sets' row and its Edit drawer, and system-settings captures a system's settings column whole. Three are captured at 1440px
 only. row-states checks the DATs list's fourth row, then
 opens, checks, puts the keyboard cursor on and hovers its second row, and captures the list and its detail. It fails
 the run if its cursor row's brackets (their computed background-image) are missing while the grid has keyboard
 focus. systems-filtered presses the systems panel's
 "Waiting on you" chip. systems-rail-end opens the panel's last system and collapses it, and asserts the open
-system's mark shows in the rail; systems-keys-in-dialog opens Change DAT, presses Alt+Down and [ in its dropdown, and
+system's mark shows in the rail; systems-keys-in-dialog opens Change DAT from the settings column, presses Alt+Down and [ in its dropdown, and
 asserts the system stays open and the panel shown. systems-cells, systems-list and systems-rail set the panel's view, or collapse it, in local
 storage before capturing; every other screen clears those keys, so the panel picks tiles for 40 systems. messages sets every Repack item of the repair plan to Leave, a draft that changes nothing in the store, and
 captures the page down to that notice. folder-picker opens the source set form's folder picker in the root `sets`.
@@ -96,7 +96,11 @@ the old source-set ones), the pipeline shows five stages with the path's stage t
 the query, each lands on the stage LANDS_ON names (an old `?tab=` link redirects to its stage), system-audit-failed
 says what failed and offers "Audit again", system-audit-no-game lists the entries of no game, and
 system-audit-unmatched (the Unmatched finding filter) lists the unmatched entries of no game beside the games;
-system-keys opens stages by Enter and Space from the pipeline and asserts the focus stays on the stage opened.
+system-keys opens stages by Enter and Space from the pipeline and asserts the focus stays on the stage opened. On every
+system screen the settings column sits beside the stage, 348px wide, at 1440, and under it at 1000, with nothing in it
+cut off. system-settings gives the Game Boy's DAT a second source set in the page's own reading of /source-sets (the
+store is untouched) and asserts the column's storage override names it, its storage settings say how they compare
+with your default, and change DAT, set aside and unregister are named in words, in view and coloured as any button.
 On the DATs screen (dats, dats-cue-packs,
 dats-fetching, dats-delete-refused, dats-deletion, cue-removal): dats-fetching asserts an old link to the Fetching tab
 opens the Revisions list; dats-delete-refused checks the Game Boy DAT and asserts the bar refuses Delete the DAT…,
@@ -228,7 +232,7 @@ SCREENS = {
     "root-edit": "/settings/roots?row=sets",
     "source-set-register": "/systems",
     "folder-picker": "/systems",
-    "source-set-about": "/systems/{findings_set}/source",
+    "system-settings": "/systems/{findings_set}/source",
 }
 
 # Screens that need the systems panel in a view other than the one it picks: local storage keys the screen sets before
@@ -303,7 +307,7 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "source-set-repair", "source-set-kept", "system-source", "system-audit", "system-audit-no-game",
                   "system-audit-failed", "system-repair", "system-repair-none", "system-repair-read-only",
                   "system-select", "system-build",
-                  "system-audit-unmatched", "system-keys",
+                  "system-audit-unmatched", "system-keys", "system-settings",
                   "dats", "dats-cue-packs", "dats-fetching", "dats-delete-refused", "dats-deletion", "cue-removal",
                   "dats-revision-link"}
 
@@ -315,6 +319,7 @@ LANDS_ON = {
     "source-set-repair": "repair",
     "source-set-kept": "source",
     "system-source": "source",
+    "system-settings": "source",
     "system-audit": "audit",
     "system-audit-no-game": "audit",
     "system-audit-unmatched": "audit",
@@ -363,6 +368,35 @@ REPAIR_MEASURE = """
     text: pane?.textContent ?? '',
     propose: [...(pane?.querySelectorAll('button') ?? [])].some((b) => b.textContent.trim() === 'Propose a repair'),
     setting: pane?.querySelector('a[href$="/source"]')?.textContent ?? null,
+  };
+}
+"""
+
+# Where the open stage and the settings column are, whether anything in the column is cut off, and what it says.
+COLUMN_MEASURE = """
+() => {
+  const box = (e) => {
+    if (!e) return null;
+    const r = e.getBoundingClientRect();
+    return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width};
+  };
+  const column = document.querySelector('.settings-column');
+  const look = (b) => b && {color: getComputedStyle(b).color, border: getComputedStyle(b).borderTopColor};
+  const plain = [...(column?.querySelectorAll('button') ?? [])].find((b) => b.textContent.trim() === 'Edit coverage');
+  const rare = [...(column?.querySelectorAll('.rare button') ?? [])].map((b) => {
+    const r = b.getBoundingClientRect();
+    const c = column.getBoundingClientRect();
+    return {text: b.textContent.trim(), ...look(b), inView: r.width > 0 && r.height > 0 && r.right <= c.right + 1};
+  });
+  // Every element of the column inside its box, across: nothing clipped at its right edge.
+  const right = column ? Math.max(...[...column.querySelectorAll('*')].map((e) => e.getBoundingClientRect().right)) : 0;
+  return {
+    pane: box(document.querySelector('.stage-pane')), column: box(column),
+    widest: right, clientWidth: document.documentElement.clientWidth,
+    columnScroll: column ? column.scrollWidth - column.clientWidth : 0,
+    reach: column?.querySelector('.set-note')?.textContent ?? null,
+    defaults: [...(column?.querySelectorAll('.dflt') ?? [])].length,
+    plain: look(plain) ?? {color: null, border: null}, rare,
   };
 }
 """
@@ -484,6 +518,7 @@ def layout(page, name, width):
                 p["pathStage"] == LANDS_ON[name],
                 f"{name} at {width}: lands on {LANDS_ON[name]!r} ({p['pathStage']!r})",
             ))
+        results.extend(column_layout(page, name, width))
         if name == "system-audit-failed":
             results.append((
                 "failed" in p["failed"] and "Audit again" in p["failed"],
@@ -514,6 +549,29 @@ def layout(page, name, width):
     if name in PROFILE_SCREENS:
         results.extend(profile_layout(page, name, width))
     return results
+
+
+def column_layout(page, name, width):
+    """The settings column beside the open stage at 1440, 348px wide; under it below 1100px; and nothing in it cut
+    off at either width."""
+    m = page.evaluate(COLUMN_MEASURE)
+    pane, column = m["pane"], m["column"]
+    if not pane or not column:
+        return [(False, f"{name} at {width}: the stage and the settings column are shown ({pane}, {column})")]
+    if width >= 1100:
+        placed = column["left"] >= pane["right"] and abs(column["width"] - 348) <= 1 and column["top"] < pane["bottom"]
+        where = f"beside the stage, 348px wide ({column['left']:.0f} >= {pane['right']:.0f}, {column['width']:.0f}px)"
+    else:
+        placed = column["top"] >= pane["bottom"] and abs(column["left"] - pane["left"]) <= 1
+        where = f"under the stage ({column['top']:.0f} >= {pane['bottom']:.0f}, left {column['left']:.0f})"
+    return [
+        (placed, f"{name} at {width}: the settings column sits {where}"),
+        (
+            m["columnScroll"] <= 0 and m["widest"] <= column["right"] + 1 and column["right"] <= m["clientWidth"],
+            f"{name} at {width}: nothing in the settings column is cut off (overflow {m['columnScroll']}, widest "
+            f"{m['widest']:.0f} <= {column['right']:.0f} <= {m['clientWidth']})",
+        ),
+    ]
 
 
 # The Profiles screens. profile-system opens the editor on the Game Boy's system (its DAT's name, GAME_BOY), the
@@ -611,8 +669,7 @@ def keys_in_dialog(page):
     """The Change DAT drawer, its dropdown focused: Alt with Down and `[` stay with the dropdown, so the panel
     neither opens another system nor collapses."""
     before = page.url
-    page.locator(".system-actions").get_by_role("button", name="More actions").click()
-    page.get_by_role("menuitem", name="Change DAT…").click()
+    page.locator(".settings-column").get_by_role("button", name="Change DAT…").click()
     select = page.locator(".drawer select").first
     select.wait_for()
     select.focus()
@@ -726,12 +783,60 @@ def root_edit(page):
     return Drawer(page, drawer)
 
 
-def source_set_about(page):
-    """A source set's overview with its "About it" fold open, down to the fold."""
-    fold = page.locator("details.fold").filter(has_text="About it")
-    fold.locator("summary").click()
+# A second source set of the Game Boy's DAT, added to the page's own reading of /source-sets only: the store keeps
+# one source set per DAT, so the panel's 40 systems stay as they are.
+SPARE = "Nintendo - Game Boy (spare)"
+
+
+def system_settings(page):
+    """The settings column whole, its DAT given a second source set in what the page reads: the storage override
+    names it, and the rare actions are named in words, not red."""
+    def spare(route):
+        response = route.fetch()
+        sets = response.json()
+        twin = next((dict(s, name=SPARE, path=SPARE) for s in sets if s["name"] == GAME_BOY), None)
+        route.fulfill(response=response, json=sets + ([twin] if twin else []))
+
+    page.route(re.compile(r".*/api/v1/source-sets$"), spare)
+    page.reload(wait_until="load")
+    column = page.locator(".settings-column")
+    column.get_by_text("Your changes here apply").wait_for()
     page.wait_for_timeout(300)
-    return Top(page, fold)
+    m = page.evaluate(COLUMN_MEASURE)
+    DRIVEN_CHECKS.append((
+        SPARE in (m["reach"] or ""),
+        f"system-settings: the storage override names the DAT's other source set ({m['reach']!r})",
+    ))
+    DRIVEN_CHECKS.append((
+        m["defaults"] > 0,
+        f"system-settings: storage settings say how they compare with your default ({m['defaults']} labels)",
+    ))
+    rare = m["rare"]
+    DRIVEN_CHECKS.append((
+        [r["text"] for r in rare] == ["Change DAT…", "Set aside…", "Unregister…"]
+        and all(r["inView"] and r["color"] == m["plain"]["color"] and r["border"] == m["plain"]["border"]
+                for r in rare),
+        f"system-settings: change DAT, set aside and unregister are named in words, last and in view, coloured "
+        f"as any button ({[(r['text'], r['inView'], r['color']) for r in rare]} against {m['plain']})",
+    ))
+    page.unroute(re.compile(r".*/api/v1/source-sets$"))
+    return Column(page)
+
+
+class Column:
+    """The settings column whole: the window grows to hold it, then shrinks back."""
+
+    def __init__(self, page):
+        self.page = page
+
+    def screenshot(self, path):
+        size = self.page.viewport_size
+        tall = self.page.locator(".settings-column").evaluate(
+            "c => c.getBoundingClientRect().top + window.scrollY + c.scrollHeight + 16")
+        self.page.set_viewport_size({"width": size["width"], "height": max(size["height"], int(tall))})
+        self.page.wait_for_timeout(300)
+        self.page.screenshot(path=path, full_page=True)
+        self.page.set_viewport_size(size)
 
 
 def source_set_register(page):
@@ -967,7 +1072,7 @@ DRIVEN = {
     "source-set-register": source_set_register,
     "system-keys": stage_keys,
     "folder-picker": folder_picker,
-    "source-set-about": source_set_about,
+    "system-settings": system_settings,
 }
 
 # Driven screens captured at 1440px only.

@@ -24,15 +24,15 @@ const SCOPES: [(StorageScope, &str); 2] = [
     (StorageScope::PlayLibraries, "Play libraries"),
 ];
 
-const DELETE_WARNING: &str = "With this on, a conversion deletes each original as soon as its converted file is verified, instead of keeping it in kept files. You can't get a deleted original back from Stage Select. An original that changed, or whose converted file doesn't verify, is always kept.";
+pub(crate) const DELETE_WARNING: &str = "With this on, a conversion deletes each original as soon as its converted file is verified, instead of keeping it in kept files. You can't get a deleted original back from Stage Select. An original that changed, or whose converted file doesn't verify, is always kept.";
 
-const CHD_NOTE: &str = "As CHD, a build makes each disc's CHD with chdman, extracts it once and checks every track against the DAT before it puts it in place. A disc whose CHD doesn't give back the DAT's files is never put in place. A disc that isn't one .cue with its .bin tracks, or one .iso, stays TorrentZip, with every other disc of its game.";
+pub(crate) const CHD_NOTE: &str = "As CHD, a build makes each disc's CHD with chdman, extracts it once and checks every track against the DAT before it puts it in place. A disc whose CHD doesn't give back the DAT's files is never put in place. A disc that isn't one .cue with its .bin tracks, or one .iso, stays TorrentZip, with every other disc of its game.";
 
-const LAYOUT_NOTE: &str = "In the ES-DE layout, a disc stored as one file, a CHD or an ISO, goes directly in the system folder; a disc stored as a .cue with its tracks goes in a folder named exactly for its .cue; and a game on several discs goes in a folder named for its .m3u, which is named for the game without its disc number and lists each disc in order, with every file of every disc beside it. In the flat layout every file goes directly in the system folder, with no .m3u. A disc stored as TorrentZip is one ZIP in the system folder in either layout.";
+pub(crate) const LAYOUT_NOTE: &str = "In the ES-DE layout, a disc stored as one file, a CHD or an ISO, goes directly in the system folder; a disc stored as a .cue with its tracks goes in a folder named exactly for its .cue; and a game on several discs goes in a folder named for its .m3u, which is named for the game without its disc number and lists each disc in order, with every file of every disc beside it. In the flat layout every file goes directly in the system folder, with no .m3u. A disc stored as TorrentZip is one ZIP in the system folder in either layout.";
 
-const SBI_NOTE: &str = "With this on, a build puts each disc's SBI file, from the system's latest SBI pack, beside its .cue or .chd, named for it. Emulators read it to play discs whose copy protection they otherwise can't.";
+pub(crate) const SBI_NOTE: &str = "With this on, a build puts each disc's SBI file, from the system's latest SBI pack, beside its .cue or .chd, named for it. Emulators read it to play discs whose copy protection they otherwise can't.";
 
-const SINGLE_COPY_NOTE: &str = "With this on, a build places each selected game in the library folder that holds your source set's placed games instead of copying it there: each game is kept once, in your library folder, and taken out of your source set. Where your source set and that folder share a filesystem, a game is renamed into place; otherwise it is copied, read back and its original deleted. Its file in your library folder is then the game's only copy: deleting it by hand loses the game, and your own backups are the only other copy. Turning this off later makes the next plan return every placed game to your source set. For MAME's ListXML, it places a game's ZIP only from a non-merged source set: a split or merged ZIP holds more than one game's ROMs, so under those layouts every game is copied. A game whose ZIP doesn't yet hold every ROM it needs, or whose ZIP another game is written from, is copied too. A game's disks are always copied, never placed.";
+pub(crate) const SINGLE_COPY_NOTE: &str = "With this on, a build places each selected game in the library folder that holds your source set's placed games instead of copying it there: each game is kept once, in your library folder, and taken out of your source set. Where your source set and that folder share a filesystem, a game is renamed into place; otherwise it is copied, read back and its original deleted. Its file in your library folder is then the game's only copy: deleting it by hand loses the game, and your own backups are the only other copy. Turning this off later makes the next plan return every placed game to your source set. For MAME's ListXML, it places a game's ZIP only from a non-merged source set: a split or merged ZIP holds more than one game's ROMs, so under those layouts every game is copied. A game whose ZIP doesn't yet hold every ROM it needs, or whose ZIP another game is written from, is copied too. A game's disks are always copied, never placed.";
 
 const PLACE_CONVERTED_NOTE: &str = "With this and single copy on, a game your play library stores as CHD, a format your source set doesn't hold, is placed too, instead of copied. The CHD is then the game's only copy, so a full audit extracts it to check each track, which takes longer than reading a file. Stage Select keeps the disc's .cue sheet, exactly as the DAT lists it, and writes it back when the game returns to your source set.";
 
@@ -40,7 +40,7 @@ const DAMAGED_PLACED_NOTE: &str = "Because the CHD is your only copy, a damaged 
 
 /// What placing converted games means, with what a repair does with a damaged CHD, its only copy, folded beneath.
 #[component]
-fn PlaceConvertedNote() -> impl IntoView {
+pub(crate) fn PlaceConvertedNote() -> impl IntoView {
     view! {
         <p class="note small">{PLACE_CONVERTED_NOTE}</p>
         <DamagedPlacedHelp/>
@@ -65,7 +65,7 @@ const SET_LAYOUT_NOTE: &str = "Non-merged, the default, gives each game one ZIP 
 /// The Set Layout's one-line summary, with how each layout keeps a family, and what a Repair and a Build do with it,
 /// folded beneath.
 #[component]
-fn SetLayoutHelp() -> impl IntoView {
+pub(crate) fn SetLayoutHelp() -> impl IntoView {
     view! {
         <Help summary=SET_LAYOUT_SUMMARY>
             <p>{SET_LAYOUT_NOTE}</p>
@@ -633,7 +633,7 @@ fn GlobalSingleCopy(policy: RwSignal<StoragePolicy>) -> impl IntoView {
 
 /// Why single copy places nothing for MAME `system`'s play libraries under `policy`: its source sets use the split or
 /// merged set layout, whose ZIPs each hold more than one game's ROMs. None where it can place games.
-fn single_copy_unavailable(policy: &StoragePolicy, system: &str) -> Option<String> {
+pub(crate) fn single_copy_unavailable(policy: &StoragePolicy, system: &str) -> Option<String> {
     let layout = policy
         .of(StorageScope::SourceSets, system)
         .set_layout
