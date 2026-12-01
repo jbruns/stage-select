@@ -1,8 +1,8 @@
 //! The review of a plan, whatever it plans, in one shape: a one-line summary in numbers; its items' counts by kind,
 //! each filtering the list and carrying an "apply to all" choice; Approve, with "Plan again" beside it once you change a
-//! choice; once applied, the counts by outcome, failures first; the `List` of rows reading kind, current → proposed,
-//! choice and outcome; and the plan's notes in `Help`. A repair plan's kinds are `PlanKind`; a build plan's are
-//! `BuildKind`. The pure logic is in `parts::plan_model`.
+//! choice; once applied, the counts by outcome, failures first; the `List` of rows reading kind, your choice,
+//! current → proposed, why and outcome (`PlanPart`); and the plan's notes in `Help`. A repair plan's kinds are
+//! `PlanKind`; a build plan's are `BuildKind`. The pure logic is in `parts::plan_model`.
 
 use std::sync::Arc;
 
@@ -18,7 +18,8 @@ use super::legend::{LegendStrip, present_looks};
 use super::list::{Clip, Column, Keep, List, ListRow, RowAction, Selected, ToolAction, Width};
 use super::message::{Live, Message, MessageKind};
 use super::plan_model::{
-    Approval, PlanBlocker, kind_counts, kind_from_slug, kind_slug, outcome_line, with_active,
+    Approval, PlanBlocker, PlanPart, in_plan_order, kind_counts, kind_from_slug, kind_slug,
+    outcome_line, with_active,
 };
 use super::status::{ItemOutcome, Status, StatusIcon};
 use super::url_state::{scoped, use_query_edit};
@@ -27,6 +28,9 @@ use super::url_state::{scoped, use_query_edit};
 pub trait PlanRow: ListRow {
     type Kind: Status;
     fn kind(&self) -> Self::Kind;
+
+    /// What the column `col` holds, which places it in the plan's order (`columns_in_order`).
+    fn part(col: Self::Col) -> PlanPart;
 
     /// Another kind it counts and filters under besides its own: what else it does, such as setting a file aside.
     fn also(&self) -> Option<Self::Kind> {
@@ -42,6 +46,27 @@ pub trait PlanRow: ListRow {
     fn outcome(&self) -> Option<ItemOutcome> {
         None
     }
+}
+
+/// Whether the plan row `R`'s columns read in the plan's order: kind, your choice, current → proposed, any other
+/// fact, why, outcome. Every plan's tests check it.
+pub fn columns_in_order<R: PlanRow>() -> bool {
+    let parts: Vec<PlanPart> = R::COLUMNS.iter().map(|c| R::part(*c)).collect();
+    in_plan_order(&parts)
+}
+
+/// The Choice column, second in every plan that offers one.
+pub fn choice_column(hint: &'static str) -> Column {
+    Column::new("choice", "Your choice", Width::Fixed(11.0))
+        .sortable()
+        .hint(hint)
+}
+
+/// The Reason column, before the outcome: why the plan proposes the item, cut off where it doesn't fit, whole in its
+/// tooltip and in the detail.
+pub fn reason_column(min: f32) -> Column {
+    Column::new("reason", "Why", Width::Flex { min, share: 1 })
+        .hint("Why the plan proposes it, which the detail says in full")
 }
 
 /// The Outcome column every plan's list ends with: empty until the plan is applied.
@@ -380,6 +405,10 @@ pub fn PlanReview<R: PlanRow>(
     #[prop(optional, into)]
     help: Option<ViewFn>,
 ) -> impl IntoView {
+    debug_assert!(
+        columns_in_order::<R>(),
+        "{id}: a plan's columns read kind, choice, change, reason, outcome"
+    );
     let scope = scope.get_untracked();
     let (kind, set_kind) = use_status_filter_in::<R::Kind>(scope.as_deref(), "kind");
     let (outcome, set_outcome) = use_status_filter_in::<ItemOutcome>(scope.as_deref(), "outcome");

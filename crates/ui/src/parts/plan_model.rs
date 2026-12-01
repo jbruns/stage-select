@@ -264,6 +264,33 @@ impl<C: Copy + Eq> Picks<C> {
     }
 }
 
+/// What a column of a plan's list holds. Every plan reads its columns in this order: the kind, your choice, what
+/// changes, any other fact, why, and last the outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PlanPart {
+    /// What the plan does with the item.
+    Kind,
+    /// What you choose to do with it.
+    Choice,
+    /// What the item is and what it becomes: current → proposed, or its name, place or game.
+    Change,
+    /// Another fact about it, such as its size.
+    Fact,
+    /// Why the plan proposes it, in short.
+    Reason,
+    /// What became of it once the plan was applied.
+    Outcome,
+}
+
+/// Whether a plan's columns, by what each holds, are in the plan's order: the kind first, the outcome last and only
+/// there, and the rest in `PlanPart`'s order.
+pub fn in_plan_order(parts: &[PlanPart]) -> bool {
+    parts.first() == Some(&PlanPart::Kind)
+        && parts.last() == Some(&PlanPart::Outcome)
+        && parts.iter().filter(|p| **p == PlanPart::Outcome).count() == 1
+        && parts.is_sorted()
+}
+
 /// What blocks approving a plan, in the plan shape: what it is, the item it is about, why, and what to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanBlocker {
@@ -329,6 +356,22 @@ impl Approval {
 mod tests {
     use super::*;
     use crate::parts::status::PlanKind;
+
+    #[test]
+    fn a_plan_reads_kind_then_your_choice_then_the_change_then_why_then_the_outcome() {
+        use PlanPart::*;
+        assert!(in_plan_order(&[Kind, Choice, Change, Reason, Outcome]));
+        // A plan without a choice or a reason keeps the rest in that order, its facts after what changes.
+        assert!(in_plan_order(&[Kind, Change, Change, Fact, Outcome]));
+        assert!(in_plan_order(&[Kind, Change, Outcome]));
+        // Today's old order put the choice after the change.
+        assert!(!in_plan_order(&[Kind, Change, Choice, Outcome]));
+        assert!(!in_plan_order(&[Kind, Choice, Reason, Change, Outcome]));
+        // The kind always leads and the outcome always ends.
+        assert!(!in_plan_order(&[Choice, Kind, Change, Outcome]));
+        assert!(!in_plan_order(&[Kind, Change]));
+        assert!(!in_plan_order(&[Kind, Change, Outcome, Outcome]));
+    }
 
     #[test]
     fn counts_follow_the_vocabularys_order_and_leave_out_kinds_absent() {

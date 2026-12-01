@@ -21,7 +21,7 @@ use crate::parts::message::{Live, Message, MessageKind, Problem};
 use crate::parts::outcome::{Link, Made};
 use crate::parts::pending::ActionPending;
 use crate::parts::plan::{self, ApproveBar, Change, PlanReview, PlanRow};
-use crate::parts::plan_model::Approval;
+use crate::parts::plan_model::{Approval, PlanPart};
 use crate::parts::status::{IngestPlanKind, ItemOutcome, Status, StatusBadge, StatusIcon};
 
 /// One item of the plan under review, with how its move ended once you approved the plan.
@@ -43,6 +43,14 @@ enum PlanCol {
 
 impl PlanRow for IngestRow {
     type Kind = IngestPlanKind;
+    fn part(col: PlanCol) -> PlanPart {
+        match col {
+            PlanCol::Kind => PlanPart::Kind,
+            PlanCol::Change => PlanPart::Change,
+            PlanCol::Outcome => PlanPart::Outcome,
+        }
+    }
+
     fn kind(&self) -> IngestPlanKind {
         self.kind
     }
@@ -327,5 +335,15 @@ pub fn IngestPlanReview(plan: i64, refresh: RwSignal<u64>) -> impl IntoView {
                 help
             />
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ingest_plan_reads_kind_change_outcome() {
+        assert!(plan::columns_in_order::<IngestRow>());
     }
 }

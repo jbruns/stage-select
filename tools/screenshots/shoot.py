@@ -104,7 +104,12 @@ naming its source set; dats-deletion checks Test - CD Player, chooses Delete old
 sits above the revisions saying it deletes 1 DAT revision and what can't be undone; cue-removal downloads the kept cue
 pack from its route, checks every Cue packs row, chooses Remove… and asserts the review removes the pack and refuses
 the DAT that needs one; dats-revision-link opens a revision by its SHA-256 and asserts its DAT's row opens showing it.
-None of them approves. Later slices add theirs to LAYOUT_SCREENS and `layout`.
+None of them approves.
+system-repair asserts the plan's per-item choice shows without scrolling sideways at 1440 with the systems panel open,
+and its columns read kind, your choice, current → proposed, why, outcome; system-repair-none (the Mega Drive source set,
+no repair proposed) says why no repair is open and offers to propose one; and system-repair-read-only (the PC Engine
+source set, which Stage Select may not change) says so, points to that setting and offers no proposal. Later slices
+add theirs to LAYOUT_SCREENS and `layout`.
 """
 
 import argparse
@@ -160,6 +165,8 @@ SCREENS = {
     "system-keys": "/systems/{findings_set}/audit",
     "system-audit-failed": "/systems/{failed_set}/audit",
     "system-repair": "/systems/{findings_set}/repair",
+    "system-repair-none": "/systems/{incomplete_set}/repair",
+    "system-repair-read-only": "/systems/{failed_set}/repair",
     "system-select": "/systems/{selected_set}/select",
     "system-build": "/systems/{selected_set}/build",
     "dats": "/dats",
@@ -294,7 +301,8 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "kept-deletion-old-link", "kept-restore", "kept-restore-old-link", "kept-restore-across",
                   "ingest-kept",
                   "source-set-repair", "source-set-kept", "system-source", "system-audit", "system-audit-no-game",
-                  "system-audit-failed", "system-repair", "system-select", "system-build",
+                  "system-audit-failed", "system-repair", "system-repair-none", "system-repair-read-only",
+                  "system-select", "system-build",
                   "system-audit-unmatched", "system-keys",
                   "dats", "dats-cue-packs", "dats-fetching", "dats-delete-refused", "dats-deletion", "cue-removal",
                   "dats-revision-link"}
@@ -312,6 +320,8 @@ LANDS_ON = {
     "system-audit-unmatched": "audit",
     "system-audit-failed": "audit",
     "system-repair": "repair",
+    "system-repair-none": "repair",
+    "system-repair-read-only": "repair",
     "system-select": "select",
     "system-build": "build",
 }
@@ -332,6 +342,65 @@ PIPELINE = """
   };
 }
 """
+# The Repair stage: where its plan's first choice sits against the list's scroller and the window, whether the systems
+# panel is open, and what it says with no plan open.
+REPAIR_MEASURE = """
+() => {
+  const pane = document.querySelector('.stage-pane');
+  const choice = pane?.querySelector('[role=grid] select.choice');
+  const scroller = choice?.closest('.list-scroll');
+  const box = (e) => e ? e.getBoundingClientRect() : null;
+  const c = box(choice), s = box(scroller);
+  const header = [...(pane?.querySelectorAll('[role=columnheader]') ?? [])].map((h) => h.textContent.trim());
+  return {
+    choice: !!choice,
+    inScroller: !!(c && s && c.left >= s.left && c.right <= s.left + scroller.clientWidth),
+    scrollLeft: scroller?.scrollLeft ?? null,
+    inWindow: !!(c && c.left >= 0 && c.right <= window.innerWidth),
+    right: c?.right ?? null, scrollerRight: s ? s.left + scroller.clientWidth : null,
+    panelOpen: document.querySelector('.systems-panel .collapse')?.getAttribute('aria-expanded') === 'true',
+    header,
+    text: pane?.textContent ?? '',
+    propose: [...(pane?.querySelectorAll('button') ?? [])].some((b) => b.textContent.trim() === 'Propose a repair'),
+    setting: pane?.querySelector('a[href$="/source"]')?.textContent ?? null,
+  };
+}
+"""
+
+
+def repair_layout(page, name, width):
+    """The Repair stage's assertions: the plan's per-item choice in view without scrolling sideways at 1440 with the
+    systems panel open, its columns in the plan's order; with no repair open, why, and proposing one; and, when Stage
+    Select may not change the source set, saying so and pointing to that setting."""
+    r = page.evaluate(REPAIR_MEASURE)
+    results = []
+    if name == "system-repair":
+        if width == 1440:
+            results.append((
+                r["choice"] and r["panelOpen"] and r["inScroller"] and r["inWindow"] and r["scrollLeft"] == 0,
+                f"{name} at {width}: the per-item choice shows without scrolling sideways, the systems panel open "
+                f"(choice ends at {r['right']}, the list shows to {r['scrollerRight']}; panel open: {r['panelOpen']})",
+            ))
+        order = [h for h in r["header"] if h in ("Kind", "Your choice", "Current → proposed", "Why", "Outcome")]
+        results.append((
+            order == ["Kind", "Your choice", "Current → proposed", "Why", "Outcome"],
+            f"{name} at {width}: the plan reads kind, your choice, current → proposed, why, outcome ({order})",
+        ))
+    if name == "system-repair-none":
+        results.append((
+            "No repair is open" in r["text"] and r["propose"],
+            f"{name} at {width}: with no repair open it says why and offers to propose one "
+            f"(propose: {r['propose']})",
+        ))
+    if name == "system-repair-read-only":
+        results.append((
+            "may not change this source set" in r["text"] and r["setting"] is not None and not r["propose"],
+            f"{name} at {width}: it says Stage Select may not change the source set, points to that setting "
+            f"({r['setting']!r}) and offers no proposal (propose: {r['propose']})",
+        ))
+    return results
+
+
 # At least this many systems fit the tiles view at 1440 x 900 without scrolling.
 TILES_FIT = 40
 
@@ -425,6 +494,8 @@ def layout(page, name, width):
                 p["noGameRows"] > 0,
                 f"{name} at {width}: the entries of no game are listed ({p['noGameRows']} rows)",
             ))
+    if name in ("system-repair", "system-repair-none", "system-repair-read-only"):
+        results.extend(repair_layout(page, name, width))
     if name == "systems" and width == 1440:
         results.append((
             "view-tiles" in (m["panelClass"] or ""),
@@ -615,11 +686,11 @@ class Top:
 
 
 def messages(page):
-    """The repair plan with every Repack item set to Leave: an outcome ("Set 6 items…") and a notice that the plan
-    changed. The choice is a draft in the page, so the store is unchanged."""
+    """The repair plan with every Repack item set to Leave: an outcome ("Set 6 items…") and a notice that you changed
+    choices and must plan again. The choice is a draft in the page, so the store is unchanged."""
     page.locator("select.apply-all").first.select_option("Leave")
     page.wait_for_timeout(300)
-    return Top(page, page.get_by_text("since this plan was made"))
+    return Top(page, page.get_by_text("Plan again to see what"))
 
 
 class Drawer:

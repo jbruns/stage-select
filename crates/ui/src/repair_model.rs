@@ -934,6 +934,39 @@ mod tests {
     }
 
     #[test]
+    fn each_kinds_count_is_what_its_bulk_choice_acts_on() {
+        let mut p = bulk_plan();
+        // A rename you chose to set aside instead counts once, under the rename the plan proposes, and its bulk
+        // choice is the rename's; the summary line still says it sets a file aside.
+        p.content.items.push(item(
+            "entry:d.zip",
+            &["apply", "leave", "keep_aside"],
+            "apply",
+            "keep_aside",
+        ));
+        p.content
+            .items
+            .push(item("entry:e.zip", &["apply", "leave"], "apply", "leave"));
+        let counts =
+            plan_model::kind_counts(p.content.items.iter().map(|i| PlanKind::from(i.kind)));
+        assert_eq!(counts, [(PlanKind::Rename, 3), (PlanKind::SetAside, 3)]);
+        for (kind, n) in counts {
+            let mut picked = BTreeMap::new();
+            let outcome = apply_to_kind(&p, kind, Some(RepairChoice::Leave), &mut picked).unwrap();
+            assert_eq!(outcome.asked, n, "{kind:?}");
+            assert!(
+                !kind_choices(&p, kind).is_empty(),
+                "{kind:?} offers a bulk choice"
+            );
+        }
+        assert!(
+            plan_line(&p).contains("sets aside 4 files"),
+            "{}",
+            plan_line(&p)
+        );
+    }
+
+    #[test]
     fn apply_to_all_offers_what_any_item_of_the_kind_offers_but_adding() {
         let p = bulk_plan();
         assert_eq!(

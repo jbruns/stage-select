@@ -6,7 +6,8 @@ copy rules, the shape of a page and of a plan, and the shared parts in `crates/u
 
 ## Copy rules
 
-- **A table cell is terse.** It holds an icon, a number, a name, or a status of three words or fewer. Never a reason.
+- **A table cell is terse.** It holds an icon, a number, a name, or a status of three words or fewer. Never a reason,
+  except in a plan's Why column, where the reason is cut to one line (`Clip`) and the detail says it in full.
 - **Reasons live in the detail pane.** Why a row has its status, what a plan item will do, what went wrong.
 - **Prose is the last resort.** Write it only where no icon, status or number conveys the meaning clearly. Longer
   help goes in `Help`, a collapsible `<details>` whose one-line summary stays in view.
@@ -63,7 +64,9 @@ Every plan (repair, build, cleanup, ingest, deleting or restoring kept files, se
    and what to do. Once approved, the plan's job takes its place.
 4. **After it applies, counts by outcome** (`ItemOutcome`), failures first, each a filter, with the line from
    `plan_model::outcome_line` ("4 of 6 done: 1 failed, 1 not done.").
-5. **The list**: kind, current → proposed, choice, and last the Outcome column, empty until the plan is applied.
+5. **The list**: kind, your choice, current → proposed, why, and last the Outcome column, empty until the plan is
+   applied. A plan without a choice or a reason keeps the rest in that order; its other facts (a size, a place) go
+   after what changes and before why.
 6. What the plan binds, and how the storage policy shaped it, go in `Help`.
 
 Approve is never below the list, and no paragraph sits above it.
@@ -332,7 +335,8 @@ when there is none. Its pure logic (`start`, `crumbs`, `up`, `chosen`, `display`
 ### Plan review
 
 Every plan is reviewed with `parts::plan::PlanReview`, a `List` with a strip of counts by kind above it. Its rows
-implement `PlanRow` (a `ListRow` with `type Kind: Status`): `PlanKind` for repairs, `BuildKind` for builds,
+implement `PlanRow` (a `ListRow` with `type Kind: Status`, and `part`, what each column holds as a
+`plan_model::PlanPart`): `PlanKind` for repairs, `BuildKind` for builds,
 `CleanupKind` for cleanups, `IngestPlanKind` for ingests, `KeptDeletionKind` for deleting kept files,
 `KeptRestoreKind` for restoring them. A row that also
 does something counted on its own, such as a replacement setting the old file aside, returns that kind from `also`, so
@@ -342,6 +346,11 @@ list state so leaving the list clears it). Pass the summary line in `summary`, A
 build or cleanup, `PlanBlocker::nothing_to_change` for a plan that changes nothing), and the plan's notes in `help`.
 Never disable Approve without a blocker saying why. Pass `scope` for a review that shares its page with
 another list; its URL keys, `kind` and `outcome` included, then take the scope's prefix.
+
+Columns follow the plan shape's order: kind, your choice (`plan::choice_column`), current → proposed (or the item's
+name, place or game), other facts, why (`plan::reason_column`, the reason in a `Clip`) and outcome. Each plan's tests
+assert `plan::columns_in_order::<Row>()`, and `PlanReview` checks it in debug builds, so a plan in the old order, the
+choice after the change, fails.
 
 The choice control is the same in every plan: `plan::choice_select` in the row's Choice cell and in its detail;
 toolbar "Set to …" actions over the checked rows, or every row the filter shows, made with `plan::set_actions`; and
@@ -364,7 +373,8 @@ Once the plan is applied, each row's `PlanRow::outcome` fills the Outcome column
 `outcome_cell`, `compare_outcome`) and the strip of counts by outcome (`outcome` in the URL). Take it from that row's
 own job item (`build_model::built_outcome`, `cleanup_model::item_outcome`), with its error in `detail`: a row with no
 item once the job ends is Uncertain, never Done. Rows show
-`Change { current, proposed }`; reasons and evidence go in `detail`. Keep the plan's own choice rules pure and tested
+`Change { current, proposed }`; the reason in short in the Why column, and in full with the evidence in
+`detail`. Keep the plan's own choice rules pure and tested
 (`repair_model`, `build_model::ConflictChoice`, `cleanup_model`). `screens/repair.rs` (`RepairTab`) is the reference;
 `screens/library_plan.rs` reviews build and cleanup plans, and `screens/ingest_plan.rs` keeps its rows with
 `last_good_rows`. A plan the server can't store until you choose something, such as a cleanup, starts as a draft in
@@ -524,6 +534,12 @@ focus on its tab. Enter and Space open a tab. The Source stage's History and Per
 or an open row means the same game after another audit. `landing` carries an old link's open row as `entry` or
 `game` (by its number), which the Audit stage turns into the game's name, or the entry among the entries of no game,
 once the audit loads (`old_row`), and moves History's and Permissions' list keys into their scopes.
+
+The Repair stage shows the open repair, or the plan the URL's `plan` names, through `RepairTab` and the `RepairDesk`.
+With no plan open, `system_model::repair::no_plan` says what it shows instead: why none is open, what the latest audit
+found that a repair could change (each count a link to the Audit stage's games filtered to it) and "Propose a
+repair"; or, when Stage Select may not change the source set, that it may not, with a link to that setting
+(`may_change_href`) and no proposal.
 
 A failed audit is `SourceSetStatus::AuditFailed`, derived in the workbench (`system_model::failed_audit`) from
 `/failed-jobs`: the latest final audit job of the source set failed, and no audit has finished since.

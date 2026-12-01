@@ -10,7 +10,6 @@ use leptos::tachys::view::any_view::AnyView;
 use leptos_router::components::A;
 use leptos_router::hooks::{use_params_map, use_query_map};
 use leptos_router::params::ParamsMap;
-use stage_select_api::SourceSetSummary;
 use stage_select_api::additions::NewAddition;
 use stage_select_api::build::ApprovePlan;
 use stage_select_api::planning::PlanningKind;
@@ -29,15 +28,15 @@ use crate::parts::message::{Live, Message, MessageKind, Problem};
 use crate::parts::outcome::JobOutcome;
 use crate::parts::pending::Pending;
 use crate::parts::plan::{self, ApproveBar, Change, PlanReview, PlanRow};
-use crate::parts::plan_model::{Approval, PlanBlocker};
+use crate::parts::plan_model::{Approval, PlanBlocker, PlanPart};
 use crate::parts::planning::MakingPlan;
-use crate::parts::status::{FindingStatus, ItemOutcome, PlanKind, Status, StatusCount, StatusIcon};
+use crate::parts::status::{ItemOutcome, PlanKind, Status, StatusIcon};
 use crate::parts::url_state::use_query_edit;
 use crate::repair_model::{
-    ChangeMark, Found, LoadTicket, Loads, apply_to_keys, apply_to_kind, choices_for, chosen,
-    could_change, current, fetch_after, fills_cell, follow_up_audit, item_outcome, kind_choices,
-    may_propose, place, plan_line, proposed, repair_lead, repair_to_show, requested, steps_by_item,
-    suggested_addition, to_add, unfinished_note, unplanned,
+    ChangeMark, LoadTicket, Loads, apply_to_keys, apply_to_kind, choices_for, chosen, current,
+    fetch_after, fills_cell, follow_up_audit, item_outcome, kind_choices, may_propose, place,
+    plan_line, proposed, repair_to_show, requested, steps_by_item, suggested_addition, to_add,
+    unfinished_note, unplanned,
 };
 use crate::screens::additions::AdditionFields;
 use crate::screens::source_sets::tab_href;
@@ -441,8 +440,9 @@ impl PartialEq for RepairRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RepairCol {
     Kind,
-    Change,
     Choice,
+    Change,
+    Reason,
     Outcome,
 }
 
@@ -450,6 +450,16 @@ impl PlanRow for RepairRow {
     type Kind = PlanKind;
     fn kind(&self) -> PlanKind {
         PlanKind::from(self.item.kind)
+    }
+
+    fn part(col: RepairCol) -> PlanPart {
+        match col {
+            RepairCol::Kind => PlanPart::Kind,
+            RepairCol::Choice => PlanPart::Choice,
+            RepairCol::Change => PlanPart::Change,
+            RepairCol::Reason => PlanPart::Reason,
+            RepairCol::Outcome => PlanPart::Outcome,
+        }
     }
 
     fn outcome(&self) -> Option<ItemOutcome> {
@@ -461,8 +471,9 @@ impl ListRow for RepairRow {
     type Col = RepairCol;
     const COLUMNS: &'static [RepairCol] = &[
         RepairCol::Kind,
-        RepairCol::Change,
         RepairCol::Choice,
+        RepairCol::Change,
+        RepairCol::Reason,
         RepairCol::Outcome,
     ];
 
@@ -476,13 +487,12 @@ impl ListRow for RepairRow {
                 "Current → proposed",
                 Width::Flex {
                     min: 16.0,
-                    share: 1,
+                    share: 2,
                 },
             )
             .sortable(),
-            RepairCol::Choice => Column::new("choice", "Choice", Width::Fixed(11.0))
-                .sortable()
-                .hint("What you choose to do with it"),
+            RepairCol::Choice => plan::choice_column("What you choose to do with it"),
+            RepairCol::Reason => plan::reason_column(10.0),
             RepairCol::Outcome => plan::outcome_column(),
         }
     }
@@ -517,6 +527,7 @@ impl ListRow for RepairRow {
             }
             RepairCol::Choice if self.open => choice_select(&self.item, self.desk),
             RepairCol::Choice => self.item.chosen.label().into_any(),
+            RepairCol::Reason => view! { <Clip text=self.item.summary.clone() /> }.into_any(),
             RepairCol::Outcome => plan::outcome_cell(self.done),
         }
     }
@@ -526,6 +537,7 @@ impl ListRow for RepairRow {
             RepairCol::Kind => self.kind().rank().cmp(&other.kind().rank()),
             RepairCol::Change => self.place.cmp(&other.place),
             RepairCol::Choice => self.item.chosen.label().cmp(other.item.chosen.label()),
+            RepairCol::Reason => self.item.summary.cmp(&other.item.summary),
             RepairCol::Outcome => plan::compare_outcome(self.done, other.done),
         }
     }
@@ -669,6 +681,7 @@ fn outcome_text(o: &stage_select_api::repair::RepairOutcome) -> String {
 ///
 /// It shows the plan the URL `named`, even a finished one, or else `current`, the source set's open repair. A plan not
 /// yet approved that isn't the open repair, shown because the URL names it, was replaced, so it is shown read-only.
+/// With no plan to show, and none being made, it shows `no_plan_view`: why, and the way to propose one.
 #[component]
 pub fn RepairTab(
     desk: RepairDesk,
@@ -677,6 +690,12 @@ pub fn RepairTab(
     /// Whether the source set is running an approved repair, whichever plan is shown.
     #[prop(into)]
     running: Signal<bool>,
+    /// Whether Stage Select may change the source set: a repair is proposed only while it may.
+    #[prop(into)]
+    may_change: Signal<bool>,
+    /// What shows with no plan to show.
+    #[prop(into)]
+    no_plan_view: ViewFn,
 ) -> impl IntoView {
     desk.open_tab.set_value(true);
     on_cleanup(move || desk.open_tab.set_value(false));
@@ -719,12 +738,13 @@ pub fn RepairTab(
     });
     view! {
         <section aria-label="Repair">
-            {move || none_yet.get().then(|| view! { <WhatARepairCouldChange name=desk.name.get_value() /> })}
+            {move || (none_yet.get() && !proposal.pending().get()).then(|| no_plan_view.run())}
             {move || {
                 let shown = desk
                     .plan
                     .with(|p| p.as_ref().map(|p| (p.approval.is_some(), p.finished_at.is_some())));
-                may_propose(shown, running.get()).then(|| view! {
+                // With no plan shown, `no_plan_view` offers proposing one.
+                (shown.is_some() && may_change.get() && may_propose(shown, running.get())).then(|| view! {
                     <div class="actions">
                         <button
                             type="button"
@@ -749,75 +769,7 @@ pub fn RepairTab(
                 }}
             </Pending>
             {move || desk.problem.get().map(|message| view! { <Problem message /> })}
-            {move || none_yet.get().then(|| view! {
-                <Help summary="About repairs">
-                    <p>
-                        "A repair is proposed from the source set's latest audit and from items in your ingest \
-                        folders: it renames misnamed entries, replaces mismatched or unreadable ones and fills \
-                        missing games from your ingest folders, repacks what isn't stored as your storage policy \
-                        says, and sets aside what no game needs. You review every change, and nothing changes until \
-                        you approve. Nothing is deleted: what a repair replaces or sets aside goes to kept files."
-                    </p>
-                </Help>
-            })}
         </section>
-    }
-}
-
-/// What the source set's latest audit found that a repair could change, each count opening what it counts, led by a
-/// line saying so, or why there's nothing to count.
-#[component]
-fn WhatARepairCouldChange(name: String) -> impl IntoView {
-    let live = use_live();
-    let wanted = StoredValue::new(name.clone());
-    let latest = LocalResource::new(move || {
-        live.settled.track();
-        let name = wanted.get_value();
-        async move {
-            let sets: Vec<SourceSetSummary> = api::get("/source-set-summaries").await?;
-            Ok::<_, String>(sets.into_iter().find(|s| s.set.name == name))
-        }
-    });
-    move || {
-        let summary = latest.get()?.ok()?;
-        let audit = summary.as_ref().and_then(|s| s.latest.as_ref());
-        let could = audit
-            .map(|a| could_change(&a.findings, &a.games))
-            .unwrap_or_default();
-        let lead = repair_lead(audit.is_some(), &could);
-        // The summary counts games only in the coverage, unless it couldn't be applied.
-        let covered = summary
-            .as_ref()
-            .is_some_and(|s| s.set.coverage.is_some() && !s.coverage_unavailable);
-        let tiles = could
-            .into_iter()
-            .map(|c| {
-                let tab = match c.found {
-                    Found::Entries(_) => PageTab::Entries,
-                    Found::Games(_) => PageTab::Games,
-                };
-                let href = c
-                    .filter(covered)
-                    .into_iter()
-                    .fold(tab_href(&name, tab), |href, (key, value)| {
-                        format!("{href}&{key}={value}")
-                    });
-                let n = view! { <a href=href>{c.n}</a> };
-                match c.found {
-                    Found::Entries(f) => view! {
-                        <StatusCount status=FindingStatus::from(f) what=c.what()>{n}</StatusCount>
-                    }
-                    .into_any(),
-                    Found::Games(s) => {
-                        view! { <StatusCount status=s what=c.what()>{n}</StatusCount> }.into_any()
-                    }
-                }
-            })
-            .collect_view();
-        Some(view! {
-            <p>{lead}</p>
-            <ul class="counts">{tiles}</ul>
-        })
     }
 }
 
@@ -1217,4 +1169,14 @@ fn named_plan(query: &ParamsMap) -> Option<i64> {
 pub(crate) fn bench_plan(plan: RepairPlan) -> impl IntoView {
     let desk = RepairDesk::new(plan.content.source_set.clone(), "Bench".to_string());
     view! { <PlanShown desk plan replaced=false /> }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repair_plan_reads_kind_choice_change_reason_outcome() {
+        assert!(plan::columns_in_order::<RepairRow>());
+    }
 }

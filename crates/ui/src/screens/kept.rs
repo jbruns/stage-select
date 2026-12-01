@@ -41,7 +41,7 @@ use crate::parts::message::{Live, Message, MessageKind, Problem};
 use crate::parts::outcome::JobOutcome;
 use crate::parts::pending::ActionPending;
 use crate::parts::plan::{self, ApproveBar, PlanReview, PlanRow};
-use crate::parts::plan_model::Approval;
+use crate::parts::plan_model::{Approval, PlanPart};
 use crate::parts::status::{ItemOutcome, KeptFileKind, Status, StatusBadge, StatusIcon};
 use crate::parts::url_state::{scoped, use_query_edit};
 
@@ -906,6 +906,15 @@ enum PlacedCol {
 
 impl PlanRow for PlacedItem {
     type Kind = KeptFileKind;
+    fn part(col: PlacedCol) -> PlanPart {
+        match col {
+            PlacedCol::Kind => PlanPart::Kind,
+            PlacedCol::Place | PlacedCol::Plan | PlacedCol::Name => PlanPart::Change,
+            PlacedCol::Size => PlanPart::Fact,
+            PlacedCol::Outcome => PlanPart::Outcome,
+        }
+    }
+
     fn kind(&self) -> KeptFileKind {
         self.0.row.kind
     }
@@ -1351,5 +1360,15 @@ fn PlansReview(
             help=help
             scope=review_key(op)
         />
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_deletion_or_restore_reads_kind_place_change_size_outcome() {
+        assert!(plan::columns_in_order::<PlacedItem>());
     }
 }
