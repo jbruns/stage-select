@@ -575,7 +575,7 @@ can see; see "Browsing for a folder". Each root has:
   register a root of a writable kind, or change a root's kind or path. A source set goes only in a `sources` root,
   and a play library folder only in a `library` root.
 - **Its ceilings**, the most every job together may do in it; see "Jobs". You set them with the root, or under
-  "Adjust ceilings" in Operations.
+  Settings, then Jobs, then Ceilings.
 
 No part of a path inside a root may be a symlink: not a source set's, a play library folder's, or where you move a
 play library folder. The root's own path may be one. Registering a path through a symlink, or moving a folder to one,
@@ -1263,8 +1263,8 @@ clears each:
 
 A source set registered against the wrong DAT, such as an Atari 7800 set of headerless `.bin` files registered against
 the headered (A78) DAT, can be bound to the right one in place: `set edit <source set> --dat <provider>/<name>`, or
-**Change DAT…** under the more actions menu of its page, which shows what the change does before you confirm it
-(`GET /source-sets/{name}/dat-change?dat=`). Its name, root, path, history, kept files and marker stay, and every
+**Change DAT…** under **Rarely needed** in its system's **Settings for this system** column, which shows what the
+change does before you confirm it (`GET /api/v1/source-sets/{name}/dat-change?dat=`). Its name, root, path, history, kept files and marker stay, and every
 earlier audit, selection and build keeps the DAT revision it used. Then audit it, a full audit is best, and a repair
 against the new DAT can fix its files, such as repacking loose files to your storage policy.
 
@@ -1948,8 +1948,8 @@ A 7z is read only here, in an ingest folder: in a source set or a library folder
 never opened, and Stage Select never writes one. A file is a 7z when it begins as one. Its members are read when it is
 compressed with LZMA, LZMA2 or zstd, with or without the usual executable filters, solid or not, within the same
 limits as a game's ZIP. Before any member is decoded, Stage Select reads from its header the dictionary it needs. One
-that needs more than the largest dictionary you allow (`max_dictionary_mib`, under Settings, then Jobs, then 7z
-archives) is unsupported, with "this 7z needs a <N> MiB dictionary, more than
+that needs more than the largest dictionary you allow (`max_dictionary_mib`, under Settings, then Jobs, then
+Largest 7z dictionary) is unsupported, with "this 7z needs a <N> MiB dictionary, more than
 max_dictionary_mib (<M>); unpack it yourself or raise the limit"; it is read again on the next scan, so raising the
 limit takes effect without touching the file. Every zstd frame in a 7z is held to the same limit, counted with the
 other dictionaries decoding beside it, and to 128 MiB whatever the limit, as it streams. A header larger than 8 MiB, or one that lists more than 4096 entries, is
@@ -2895,8 +2895,9 @@ Its screens:
   the lowest rating to keep and whether to drop unrated families. They say whether they are the defaults, come from
   your arcade defaults or are set for that system; changing one sets them all for that system.
 - **Preview a selection** (`/selections/new`) makes a selection without changing any library folder: from a
-  profile (`?profile=`) you pick a source set, and from a source set (`?source_set=`) you pick a profile. It is
-  listed on its profile, not on its source set, until a library folder uses it.
+  profile (`?profile=`) you pick a source set, and from a source set (`?source_set=`) you pick a profile. Until a library folder
+  uses it, it is listed among its profile's previews, and under **Every selection of this system** on its system's
+  **Select** stage.
 - **Selection** lists its game groups on the left, each chosen, unresolved, your choice, a choice to review, or
   left out, with the games kept, the rule that chose them and whether you have them in the latest audit against the
   same DAT revision, marked when a build flagged a kept game as needing review. A strip of counts across the top
@@ -2935,7 +2936,7 @@ Its screens:
   **RomM** (with a connection test and RomM's platforms) and **Notifications** hold the settings in "Operations
   settings". **Roots** lists your roots, with a strip of counts by kind that filters the list: each one's kind, name, path, whether
   it's writable, which follows from its kind, how many source sets in a source sets root Stage Select may change, and
-  when it last changed. Its detail adds those source sets, each linking to its page, its ceilings, and who changed it
+  when it last changed. Its detail adds those source sets, each linking to its system, its ceilings, and who changed it
   last; editing a source sets root lists them too.
   You switch each on its source set: the **Stage Select may change this source set** choice when you register it, on
   by default, and in its system's settings column, where turning it off lists the approved plans it voided. **Register a root** registers one, with **Browse…** beside its path to
