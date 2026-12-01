@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use stage_select_api::storage::{
-    DiscLayout, ScopePolicy, SetLayout, StorageFormat, StoragePolicy, StorageScope, SystemStorage,
+    DiscLayout, SetLayout, StorageFormat, StoragePolicy, StorageScope, SystemStorage,
     is_disc_system, is_mame_system,
 };
 use stage_select_api::{Dat, DatFormat};
@@ -18,6 +18,7 @@ use crate::parts::choice::Choice;
 use crate::parts::help::Help;
 use crate::parts::message::{Message, MessageKind, Problem};
 use crate::parts::tabs::{Tab, Tabs, use_tab};
+use crate::storage_model::scope_mut;
 
 const SCOPES: [(StorageScope, &str); 2] = [
     (StorageScope::SourceSets, "Source sets"),
@@ -87,13 +88,6 @@ fn layout_label(layout: DiscLayout) -> &'static str {
     match layout {
         DiscLayout::EsDe => "ES-DE: .cue and .m3u folders",
         DiscLayout::Flat => "Flat: every file in the system folder",
-    }
-}
-
-fn scope_mut(policy: &mut StoragePolicy, scope: StorageScope) -> &mut ScopePolicy {
-    match scope {
-        StorageScope::SourceSets => &mut policy.source_sets,
-        StorageScope::PlayLibraries => &mut policy.play_libraries,
     }
 }
 

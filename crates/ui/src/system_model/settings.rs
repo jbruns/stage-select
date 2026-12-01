@@ -103,8 +103,6 @@ pub enum Rare {
 }
 
 impl Rare {
-    pub const ALL: [Rare; 3] = [Rare::ChangeDat, Rare::SetAside, Rare::Unregister];
-
     /// The action's name, a verb; its button adds "…", as it opens a review.
     pub fn label(self) -> &'static str {
         match self {
@@ -252,7 +250,10 @@ mod tests {
     /// review is; setting aside reviews its plan on the Repair stage.
     #[test]
     fn each_destructive_action_is_named_in_words_and_reviewed_before_it_happens() {
-        let labels: Vec<_> = Rare::ALL.iter().map(|r| r.label()).collect();
+        let labels: Vec<_> = [Rare::ChangeDat, Rare::SetAside, Rare::Unregister]
+            .iter()
+            .map(|r| r.label())
+            .collect();
         assert_eq!(labels, ["Change DAT", "Set aside", "Unregister"]);
         assert!(Rare::ChangeDat.review().contains("what it would change"));
         assert!(Rare::SetAside.review().contains("plan"));

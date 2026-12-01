@@ -3,7 +3,7 @@
 //! edits the override through it; Settings, which edits the defaults, can read the same pieces.
 
 use stage_select_api::storage::{
-    DiscLayout, SetLayout, StorageFormat, StoragePolicy, StorageScope, SystemStorage,
+    DiscLayout, ScopePolicy, SetLayout, StorageFormat, StoragePolicy, StorageScope, SystemStorage,
     is_disc_system, is_mame_system,
 };
 
@@ -92,14 +92,16 @@ pub fn value_of(
 pub enum Against {
     /// It is your default's value.
     Yours,
+    /// The System keeps your default's value as its own: a later change of the default won't reach it.
+    Kept,
     /// It differs from your default, whose value this is.
     Differs(Value),
     /// It has no default: it exists per System only.
     PerSystem,
 }
 
-/// How `setting` for `system`'s folders of `scope` compares with your default: by value, so an override that holds
-/// the default's value is your default.
+/// How `setting` for `system`'s folders of `scope` compares with your default: an override that holds the default's
+/// value is kept, not your default, as the default may change.
 pub fn against(
     policy: &StoragePolicy,
     scope: StorageScope,
@@ -108,7 +110,12 @@ pub fn against(
 ) -> Against {
     match default_of(policy, scope, system, setting) {
         None => Against::PerSystem,
-        Some(default) if value_of(policy, scope, system, setting) == default => Against::Yours,
+        Some(default) if value_of(policy, scope, system, setting) == default => {
+            match own_of(policy, scope, system, setting) {
+                Some(_) => Against::Kept,
+                None => Against::Yours,
+            }
+        }
         Some(default) => Against::Differs(default),
     }
 }
@@ -118,12 +125,43 @@ pub fn against(
 pub fn against_line(against: Against, scope: StorageScope, system: &str) -> Option<String> {
     match against {
         Against::Yours => Some("Your default".to_string()),
+        Against::Kept => Some("Your default's value, kept for this system".to_string()),
         Against::Differs(default) => Some(format!(
             "Differs from your default, {}",
             default.short(scope, system)
         )),
         Against::PerSystem => None,
     }
+}
+
+/// One scope of the policy, to change.
+pub fn scope_mut(policy: &mut StoragePolicy, scope: StorageScope) -> &mut ScopePolicy {
+    match scope {
+        StorageScope::SourceSets => &mut policy.source_sets,
+        StorageScope::PlayLibraries => &mut policy.play_libraries,
+    }
+}
+
+/// What a saved change of `setting` for `scope` says, or with `reset` its reset to your default.
+pub fn saved_line(scope: StorageScope, setting: Setting, reset: bool) -> String {
+    let whose = match scope {
+        StorageScope::SourceSets => "its source sets",
+        StorageScope::PlayLibraries => "its play libraries",
+    };
+    let name = lowercase_first(setting.label());
+    if reset {
+        format!("Reset {name} to your default for {whose}.")
+    } else {
+        format!("Saved {name} for {whose}.")
+    }
+}
+
+/// `text` with its first letter lowercase, as a name reads mid-sentence; acronyms keep their case.
+fn lowercase_first(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map_or_else(String::new, |c| c.to_lowercase().chain(chars).collect())
 }
 
 /// Sets `system`'s own value of `setting` for its folders of `scope`, or with `None` resets it to the default; a
@@ -135,10 +173,7 @@ pub fn set_own(
     setting: Setting,
     value: Option<Value>,
 ) {
-    let systems = match scope {
-        StorageScope::SourceSets => &mut policy.source_sets.systems,
-        StorageScope::PlayLibraries => &mut policy.play_libraries.systems,
-    };
+    let systems = &mut scope_mut(policy, scope).systems;
     let own = systems.entry(system.to_owned()).or_default();
     let on = |v: Option<Value>| match v {
         Some(Value::On(on)) => Some(on),
@@ -488,9 +523,10 @@ mod tests {
         assert_eq!(Setting::Format.parse("default"), None);
     }
 
-    /// An override that holds the default's value is your default, until the default changes.
+    /// An override that holds the default's value says so: it is kept for this System, so a later change of the
+    /// default won't reach it, and it resets like any override.
     #[test]
-    fn an_override_equal_to_the_default_is_your_default() {
+    fn an_override_equal_to_the_default_says_it_is_kept_for_this_system() {
         let mut policy = StoragePolicy::default();
         let scope = StorageScope::PlayLibraries;
         set_own(
@@ -500,9 +536,11 @@ mod tests {
             Setting::DeleteOriginals,
             Some(Value::On(false)),
         );
+        let kept = against(&policy, scope, CART, Setting::DeleteOriginals);
+        assert_eq!(kept, Against::Kept);
         assert_eq!(
-            against(&policy, scope, CART, Setting::DeleteOriginals),
-            Against::Yours
+            against_line(kept, scope, CART).as_deref(),
+            Some("Your default's value, kept for this system")
         );
         policy.play_libraries.delete_originals = true;
         let differs = against(&policy, scope, CART, Setting::DeleteOriginals);
@@ -510,6 +548,19 @@ mod tests {
         assert_eq!(
             against_line(differs, scope, CART).as_deref(),
             Some("Differs from your default, on")
+        );
+    }
+
+    /// A saved change names the setting as it reads, its acronyms kept.
+    #[test]
+    fn a_saved_change_keeps_its_acronyms() {
+        assert_eq!(
+            saved_line(StorageScope::PlayLibraries, Setting::Sbi, false),
+            "Saved put SBI files beside discs for its play libraries."
+        );
+        assert_eq!(
+            saved_line(StorageScope::SourceSets, Setting::Format, true),
+            "Reset format to your default for its source sets."
         );
     }
 }

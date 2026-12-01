@@ -23,7 +23,7 @@ use crate::events::use_live;
 use crate::parts::choice::Choice;
 use crate::parts::help::Help;
 use crate::parts::icon::Icon;
-use crate::parts::message::{Message, MessageKind, Problem};
+use crate::parts::message::{Problem, Said};
 use crate::parts::overlay::Drawer;
 use crate::parts::status::{GameFlag, Placement, StatusIcon};
 use crate::placement_model::{
@@ -38,12 +38,13 @@ use crate::screens::storage::{
     CHD_NOTE, DELETE_WARNING, LAYOUT_NOTE, PlaceConvertedNote, SBI_NOTE, SINGLE_COPY_NOTE,
     SetLayoutHelp, single_copy_unavailable,
 };
+use crate::selection_model::capitalised;
 use crate::source_set_model::{
     self as model, ExportScope, MAY_CHANGE, MAY_CHANGE_NOTE, MissingExport, no_coverage,
 };
 use crate::storage_model::{
     self as storage, Against, DEFAULT_KEY, Setting, Value, against, against_line, choices,
-    default_of, default_option, own_of, set_own, value_of,
+    default_of, default_option, own_of, saved_line, set_own, value_of,
 };
 use crate::system_model::settings::{
     FolderProfile, Rare, additions_line, folder_profiles, others_of_dat, profile_choices,
@@ -198,15 +199,19 @@ fn SourceSetSettings(cx: SystemContext) -> impl IntoView {
     view! {
         {coverage}
         <div class="set">
-            <Choice checked=follows on_change=follow note=|| FOLLOW_NOTE>
+            <Choice
+                checked=follows
+                on_change=follow
+                note=|| view! {
+                    {FOLLOW_NOTE}
+                    " Fetching its DAT: "
+                    <A href=dat_href(&dat.get().unwrap_or_default())>"where it stands"</A>
+                    " · "
+                    <A href=FETCHING_SETTING>"turn it on or off"</A>
+                }
+            >
                 "Follow its DAT"
             </Choice>
-            <small>
-                "Fetching its DAT: "
-                <A href=dat_href(&dat.get().unwrap_or_default())>"where it stands"</A>
-                " · "
-                <A href=FETCHING_SETTING>"turn it on or off"</A>
-            </small>
         </div>
         <div class="set">
             <Choice checked=may_change on_change=let_change note=|| MAY_CHANGE_NOTE>
@@ -386,33 +391,13 @@ fn StorageSettings(cx: SystemContext) -> impl IntoView {
             _ => ().into_any(),
         }}
         {rows}
-        {move || match outcome.get() {
-            Some(Ok(line)) => view! { <Message kind=MessageKind::DONE>{line}</Message> }.into_any(),
-            Some(Err(message)) => view! { <Problem message /> }.into_any(),
-            None => ().into_any(),
-        }}
+        <Said said=outcome />
         <div class="set">
             <small>
                 "Saving changes no file: each folder's next plan proposes what your change needs. "
                 <A href="/settings/storage">"Your defaults are under settings."</A>
             </small>
         </div>
-    }
-}
-
-/// What a saved change says.
-fn saved_line(scope: StorageScope, setting: Setting, reset: bool) -> String {
-    let whose = match scope {
-        StorageScope::SourceSets => "its source sets",
-        StorageScope::PlayLibraries => "its play libraries",
-    };
-    if reset {
-        format!(
-            "Reset {} to your default for {whose}.",
-            setting.label().to_lowercase()
-        )
-    } else {
-        format!("Saved {} for {whose}.", setting.label().to_lowercase())
     }
 }
 
@@ -468,7 +453,7 @@ fn StorageRow(
         let compared = state.with(|s| s.as_ref().map(|s| s.compared))?;
         let line = against_line(compared, scope, &system.get_value())?;
         Some(match compared {
-            Against::Differs(_) => view! {
+            Against::Differs(_) | Against::Kept => view! {
                 <small class="dflt">
                     {format!("{line}. ")}
                     <button
@@ -496,6 +481,7 @@ fn StorageRow(
                     let value = (Some(chosen) != default).then_some(chosen);
                     change.run((scope, setting, value));
                 })
+                note=move || label_line()
             >
                 {setting.label()}
             </Choice>
@@ -513,17 +499,19 @@ fn StorageRow(
                     .map(|v| {
                         view! {
                             <option value=v.key() selected=v.key() == selected>
-                                {capitalized(v.short(scope, &system))}
+                                {capitalised(v.short(scope, &system))}
                             </option>
                         }
                     })
                     .collect_view(),
             )
         };
+        let described = format!("{id}-default");
         view! {
             <label for=id.clone()>{setting.label()}</label>
             <select
                 id=id.clone()
+                aria-describedby=described.clone()
                 prop:value=move || state.with(|s| s.as_ref().map_or(DEFAULT_KEY, |s| s.selected))
                 on:change=move |ev| change.run((scope, setting, setting.parse(&event_target_value(&ev))))
             >
@@ -539,17 +527,11 @@ fn StorageRow(
     view! {
         <div class="set" class:toggle=setting.is_toggle()>
             {control}
-            {label_line}
+            // A checkbox's comparison is its `Choice` note; a select's is named by its `aria-describedby`.
+            {(!setting.is_toggle()).then(|| view! { <span class="set-span" id=format!("{id}-default")>{label_line}</span> })}
             {note(scope, setting, &system.get_value(), unavailable)}
         </div>
     }
-}
-
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
 /// What a setting does, folded under one line.
@@ -638,7 +620,6 @@ fn LibraryFolders(cx: SystemContext) -> impl IntoView {
             changing.set(false);
         });
     });
-    let name = cx.name();
     view! {
         {move || {
             let system = system.get()?;
@@ -670,12 +651,14 @@ fn LibraryFolders(cx: SystemContext) -> impl IntoView {
             })
         }}
         {move || problem.get().map(|message| view! { <Problem message /> })}
-        <div class="set">
-            <small>
-                "Another selection profile changes what the folder's next plan builds. "
-                <A href=new_library_href(&name)>"New library folder"</A>
-            </small>
-        </div>
+        {move || {
+            good.with(|g| matches!(g, Some(Ok((folders, _))) if folders.iter().any(|f| f.source_set == cx.name())))
+                .then(|| view! {
+                    <div class="set">
+                        <small>"Another selection profile changes what the folder's next plan builds."</small>
+                    </div>
+                })
+        }}
     }
 }
 

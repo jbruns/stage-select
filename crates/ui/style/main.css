@@ -3013,6 +3013,7 @@ body:has(.shell) .footer {
 }
 
 .settings-column .set > small,
+.settings-column .set-span > small,
 .settings-column .set-note {
   font-size: var(--type-meta);
   line-height: var(--line-meta);
