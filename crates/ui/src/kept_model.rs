@@ -110,7 +110,7 @@ impl KeptPlace {
     /// The place's own page.
     pub fn href(&self) -> String {
         match self {
-            KeptPlace::LibraryFolder { id, .. } => format!("/libraries/{id}"),
+            KeptPlace::LibraryFolder { id, .. } => crate::system_model::build::folder_link(*id),
             KeptPlace::IngestFolder(root) => format!("/ingest/{}", encode(root)),
             KeptPlace::SourceSet(name) => format!("/systems/{}", encode(name)),
             KeptPlace::AdditionsSet(_) => "/additions".to_string(),

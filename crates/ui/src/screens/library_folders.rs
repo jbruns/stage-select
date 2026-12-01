@@ -33,8 +33,9 @@ use crate::events::{Live, use_live};
 use crate::library_model::{
     BUILT_FOR_NOTE, ChosenGames, PLAN_KEY, Pick, ROMM_AFTER_SETTING, ROMM_BEFORE_SETTING,
     ROMM_PER_PLATFORM, Replan, Replans, built_for, drifted, folder_problem_line, fresh,
-    is_generated_playlist, live_status, location, no_coverage, pick, removal_label, removal_refusal,
-    removal_result, removed_label, romm_exclusions, selection_under_way, shown_plan, stale_label,
+    is_generated_playlist, live_status, location, no_coverage, pick, removal_label,
+    removal_refusal, removal_result, removed_label, romm_exclusions, selection_under_way,
+    shown_plan, stale_label,
 };
 use crate::model::{age, earlier, when};
 use crate::parts::choice::Choice;
