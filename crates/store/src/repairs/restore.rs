@@ -16,7 +16,7 @@ use stage_select_api::repair::{
 use super::deletion::{all_still_kept, kept_of_source};
 use super::{MarkerRule, open_repairable, reserved};
 use crate::additions::source_kept_reservations;
-use crate::folder_dir::{FolderDir, Identity, ctime_ns, file_stat};
+use crate::folder_dir::{FolderDir, Identity, ctime_ns, file_stat, parent_made};
 use crate::kept::{Generations, Scope, review_kept};
 use crate::plans::{json, to_json};
 use crate::sets::set_by_name;
@@ -86,9 +86,25 @@ fn outcome(file: &SourceKeptFile, restored: bool, detail: Option<String>) -> Kep
     }
 }
 
-/// Why `name` cannot take a kept file back now: something is there, or its path can't be followed. `None` while it is
-/// free.
+/// Why `name` cannot take a kept file back now: something is there, a folder on its path is something other than a
+/// folder, or its path can't be followed. `None` while it is free.
 fn taken(dir: &FolderDir, name: &str) -> Option<String> {
+    let mut at = 0;
+    while let Some(slash) = name[at..].find('/') {
+        let folder = &name[..at + slash];
+        match dir.stat(folder) {
+            Ok(Some(st)) if FolderDir::kind(&st) != FileType::Directory => {
+                return Some(format!(
+                    "the folder {folder} that {name} goes back into is blocked by a file in the source set, so its \
+                     kept file can't go back there"
+                ));
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => break,
+            Err(e) => return Some(format!("{name} can't take its kept file back: {e}")),
+        }
+        at += slash + 1;
+    }
     match dir.stat(name) {
         Ok(None) => None,
         Ok(Some(_)) => Some(format!(
@@ -111,17 +127,7 @@ fn is_back(dir: &FolderDir, name: &str, file: &SourceKeptFile) -> bool {
 
 /// Makes each folder on the path to `name` in `dir` that is missing, as the file it holds was kept from it.
 fn make_parents(dir: &FolderDir, name: &str) -> std::io::Result<()> {
-    let mut at = 0;
-    while let Some(slash) = name[at..].find('/') {
-        let parent = &name[..at + slash];
-        match dir.mkdir(parent) {
-            Ok(()) => dir.sync_holding(parent)?,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e),
-        }
-        at += slash + 1;
-    }
-    Ok(())
+    parent_made(dir, name).map(|_| ())
 }
 
 const CHANGED: &str = "it changed since you reviewed its restore, so it was left kept";
@@ -279,12 +285,16 @@ impl Store {
                     |r| r.get(0),
                 )
                 .optional()?;
-            tx.execute(
+            let approved = tx.execute(
                 "UPDATE source_kept_restores SET approved_digest = ?2, approved_by = ?3, approved_at = ?4,
                                                  audit_id = ?5
                  WHERE id = ?1 AND approved_at IS NULL",
                 params![id, plan.digest, actor, now(), audit],
             )?;
+            // Approved meanwhile by another request, which carries it out.
+            if approved != 1 {
+                return Err(Error::Conflict(format!("restore {id} is already approved")));
+            }
             for file in &content.files {
                 tx.execute(
                     "UPDATE source_kept SET restore_id = ?2, error = NULL WHERE id = ?1 AND state = 'kept'",
@@ -314,8 +324,11 @@ impl Store {
         })?;
         let mut left = Vec::new();
         for id in unfinished {
-            if let Err(why) = self.carry_out_kept_restore(id)? {
-                left.push((id, why));
+            // Whatever stops one restore stays with it: the service starts, and the others are finished.
+            match self.carry_out_kept_restore(id) {
+                Ok(Ok(())) => {}
+                Ok(Err(why)) => left.push((id, why)),
+                Err(e) => left.push((id, e.to_string())),
             }
         }
         Ok(left)
@@ -324,6 +337,25 @@ impl Store {
     /// Puts back each file of restore `id` still recorded as being restored, then records it finished. `Err` says why
     /// it was left unfinished.
     fn carry_out_kept_restore(&self, id: i64) -> Result<std::result::Result<(), String>> {
+        match self.carry_out_kept_restore_files(id) {
+            Err(e) => {
+                // Left unfinished, saying why, for the next start to try again; nothing else waits on it.
+                let why = e.to_string();
+                self.write(|tx| {
+                    tx.execute(
+                        "UPDATE source_kept_restores SET recovery_error = ?2 WHERE id = ?1",
+                        params![id, why],
+                    )?;
+                    Ok(())
+                })?;
+                Ok(Err(why))
+            }
+            done => done,
+        }
+    }
+
+    /// [`Store::carry_out_kept_restore`], but for recording why it failed.
+    fn carry_out_kept_restore_files(&self, id: i64) -> Result<std::result::Result<(), String>> {
         let plan = self.read(|c| restore_by_id(c, id))?;
         let set = plan.content.source_set;
         let roots = self.roots();
@@ -435,8 +467,9 @@ impl Store {
         };
         // A stop may have left the rename unsynced: nothing is decided until both folders are.
         generation.sync().map_err(io)?;
+        // A folder of its path that is missing, or blocked by a file, holds nothing to sync: `taken` says why below.
         dir.sync_holding(&file.name).or_else(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => Ok(()),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory => Ok(()),
             _ => Err(io(e)),
         })?;
         if is_back(dir, &file.name, file) && generation.stat(&file.kept_name).map_err(io)?.is_none()

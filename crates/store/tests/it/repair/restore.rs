@@ -327,3 +327,107 @@ fn every_restore_since_the_latest_audit_counts_toward_why_the_source_set_is_stal
     env.audit(AuditEvidence::Incremental);
     assert_eq!(restored_stale(&env), None);
 }
+
+/// Sets `rel` aside as a kept file, with nothing a game needs, and runs the audit the repair owes.
+fn kept_aside(env: &Env, rel: &str) -> i64 {
+    env.put(rel, b"hello");
+    env.audit(AuditEvidence::Full);
+    let done = env.approve(&env.plan());
+    env.run_queued_audit(&done);
+    kept_id(env, rel)
+}
+
+#[test]
+fn a_kept_file_two_folders_deep_goes_back_whether_its_folders_are_there_or_not() {
+    for folders_there in [true, false] {
+        let env = Env::new();
+        let id = kept_aside(&env, "Game/disc/readme.txt");
+        let game = env.set().join("Game");
+        let _ = std::fs::remove_dir(game.join("disc"));
+        let _ = std::fs::remove_dir(&game);
+        if folders_there {
+            std::fs::create_dir_all(game.join("disc")).unwrap();
+        }
+
+        let done = approve(&env, &plan(&env, vec![id]).unwrap()).unwrap();
+
+        assert!(
+            done.outcomes.iter().all(|o| o.restored),
+            "folders there {folders_there}: {done:#?}"
+        );
+        assert_eq!(
+            std::fs::read(game.join("disc/readme.txt")).unwrap(),
+            b"hello"
+        );
+    }
+}
+
+/// Puts a file where the folder `extras` of the source set was.
+fn block_extras(env: &Env) {
+    let extras = env.set().join("extras");
+    let _ = std::fs::remove_dir_all(&extras);
+    std::fs::write(&extras, b"in the way").unwrap();
+}
+
+#[test]
+fn a_file_in_the_way_of_its_folder_refuses_the_restore_or_leaves_it_kept_and_holds_nothing_up() {
+    let env = Env::new();
+    let id = kept_aside(&env, "extras/readme.txt");
+    block_extras(&env);
+
+    let refused = plan(&env, vec![id]);
+
+    match refused {
+        Err(Error::Refused(why)) => assert!(
+            why.contains("extras") && why.contains("blocked by a file"),
+            "{why}"
+        ),
+        other => panic!("{other:?}"),
+    }
+
+    // Blocked between plan and approval.
+    std::fs::remove_file(env.set().join("extras")).unwrap();
+    let restore = plan(&env, vec![id]).unwrap();
+    block_extras(&env);
+
+    let done = approve(&env, &restore).unwrap();
+
+    assert!(done.finished_at.is_some(), "{done:#?}");
+    assert!(
+        done.outcomes.iter().all(|o| !o.restored
+            && o.detail
+                .as_deref()
+                .is_some_and(|d| d.contains("blocked by a file"))),
+        "{:#?}",
+        done.outcomes
+    );
+    assert_eq!(env.store.source_kept_files("Alpha").unwrap().len(), 1);
+    env.audit(AuditEvidence::Incremental);
+}
+
+#[test]
+fn a_restore_stopped_and_then_blocked_is_settled_on_restart_without_stopping_the_service() {
+    let env = Env::new();
+    let id = kept_aside(&env, "extras/readme.txt");
+    let restore = plan(&env, vec![id]).unwrap();
+    env.store
+        .inject_fault(Some(Fault::SourceKeptRestoreMoved(id)));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| approve(&env, &restore)));
+    env.store.inject_fault(None);
+    assert!(ran.is_err(), "{ran:?}");
+    // What came back is moved away, and a file put where its folder was.
+    std::fs::rename(
+        env.set().join("extras/readme.txt"),
+        env.tmp.path().join("moved-away"),
+    )
+    .unwrap();
+    block_extras(&env);
+
+    let left = env.store.recover_source_kept_restores().unwrap();
+
+    assert!(left.is_empty(), "{left:?}");
+    let done = env.store.source_kept_restore(restore.id).unwrap();
+    assert!(done.finished_at.is_some(), "{done:#?}");
+    assert!(done.outcomes.iter().all(|o| !o.restored), "{done:#?}");
+    env.audit(AuditEvidence::Incremental);
+}
