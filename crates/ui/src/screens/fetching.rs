@@ -33,7 +33,7 @@ use crate::parts::status::{FetchState, StatusBadge, StatusIcon};
 /// Where you turn fetching from each provider on or off.
 pub(crate) const FETCHING_SETTING: &str = "/settings/operations#fetching";
 /// Where you choose what is fetched: each source set's "Follow its DAT".
-pub(crate) const FOLLOWING: &str = "/source-sets";
+pub(crate) const FOLLOWING: &str = "/systems";
 
 /// Scrolls to the element `id` once `drawn`, when the link that opened the page named it (`#id`). The browser can't
 /// do it itself: the link arrives before the element exists.
@@ -334,7 +334,7 @@ pub fn FetchingTab(fetching: Fetching) -> impl IntoView {
                 "Turn fetching from each provider on or off under "
                 <A href=FETCHING_SETTING>"Settings, then Operations"</A>
                 ". Choose what is fetched by following a source set's DAT on its page, under "
-                <A href=FOLLOWING>"Source sets"</A> "."
+                <A href=FOLLOWING>"Systems"</A> "."
             </p>
             <p>
                 "For the systems your source sets follow, the service can fetch newer DAT revisions from Redump and from MAME's releases, and Redump's cue and SBI packs. Each provider is off until you turn it on. Each system is fetched at most once a day, even when you fetch by hand. A fetch that fails keeps the last good DAT revision. A newer DAT revision makes the following source sets stale; fetching never starts an audit."

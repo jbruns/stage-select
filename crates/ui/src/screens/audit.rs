@@ -219,7 +219,7 @@ fn AuditView(audit: AuditSummary) -> impl IntoView {
     let (started, finished) = (when(&audit.started_at), when(&audit.finished_at));
 
     let trail = vec![
-        ("/source-sets".to_string(), "Source sets".to_string()),
+        ("/systems".to_string(), "Systems".to_string()),
         (set_href.clone(), audit.source_set.clone()),
     ];
     view! {

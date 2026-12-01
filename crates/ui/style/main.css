@@ -144,29 +144,33 @@ code,
   top: var(--space-2);
 }
 
-/* Header bar */
+/* Header bar: navy in both themes, as the systems panel is (DESIGN.md, "Navigation"). */
 
 .bar {
   display: flex;
   align-items: center;
   gap: var(--space-6);
   height: calc(var(--space-8) + var(--space-4));
-  padding: 0 var(--space-6);
-  background: var(--color-surface);
-  border-bottom: var(--border-width) solid var(--color-divider);
+  padding: 0 var(--space-4);
+  background: var(--shell-night);
+  color: var(--shell-text);
+  border-bottom: var(--border-width) solid var(--shell-line);
 }
 
 .brand {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  color: var(--color-action);
-  font-weight: 600;
+  color: var(--shell-text);
+  font-family: var(--font-display);
+  font-weight: var(--font-display-weight);
+  font-size: 1.0625rem;
   text-decoration: none;
 }
 
 .bar nav {
   display: flex;
+  align-self: stretch;
   gap: var(--space-1);
   flex: 1;
 }
@@ -174,33 +178,33 @@ code,
 .bar nav a {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-control);
-  color: var(--color-text);
+  gap: 6px;
+  padding: 0 var(--space-3);
+  color: var(--shell-dim);
+  font-weight: 600;
   text-decoration: none;
   white-space: nowrap;
-  transition: background-color var(--motion-fast) var(--motion-easing);
+  border-top: var(--focus-width) solid transparent;
+  border-bottom: var(--focus-width) solid transparent;
+  transition: color var(--motion-fast) var(--motion-easing);
 }
 
 .bar nav a:hover {
-  background: var(--color-hover);
+  color: var(--shell-text);
 }
 
 .bar nav a[aria-current="page"] {
-  box-shadow: var(--current-edge);
+  color: var(--shell-on-fill);
+  border-bottom-color: var(--shell-cursor);
 }
 
 .nav-badge {
-  min-width: 1.25rem;
-  padding: 0 var(--space-1);
-  border-radius: 999px;
-  background: var(--color-action-fill);
-  color: var(--color-on-action);
+  padding: 0 5px;
+  border: var(--border-width) solid var(--shell-cursor);
+  border-radius: var(--radius-control);
+  color: var(--shell-cursor);
   font-size: var(--type-meta);
-  line-height: 1.25rem;
-  font-weight: 600;
-  text-align: center;
+  line-height: var(--line-meta);
 }
 
 .stream {
@@ -208,10 +212,59 @@ code,
   align-items: center;
   gap: var(--space-2);
   margin: 0;
-  color: var(--color-text-secondary);
+  color: var(--shell-dim);
   font-size: var(--type-meta);
   line-height: var(--line-meta);
   white-space: nowrap;
+}
+
+/* On the shell the focus ring is the shell's cursor colour, and a status takes its light-on-dark tone. */
+.bar :focus-visible,
+.systems-panel :focus-visible {
+  outline-color: var(--shell-cursor);
+}
+
+.bar .tone-good,
+.systems-panel .tone-good {
+  --tone: var(--shell-good);
+  color: var(--shell-good);
+}
+
+.bar .tone-review,
+.systems-panel .tone-review {
+  --tone: var(--shell-review);
+  color: var(--shell-review);
+}
+
+.bar .tone-failed,
+.systems-panel .tone-failed {
+  --tone: var(--shell-failed);
+  color: var(--shell-failed);
+}
+
+.bar .tone-active,
+.systems-panel .tone-active {
+  --tone: var(--shell-active);
+  color: var(--shell-active);
+}
+
+.bar .tone-neutral,
+.systems-panel .tone-neutral {
+  --tone: var(--shell-neutral);
+  color: var(--shell-neutral);
+}
+
+.bar .icon-button,
+.shell-button {
+  background: transparent;
+  border-color: var(--shell-line);
+  color: var(--shell-dim);
+}
+
+.bar .icon-button:hover,
+.shell-button:hover {
+  background: var(--shell-deck-raised);
+  color: var(--shell-on-fill);
 }
 
 .pace-mark {
@@ -1877,4 +1930,590 @@ details.dependencies > summary {
 .form .path-group .path-field > * {
   font-size: var(--type-body);
   color: var(--color-text);
+}
+
+/* The Systems page (DESIGN.md, "Layout" and "Systems panel"): the navy systems panel beside the open system. At
+   desktop widths the page doesn't scroll: the panel and the work area each scroll on their own. */
+
+body:has(.shell) {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+body:has(.shell) .bar {
+  flex: none;
+}
+
+body:has(.shell) main {
+  flex: 1;
+  min-height: 0;
+  max-width: none;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body:has(.shell) .footer {
+  display: none;
+}
+
+.shell {
+  --panel-width: 25rem;
+  display: grid;
+  grid-template-columns: var(--panel-width) minmax(0, 1fr);
+  height: 100%;
+  transition: grid-template-columns var(--motion-standard) var(--motion-easing);
+}
+
+.shell:has(.systems-panel.view-list) {
+  --panel-width: 20rem;
+}
+
+.shell:has(.systems-panel.collapsed) {
+  --panel-width: 3.5rem;
+}
+
+.shell-work {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 var(--space-6) var(--space-8);
+}
+
+.systems-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--shell-night);
+  color: var(--shell-text);
+  border-right: var(--border-width) solid var(--shell-line);
+  scrollbar-color: var(--shell-line) transparent;
+  scrollbar-width: thin;
+}
+
+.systems-panel .shell-dim {
+  color: var(--shell-dim);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-3) var(--space-2) var(--space-4);
+}
+
+.panel-head h2 {
+  margin: 0;
+  font-size: 1.125rem;
+  line-height: 1.5rem;
+}
+
+.panel-count {
+  font-size: 13px;
+}
+
+.systems-panel .seg {
+  display: inline-flex;
+  margin-left: auto;
+  border: var(--border-width) solid var(--shell-line);
+  border-radius: var(--radius-control);
+}
+
+.systems-panel .seg button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  min-height: 0;
+  height: 30px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-bottom: var(--focus-width) solid transparent;
+  border-radius: 0;
+  color: var(--shell-dim);
+}
+
+.systems-panel .seg .tip-anchor + .tip-anchor button {
+  border-left: var(--border-width) solid var(--shell-line);
+}
+
+.systems-panel .seg button:hover {
+  background: var(--shell-deck-raised);
+  color: var(--shell-on-fill);
+}
+
+.systems-panel .seg button[aria-pressed="true"] {
+  background: var(--shell-deck);
+  border-bottom-color: var(--shell-cursor);
+  color: var(--shell-on-fill);
+}
+
+.systems-panel .collapse {
+  color: var(--shell-dim);
+  width: 32px;
+  min-height: 0;
+  height: 32px;
+  justify-content: center;
+  padding: 0;
+}
+
+.panel-tools {
+  display: grid;
+  gap: var(--space-2);
+  padding: 0 var(--space-4) var(--space-3);
+  border-bottom: var(--border-width) solid var(--shell-line);
+}
+
+.panel-filter input {
+  width: 100%;
+  min-height: 0;
+  height: 32px;
+  background: var(--shell-deck);
+  border-color: var(--shell-line);
+  color: var(--shell-text);
+}
+
+.panel-filter input::placeholder {
+  color: var(--shell-dim);
+  opacity: 1;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  gap: 6px;
+  min-height: 0;
+  height: 26px;
+  padding: 0 var(--space-2);
+  background: none;
+  border: var(--border-width) solid var(--shell-line);
+  border-bottom-width: var(--focus-width);
+  color: var(--shell-text);
+  font-size: 13px;
+}
+
+.chip:hover {
+  background: var(--shell-deck-raised);
+}
+
+.chip[aria-pressed="true"] {
+  background: var(--shell-deck);
+  border-bottom-color: var(--shell-cursor);
+}
+
+.chip .data {
+  font-size: var(--type-meta);
+}
+
+.panel-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-4);
+}
+
+.panel-empty {
+  color: var(--shell-dim);
+}
+
+.panel-foot {
+  padding: var(--space-2) var(--space-4);
+  border-top: var(--border-width) solid var(--shell-line);
+  font-size: var(--type-meta);
+  line-height: var(--line-meta);
+}
+
+.panel-foot summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.panel-foot summary .shell-dim {
+  font-weight: 400;
+  margin-left: var(--space-2);
+}
+
+.panel-foot kbd {
+  font-family: var(--font-data);
+  border: var(--border-width) solid currentColor;
+  border-radius: var(--radius-control);
+  padding: 0 var(--space-1);
+}
+
+.panel-key {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-1) var(--space-3);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.panel-key li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.panel-foot p {
+  margin: var(--space-2) 0 var(--space-1);
+}
+
+/* A system: one link per system, drawn by the view. Each view shows only some of its parts. */
+
+.panel-body .tip-anchor {
+  display: block;
+  min-width: 0;
+}
+
+.sys {
+  position: relative;
+  display: block;
+  width: 100%;
+  background: var(--shell-deck);
+  border: var(--border-width) solid var(--shell-cell-line);
+  color: var(--shell-text);
+  text-decoration: none;
+  transition: background-color var(--motion-fast) var(--motion-easing);
+}
+
+.sys:hover {
+  background: var(--shell-deck-raised);
+}
+
+.sys[aria-current="true"] {
+  border-color: var(--shell-cobalt);
+}
+
+.sys .chosen {
+  display: none;
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  width: var(--space-2);
+  height: var(--space-2);
+  background: var(--shell-marker);
+}
+
+.sys[aria-current="true"] .chosen {
+  display: block;
+}
+
+.sys-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.sys-status > span:first-child {
+  display: inline-flex;
+}
+
+.sys-title {
+  display: block;
+  min-width: 0;
+}
+
+.sys-maker {
+  display: block;
+  font-size: var(--type-meta);
+  line-height: var(--line-meta);
+  color: var(--shell-dim);
+}
+
+.sys-name {
+  display: -webkit-box;
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-weight: var(--font-display-weight);
+  font-size: 1rem;
+  line-height: 1.25rem;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.sys-code {
+  display: none;
+}
+
+.sys-counts {
+  font-size: var(--type-meta);
+  line-height: var(--line-meta);
+  color: var(--shell-dim);
+}
+
+/* The segmented meter, told apart by fill: complete filled, incomplete hatched, missing hollow, dashed before any
+   counts. */
+.sys-meter {
+  display: flex;
+  gap: 3px;
+  height: 10px;
+}
+
+.sys-meter i {
+  flex: 1;
+  max-width: 14px;
+  border: var(--border-width) solid var(--shell-cobalt);
+}
+
+.sys-meter i.c {
+  background: var(--shell-cobalt);
+}
+
+.sys-meter i.p {
+  background: repeating-linear-gradient(135deg, var(--shell-review) 0 2px, transparent 2px 4px);
+  border-color: var(--shell-review);
+}
+
+.sys-meter i.m {
+  border-color: var(--shell-dim);
+}
+
+.sys-meter.none i {
+  border-style: dashed;
+  border-color: var(--shell-line);
+}
+
+.sys-meter.key {
+  display: inline-flex;
+  width: 10px;
+  vertical-align: middle;
+}
+
+/* Cells: two across, status, maker, name, meter and counts. */
+.view-cells .panel-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  align-content: start;
+}
+
+.view-cells .sys {
+  display: grid;
+  grid-template-rows: auto 1fr auto auto;
+  gap: var(--space-2);
+  min-height: 148px;
+  padding: var(--space-3);
+}
+
+/* Tiles: five across, so 40 systems fit a 1440 by 900 window; the status icon, the name and a meter. */
+.view-tiles .panel-body {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-2);
+  align-content: start;
+}
+
+.view-tiles .sys {
+  display: grid;
+  grid-template-rows: 16px 1fr 6px;
+  gap: 2px;
+  height: 68px;
+  padding: 6px 6px 7px;
+}
+
+.view-tiles .sys-maker,
+.view-tiles .sys-status-label,
+.view-tiles .sys-counts {
+  display: none;
+}
+
+.view-tiles .sys-name {
+  font-family: var(--font-ui);
+  font-weight: 600;
+  font-size: 11px;
+  line-height: 13px;
+}
+
+.view-tiles .sys .chosen {
+  top: 6px;
+  right: 6px;
+  width: 6px;
+  height: 6px;
+}
+
+.view-tiles .sys-meter,
+.view-list .sys-meter {
+  gap: 2px;
+  height: 6px;
+}
+
+.view-tiles .sys-meter i,
+.view-list .sys-meter i {
+  max-width: none;
+}
+
+/* List: rows under a head per group, each the status icon, the name and a meter. */
+.panel-group {
+  display: flex;
+  gap: 6px;
+  margin: 0;
+  padding: var(--space-3) 0 6px;
+  color: var(--shell-dim);
+  font-size: var(--type-meta);
+  line-height: var(--line-meta);
+  font-weight: 600;
+}
+
+.panel-group:first-of-type {
+  padding-top: 0;
+}
+
+.view-list .sys {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) 64px;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 6px;
+  background: none;
+  border: 0;
+  border-top: var(--border-width) solid var(--shell-line);
+}
+
+.view-list .sys:hover,
+.view-list .sys[aria-current="true"] {
+  background: var(--shell-deck);
+}
+
+.view-list .sys-maker,
+.view-list .sys-status-label,
+.view-list .sys-counts,
+.view-list .sys .chosen {
+  display: none;
+}
+
+.view-list .sys-name {
+  display: block;
+  overflow: hidden;
+  font-family: var(--font-ui);
+  font-weight: 400;
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.view-list .sys[aria-current="true"] .sys-name {
+  font-weight: 600;
+}
+
+/* Collapsed: a rail of marks, each the status icon over the short code, so the cursor is never lost. */
+.systems-panel.collapsed .panel-head {
+  flex-direction: column;
+  padding: var(--space-3) 0 var(--space-2);
+}
+
+.systems-panel.collapsed .panel-head > :not(.tip-anchor:has(.collapse)),
+.systems-panel.collapsed .panel-tools,
+.systems-panel.collapsed .panel-foot {
+  display: none;
+}
+
+.systems-panel.collapsed .panel-body {
+  display: grid;
+  gap: var(--space-2);
+  align-content: start;
+  padding: var(--space-2) 9px;
+}
+
+.systems-panel.collapsed .sys {
+  display: grid;
+  grid-template-rows: 18px 14px;
+  place-items: center;
+  height: 38px;
+  padding: 2px 0;
+}
+
+.systems-panel.collapsed .sys > :not(.sys-status):not(.sys-code) {
+  display: none;
+}
+
+.systems-panel.collapsed .sys-status-label {
+  display: none;
+}
+
+.systems-panel.collapsed .sys-code {
+  display: block;
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--shell-text);
+}
+
+/* The bracket cursor: one element per region, moved onto the open system. Its four corners are drawn outside its
+   target, so the layout never moves. */
+.systems-panel .cursor {
+  --cursor-pad: 6px;
+  --bracket: 10px;
+  --cursor-stroke: linear-gradient(var(--shell-cursor), var(--shell-cursor));
+  display: none;
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  pointer-events: none;
+  background:
+    var(--cursor-stroke) left top / var(--bracket) var(--focus-width), var(--cursor-stroke) left top / var(--focus-width) var(--bracket),
+    var(--cursor-stroke) right top / var(--bracket) var(--focus-width), var(--cursor-stroke) right top / var(--focus-width) var(--bracket),
+    var(--cursor-stroke) left bottom / var(--bracket) var(--focus-width), var(--cursor-stroke) left bottom / var(--focus-width) var(--bracket),
+    var(--cursor-stroke) right bottom / var(--bracket) var(--focus-width), var(--cursor-stroke) right bottom / var(--focus-width) var(--bracket);
+  background-repeat: no-repeat;
+}
+
+.systems-panel .cursor.moves {
+  transition:
+    transform var(--motion-standard) var(--motion-easing),
+    width var(--motion-standard) var(--motion-easing),
+    height var(--motion-standard) var(--motion-easing);
+}
+
+.view-tiles .cursor {
+  --cursor-pad: 5px;
+  --bracket: 8px;
+}
+
+.view-list .cursor {
+  --cursor-pad: 0px;
+  --bracket: 7px;
+}
+
+.systems-panel.collapsed .cursor {
+  --cursor-pad: 4px;
+  --bracket: 6px;
+}
+
+/* Below 1100px the page scrolls, and the panel stays in view beside the work. */
+@media (max-width: 68.75rem) {
+  body:has(.shell) {
+    height: auto;
+    overflow: visible;
+  }
+
+  .shell {
+    min-height: calc(100vh - var(--space-8) - var(--space-4));
+    height: auto;
+  }
+
+  .systems-panel {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    max-height: 100vh;
+  }
+
+  .shell-work {
+    overflow: visible;
+  }
 }

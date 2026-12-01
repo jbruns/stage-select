@@ -253,7 +253,7 @@ fn SetPage(set: SourceSetRecord) -> impl IntoView {
     });
 
     view! {
-        <Crumbs trail=vec![("/source-sets".to_string(), "Source sets".to_string())] here=set.name.clone() />
+        <Crumbs trail=vec![("/systems".to_string(), "Systems".to_string())] here=set.name.clone() />
         <header class="page-head">
             <h1>{set.name.clone()}</h1>
             {move || status.get().map(|s| view! { <StatusBadge status=s /> })}

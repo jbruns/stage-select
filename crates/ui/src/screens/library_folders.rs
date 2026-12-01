@@ -801,7 +801,7 @@ pub fn NewLibraryFolder() -> impl IntoView {
         query.with_untracked(|q| q.get("selection").and_then(|s| s.parse::<i64>().ok()));
     let trail = match &from_set {
         Some(name) => vec![
-            ("/source-sets".to_string(), "Source sets".to_string()),
+            ("/systems".to_string(), "Systems".to_string()),
             (set_href(name), name.clone()),
         ],
         None => vec![("/libraries".to_string(), "Library folders".to_string())],

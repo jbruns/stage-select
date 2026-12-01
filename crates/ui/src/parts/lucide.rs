@@ -82,10 +82,15 @@ pub enum Glyph {
     FolderSymlink,
     CornerLeftUp,
     FolderX,
+    LayoutGrid,
+    Grid3x3,
+    List,
+    PanelLeftClose,
+    PanelLeftOpen,
 }
 
 impl Glyph {
-    pub const ALL: [Glyph; 78] = [
+    pub const ALL: [Glyph; 83] = [
         Glyph::ShieldCheck,
         Glyph::CircleCheck,
         Glyph::Tag,
@@ -164,6 +169,11 @@ impl Glyph {
         Glyph::FolderSymlink,
         Glyph::CornerLeftUp,
         Glyph::FolderX,
+        Glyph::LayoutGrid,
+        Glyph::Grid3x3,
+        Glyph::List,
+        Glyph::PanelLeftClose,
+        Glyph::PanelLeftOpen,
     ];
 
     /// The icon's elements inside a 24 × 24 `<svg>`, stroked with `currentColor`.
@@ -377,6 +387,21 @@ impl Glyph {
             Glyph::FolderX => {
                 "<path d='M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z' /><path d='m9.5 10.5 5 5' /><path d='m14.5 10.5-5 5' />"
             }
+            Glyph::LayoutGrid => {
+                "<rect width='7' height='7' x='3' y='3' rx='1' /><rect width='7' height='7' x='14' y='3' rx='1' /><rect width='7' height='7' x='14' y='14' rx='1' /><rect width='7' height='7' x='3' y='14' rx='1' />"
+            }
+            Glyph::Grid3x3 => {
+                "<rect width='18' height='18' x='3' y='3' rx='2' /><path d='M3 9h18' /><path d='M3 15h18' /><path d='M9 3v18' /><path d='M15 3v18' />"
+            }
+            Glyph::List => {
+                "<path d='M3 5h.01' /><path d='M3 12h.01' /><path d='M3 19h.01' /><path d='M8 5h13' /><path d='M8 12h13' /><path d='M8 19h13' />"
+            }
+            Glyph::PanelLeftClose => {
+                "<rect width='18' height='18' x='3' y='3' rx='2' /><path d='M9 3v18' /><path d='m16 15-3-3 3-3' />"
+            }
+            Glyph::PanelLeftOpen => {
+                "<rect width='18' height='18' x='3' y='3' rx='2' /><path d='M9 3v18' /><path d='m14 9 3 3-3 3' />"
+            }
         }
     }
 
@@ -461,6 +486,11 @@ impl Glyph {
             Glyph::FolderSymlink => "folder-symlink",
             Glyph::CornerLeftUp => "corner-left-up",
             Glyph::FolderX => "folder-x",
+            Glyph::LayoutGrid => "layout-grid",
+            Glyph::Grid3x3 => "grid-3x3",
+            Glyph::List => "list",
+            Glyph::PanelLeftClose => "panel-left-close",
+            Glyph::PanelLeftOpen => "panel-left-open",
         }
     }
 }

@@ -25,6 +25,7 @@ pub mod selection;
 mod source_set;
 pub mod source_sets;
 mod storage;
+pub mod systems;
 mod welcome;
 
 pub use about::About;
@@ -48,4 +49,5 @@ pub use selection::{NewSelection, SelectionScreen};
 pub use source_set::SourceSet;
 pub use source_sets::SourceSets;
 pub use storage::StoragePolicyScreen;
+pub use systems::{OldSourceSetLink, SystemsShell};
 pub use welcome::{Home, Welcome};

@@ -46,7 +46,7 @@ use crate::source_set_model::{
 
 /// A source set's page.
 pub fn set_href(name: &str) -> String {
-    format!("/source-sets/{}", encode(name))
+    format!("/systems/{}", encode(name))
 }
 
 /// A tab of a source set's page.

@@ -787,7 +787,7 @@ fn SelectionView(record: SelectionRecord) -> impl IntoView {
     let preview = r.library_folders.is_empty();
 
     let trail = vec![
-        ("/source-sets".to_string(), "Source sets".to_string()),
+        ("/systems".to_string(), "Systems".to_string()),
         (set_href, r.source_set.clone()),
     ];
     let status = selection_status(&summary);

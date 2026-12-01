@@ -106,6 +106,12 @@ ICONS = [
     "corner-left-up",
     # A source set's or a play library folder's folder that can't be used.
     "folder-x",
+    # The systems panel's views and its collapse button.
+    "layout-grid",
+    "grid-3x3",
+    "list",
+    "panel-left-close",
+    "panel-left-open",
 ]
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]

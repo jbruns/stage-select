@@ -505,14 +505,16 @@ Keyboard focus is a separate signal: a 2px outline, offset 3px, in the cursor co
 
 A navy column listing every system, ordered with what waits on the Operator first. Its head holds the title, a mono
 count, a three-button view switch and the collapse button. Under it are a filter field and status chips with counts.
-A foot line explains the brackets and the `[` key.
+A foot line names the `[` key and opens a key of the statuses shown, the brackets and the meter.
 
 One button per system, drawn four ways from the same content (status mark, maker, name, short code, meter, counts):
 
 - **Cells.** Two columns, 16px gap, at least 148px high, 12px padding. Shows the status mark with its word, the maker
   at 12px, the name in the display face at 16px, a 10-segment meter, and the three counts in mono.
-- **Tiles.** Four columns, 12px gap, 68px high. Shows the status icon, the name in Stage Sans 600 at 11px on at most
-  two lines, and an 8-segment meter. This is the default view above 12 systems.
+- **Tiles.** Five columns, 8px gap, 68px high. Shows the status icon, the name in Stage Sans 600 at 11px on at most
+  two lines, and an 8-segment meter. This is the default view above 12 systems. Five columns at 8px let 40 systems fit
+  the panel at 1440 x 900 without scrolling, which four columns at 12px can't; `tools/screenshots/shoot.py` asserts
+  it.
 - **List.** Rows 34px high under group heads by status (waiting, running, not started, verified), each head with a
   mono count. A row is the status icon, the name at 13px, and a 6-segment meter 64px wide. The open row is weight 600
   on a deck fill.

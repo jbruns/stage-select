@@ -283,6 +283,8 @@ pub struct Platform {
     pub dat: &'static str,
     /// The front-end folder name, such as `atari2600`.
     pub folder: &'static str,
+    /// The system's short code, such as `2600`: one to four capitals and digits, authored per line and unique.
+    pub code: &'static str,
 }
 
 /// Every line of the platform table, in file order.
@@ -293,13 +295,22 @@ pub fn platforms() -> &'static [Platform] {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(|line| {
                 let mut fields = line.split('\t');
-                match (fields.next(), fields.next(), fields.next(), fields.next()) {
-                    (Some(provider), Some(dat), Some(folder), None) => Platform {
+                match (
+                    fields.next(),
+                    fields.next(),
+                    fields.next(),
+                    fields.next(),
+                    fields.next(),
+                ) {
+                    (Some(provider), Some(dat), Some(folder), Some(code), None) => Platform {
                         provider,
                         dat,
                         folder,
+                        code,
                     },
-                    _ => panic!("platforms.tsv: {line:?} is not provider, DAT name and folder"),
+                    _ => panic!(
+                        "platforms.tsv: {line:?} is not provider, DAT name, folder and short code"
+                    ),
                 }
             })
             .collect()
@@ -310,13 +321,25 @@ pub fn platforms() -> &'static [Platform] {
 /// The front-end folder name of the DAT `provider`/`dat`, ignoring dump-format qualifiers at the end of its name.
 /// `None` when the platform table has no entry for it.
 pub fn platform(provider: &str, dat: &str) -> Option<&'static str> {
+    lookup(provider, dat).map(|p| p.folder)
+}
+
+/// The short code of the DAT `provider`/`dat`'s system, as the workbench's collapsed systems panel shows it, ignoring
+/// dump-format qualifiers as [`platform`] does. `None` when the platform table has no entry for it: a code is never
+/// made up from a name.
+pub fn short_code(provider: &str, dat: &str) -> Option<&'static str> {
+    lookup(provider, dat).map(|p| p.code)
+}
+
+/// The platform table's line for the DAT `provider`/`dat`, ignoring dump-format qualifiers at the end of its name.
+fn lookup(provider: &str, dat: &str) -> Option<&'static Platform> {
     let mut name = dat;
     loop {
         if let Some(p) = platforms()
             .iter()
             .find(|p| p.provider == provider && p.dat == name)
         {
-            return Some(p.folder);
+            return Some(p);
         }
         name = FORMAT_QUALIFIERS.iter().find_map(|q| {
             name.strip_suffix(')')
@@ -629,5 +652,38 @@ mod tests {
                 "{p:?}: no qualifier hides it"
             );
         }
+    }
+
+    #[test]
+    fn every_platform_has_a_unique_short_code_of_at_most_four_characters() {
+        let mut codes = BTreeSet::new();
+        for p in platforms() {
+            assert!(
+                (1..=4).contains(&p.code.chars().count()),
+                "{p:?}: a short code is one to four characters"
+            );
+            assert!(
+                p.code
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()),
+                "{p:?}: a short code is capitals and digits"
+            );
+            assert!(codes.insert(p.code), "{p:?}: its short code is taken");
+            assert_eq!(short_code(p.provider, p.dat), Some(p.code), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_short_code_ignores_dump_format_qualifiers_and_a_dat_outside_the_table_has_none() {
+        assert_eq!(short_code("No-Intro", "Nintendo - Game Boy"), Some("GB"));
+        assert_eq!(
+            short_code(
+                "No-Intro",
+                "Nintendo - Nintendo Entertainment System (Headered)"
+            ),
+            Some("NES")
+        );
+        assert_eq!(short_code("No-Intro", "Atari - 2600"), None);
+        assert_eq!(short_code("Redump", "Nintendo - Game Boy"), None);
     }
 }

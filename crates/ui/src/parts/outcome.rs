@@ -48,7 +48,7 @@ impl Subject {
 
     pub fn href(&self) -> String {
         match self {
-            Subject::SourceSet(name) => format!("/source-sets/{}", encode(name)),
+            Subject::SourceSet(name) => format!("/systems/{}", encode(name)),
             Subject::LibraryFolder(id) => format!("/libraries/{id}"),
             Subject::IngestFolder(root) => format!("/ingest/{}", encode(root)),
             Subject::AdditionsSet(_) => "/additions".to_string(),
@@ -92,7 +92,7 @@ impl Outcome {
             Outcome::Selection(id) => format!("/selections/{id}"),
             Outcome::Build(id) => format!("/builds/{id}"),
             Outcome::Repair { source_set, plan } => tab_link(
-                &format!("/source-sets/{}", encode(source_set)),
+                &format!("/systems/{}", encode(source_set)),
                 Some(PageTab::Repair.slug()),
                 &[("plan", &plan.to_string())],
             ),
@@ -710,7 +710,7 @@ mod tests {
         repair.repair = Some(9);
         assert_eq!(
             shown(&repair, None, None, true).link.unwrap().href,
-            "/source-sets/NES?tab=repair&plan=9"
+            "/systems/NES?tab=repair&plan=9"
         );
     }
 
