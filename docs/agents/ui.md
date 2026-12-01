@@ -79,8 +79,11 @@ Approve is never below the list, and no paragraph sits above it.
   files, and its toolbar deletes every kept file of the one place filtered to. Either plans one plan per place in one
   request (`POST /kept-plannings`, polled until made), reviewed together in the list's place while the URL's
   `deleting` or `restoring` names them (`source-set-5,library-folder-9`), and approved in one action as one Kept files
-  job (`POST /kept-approvals`), its id in the URL's `approval`. The job shows where it was started, with its meter and
-  cancel (`JobOutcome`), and `GET /kept-approvals/{job}` gives each file its outcome under its place: a place that
+  job (`POST /kept-approvals`), its id in the URL's `approval`. The checked files no plan covers (refused, of a place
+  planning made no plan for, or going back their own way) go in the URL's `files` (`kept_model::files_token`), so
+  the review rebuilds them when you come back (`unnamed`); a Kept files job's row in Activity links to `?approval=`
+  alone, which rebuilds the review from its report (`kept_model::reviewed`). The job shows where it was started, with
+  its meter and cancel, queued or running, named for what it does (`JobOutcome { cancel_label }`), and `GET /kept-approvals/{job}` gives each file its outcome under its place: a place that
   refuses or isn't reached says why and leaves its files kept, without stopping the others. Restore is refused in the
   bar only when no checked file can go back (`kept_model::restore_refusal`); the review lists each file that can't,
   with why, and each place's line says what a restore does there (`KeptPlace::restore_does`). A library folder's
@@ -250,7 +253,8 @@ own `.message` rules are the only ones that may set colour, border or background
 
 Wherever a job starts, `parts::outcome::JobOutcome` shows it until it ends, then links onward: never "follow it in
 Activity" and never a hand-built link. Pass the started `Job` as `seed` so it shows at once; it follows the job
-through the live book after that, and `cancel=true` offers cancelling a running build, repair or kept files job. Without a seed it
+through the live book after that, and `cancel=true` offers cancelling a queued or running build, repair or kept files
+job, its button named by `cancel_label` where the kind alone doesn't say what it cancels. Without a seed it
 fetches the job, and fetches it again when a resync drops it before its ending arrived (`needs_fetch`); a failed
 fetch shows with "Try again". Mount it once, outside closures that read the live book, and keep `Reports` outside a
 subtree that reloads when jobs settle, or the outcome is lost, or made again without knowing it watched the ending.

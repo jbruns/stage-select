@@ -24,13 +24,13 @@ use crate::app::{Loading, navigator};
 use crate::events::use_live;
 use crate::ingest_model::size;
 use crate::kept_model::{
-    AGE_KEY, AGES, APPROVAL_KEY, BY_KEY, ByFilter, DELETING_KEY, Deletion, Elsewhere, KeptFilter,
-    KeptPlace, KeptPlan, KeptPlans, KeptRow, PLACE_KEY, PlaceFilter, PlaceKind, PlacePlan,
-    PlacedFile, RESTORING_KEY, Restore, SetAsideBy, Split, deleting_every, files, made,
-    newest_first, one_place, parse_age, parse_plans, places, restore_refusal, review_key, space,
-    split, summary, tally,
+    AGE_KEY, AGES, APPROVAL_KEY, BY_KEY, ByFilter, DELETING_KEY, Deletion, Elsewhere, FILES_KEY,
+    KeptFilter, KeptPlace, KeptPlan, KeptPlans, KeptRow, PLACE_KEY, PlaceFilter, PlaceKind,
+    PlacePlan, PlacedFile, RESTORING_KEY, Restore, SetAsideBy, Split, cancel_label, deleting_every,
+    files, files_token, made, named_files, newest_first, one_place, parse_age, parse_plans, places,
+    restore_refusal, review_key, reviewed, space, split, summary, tally, unnamed,
 };
-use crate::library_model::{FolderTab, location};
+use crate::library_model::{location, plan_href};
 use crate::model::when;
 use crate::parts::help::Help;
 use crate::parts::icon::{Glyph, LabelledIcon};
@@ -44,7 +44,6 @@ use crate::parts::plan::{self, ApproveBar, PlanReview, PlanRow};
 use crate::parts::plan_model::Approval;
 use crate::parts::status::{ItemOutcome, KeptFileKind, Status, StatusBadge, StatusIcon};
 use crate::parts::url_state::{scoped, use_query_edit};
-use crate::screens::library_folders::tab_href;
 
 /// What one place's kept files say about themselves, under the count.
 fn about(place: &KeptPlace) -> &'static str {
@@ -630,14 +629,17 @@ fn EveryKept() -> impl IntoView {
                 .or_else(|| q.get(RESTORING_KEY).map(|t| (KeptOperation::Restore, t)))
         })
     });
-    let open = move |shown: Option<(KeptOperation, String)>| {
+    // A review's files no plan covers go in its `files`, so the review rebuilds them when you come back to it.
+    let open = move |shown: Option<(KeptOperation, String, String)>| {
         let mut changes: Vec<(&'static str, Option<String>)> = vec![
             (DELETING_KEY, None),
             (RESTORING_KEY, None),
             (APPROVAL_KEY, None),
+            (FILES_KEY, None),
         ];
-        if let Some((op, tokens)) = shown {
+        if let Some((op, tokens, files)) = shown {
             changes[usize::from(op == KeptOperation::Restore)].1 = Some(tokens);
+            changes[3].1 = (!files.is_empty()).then_some(files);
         }
         changes.extend(LIST_KEYS.iter().map(|k| (*k, None)));
         for key in [DELETING_KEY, RESTORING_KEY] {
@@ -668,12 +670,13 @@ fn EveryKept() -> impl IntoView {
             } else {
                 tokens
             };
+            let files = files_token(&refused, &split.elsewhere);
             extra.set(Extra {
                 review: Some((op, tokens.clone())),
                 unplanned: refused,
                 elsewhere: split.elsewhere,
             });
-            open(Some((op, tokens)));
+            open(Some((op, tokens, files)));
             Ok::<(), String>(())
         }
     });
@@ -816,16 +819,62 @@ fn EveryKept() -> impl IntoView {
         open(None);
     });
     let after = Callback::new(move |()| reloaded.update(|n| *n += 1));
-    move || match review.get() {
-        Some((op, tokens)) => {
-            // Only the review planning opened shows what it made no plan for: never one opened another way.
-            let ours = extra.with_untracked(|e| e.review.as_ref() == Some(&(op, tokens.clone())));
-            if !ours {
-                extra.set(Extra::default());
-            }
-            view! { <PlansReview op tokens extra after back /> }.into_any()
+    // A review planning opened here shows what planning said of the files it made no plan for. Come back to it, or
+    // open its link, and those files are rebuilt from its `files` and the files still kept: a place's reason from
+    // planning is gone, and a file restored since is no longer there to hand off.
+    let checked = Memo::new(move |_| {
+        let files = query.with(|q| q.get(FILES_KEY)).unwrap_or_default();
+        all_rows.with(|rows| named_files(&files, rows))
+    });
+    let shown = Signal::derive(move || {
+        let Some((op, tokens)) = review.get() else {
+            return Extra::default();
+        };
+        let ours = extra.with(|e| e.review.as_ref() == Some(&(op, tokens.clone())));
+        if ours {
+            return extra.get();
         }
-        None => list(),
+        let (unplanned, elsewhere) = checked.with(|rows| unnamed(op, rows));
+        Extra {
+            review: Some((op, tokens)),
+            unplanned,
+            elsewhere,
+        }
+    });
+    // Activity's row for a kept files job links to its `approval` alone: its report names the plans to review.
+    let rebuilt = LocalResource::new(move || {
+        let job = query.with(|q| {
+            (q.get(DELETING_KEY).is_none() && q.get(RESTORING_KEY).is_none())
+                .then(|| q.get(APPROVAL_KEY).and_then(|v| v.parse::<i64>().ok()))
+                .flatten()
+        });
+        async move {
+            match job {
+                Some(id) => Some(api::get::<KeptApproval>(&format!("/kept-approvals/{id}")).await),
+                None => None,
+            }
+        }
+    });
+    Effect::new(move || {
+        if let Some(Some(Ok(report))) = rebuilt.get()
+            && let Some((op, tokens)) = reviewed(&report)
+        {
+            edit.run(vec![(review_key(op), Some(tokens))]);
+        }
+    });
+    let unrebuilt = move || match rebuilt.get() {
+        Some(Some(Err(message))) => Some(view! {
+            <Problem message=format!("Couldn't open the results of that job: {message}") />
+        }),
+        _ => None,
+    };
+    move || match review.get() {
+        Some((op, tokens)) => view! { <PlansReview op tokens extra=shown after back /> }.into_any(),
+        None => view! {
+            {unrebuilt}
+            {list()}
+        }
+        .into_any(),
     }
 }
 
@@ -1021,9 +1070,9 @@ fn ElsewhereLine(elsewhere: Elsewhere) -> impl IntoView {
                 api::post::<_, Plan>(&format!("/libraries/{folder}/cleanups"), &body.get_value())
                     .await;
             match planned {
-                Ok(_) => {
+                Ok(plan) => {
                     problem.set(None);
-                    go.run(tab_href(folder, FolderTab::Plan));
+                    go.run(plan_href(folder, plan.id));
                 }
                 Err(message) => problem.set(Some(message)),
             }
@@ -1073,8 +1122,9 @@ fn ElsewhereLine(elsewhere: Elsewhere) -> impl IntoView {
 fn PlansReview(
     op: KeptOperation,
     tokens: String,
-    /// What planning made no plan for, and the places whose files go back their own way, which the URL can't name.
-    extra: RwSignal<Extra>,
+    /// What planning made no plan for, and the places whose files go back their own way, which the URL's plans don't
+    /// name.
+    extra: Signal<Extra>,
     after: Callback<()>,
     back: Callback<()>,
 ) -> impl IntoView {
@@ -1242,8 +1292,12 @@ fn PlansReview(
     let job_outcome = move || {
         job.get()
             .map(|id| match started.get_untracked().filter(|j| j.id == id) {
-                Some(seed) => view! { <JobOutcome job=id seed cancel=true /> }.into_any(),
-                None => view! { <JobOutcome job=id cancel=true /> }.into_any(),
+                Some(seed) => {
+                    view! { <JobOutcome job=id seed cancel=true cancel_label=cancel_label(op) /> }
+                        .into_any()
+                }
+                None => view! { <JobOutcome job=id cancel=true cancel_label=cancel_label(op) /> }
+                    .into_any(),
             })
     };
     let help = move || {

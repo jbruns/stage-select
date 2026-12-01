@@ -128,7 +128,7 @@ pub fn average_fact(t: &JobThroughput) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stage_select_api::Workers;
+    use stage_select_api::{JobKind, Workers};
 
     fn job(id: i64, state: JobState) -> Job {
         Job {
@@ -232,6 +232,13 @@ mod tests {
 
         let audit = job(4, JobState::Succeeded);
         assert_eq!(Subject::of(&audit).href(), "/systems/Atari%202600");
+
+        // A kept files job works on the plans it approves, of any places: its results rebuild their review.
+        let mut kept = job(5, JobState::Running);
+        kept.kind = JobKind::KeptFiles;
+        kept.source_set = String::new();
+        assert_eq!(Subject::of(&kept), Subject::KeptFiles(5));
+        assert_eq!(Subject::of(&kept).href(), "/activity/kept?approval=5");
     }
 
     #[test]

@@ -366,6 +366,13 @@ def layout(page, name, width):
             f"{name} at {width}: the place's kept files are a link into Activity, with no list or restore of its own "
             f"(grid {k['grid']}, link {k['openInActivity']})",
         ))
+    if name == "system-source":
+        hrefs = page.evaluate("[...document.querySelectorAll('main a')].map(a => a.getAttribute('href'))")
+        kept = [h for h in hrefs if h and h.startswith("/activity/kept?place=source-set")]
+        results.append((
+            bool(kept),
+            f"{name} at {width}: the source set's kept files link into Activity's list, filtered to it ({kept})",
+        ))
     if name == "kept-deletion-old-link":
         here = urllib.parse.urlsplit(page.url)
         query = urllib.parse.parse_qs(here.query)
@@ -740,6 +747,17 @@ def kept_restore_across(page):
         m["planCleanup"] and "assesses it again" in m["linesText"] and "through its cleanup" in m["linesText"],
         f"kept-restore-across: each place's line says what a restore does there, the library folder's offering "
         f"Plan the cleanup ({m['planCleanup']}): {m['linesText']!r}",
+    ))
+    # The files no plan covers are in the URL: loading it again, as coming back to it does, rebuilds the hand-off.
+    files = urllib.parse.parse_qs(urllib.parse.urlsplit(page.url).query).get("files", [""])[0]
+    page.reload()
+    page.locator(".place-lines").first.wait_for(timeout=15000)
+    page.wait_for_timeout(1000)
+    again = page.evaluate(KEPT_MEASURE)
+    DRIVEN_CHECKS.append((
+        "library-folder-" in files and again["planCleanup"] and "through its cleanup" in again["linesText"],
+        f"kept-restore-across: the library folder's files are in the URL's files ({files!r}) and loading it again "
+        f"still offers Plan the cleanup ({again['planCleanup']})",
     ))
     return page
 

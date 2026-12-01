@@ -2988,13 +2988,15 @@ Its screens:
   kind of place and in all. Filter them by place (`?place=`), by what set them aside (`?by=`) and by age (`?age=`, in
   days). Check files from any places and choose **Restore…** or **Delete…**, or choose one place and **Delete every
   kept file here…**: you review one plan for each place, then approve them together as one job, which shows its
-  progress where you started it and which you can cancel. Each file's outcome shows under its place. A place that
+  progress where you started it and which you can cancel while it waits or runs. Each file's outcome shows under its
+  place, and the job's row under **Jobs** opens its results again. A place that
   refuses says why and doesn't stop the others, and a file the job didn't reach stays kept. A deleted kept file is
   gone for good. Restoring puts a file back only while its name is free, and each place's line in the review says
   what it does there: a source set's file goes back in place of what the repair wrote, and the source set is stale
   until your next audit; an ingest folder's goes back to be assessed again at your next scan. A library folder's file
   goes back through its cleanup, and an additions set's by restoring its addition: the review lists those apart, with
-  **Plan the cleanup** and a link to each addition. Restore is refused, saying why, when none of the files you
+  **Plan the cleanup**, which opens the cleanup's plan on the library folder's **Plan** tab, and a link to each
+  addition. Restore is refused, saying why, when none of the files you
   checked can go back, such as when Stage Select may not change their source set. Each place's own kept files tab
   links here, filtered to it.
 

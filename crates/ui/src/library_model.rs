@@ -8,6 +8,7 @@ use stage_select_api::{Job, JobKind, JobState, SelectionRecord, SourceSetSystem}
 
 use crate::coverage_model::label_in_sentence;
 use crate::parts::status::{LibraryFacts, LibraryStatus, Placement, PlanState, by_attention};
+use crate::parts::tabs::tab_link;
 
 /// Whether the folder's latest check, made since its current build, found it differs from that build.
 pub fn drifted(folder: &LibraryFolder) -> bool {
@@ -466,6 +467,23 @@ pub fn removal_result(action: RemoveAction, chosen: &ChosenGames) -> String {
     }
 }
 
+/// The URL key naming the plan the Plan tab shows, when it isn't the folder's latest: one you just asked for.
+pub const PLAN_KEY: &str = "plan";
+
+/// Library folder `folder`'s Plan tab at plan `plan`, as asking for it returned it.
+pub fn plan_href(folder: i64, plan: i64) -> String {
+    tab_link(
+        &format!("/libraries/{folder}"),
+        Some(FolderTab::Plan.key()),
+        &[(PLAN_KEY, &plan.to_string())],
+    )
+}
+
+/// The plan the Plan tab shows: the URL's `plan`, or else the folder's latest.
+pub fn shown_plan(asked: Option<&str>, latest: Option<i64>) -> Option<i64> {
+    asked.and_then(|p| p.parse().ok()).or(latest)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -725,6 +743,15 @@ mod tests {
         assert_eq!(plan_state(false, false, true), Some(PlanState::Open));
         assert_eq!(plan_state(false, true, false), Some(PlanState::Running));
         assert_eq!(plan_state(true, false, true), Some(PlanState::Proposing));
+    }
+
+    #[test]
+    fn the_plan_tab_shows_the_plan_you_asked_for_or_else_the_latest() {
+        assert_eq!(plan_href(3, 52), "/libraries/3?tab=plan&plan=52");
+        assert_eq!(shown_plan(Some("52"), Some(60)), Some(52));
+        assert_eq!(shown_plan(None, Some(60)), Some(60));
+        assert_eq!(shown_plan(Some("x"), Some(60)), Some(60));
+        assert_eq!(shown_plan(None, None), None);
     }
 
     #[test]

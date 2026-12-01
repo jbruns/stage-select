@@ -395,6 +395,8 @@ pub const DELETING_KEY: &str = "deleting";
 pub const RESTORING_KEY: &str = "restoring";
 /// The URL key naming the job approving the plans under review.
 pub const APPROVAL_KEY: &str = "approval";
+/// The URL key naming the checked files a review shows that no plan in its URL covers.
+pub const FILES_KEY: &str = "files";
 
 /// A kind of place kept files are kept in, in the order the list's strip shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -739,6 +741,14 @@ pub fn review_key(op: KeptOperation) -> &'static str {
     }
 }
 
+/// What the review's cancel button says while the job carrying out its plans is queued or running.
+pub fn cancel_label(op: KeptOperation) -> &'static str {
+    match op {
+        KeptOperation::Delete => "Cancel deleting",
+        KeptOperation::Restore => "Cancel restoring",
+    }
+}
+
 /// "delete", "restore".
 fn verb(op: KeptOperation) -> &'static str {
     match op {
@@ -947,6 +957,65 @@ pub fn made(
         }
     }
     (tokens.join(","), refused)
+}
+
+/// The URL's `files`: each checked file the review shows that no plan in its URL covers (refused before planning,
+/// of a place planning made no plan for, or going back its own way), so the review rebuilds them when you come back
+/// to it. Empty when there are none.
+pub fn files_token(unplanned: &[PlacePlan], elsewhere: &[Elsewhere]) -> String {
+    let refused = unplanned.iter().flat_map(|p| {
+        let kind = p.place.place_kind();
+        p.unplanned.iter().map(move |f| plan_token(kind, f.id))
+    });
+    let theirs = (elsewhere.iter()).flat_map(|e| {
+        e.rows
+            .iter()
+            .map(|r| plan_token(r.place.place_kind(), r.id))
+    });
+    refused.chain(theirs).collect::<Vec<_>>().join(",")
+}
+
+/// The kept files of `rows` the URL's `files` names, in the list's order.
+pub fn named_files(files: &str, rows: &[KeptRow]) -> Vec<KeptRow> {
+    let named = parse_plans(files);
+    (rows.iter())
+        .filter(|r| named.contains(&(r.place.place_kind(), r.id)))
+        .cloned()
+        .collect()
+}
+
+/// The review's files no plan covers, rebuilt from `checked`, those the URL's `files` names that are still kept:
+/// each refused with why, each going back its own way, and those of a place planning made no plan for, whose reason
+/// planning gave is gone, so they say only that.
+pub fn unnamed(op: KeptOperation, checked: &[KeptRow]) -> (Vec<PlacePlan>, Vec<Elsewhere>) {
+    let split = split(op, checked);
+    let mut refused = split.refused;
+    refused.extend(split.picks.into_iter().map(|pick| {
+        PlacePlan::unplanned(
+            op,
+            pick.place,
+            &pick.rows,
+            Some("no plan was made for these: check them again to plan them".to_string()),
+        )
+    }));
+    (refused, split.elsewhere)
+}
+
+/// The review a kept files job's report rebuilds, for its row in Activity: what its plans do and their tokens, in its
+/// order. None when it names no plan.
+pub fn reviewed(approval: &KeptApproval) -> Option<(KeptOperation, String)> {
+    let op = approval.places.first()?.operation;
+    let tokens = (approval.places.iter())
+        .filter(|p| p.operation == op)
+        .map(|p| plan_token(PlaceKind::of_api(p.place), p.plan))
+        .collect::<Vec<_>>()
+        .join(",");
+    Some((op, tokens))
+}
+
+/// The review of kept files job `job`, rebuilt from its report: Activity's kept files, at its plans and its job.
+pub fn approval_href(job: i64) -> String {
+    format!("/activity/kept?{APPROVAL_KEY}={job}")
 }
 
 /// One kept file in a plan of Activity's kept files: as the plan covers it, and what became of it.
@@ -2771,6 +2840,112 @@ mod tests {
                 .is_some_and(|why| why.starts_with("Stage Select may not change")),
         );
         assert!(split(KeptOperation::Restore, &[]).is_empty());
+    }
+
+    #[test]
+    fn the_files_no_plan_covers_go_in_the_url_and_come_back_from_it() {
+        let rows = owned();
+        let locked = KeptRow {
+            may_change: false,
+            ..rows[0].clone()
+        };
+        let checked = vec![
+            locked.clone(),
+            rows[1].clone(),
+            rows[3].clone(),
+            rows[4].clone(),
+        ];
+        let split = split(KeptOperation::Restore, &checked);
+        // The library folder's and the additions set's go back their own way; the locked source set's is refused;
+        // the ingest folder's is planned, and planning refused it.
+        let mut unplanned = split.refused.clone();
+        unplanned.push(PlacePlan::unplanned(
+            KeptOperation::Restore,
+            split.picks[0].place.clone(),
+            &split.picks[0].rows,
+            Some("the folder is unreadable".into()),
+        ));
+        let files = files_token(&unplanned, &split.elsewhere);
+        assert_eq!(
+            files,
+            "source-set-1,ingest-folder-4,library-folder-2,additions-set-5"
+        );
+
+        // Coming back: the files still kept, in the list's order, rebuild what the URL's plans don't name.
+        let mut listed = rows.clone();
+        listed[0] = locked;
+        let back = named_files(&files, &listed);
+        assert_eq!(back.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2, 4, 5]);
+        let (refused, elsewhere) = unnamed(KeptOperation::Restore, &back);
+        type Reasons = Vec<(i64, Option<String>)>;
+        let refused: Vec<(String, Reasons)> = (refused.iter())
+            .map(|p| {
+                let files = p
+                    .unplanned
+                    .iter()
+                    .map(|f| (f.id, f.detail.clone()))
+                    .collect();
+                (p.place.slug(), files)
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                (
+                    "source-set:Atari 2600".to_string(),
+                    vec![(
+                        1,
+                        Some(
+                            "Stage Select may not change the source set Atari 2600, so nothing goes back \
+                             into it. Allow it in the system's settings first."
+                                .into()
+                        )
+                    )]
+                ),
+                (
+                    "ingest-folder:My Drop".to_string(),
+                    vec![(
+                        4,
+                        Some("no plan was made for these: check them again to plan them".into())
+                    )]
+                ),
+            ]
+        );
+        let elsewhere: Vec<(String, Vec<i64>)> = (elsewhere.iter())
+            .map(|e| (e.place.slug(), e.rows.iter().map(|r| r.id).collect()))
+            .collect();
+        assert_eq!(
+            elsewhere,
+            [
+                ("library-folder:3".to_string(), vec![2]),
+                ("additions-set:No-Intro/Atari 2600".to_string(), vec![5]),
+            ]
+        );
+
+        // A file restored since, through its folder's cleanup, is no longer kept: nothing to hand off for it.
+        let (_, elsewhere) = unnamed(
+            KeptOperation::Restore,
+            &named_files(&files, &[listed[0].clone(), listed[3].clone()]),
+        );
+        assert!(elsewhere.is_empty());
+        assert_eq!(files_token(&[], &[]), "");
+    }
+
+    #[test]
+    fn a_kept_files_jobs_report_rebuilds_its_review() {
+        let mut ingest = at(Place::IngestFolder, 31, KeptPlaceState::Finished, None, &[]);
+        ingest.operation = KeptOperation::Restore;
+        let mut source = at(Place::SourceSet, 30, KeptPlaceState::Running, None, &[]);
+        source.operation = KeptOperation::Restore;
+        assert_eq!(
+            reviewed(&report(vec![source, ingest])),
+            Some((
+                KeptOperation::Restore,
+                "source-set-30,ingest-folder-31".to_string()
+            ))
+        );
+        assert_eq!(reviewed(&report(Vec::new())), None);
+        assert_eq!(approval_href(40), "/activity/kept?approval=40");
     }
 
     #[test]
