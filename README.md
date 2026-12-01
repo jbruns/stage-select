@@ -2987,7 +2987,7 @@ Its screens:
   page filtered to it, one naming a plan opens that plan, and one to its kept files, or to a review of
   restoring or deleting them, opens that in Activity.
   **Additions** says how many additions it lists and their size in all, and lists every system's additions, with each one's state, name, system, where it came from and size;
-  counts by state filter it, and the **System** filter (`?system=`) shows one system's, as a source set's overview
+  counts by state filter it, and the **System** filter (`?system=`) shows one system's, as a system's Source stage
   links here. Check additions and choose **Download** (one at a time), **Retire…** or **Restore…**: retiring and
   restoring open a review of the checked additions, each going ahead or refused with why, and once you approve, each
   one's outcome shows as the service answers. You rename an addition or set or clear its parent in its detail. Below

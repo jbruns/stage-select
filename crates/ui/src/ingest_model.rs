@@ -16,8 +16,6 @@ use crate::parts::plan_model::{self, Does};
 use crate::parts::status::{IngestStatus, ItemOutcome, PlanState, Status};
 use crate::parts::url_state::query_string;
 use crate::screens::additions::new_addition;
-use crate::screens::source_sets::tab_href;
-use crate::source_set_model::PageTab;
 
 /// The checksum to show for an assessed item: a game file's own SHA-256, but none for a DAT, whose SHA-256 is its
 /// DAT Revision's identity and which is shown by name and version instead.
@@ -466,13 +464,13 @@ pub fn shown(only: Option<IngestStatus>, status: IngestStatus) -> bool {
     }
 }
 
-/// The "Repair {source set}" action of an item that matches a source set: its label, and the source set's repair tab,
+/// The "Repair {source set}" action of an item that matches a source set: its label, and its system's Repair stage,
 /// where a repair that fills from the folder is proposed or reviewed.
 pub fn repair_link(status: IngestStatus, item: &IngestItem) -> Option<(String, String)> {
     match (status, &item.assessment.proposal) {
         (IngestStatus::MatchesSourceSet, Some(Proposal::SourceSet { source_set, .. })) => Some((
             format!("Repair {source_set}"),
-            tab_href(source_set, PageTab::Repair),
+            crate::system_model::stage_href(source_set, crate::system_model::Stage::Repair),
         )),
         _ => None,
     }
@@ -1082,7 +1080,7 @@ mod tests {
             repair_link(IngestStatus::MatchesSourceSet, &fill(1)),
             Some((
                 "Repair Atari".to_string(),
-                "/systems/Atari?tab=repair".to_string()
+                "/systems/Atari/repair".to_string()
             ))
         );
         assert_eq!(repair_link(IngestStatus::Moving, &fill(1)), None);

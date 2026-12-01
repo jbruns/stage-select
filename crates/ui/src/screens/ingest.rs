@@ -40,15 +40,13 @@ use crate::parts::overlay::Tooltip;
 use crate::parts::pending::ActionPending;
 use crate::parts::plan::{self, KindCounts};
 use crate::parts::status::{IngestStatus, Status, StatusBadge, StatusIcon};
-use crate::parts::tabs::{Tab, Tabs, tab_link};
+use crate::parts::tabs::{Tab, Tabs};
 use crate::parts::url_state::{use_list_query, use_query_edit};
 use crate::screens::additions::{
     AdditionFields, AdditionsList, SYSTEM, SetView, in_system, new_addition,
 };
 use crate::screens::ingest_plan::IngestPlanReview;
 use crate::screens::lifecycle::{LifecycleSection, Paths, UnregisterAction};
-use crate::screens::source_sets::set_href;
-use crate::source_set_model::PageTab;
 
 /// The query as pairs, in order.
 fn pairs(query: &leptos_router::params::ParamsMap) -> Vec<(String, String)> {
@@ -973,10 +971,12 @@ fn Items(
                 actions.push(RowAction::go(
                     Glyph::Wrench,
                     format!("Open repair #{plan}"),
-                    tab_link(
-                        &set_href(source_set),
-                        Some(PageTab::Repair.slug()),
-                        &[("plan", &plan.to_string())],
+                    format!(
+                        "{}?plan={plan}",
+                        crate::system_model::stage_href(
+                            source_set,
+                            crate::system_model::Stage::Repair
+                        )
                     ),
                 ));
             }

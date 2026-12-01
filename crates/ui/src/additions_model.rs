@@ -273,7 +273,10 @@ mod tests {
             ],
             "every row ends with an outcome, a refused one not done"
         );
-        assert_eq!(review.summary(), "1 of 4 done: 1 failed, 2 refused.");
+        assert_eq!(
+            review.summary(),
+            "1 of 4 additions done. 1 failed. 2 were refused and stay as they are."
+        );
     }
 
     #[test]

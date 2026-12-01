@@ -672,8 +672,8 @@ lens's own filter). Its pure logic is `ingest_model` and `additions_model`.
 - **Additions** is `screens::additions::AdditionsList` as a managed list: counts by state (`state`), a `system`
   filter, and a bar with Download (one at a time, `GET /additions/{id}/file`), Restore… and Retire…, each a
   `direct_review` over the rows seen checked when it was chosen (`additions_model::Change`), held in a signal: a
-  direct review has no id for the URL. An old `/additions` lands here through `additions_redirect`. A source set's
-  overview shows a count and a link here, filtered to its DAT; it has no Additions tab.
+  direct review has no id for the URL. An old `/additions` lands here through `additions_redirect`. A system's
+  Source stage shows a count and a link here, filtered to its DAT, and its old `?view=additions` redirects here.
 
 ### Systems panel
 
