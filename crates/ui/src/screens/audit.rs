@@ -40,8 +40,8 @@ use crate::parts::status::{
 use crate::parts::tabs::{self, Tabs, use_tab};
 use crate::parts::url_state::{edited, query_string, use_query_edit};
 use crate::placement_model::{
-    FlagsNow, READING_FLAGS, Stamped, flag_detail, flags_unknown, folder_name, game_placements,
-    stamped_flags,
+    FlagsNow, READING_FLAGS, Stamped, flag_detail, flags_unknown, folder_at, folder_name,
+    game_placements, stamped_flags,
 };
 use crate::screens::source_sets::{Proposal, ProposalStatus, RepairNow, repair_plan_href};
 use crate::summary_model::{self, NextStep};
@@ -1238,7 +1238,7 @@ pub(crate) fn game_detail(
         let place = match games.placed_in(i) {
             Some(id) => view! {
                 "Placed in "
-                <A href=format!("/libraries/{id}")>{move || folders.with(|f| folder_name(f, id))}</A>
+                <A href=move || folders.with(|f| folder_at(f, id))>{move || folders.with(|f| folder_name(f, id))}</A>
                 " under single copy: its file there was the game's only copy."
             }
             .into_any(),

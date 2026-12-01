@@ -1,19 +1,21 @@
-//! The Libraries pages: every Library Folder, with its status and quick actions; a new folder, from its Source Set
-//! or one of its Selections; and a folder's page, in tabs. A folder's latest plan shows in its Plan tab through
-//! `library_plan`.
+//! A Library Folder, open on its system's Build stage (ADR 0034): its plan and approve bar, its last check and drift,
+//! its builds, its built files, what it lacks, RomM, permissions and its lifecycle, each a part a link can show
+//! (`system_model::build::Part`). Also the form that makes a Library Folder, one Build's page, and planning a build
+//! of a Selection from its page. A folder's latest plan shows through `library_plan`.
 
 use std::cmp::Ordering;
 use std::sync::Arc;
 
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
-use leptos_router::components::{A, Outlet};
-use leptos_router::hooks::{use_params_map, use_query_map};
+use leptos_router::NavigateOptions;
+use leptos_router::components::A;
+use leptos_router::hooks::{use_navigate, use_params_map, use_query_map};
 use stage_select_api::build::{
     AddLibraryFolder, BuildDetail, BuildItem, BuildState, BuildSummary, BuiltFile,
     ChangeLibraryFolder, FileOutcome, FolderCheck, Incomplete, IncompleteCounts, IncompleteReason,
-    ItemState, LibraryFolder, PlacedFile, Plan, PlanBuild, PlanChoices, RemoveAction, RemoveGames,
-    RemovedGame, RestoreGames, UnfinishedBuild,
+    ItemState, KeptFile, LibraryFolder, PlacedFile, Plan, PlanBuild, PlanChoices, RemoveAction,
+    RemoveGames, RemovedGame, RestoreGames, UnfinishedBuild,
 };
 use stage_select_api::planning::PlanningKind;
 use stage_select_api::{
@@ -28,13 +30,11 @@ use crate::build_model::{
     incomplete_counts, incomplete_reason_label, not_in_source_set, troubles, unfinished_label,
 };
 use crate::events::{Live, use_live};
-use crate::kept_model::KeptPlace;
 use crate::library_model::{
-    BUILT_FOR_NOTE, ChosenGames, FolderTab, PLAN_KEY, Pick, ROMM_AFTER_SETTING,
-    ROMM_BEFORE_SETTING, ROMM_PER_PLATFORM, Replan, Replans, built_for, checked_in, drifted,
-    folder_problem_line, fresh, is_generated_playlist, live_status, location, no_coverage, pick,
-    plan_state, removal_label, removal_refusal, removal_result, removed_label, romm_exclusions,
-    selection_under_way, shown_plan, stale_label,
+    BUILT_FOR_NOTE, ChosenGames, PLAN_KEY, Pick, ROMM_AFTER_SETTING, ROMM_BEFORE_SETTING,
+    ROMM_PER_PLATFORM, Replan, Replans, built_for, drifted, folder_problem_line, fresh,
+    is_generated_playlist, live_status, location, no_coverage, pick, removal_label, removal_refusal,
+    removal_result, removed_label, romm_exclusions, selection_under_way, shown_plan, stale_label,
 };
 use crate::model::{age, earlier, when};
 use crate::parts::choice::Choice;
@@ -42,26 +42,24 @@ use crate::parts::folder_picker::{FolderPicker, Within};
 use crate::parts::help::Help;
 use crate::parts::icon::{Glyph, LabelledIcon};
 use crate::parts::layout::Crumbs;
-use crate::parts::legend::{Legend, LegendStrip, present, present_looks};
+use crate::parts::legend::{LegendStrip, present_looks};
 use crate::parts::list::{
-    Clip, Column, Keep, List, ListRow, RowAction, Selected, ToolAction, Width, last_good_rows,
+    Clip, Column, Keep, List, ListRow, Selected, ToolAction, Width, last_good_rows,
 };
 use crate::parts::message::{Live as MessageLive, Message, MessageKind, Problem};
 use crate::parts::outcome::{JobOutcome, Reports, ShowReports, job_href};
 use crate::parts::overlay::Drawer;
 use crate::parts::pending::{ActionPending, Pending, action_problem};
 use crate::parts::plan::{KindCounts, use_status_filter};
-use crate::parts::plan_model::kind_counts;
 use crate::parts::planning::{MakingPlan, Turn};
 use crate::parts::status::{
     BuildKind, CheckFlag, LibraryStatus, Placement, Status, StatusBadge, StatusCount, StatusIcon,
 };
-use crate::parts::tabs::{Tab, Tabs, tab_link, use_tab};
+use crate::parts::url_state::use_query_edit;
 use crate::placement_model::{Fresh, OnlyCopies, READING_ONLY_COPIES, marked, only_copies_unknown};
 use crate::registration;
 use crate::screens::coverage::InheritedCoverage;
-use crate::screens::kept::KeptFiles;
-use crate::screens::library_plan::{CleanupDraft, LibraryPlan, provide_staging};
+use crate::screens::library_plan::{CleanupDraft, LibraryPlan};
 use crate::screens::library_romm::RommTab;
 use crate::screens::lifecycle::{
     LifecycleSection, MoveFolderAction, Paths, PlanAction, UnregisterAction,
@@ -69,10 +67,11 @@ use crate::screens::lifecycle::{
 use crate::screens::permissions::{PermissionsTab, Place};
 use crate::screens::recreate::RecreateFolder;
 use crate::selection_model::capitalised;
-
-fn folder_href(id: i64) -> String {
-    format!("/libraries/{id}")
-}
+use crate::system_model::build::{
+    BUILDS_SCOPE, FILES_SCOPE, PART, PERMISSIONS_SCOPE, Part, folder_href, folder_link, kept_href,
+    new_folder_href, old_folder_link, part_href, profile_href,
+};
+use crate::system_model::{Stage, stage_href};
 
 fn current_build(build: &Option<BuildSummary>) -> AnyView {
     match build {
@@ -91,7 +90,7 @@ struct Now(ReadSignal<f64>);
 
 const NOW_TICK: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn provide_now() {
+pub fn provide_now() {
     let (now, set_now) = signal(js_sys::Date::now());
     if let Ok(handle) = set_interval_with_handle(move || set_now.set(js_sys::Date::now()), NOW_TICK)
     {
@@ -128,10 +127,6 @@ fn last_checked(folder: &LibraryFolder, full: bool) -> AnyView {
         {stale.then(|| view! { " " <StatusBadge status=CheckFlag::BeforeBuild /> })}
     }
     .into_any()
-}
-
-pub fn tab_href(id: i64, tab: FolderTab) -> String {
-    tab_link(&format!("/libraries/{id}"), Some(tab.key()), &[])
 }
 
 fn set_href(name: &str) -> String {
@@ -479,7 +474,7 @@ async fn follow(job: i64) -> Result<i64, String> {
 }
 
 /// Starts a check of the folder, and reports the job or its refusal.
-fn check(folder: i64, what: String, reports: Reports) {
+pub(crate) fn check(folder: i64, what: String, reports: Reports) {
     leptos::task::spawn_local(async move {
         let started = api::post::<_, Job>(&format!("/libraries/{folder}/checks"), &()).await;
         reports.started(started, &format!("Couldn't check {what}"));
@@ -490,127 +485,6 @@ fn check(folder: i64, what: String, reports: Reports) {
 pub(crate) fn live_jobs(live: Live) -> Vec<Job> {
     live.book
         .with(|b| b.newest_first().into_iter().map(|l| l.job).collect())
-}
-
-/// The Libraries pages share one clock.
-#[component]
-pub fn LibrariesPages() -> impl IntoView {
-    provide_now();
-    view! { <Outlet /> }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FolderCol {
-    Status,
-    Library,
-    SourceSet,
-    Profile,
-    Build,
-    Files,
-}
-
-#[derive(Clone, PartialEq)]
-struct FolderRow(LibraryFolder, LibraryStatus);
-
-impl ListRow for FolderRow {
-    type Col = FolderCol;
-    const COLUMNS: &'static [FolderCol] = &[
-        FolderCol::Status,
-        FolderCol::Library,
-        FolderCol::SourceSet,
-        FolderCol::Profile,
-        FolderCol::Build,
-        FolderCol::Files,
-    ];
-
-    fn column(col: FolderCol) -> Column {
-        match col {
-            FolderCol::Status => Column::new("status", "Status", Width::Fixed(4.0))
-                .sortable()
-                .hint("Where the folder stands"),
-            FolderCol::Library => Column::new(
-                "library",
-                "Library folder",
-                Width::Flex {
-                    min: 12.0,
-                    share: 3,
-                },
-            )
-            .sortable(),
-            FolderCol::SourceSet => Column::new(
-                "source-set",
-                "Source set",
-                Width::Flex {
-                    min: 10.0,
-                    share: 2,
-                },
-            )
-            .sortable(),
-            FolderCol::Profile => {
-                Column::new("profile", "Profile", Width::Flex { min: 8.0, share: 1 }).sortable()
-            }
-            FolderCol::Build => Column::new("build", "Build", Width::Fixed(6.0))
-                .sortable()
-                .hint("Its current build"),
-            FolderCol::Files => Column::new("files", "Files", Width::Fixed(5.0))
-                .sortable()
-                .numeric(),
-        }
-    }
-
-    fn key(&self) -> String {
-        self.0.id.to_string()
-    }
-
-    fn title(&self) -> String {
-        location(&self.0)
-    }
-
-    fn search(&self) -> String {
-        let f = &self.0;
-        format!(
-            "{} {} {} {}",
-            location(f),
-            f.system,
-            f.source_set,
-            f.profile
-        )
-    }
-
-    fn cell(&self, col: FolderCol) -> AnyView {
-        let f = &self.0;
-        match col {
-            FolderCol::Status => view! { <StatusIcon status=self.1 tab_stop=false /> }.into_any(),
-            FolderCol::Library => view! { <Clip text=location(f) /> }.into_any(),
-            FolderCol::SourceSet => view! { <Clip text=f.source_set.clone() /> }.into_any(),
-            FolderCol::Profile => view! { <Clip text=f.profile.clone() /> }.into_any(),
-            FolderCol::Build => match &f.build {
-                Some(b) => format!("#{}", b.id).into_any(),
-                None => "".into_any(),
-            },
-            FolderCol::Files => f.files.to_string().into_any(),
-        }
-    }
-
-    fn compare(&self, other: &Self, col: FolderCol) -> Ordering {
-        let (a, b) = (&self.0, &other.0);
-        match col {
-            FolderCol::Status => self.1.rank().cmp(&other.1.rank()),
-            FolderCol::Library => location(a).cmp(&location(b)),
-            FolderCol::SourceSet => a.source_set.cmp(&b.source_set),
-            FolderCol::Profile => a.profile.cmp(&b.profile),
-            FolderCol::Build => a
-                .build
-                .as_ref()
-                .map(|b| b.id)
-                .cmp(&b.build.as_ref().map(|b| b.id)),
-            FolderCol::Files => a.files.cmp(&b.files),
-        }
-    }
-
-    fn href(&self) -> Option<String> {
-        Some(folder_href(self.0.id))
-    }
 }
 
 /// The Coverage a Library Folder inherits from `source_set`, or, for an Arcade DAT's Source Set, why it has none.
@@ -680,136 +554,99 @@ fn folder_facts(f: &LibraryFolder, current: bool) -> AnyView {
     .into_any()
 }
 
-fn folder_detail(row: FolderRow) -> AnyView {
-    let (f, now) = (row.0, row.1);
-    view! {
-        <p>
-            <StatusBadge status=now />
-        </p>
-        {reasons(&f, true)}
-        {folder_facts(&f, true)}
-    }
-    .into_any()
-}
-
-/// Every library folder, with its status and its quick actions.
+/// An old link to a library folder, `/libraries/<id>`, and any link that knows only its ID: it lands on the folder's
+/// system's Build stage with the folder open, an old `tab` showing its part (`old_folder_link`).
 #[component]
-pub fn Libraries() -> impl IntoView {
-    let live = use_live();
-    let planner = use_planner();
-    let folders = LocalResource::new(move || {
-        live.settled.track();
-        planner.track();
-        api::get::<Vec<LibraryFolder>>("/libraries")
-    });
-    let jobs = Memo::new(move |_| live_jobs(live));
-    let rows = last_good_rows(move || {
-        let jobs = jobs.get();
-        folders.get().map(|r| {
-            r.map(|f| {
-                checked_in(&f, &jobs)
-                    .into_iter()
-                    .map(|(now, f)| FolderRow(f, now))
-                    .collect::<Vec<_>>()
-            })
-        })
-    });
-    let statuses = Signal::derive(move || present(rows.get().iter().map(|r| r.1)));
-    let (only, show_only) = use_status_filter::<LibraryStatus>("status");
-    let counts = Signal::derive(move || rows.with(|r| kind_counts(r.iter().map(|r| r.1))));
-    let keep = Signal::derive(move || -> Keep<FolderRow> {
-        only.get().map(|status| {
-            let keep: Arc<dyn Fn(&FolderRow) -> bool + Send + Sync> =
-                Arc::new(move |r: &FolderRow| r.1 == status);
-            keep
-        })
-    });
-    let said = Reports::new();
-    let go = navigator();
-    let creating = RwSignal::new(false);
-    let actions = vec![
-        ToolAction::page(Glyph::Plus, "New library folder", move || {
-            creating.set(true)
-        }),
-        ToolAction::checked(
-            Glyph::FileCheck,
-            "Check",
-            move |chosen: Selected<FolderRow>| {
-                said.clear();
-                for row in chosen.rows {
-                    check(row.0.id, location(&row.0), said);
-                }
-            },
-        ),
-    ];
-    let row_actions = Callback::new(move |row: FolderRow| {
-        let (id, what) = (row.0.id, location(&row.0));
-        vec![
-            RowAction::run(Glyph::FileCheck, "Check", move || {
-                said.clear();
-                check(id, what.clone(), said)
-            }),
-            RowAction::run(Glyph::ClipboardList, "Plan build", move || {
-                planner.start(id, None, PlanChoices::default());
-                go.run(tab_href(id, FolderTab::Plan));
-            }),
-        ]
-    });
-
-    view! {
-        <h1>"Library folders"</h1>
-        <KindCounts counts active=only on_filter=show_only label="Library folders by status" />
-        {move || match folders.get() {
-            None => view! { <Loading what="the library folders" /> }.into_any(),
-            Some(Err(message)) => view! { <Problem message /> }.into_any(),
-            Some(Ok(_)) => ().into_any(),
-        }}
-        <ShowReports reports=said />
-        <List
-            id="libraries"
-            label="Library folders"
-            rows
-            empty="No library folders yet. Choose New library folder to make one."
-            placeholder="Filter by folder, system, source set or profile"
-            actions
-            row_actions
-            quick=2
-            detail=Callback::new(folder_detail)
-            keep
-            legend=move || view! { <Legend statuses list="libraries" /> }
-        />
-        <Help summary="What a library folder is">
-            <p>
-                "A library folder is where you build a source set's selections, for your front end to play from. \
-                The list shows those that need a look first, then the rest by where they are; choose a column to \
-                sort by it instead."
-            </p>
-        </Help>
-        <Drawer open=creating title="New library folder">
-            <LibraryFolderForm source_set=None selection=None />
-        </Drawer>
-    }
-}
-
-/// A new library folder: of a source set, or of one of its selections, with a profile and a library root you pick and
-/// the path the template proposes. Once made, its first build plan is made.
-#[component]
-pub fn NewLibraryFolder() -> impl IntoView {
+pub fn OldLibraryLink() -> impl IntoView {
+    let params = use_params_map();
     let query = use_query_map();
-    let from_set = query.with_untracked(|q| q.get("source_set"));
-    let from_selection =
-        query.with_untracked(|q| q.get("selection").and_then(|s| s.parse::<i64>().ok()));
-    let trail = match &from_set {
-        Some(name) => vec![
-            ("/systems".to_string(), "Systems".to_string()),
-            (set_href(name), name.clone()),
-        ],
-        None => vec![("/libraries".to_string(), "Library folders".to_string())],
-    };
-    view! {
-        <Crumbs trail here="New library folder" />
-        <h1>"New library folder"</h1>
-        <LibraryFolderForm source_set=from_set selection=from_selection />
+    let navigate = use_navigate();
+    let id = Memo::new(move |_| {
+        params
+            .read()
+            .get("id")
+            .and_then(|id| id.parse::<i64>().ok())
+    });
+    let folder = LocalResource::new(move || {
+        let id = id.get();
+        async move {
+            match id {
+                Some(id) => api::get::<LibraryFolder>(&format!("/libraries/{id}")).await,
+                None => Err("That isn't a library folder number.".into()),
+            }
+        }
+    });
+    Effect::new(move || {
+        if let Some(Ok(f)) = folder.get() {
+            let pairs: Vec<(String, String)> = query.with_untracked(|q| {
+                q.latest_values()
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            });
+            navigate(
+                &old_folder_link(&f.source_set, f.id, &pairs),
+                NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                },
+            );
+        }
+    });
+    move || match folder.get() {
+        Some(Err(message)) => view! {
+            <h1>"Library folder"</h1>
+            <Problem message />
+        }
+        .into_any(),
+        _ => view! { <Loading what="the library folder" /> }.into_any(),
+    }
+}
+
+/// An old link to the form making a library folder, `/libraries/new`, of a source set or of a selection: it lands on
+/// that system's Build stage with the form open, or on the systems when it names neither.
+#[component]
+pub fn OldNewLibraryLink() -> impl IntoView {
+    let query = use_query_map();
+    let navigate = use_navigate();
+    let (set, selection) = query.with_untracked(|q| {
+        (
+            q.get("source_set").filter(|s| !s.is_empty()),
+            q.get("selection").and_then(|s| s.parse::<i64>().ok()),
+        )
+    });
+    let found = LocalResource::new(move || {
+        let set = set.clone();
+        async move {
+            match (set, selection) {
+                (Some(set), _) => Ok(Some(set)),
+                (None, Some(id)) => api::get::<SelectionRecord>(&format!("/selections/{id}"))
+                    .await
+                    .map(|s| Some(s.source_set)),
+                (None, None) => Ok(None),
+            }
+        }
+    });
+    Effect::new(move || {
+        let to = match found.get() {
+            Some(Ok(Some(set))) => new_folder_href(&set, selection),
+            Some(Ok(None)) => "/systems".to_string(),
+            _ => return,
+        };
+        navigate(
+            &to,
+            NavigateOptions {
+                replace: true,
+                ..Default::default()
+            },
+        );
+    });
+    move || match found.get() {
+        Some(Err(message)) => view! {
+            <h1>"New library folder"</h1>
+            <Problem message />
+        }
+        .into_any(),
+        _ => view! { <Loading what="the system" /> }.into_any(),
     }
 }
 
@@ -950,7 +787,7 @@ pub fn LibraryFolderForm(source_set: Option<String>, selection: Option<i64>) -> 
     Effect::new(move || {
         if let Some(Ok(folder)) = create.value().get() {
             planner.start(folder.id, from_selection, PlanChoices::default());
-            go.run(tab_href(folder.id, FolderTab::Plan));
+            go.run(part_href(&folder.source_set, folder.id, Part::Plan));
         }
     });
     let submit = move |ev: leptos::ev::SubmitEvent| {
@@ -1130,68 +967,99 @@ pub fn LibraryFolderForm(source_set: Option<String>, selection: Option<i64>) -> 
     }
 }
 
-/// One library folder's page, in tabs.
+/// The Library Folder `id` of the system `set`, open beneath the Build stage's list: everything of it in one place,
+/// the part the URL's `part` names shown.
 #[component]
-pub fn LibraryFolderScreen() -> impl IntoView {
-    let params = use_params_map();
-    let query = use_query_map();
-    let id = move || {
-        params
-            .read()
-            .get("id")
-            .and_then(|id| id.parse::<i64>().ok())
-    };
-    let tab = Memo::new(move |_| query.with(|q| FolderTab::parse(q.get("tab").as_deref())));
+pub fn OpenFolder(id: i64, set: String, refresh: RwSignal<u64>) -> impl IntoView {
     let live = use_live();
     let planner = use_planner();
-    let refresh = RwSignal::new(0u64);
-    // What checks you started say, kept here: the page below is made again each time a job settles.
+    // What checks you started say, and which folded parts are open, kept here: the folder below is made again each
+    // time a job settles.
     let (said, checks) = (Reports::new(), Reports::new());
-    // And your choices on its plans, until you plan or approve them.
-    provide_staging(refresh);
-    Effect::new(move |shown: Option<Option<i64>>| {
-        let now = id();
-        if shown.is_some_and(|shown| shown != now) {
-            said.clear();
-            checks.clear();
-        }
-        now
-    });
+    let unfolded = Unfolded {
+        romm: RwSignal::new(false),
+        permissions: RwSignal::new(false),
+    };
+    let set = StoredValue::new(set);
     let folder = LocalResource::new(move || {
         live.settled.track();
         refresh.track();
         planner.track();
-        let id = id();
-        async move {
-            match id {
-                Some(id) => api::get::<LibraryFolder>(&format!("/libraries/{id}")).await,
-                None => Err("That isn't a library folder number.".into()),
-            }
-        }
+        async move { api::get::<LibraryFolder>(&format!("/libraries/{id}")).await }
     });
-    move || match folder.get() {
-        None => view! { <Loading what="the library folder" /> }.into_any(),
-        Some(Err(message)) => view! {
-            <h1>"Library folder"</h1>
-            <Problem message />
-        }
-        .into_any(),
-        Some(Ok(folder)) => view! { <FolderPage folder tab refresh said checks /> }.into_any(),
+    let shown = Memo::new(
+        move |previous: Option<&Option<LibraryFolder>>| match folder.get() {
+            Some(Ok(f)) => Some(f),
+            _ => previous.cloned().flatten(),
+        },
+    );
+    view! {
+        <section class="open-folder" aria-labelledby="open-folder-title">
+            {move || match folder.get() {
+                None if shown.with(Option::is_none) => {
+                    view! { <Loading what="the library folder" /> }.into_any()
+                }
+                Some(Err(message)) => view! { <Problem message /> }.into_any(),
+                _ => ().into_any(),
+            }}
+            {move || shown.get().map(|folder| {
+                view! { <FolderView folder set=set.get_value() refresh said checks unfolded /> }
+            })}
+        </section>
     }
 }
 
+/// Whether the open folder's folded parts are open.
+#[derive(Clone, Copy)]
+struct Unfolded {
+    romm: RwSignal<bool>,
+    permissions: RwSignal<bool>,
+}
+
+impl Unfolded {
+    fn of(self, part: Part) -> Option<RwSignal<bool>> {
+        match part {
+            Part::Romm => Some(self.romm),
+            Part::Permissions => Some(self.permissions),
+            _ => None,
+        }
+    }
+}
+
+/// Shows the part of the open folder the URL's `part` names, unfolding it if folded, then drops `part`, so showing it
+/// again moves there again.
+fn show_part(unfolded: Unfolded) {
+    let query = use_query_map();
+    let edit = use_query_edit();
+    Effect::new(move || {
+        let Some(part) = query.with(|q| q.get(PART)).and_then(|p| Part::parse(&p)) else {
+            return;
+        };
+        if let Some(open) = unfolded.of(part) {
+            open.set(true);
+        }
+        request_animation_frame(move || {
+            if let Some(section) = document().get_element_by_id(&part.anchor()) {
+                section.scroll_into_view();
+            }
+            edit.run(vec![(PART, None)]);
+        });
+    });
+}
+
 #[component]
-fn FolderPage(
+fn FolderView(
     folder: LibraryFolder,
-    tab: Memo<FolderTab>,
+    set: String,
     refresh: RwSignal<u64>,
     said: Reports,
     checks: Reports,
+    unfolded: Unfolded,
 ) -> impl IntoView {
     let id = folder.id;
     let planner = use_planner();
-    let go = navigator();
     let live = use_live();
+    let edit = use_query_edit();
     let now = {
         let folder = folder.clone();
         Memo::new(move |_| live_status(&folder, &live_jobs(live)))
@@ -1203,107 +1071,24 @@ fn FolderPage(
         said.clear();
         check(id, what.clone(), said)
     };
+    let show = move |part: Part| edit.run(vec![(PART, Some(part.slug().to_string()))]);
     let plan = move |_| {
         planner.start(id, None, PlanChoices::default());
-        go.run(tab_href(id, FolderTab::Plan));
+        show(Part::Plan);
     };
     let planning = planner.pending(id);
-    let trail = vec![("/libraries".to_string(), "Library folders".to_string())];
-    let (building, plan_open) = (folder.active_job.is_some(), folder.plan_open);
-    let url_tab = use_tab();
-    let folder_tabs = Signal::derive(move || {
-        let open = tab.get();
-        let state = plan_state(planning.get(), building, plan_open);
-        FolderTab::ALL
-            .into_iter()
-            .map(|t| {
-                let key = (t != FolderTab::Overview).then_some(t.key());
-                let status = (t == FolderTab::Plan).then_some(state).flatten();
-                Tab::new(url_tab.href(key), t.label(), t == open).status(status)
-            })
-            .collect::<Vec<_>>()
-    });
+    let plan_open = folder.plan_open;
     // A plan you just asked for elsewhere, as Activity's kept files does for a cleanup, or else the latest.
     let latest = use_query_map()
         .with_untracked(|q| shown_plan(q.get(PLAN_KEY).as_deref(), folder.latest_plan));
-    let folder = StoredValue::new(folder);
-    view! {
-        <Crumbs trail here=title.clone() />
-        <header class="page-head">
-            <div class="page-title">
-                <h1>{title}</h1>
-                {move || view! { <StatusBadge status=now.get() /> }}
-            </div>
-            <div class="page-actions">
-                <button type="button" disabled=move || busy.get() on:click=start_check>
-                    <LabelledIcon glyph=Glyph::FileCheck label="Check" />
-                </button>
-                {if plan_open {
-                    view! {
-                        <A href=tab_href(id, FolderTab::Plan) attr:class="button primary">
-                            <LabelledIcon glyph=Glyph::ClipboardList label="Review plan" />
-                        </A>
-                    }
-                    .into_any()
-                } else {
-                    view! {
-                        <button type="button" class="primary" disabled=move || busy.get() || planning.get() on:click=plan>
-                            <LabelledIcon glyph=Glyph::ClipboardList label="Plan build" />
-                        </button>
-                    }
-                    .into_any()
-                }}
-            </div>
-        </header>
-        <ShowReports reports=said />
-        <Tabs label="Library folder" tabs=folder_tabs />
-        {move || match tab.get() {
-            FolderTab::Overview => view! {
-                <Overview folder=folder.get_value() busy refresh />
-                <FolderLifecycle folder=folder.get_value() refresh />
-            }
-            .into_any(),
-            FolderTab::Selection => view! {
-                <SelectionTab folder=folder.get_value() refresh />
-            }
-            .into_any(),
-            FolderTab::Plan => view! { <PlanTab folder=id latest refresh /> }.into_any(),
-            FolderTab::Builds => view! { <Builds folder=id /> }.into_any(),
-            FolderTab::Drift => {
-                view! {
-                    <CheckPanel folder=id busy refresh reports=checks />
-                    <CleanupStart folder=id busy refresh />
-                }
-                .into_any()
-            }
-            FolderTab::Kept => {
-                let path = folder.with_value(crate::library_model::location);
-                view! { <KeptFiles place=KeptPlace::LibraryFolder { id, path } /> }.into_any()
-            }
-            FolderTab::Romm => view! { <RommTab folder=id /> }.into_any(),
-            FolderTab::Permissions => view! {
-                <PermissionsTab
-                    place=Place::Library(id)
-                />
-            }
-            .into_any(),
-        }}
-    }
-}
+    let select = profile_href(&set, &folder.profile);
+    show_part(unfolded);
 
-/// Where the folder stands and why, its last build's outcome, what it lacks and the files built into it; what it's
-/// bound to behind help, and its disk folders collapsed.
-#[component]
-fn Overview(folder: LibraryFolder, busy: Signal<bool>, refresh: RwSignal<u64>) -> impl IntoView {
-    let id = folder.id;
-    let removed = folder.removed.clone();
     // The latest build's outcome: an unfinished one when it stopped after the current build, which the facts then
     // name instead.
     let unfinished = folder.unfinished.clone();
     let failed_shown = unfinished.is_none() && folder.build.as_ref().is_some_and(|b| b.failed > 0);
-    let facts = folder_facts(&folder, unfinished.is_some());
-    let disk_folders = folder.disk_folders.clone();
-    let latest = match unfinished {
+    let last = match unfinished.clone() {
         Some(u) => Some(view! { <UnfinishedOutcome unfinished=u /> }.into_any()),
         None => folder
             .build
@@ -1313,19 +1098,145 @@ fn Overview(folder: LibraryFolder, busy: Signal<bool>, refresh: RwSignal<u64>) -
     let recreate = folder
         .gone
         .map(|gone| view! { <RecreateFolder folder=id gone refresh /> });
+    let removed = folder.removed.clone();
+    let disk_folders = folder.disk_folders.clone();
+    let about = folder_facts(&folder, unfinished.is_some());
+    let built_from = folder.build.as_ref().map(|b| b.selection);
+    let profile = folder.profile.clone();
+    let holds = format!(
+        "{} {}",
+        folder.files,
+        if folder.files == 1 { "file" } else { "files" }
+    );
+    let checked = last_checked(&folder, true);
+    let anchor = |part: Part| part.anchor();
     view! {
+        <header class="folder-head">
+            <h3 id="open-folder-title"><code class="path">{title.clone()}</code></h3>
+            {move || view! { <StatusBadge status=now.get() /> }}
+            <div class="actions">
+                {if plan_open {
+                    view! {
+                        <button type="button" class="primary" on:click=move |_| show(Part::Plan)>
+                            <LabelledIcon glyph=Glyph::ClipboardList label="Review plan" />
+                        </button>
+                    }
+                    .into_any()
+                } else {
+                    view! {
+                        <button
+                            type="button"
+                            class="primary"
+                            disabled=move || busy.get() || planning.get()
+                            on:click=plan
+                        >
+                            <LabelledIcon glyph=Glyph::ClipboardList label="Plan build" />
+                        </button>
+                    }
+                    .into_any()
+                }}
+                <button type="button" disabled=move || busy.get() on:click=start_check>
+                    <LabelledIcon glyph=Glyph::FileCheck label="Check now" />
+                </button>
+                <button type="button" on:click=move |_| show(Part::Drift)>"Clean up…"</button>
+            </div>
+        </header>
+        <ShowReports reports=said />
         {folder.active_job.map(|job| view! { <JobOutcome job cancel=true /> })}
         {reasons(&folder, false)}
         {recreate}
-        {latest}
+        <dl class="facts folder-facts">
+            <dt>"Selection profile"</dt>
+            <dd>
+                <A href=select.clone() attr:title="Open its selection on the Select stage">
+                    {profile}
+                </A>
+            </dd>
+            <dt>"Built from"</dt>
+            <dd>
+                {match built_from {
+                    Some(s) => view! { <A href=format!("/selections/{s}")>{format!("Selection #{s}")}</A> }.into_any(),
+                    None => "Never built".into_any(),
+                }}
+            </dd>
+            <dt>"Holds"</dt>
+            <dd>{holds}</dd>
+            <dt>"Last check"</dt>
+            <dd>{checked}</dd>
+            <dt>"Kept files"</dt>
+            <dd><KeptCount folder=id /></dd>
+        </dl>
+        <section id=anchor(Part::Plan) class="folder-part" aria-label="Plan">
+            <PlanTab folder=id latest refresh select=select.clone() />
+        </section>
+        {last}
         {folder.incomplete.clone().map(|counts| {
             let set = folder.source_set.clone();
             view! { <IncompleteItems folder=id set counts failed_shown /> }
         })}
-        <BuiltFiles folder=id busy refresh />
-        {(!removed.is_empty()).then(|| view! { <RemovedGames folder=id removed busy refresh /> })}
-        <Help summary="About this library folder">{facts}</Help>
+        <section id=anchor(Part::Drift) class="folder-part" aria-label="Drift">
+            <CheckPanel folder=id busy refresh reports=checks />
+            <CleanupStart folder=id busy refresh />
+        </section>
+        <section id=anchor(Part::Builds) class="folder-part" aria-labelledby="builds-title">
+            <h3 id="builds-title">"Builds"</h3>
+            <Builds folder=id />
+        </section>
+        <section id=anchor(Part::Files) class="folder-part" aria-label="Built files">
+            <BuiltFiles folder=id busy refresh />
+            {(!removed.is_empty()).then(|| view! { <RemovedGames folder=id removed busy refresh /> })}
+        </section>
+        <section id=anchor(Part::Selection) class="folder-part" aria-labelledby="builds-what-title">
+            <h3 id="builds-what-title">"What it builds"</h3>
+            <PlanForm folder=folder.clone() />
+            <ChangeBinding folder=folder.clone() refresh />
+        </section>
+        <details
+            id=anchor(Part::Romm)
+            class="fold"
+            prop:open=move || unfolded.romm.get()
+            on:toggle=move |ev| unfolded.romm.set(event_target::<web_sys::HtmlDetailsElement>(&ev).open())
+        >
+            <summary>"RomM"</summary>
+            {move || unfolded.romm.get().then(|| view! { <RommTab folder=id /> })}
+        </details>
+        <details
+            id=anchor(Part::Permissions)
+            class="fold"
+            prop:open=move || unfolded.permissions.get()
+            on:toggle=move |ev| {
+                unfolded.permissions.set(event_target::<web_sys::HtmlDetailsElement>(&ev).open())
+            }
+        >
+            <summary>"Permissions"</summary>
+            {move || unfolded.permissions.get().then(|| view! {
+                <PermissionsTab place=Place::Library(id) scope=PERMISSIONS_SCOPE />
+            })}
+        </details>
         {(!disk_folders.is_empty()).then(|| view! { <DiskFolders folders=disk_folders /> })}
+        <Help summary="About this library folder">{about}</Help>
+        <FolderLifecycle folder set refresh />
+    }
+}
+
+/// How many kept files the folder holds, and a link to them in Activity's kept files, where they are listed and
+/// deleted.
+#[component]
+fn KeptCount(folder: i64) -> impl IntoView {
+    let live = use_live();
+    let files = LocalResource::new(move || {
+        live.settled.track();
+        async move { api::get::<Vec<KeptFile>>(&format!("/libraries/{folder}/kept-files")).await }
+    });
+    view! {
+        {move || match files.get() {
+            None => "Counting…".to_string(),
+            Some(Err(message)) => format!("Couldn't count them: {message}"),
+            Some(Ok(files)) if files.is_empty() => "None".to_string(),
+            Some(Ok(files)) => format!("{} {}", files.len(), if files.len() == 1 { "file" } else { "files" }),
+        }}
+        " "
+        <A href=kept_href(folder)>"Open them in Activity"</A>
     }
 }
 
@@ -1350,7 +1261,7 @@ fn LastBuild(summary: BuildSummary, #[prop(optional)] kept: u64) -> impl IntoVie
         );
         view! {
             <p>
-                <A href=tab_href(folder, FolderTab::Kept)>{text}</A>
+                <A href=kept_href(folder)>{text}</A>
             </p>
         }
     });
@@ -1420,8 +1331,9 @@ fn DiskFolders(folders: Vec<String>) -> impl IntoView {
 
 /// Removing the folder's built files, deleting it, moving it, or unregistering it.
 #[component]
-fn FolderLifecycle(folder: LibraryFolder, refresh: RwSignal<u64>) -> impl IntoView {
+fn FolderLifecycle(folder: LibraryFolder, set: String, refresh: RwSignal<u64>) -> impl IntoView {
     let id = folder.id;
+    let set = StoredValue::new(set);
     let base = format!("/libraries/{id}");
     view! {
         <LifecycleSection title="Unregister, delete, set aside or move">
@@ -1433,7 +1345,7 @@ fn FolderLifecycle(folder: LibraryFolder, refresh: RwSignal<u64>) -> impl IntoVi
                     tab."
                     .to_string()
                 path=format!("{base}/removals")
-                href=Callback::new(move |_| tab_href(id, FolderTab::Plan))
+                href=Callback::new(move |_| part_href(&set.get_value(), id, Part::Plan))
                 refresh
             />
             <PlanAction
@@ -1444,7 +1356,7 @@ fn FolderLifecycle(folder: LibraryFolder, refresh: RwSignal<u64>) -> impl IntoVi
                     does the folder: the plan lists them. You review the plan before anything is deleted."
                     .to_string()
                 path=format!("{base}/folder-deletions")
-                href=Callback::new(move |_| tab_href(id, FolderTab::Plan))
+                href=Callback::new(move |_| part_href(&set.get_value(), id, Part::Plan))
                 refresh
             />
             <MoveFolderAction folder=id from=location(&folder) refresh />
@@ -1460,28 +1372,14 @@ fn FolderLifecycle(folder: LibraryFolder, refresh: RwSignal<u64>) -> impl IntoVi
     }
 }
 
-/// The selection the folder's current build built, a plan of another, and what the folder is bound to.
-#[component]
-fn SelectionTab(folder: LibraryFolder, refresh: RwSignal<u64>) -> impl IntoView {
-    let built = folder.build.as_ref().map(|b| b.selection);
-    view! {
-        <dl class="facts">
-            <dt>"Built from"</dt>
-            <dd>
-                {match built {
-                    Some(s) => view! { <A href=format!("/selections/{s}")>{format!("Selection #{s}")}</A> }.into_any(),
-                    None => "Never built".into_any(),
-                }}
-            </dd>
-        </dl>
-        <PlanForm folder=folder.clone() />
-        <ChangeBinding folder refresh />
-    }
-}
-
 /// The folder's latest plan, or the one being made for it.
 #[component]
-fn PlanTab(folder: i64, latest: Option<i64>, refresh: RwSignal<u64>) -> impl IntoView {
+fn PlanTab(
+    folder: i64,
+    latest: Option<i64>,
+    refresh: RwSignal<u64>,
+    select: String,
+) -> impl IntoView {
     let planner = use_planner();
     view! {
         <Pending
@@ -1510,7 +1408,7 @@ fn PlanTab(folder: i64, latest: Option<i64>, refresh: RwSignal<u64>) -> impl Int
                     })
             }}
             {match latest {
-                Some(plan) => view! { <LibraryPlan plan folder refresh /> }.into_any(),
+                Some(plan) => view! { <LibraryPlan plan folder refresh select=select.clone() /> }.into_any(),
                 None => view! { <p class="note">"No plan yet. Choose Plan build to make one."</p> }.into_any(),
             }}
         </Pending>
@@ -1664,11 +1562,11 @@ fn IncompleteItems(
             )
         })
     });
-    let missing = tab_link(&set_href(&set), Some("games"), &[("status", "missing")]);
+    let missing = format!("{}?status=missing", stage_href(&set, Stage::Audit));
     view! {
         {counts.makes_incomplete().then(|| view! {
             <section aria-labelledby="incomplete-title">
-                <h2 id="incomplete-title">"Incomplete"</h2>
+                <h3 id="incomplete-title">"Incomplete"</h3>
                 {state("what the folder lacks")}
                 <List
                     id="incomplete"
@@ -1689,7 +1587,7 @@ fn IncompleteItems(
         })}
         {not_in_source_set(&counts).map(|line| view! {
             <section aria-labelledby="no-source-title">
-                <h2 id="no-source-title">"Not in your source set"</h2>
+                <h3 id="no-source-title">"Not in your source set"</h3>
                 <p>
                     {format!("{line}. ")}
                     <A href=missing>"Open your source set's missing games"</A>
@@ -1829,7 +1727,7 @@ fn CheckPanel(
     };
     view! {
         <section aria-labelledby="check-title">
-            <h2 id="check-title">"Check the folder"</h2>
+            <h3 id="check-title">"Check the folder"</h3>
             <p class="lede">
                 "A check compares the folder with what was built into it, and lists everything else in it. It reads \
                 only the files whose size or modification time changed, and never changes the folder."
@@ -2189,18 +2087,18 @@ fn PlanForm(folder: LibraryFolder) -> impl IntoView {
     });
     let planner = use_planner();
     let busy = planner.pending(id);
-    let go = navigator();
+    let edit = use_query_edit();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let Ok(selection) = chosen.get_untracked().parse::<i64>() else {
             return;
         };
         planner.start(id, Some(selection), PlanChoices::default());
-        go.run(tab_href(id, FolderTab::Plan));
+        edit.run(vec![(PART, Some(Part::Plan.slug().to_string()))]);
     };
     view! {
         <section aria-labelledby="plan-title">
-            <h2 id="plan-title">"Plan a build of another selection"</h2>
+            <h3 id="plan-title">"Plan a build of another selection"</h3>
             <p class="lede">
                 "A plan lists what a build would write into the folder from a selection and the source set's \
                 latest audit. Nothing is written until you approve it."
@@ -2273,7 +2171,7 @@ fn ChangeBinding(folder: LibraryFolder, refresh: RwSignal<u64>) -> impl IntoView
     };
     view! {
         <section aria-labelledby="binding-title">
-            <h2 id="binding-title">"Change what it builds"</h2>
+            <h3 id="binding-title">"Change what it builds"</h3>
             <p class="lede">
                 "The next plan builds the new source set's or selection profile's selections. Files already built \
                 stay until a build replaces them."
@@ -2458,6 +2356,7 @@ fn Builds(folder: i64) -> impl IntoView {
             label="Builds"
             rows
             empty="Not built yet."
+            scope=BUILDS_SCOPE
             detail=Callback::new(build_detail)
         />
     }
@@ -2674,7 +2573,7 @@ fn BuiltFiles(folder: i64, busy: Signal<bool>, refresh: RwSignal<u64>) -> impl I
     });
     view! {
         <section aria-labelledby="files-title">
-            <h2 id="files-title">"Built files"</h2>
+            <h3 id="files-title">"Built files"</h3>
             {move || match files.get() {
                 None => view! { <Loading what="the built files" /> }.into_any(),
                 Some(Err(message)) => view! { <Problem message /> }.into_any(),
@@ -2693,6 +2592,7 @@ fn BuiltFiles(folder: i64, busy: Signal<bool>, refresh: RwSignal<u64>) -> impl I
                 id="built-files"
                 label="Built files"
                 rows
+                scope=FILES_SCOPE
                 empty="No files built yet."
                 placeholder="Filter by file or game"
                 actions
@@ -2722,7 +2622,7 @@ fn RemoveGamesForm(
     open: RwSignal<bool>,
     refresh: RwSignal<u64>,
 ) -> impl IntoView {
-    let go = navigator();
+    let edit = use_query_edit();
     let problem = RwSignal::new(None::<String>);
     let plan = Action::new_local(move |body: &RemoveGames| {
         let body = body.clone();
@@ -2732,7 +2632,7 @@ fn RemoveGamesForm(
         Some(Ok(_)) => {
             open.set(false);
             refresh.update(|n| *n += 1);
-            go.run(tab_href(folder, FolderTab::Plan));
+            edit.run(vec![(PART, Some(Part::Plan.slug().to_string()))]);
         }
         Some(Err(message)) => problem.set(Some(message)),
         None => {}
@@ -2836,7 +2736,7 @@ fn RemovedGames(
     });
     view! {
         <section aria-labelledby="removed-title">
-            <h2 id="removed-title">"Removed games"</h2>
+            <h3 id="removed-title">"Removed games"</h3>
             <p>
                 "You removed these games from this folder, so its builds leave them out. Restore a game and your next \
                 build puts it back here."
@@ -2985,7 +2885,7 @@ fn build_item_detail(row: BuildItemRow) -> AnyView {
 }
 
 /// The library folder a build wrote into, named by where it is once it loads, and the plan it built: a link to the
-/// folder's Plan tab while that plan is still the folder's newest, which is the one the tab shows.
+/// folder's plan while that plan is still the folder's newest, which is the one the folder shows.
 #[component]
 fn FolderAndPlan(folder: i64, plan: i64) -> impl IntoView {
     let loaded = LocalResource::new(move || async move {
@@ -2995,16 +2895,20 @@ fn FolderAndPlan(folder: i64, plan: i64) -> impl IntoView {
     view! {
         <dt>"Library folder"</dt>
         <dd>
-            <A href=folder_href(folder)>
+            <A href=move || loaded.with(|f| f.as_ref().map_or(folder_link(folder), |f| folder_href(&f.source_set, folder)))>
                 {move || loaded.with(|f| f.as_ref().map_or(format!("#{folder}"), location))}
             </A>
         </dd>
         <dt>"Plan"</dt>
         <dd>
             {move || {
-                let newest = loaded.with(|f| f.as_ref().and_then(|f| f.latest_plan)) == Some(plan);
-                if newest {
-                    view! { <A href=tab_href(folder, FolderTab::Plan)>{format!("Plan #{plan}")}</A> }.into_any()
+                let newest = loaded.with(|f| {
+                    f.as_ref()
+                        .filter(|f| f.latest_plan == Some(plan))
+                        .map(|f| part_href(&f.source_set, folder, Part::Plan))
+                });
+                if let Some(href) = newest {
+                    view! { <A href=href>{format!("Plan #{plan}")}</A> }.into_any()
                 } else {
                     format!("Plan #{plan}").into_any()
                 }
@@ -3017,9 +2921,9 @@ fn build_view(detail: BuildDetail) -> impl IntoView {
     let files = build_files(&detail);
     let b = detail.build;
     let trail = vec![
-        ("/libraries".to_string(), "Library folders".to_string()),
+        ("/systems".to_string(), "Systems".to_string()),
         (
-            folder_href(b.folder),
+            folder_link(b.folder),
             format!("Library folder #{}", b.folder),
         ),
     ];
@@ -3058,7 +2962,7 @@ fn build_view(detail: BuildDetail) -> impl IntoView {
                 <h1>{format!("Build #{}", b.id)}</h1>
             </div>
             <div class="page-actions">
-                <A href=folder_href(b.folder) attr:class="button primary">
+                <A href=folder_link(b.folder) attr:class="button primary">
                     "Open the library folder"
                 </A>
             </div>
@@ -3121,7 +3025,7 @@ pub fn PlanABuild(selection: SelectionRecord) -> impl IntoView {
     let go = navigator();
     let plan = move |folder: i64| {
         planner.start(folder, Some(id), PlanChoices::default());
-        go.run(tab_href(folder, FolderTab::Plan));
+        go.run(selection.with_value(|s| part_href(&s.source_set, folder, Part::Plan)));
     };
     let choosing = RwSignal::new(false);
     let creating = RwSignal::new(false);

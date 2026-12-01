@@ -16,7 +16,6 @@ use crate::model::needs_review_from_counts;
 use crate::parts::status::{
     LibraryStatus, PlanState, SourceSetFacts, SourceSetStatus, StaleCause, by_attention,
 };
-use crate::parts::tabs::tab_link;
 use crate::parts::url_state::encode;
 use crate::roots_model::voided_lines;
 
@@ -678,7 +677,7 @@ pub fn folder_lines(summary: &SourceSetSummary, jobs: &[Job]) -> Vec<FolderLine>
         .library_folders
         .iter()
         .map(|bound| {
-            let href = format!("/libraries/{}", bound.id);
+            let href = crate::system_model::build::folder_href(&summary.set.name, bound.id);
             FolderLine {
                 status: library_model::with_live_jobs(bound.id, bound.status.into(), jobs),
                 location: format!("{}: {}", bound.root, bound.path),
@@ -686,7 +685,10 @@ pub fn folder_lines(summary: &SourceSetSummary, jobs: &[Job]) -> Vec<FolderLine>
                     let games = if n == 1 { "game" } else { "games" };
                     PlacedLink {
                         text: format!("holds {n} placed {games}"),
-                        href: tab_link(&href, None, &[("sort", "copies")]),
+                        href: format!(
+                            "{href}&{}-sort=copies",
+                            crate::system_model::build::FILES_SCOPE
+                        ),
                     }
                 }),
                 href,
@@ -1411,7 +1413,7 @@ mod tests {
             [FolderLine {
                 status: LibraryStatus::NeverBuilt,
                 location: "play: gb".into(),
-                href: "/libraries/4".into(),
+                href: "/systems/GB/build?folder=4".into(),
                 profile: "Everyday".into(),
                 placed: None,
             }]
@@ -1437,11 +1439,11 @@ mod tests {
             [
                 Some(PlacedLink {
                     text: "holds 12 placed games".into(),
-                    href: "/libraries/4?sort=copies".into(),
+                    href: "/systems/GB/build?folder=4&files-sort=copies".into(),
                 }),
                 Some(PlacedLink {
                     text: "holds 1 placed game".into(),
-                    href: "/libraries/5?sort=copies".into(),
+                    href: "/systems/GB/build?folder=5&files-sort=copies".into(),
                 }),
                 None,
             ]

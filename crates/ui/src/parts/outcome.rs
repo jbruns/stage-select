@@ -21,8 +21,9 @@ use crate::api;
 use crate::build_model::{self, publishing};
 use crate::events::use_live;
 use crate::kept_model::approval_href;
-use crate::library_model::{FolderTab, build_finished};
+use crate::library_model::build_finished;
 use crate::source_set_model::PageTab;
+use crate::system_model::build::{Part, folder_href, folder_link, part_href};
 
 /// What a Job works on: the plans of kept files a Kept Files Job approves, by its own ID; the Ingest Folder it scans,
 /// the Library Folder it builds or checks, the Additions Set it works on, or else its Source Set.
@@ -53,7 +54,7 @@ impl Subject {
     pub fn href(&self) -> String {
         match self {
             Subject::SourceSet(name) => format!("/systems/{}", encode(name)),
-            Subject::LibraryFolder(id) => format!("/libraries/{id}"),
+            Subject::LibraryFolder(id) => folder_link(*id),
             Subject::IngestFolder(root) => format!("/ingest/{}", encode(root)),
             Subject::AdditionsSet(_) => "/additions".to_string(),
             Subject::KeptFiles(job) => approval_href(*job),
@@ -261,17 +262,15 @@ fn onward(job: &Job) -> Option<Link> {
     }
     match (job.kind, Subject::of(job)) {
         (JobKind::Calibration, _) => None,
+        // A folder's job names its source set, so its link opens the folder on its system's Build stage.
         (JobKind::Check, Subject::LibraryFolder(id)) => Some(Link::new(
-            tab_link(
-                &format!("/libraries/{id}"),
-                Some(FolderTab::Drift.key()),
-                &[],
-            ),
+            part_href(&job.source_set, id, Part::Drift),
             "Open the check",
         )),
-        (_, subject @ Subject::LibraryFolder(_)) => {
-            Some(Link::new(subject.href(), "Open the library folder"))
-        }
+        (_, Subject::LibraryFolder(id)) => Some(Link::new(
+            folder_href(&job.source_set, id),
+            "Open the library folder",
+        )),
         (_, subject @ Subject::IngestFolder(_)) => {
             Some(Link::new(subject.href(), "Open the ingest folder"))
         }
@@ -373,6 +372,19 @@ pub fn shown(job: &Job, reached: Option<Reached>, removed: Option<usize>, watche
                 link: Some(if cancelled { to_job } else { why }),
             }
         }
+    }
+}
+
+/// A finished build's sentence says so in words when every file it set out to write is in place, `in_place`.
+pub const IN_PLACE: &str = "Every file is in place.";
+
+/// `text`, what the part shows for `job`, followed by [`IN_PLACE`] when `job` is a build that finished with every file
+/// in place.
+pub fn finished_words(job: &Job, text: String, in_place: bool) -> String {
+    if build_finished(job) && in_place {
+        format!("{text} {IN_PLACE}")
+    } else {
+        text
     }
 }
 
@@ -537,7 +549,7 @@ pub fn JobOutcome(
         })
     });
     // A Build that ended is read from its items: one that stopped says how far it got and what it removed, and one
-    // that succeeded is READY only when none of its files failed.
+    // that succeeded says every file is in place only when none of its files failed.
     let build = Memo::new(move |_| {
         held.with(|h| {
             h.as_ref().and_then(|h| {
@@ -560,9 +572,9 @@ pub fn JobOutcome(
         detail
             .get()
             .flatten()
-            .map(|d| (tally(&d), build_model::ready(&d)))
+            .map(|d| (tally(&d), build_model::all_in_place(&d)))
     });
-    let clean = Memo::new(move |_| read.get().is_some_and(|(_, ready)| ready));
+    let clean = Memo::new(move |_| read.get().is_some_and(|(_, in_place)| in_place));
     let shown = Memo::new(move |_| {
         held.get().map(|h| {
             let tally = read
@@ -618,17 +630,11 @@ pub fn JobOutcome(
                         None => view! { <span class="note">"Starting"</span> }.into_any(),
                     }
                 });
-                let ready = (build_finished(&j) && clean.get()).then(|| {
-                    view! {
-                        " "
-                        <img class="ready" src="/stage-select-ready.svg" alt="" width="58" height="14" />
-                    }
-                });
+                let text = finished_words(&j, s.text, clean.get());
                 view! {
                     <Message kind=s.kind live=s.live>
                         <p>
-                            {s.text}
-                            {ready}
+                            {text}
                             {s.link.map(|l| view! { " " <A href=l.href>{l.label}</A> })}
                             {control}
                         </p>
@@ -783,12 +789,41 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_build_says_in_words_that_every_file_is_in_place() {
+        let built = job(JobKind::Build, JobState::Succeeded);
+        let text = shown(&built, None, None, true).text;
+        assert_eq!(
+            finished_words(&built, text.clone(), true),
+            "The build finished. Every file is in place."
+        );
+        assert_eq!(finished_words(&built, text.clone(), false), text);
+        // Only a build that finished: a cancelled one, or a check, says nothing of the kind.
+        let mut cancelled = built.clone();
+        cancelled.cancel_requested_at = Some("2026-11-30T03:00:00Z".into());
+        assert_eq!(finished_words(&cancelled, text.clone(), true), text);
+        let check = job(JobKind::Check, JobState::Succeeded);
+        assert_eq!(finished_words(&check, "x".into(), true), "x");
+    }
+
+    #[test]
     fn a_finished_job_that_made_nothing_links_to_what_it_worked_on() {
         let mut check = job(JobKind::Check, JobState::Succeeded);
         check.library_folder = Some(7);
         assert_eq!(
             shown(&check, None, None, true).link,
-            Some(Link::new("/libraries/7?tab=drift", "Open the check"))
+            Some(Link::new(
+                "/systems/NES/build?folder=7&part=drift",
+                "Open the check"
+            ))
+        );
+        let mut built = job(JobKind::Build, JobState::Succeeded);
+        built.library_folder = Some(7);
+        assert_eq!(
+            shown(&built, None, None, true).link,
+            Some(Link::new(
+                "/systems/NES/build?folder=7",
+                "Open the library folder"
+            ))
         );
         let mut scan = job(JobKind::IngestScan, JobState::Succeeded);
         scan.ingest_folder = Some("My Drop".into());

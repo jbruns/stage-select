@@ -102,8 +102,7 @@ The top bar takes you to each part of your collection:
 - **DATs:** every DAT revision you've imported or fetched.
 - **Settings:** your roots, storage policy and operations settings.
 
-Library folders no longer have a place in the top bar; a library folder's page is still at its link, and each one is
-listed on its source set's page.
+Library folders are each system's **Build** stage: a link to a library folder (`/libraries/<id>`) opens it there.
 
 Most lists have a strip of counts that filter them, and a row opens with its reasons beside it. Nothing that changes a
 file happens until you approve a change plan that lists every change. The workbench follows your system's light or
@@ -1046,7 +1045,7 @@ history (its audits, selections, builds and jobs) by the id `list` prints, and `
 review and approve in the workbench; `library restore` restores them, so the folder's next build puts them back. See
 "Library folders and builds". `library delete` plans deleting a library folder, for you to review and approve in the
 workbench, and lists anything it would leave in the folder; see "Unregistering". `library recreate` plans
-recreating a library folder whose folder or marker you deleted, for you to review and approve on its Overview in the
+recreating a library folder whose folder or marker you deleted, for you to review and approve on the open folder in the
 workbench: it lists the folders it creates and each placed game whose only copy was lost there, which recreating the
 folder gives up. To keep such a game, add it to an ingest folder and plan a repair first. Planning is refused while
 the folder's root is missing, or when the folder would be made on another disk than its files were on, as when its
@@ -1722,7 +1721,7 @@ build finishes.
 A folder is incomplete when its current build lacks some of its selection: unresolved game groups left out, files that
 failed, conflicts and blocked games, built files a check found missing, or a disc of a selected multi-disc game that no
 selected version has. A selected game your source set has no file for doesn't make the folder incomplete: your source
-set's audit shows it as missing, and the folder's page lists it under **Not in your source set**, naming any game in
+set's audit shows it as missing, and the open folder lists it under **Not in your source set**, naming any game in
 the same game group your source set has a file for, so you can choose it in the selection. The store records this
 for each build, with counts and items by reason; it is never written to the marker. A build cut off by a stop or a
 failure shows as an interrupted or failed build, with how many files were applied and how many are uncertain, from
@@ -1776,7 +1775,7 @@ A library folder of a MAME ListXML holds each selected game ready to play, as MA
 
 A game whose own ROMs are all there, but not every ROM of a dependency, such as a device's, isn't built: its plan item
 has no source and names the dependency, and the folder is incomplete as **missing dependency**. A disk your source set
-has no file for is listed with the games not in your source set: its disk's item has no source. The folder's page shows the MAME version its selection was made for, from the
+has no file for is listed with the games not in your source set: its disk's item has no source. The open folder shows the MAME version its selection was made for, from the
 ListXML's build: only that version of MAME runs what it holds. Choose which MAME you keep and play by which ListXML
 your source set follows.
 
@@ -2696,8 +2695,8 @@ Activity lists every failed job beside the latest jobs; opening a failed job's r
 **Mark all failures seen** in its toolbar marks every failure seen at once (**Mark seen** marks the failed jobs you
 checked). Every badge follows `/api/v1/events`, and the Ingest badge also counts again after each change you make. In
 the strip of counts above a list, the status you filter on stays, at zero, even when no rows are left, so you can
-always turn the filter off. A library folder's page and the list of every library folder are still at their links
-(`/libraries/<id>`, `/libraries`), though the top bar no longer lists them.
+always turn the filter off. Library folders are on each system's **Build** stage: an old link to one
+(`/libraries/<id>`, with any `?tab=`) opens it there, and `/libraries` opens the systems.
 
 **Systems** (`/systems`) shows each source set as a system in a panel on the left, and the open system beside it.
 Each system shows its status as an icon and a word: the most urgent of its source set's status and its library
@@ -2802,7 +2801,7 @@ Its screens:
   - **Repair** shows the repair plan open, or the one a link names, and proposes one when none is.
   - **Select** lists the selections made for it, newest first, each opening its page, and offers **Preview a
     selection**.
-  - **Build** lists the library folders built from it, with their status, and offers **New library folder**.
+  - **Build** is its library folders: see "Library folders" below.
 
   An empty or blocked stage says what comes next and offers it.
 - **DATs** (`/dats`) has two views, **Revisions** and **Cue packs**. Both are managed lists: check rows, and the bar
@@ -2917,33 +2916,40 @@ Its screens:
   from every screen's footer, says where selection comes from, explains the default orders, and shows the licence
   texts of Stage Select, the selection engine and its clone lists and metadata, and the Lucide icons, served from
   the bundle's `licences/` folder.
-- **Library folders** (`/libraries`) lists each library folder with its status: running, plan open, drift, incomplete, stale,
-  current or never built, in that precedence, and in that order and then by root and path unless you sort by a
-  column, under a strip of counts by status that filter it as on Source sets. A first build that failed or was
-  interrupted reads incomplete. Stale means its source set's latest audit found something other than the
-  audit its current build used, its selection profile was saved since, its source set's coverage changed ("Coverage
-  changed"), or the folder was rebound to another; the folder says which. Each row can be checked, or have a build
-  planned of the newest selection of its source set and profile against the source set's latest verified DAT revision,
-  made first when there is none. **New library folder** (`/libraries/new`, or `/libraries/new?source_set=<name>` or
-  `?selection=<id>` from a source set or a selection) picks a saved selection profile and a play library root, proposes the
-  path from the path template as for a source set, with **Browse…** beside it in the root you chose, creates the folder
-  and plans its first build. A folder's page
-  (`/libraries/<id>?tab=…`), under a trail back to its source set, has tabs: **Overview**, its facts, with the coverage
-  it has from its source set and a link to edit it there (for a MAME folder, why it has none, the MAME version it was
-  built for and which emulators run it, its disk folders, and, under **Using RomM?**, the RomM `exclude` settings ready
-  to copy), what it lacks, naming the dependency a game lacks, and the files built into it, each file placed there now
-  marked **Only copy**, or **Not known** while that's being read or can't be; **Selection**, the selection it was built
-  from, planning a build of another, and rebinding it; **Plan**, its latest plan, shown by kind of item, with what
-  blocks it, the games it places and returns under single copy with how each moves and the space it frees and needs, its
-  choices, the built files no longer selected, approval and the build live, with a way to cancel it; **Builds**;
-  **Drift**, its latest check, which you can run again, and a cleanup of what it found; **Permissions**, what that check
-  found differs from your permission policy, with a plan to restore it and the commands to run on the host for the
-  rest; and **Kept files**, by
-  generation, where you pick some or all and approve deleting them. A plan with unresolved game groups offers to build
-  resolved game groups only, each conflict you can adopt has a choice to leave or adopt it, and each conflict you can
-  set aside has a choice to set it aside and rebuild. A cleanup offers an action for each entry not built here, kept files
-  to put back and built files to repack as TorrentZip, reviewed and approved as a plan; an entry added as an addition
-  asks for its system, name and parent game. Each build shows every file it wrote or failed to write.
+- **Library folders** are a system's **Build** stage (`/systems/<name>/build`). It lists the library folders built
+  from the system's source set with their status: running, folder unusable, plan open, drift, incomplete, stale, current
+  or never built, in that precedence, and in that order and then by root and path unless you sort by a column. A plan
+  open, drift, incomplete, stale or an unusable folder makes the stage wait on you. A first build that failed or was
+  interrupted reads incomplete. Stale means its source set's latest audit found something other than the audit its
+  current build used, its selection profile was saved since, its source set's coverage changed ("Coverage changed"),
+  or the folder was rebound to another; the folder says which. Check folders to check them all at once, or plan a
+  build from a row, of the newest selection of its source set and profile against the source set's latest verified
+  DAT revision, made first when there is none. With none, the stage says so and offers to make one.
+  **New library folder** (`?new=1`, and `/libraries/new?source_set=<name>` or `?selection=<id>` from an old link)
+  picks a saved selection profile and a play library root, proposes the path from the path template as for a source
+  set, with **Browse…** beside it in the root you chose, creates the folder and plans its first build.
+
+  The open folder (`?folder=<id>`, the first in the list when none is named) shows beneath the list, everything of it
+  in one place: **Plan build** (or **Review plan** while one waits on you), **Check now** and **Clean up…**; its
+  selection profile, linked to the **Select** stage with that profile chosen, the selection its build was made from,
+  how many files it holds, its last check, and how many kept files it has, linked to Activity's kept files of the
+  folder, where you delete them; its latest plan, shown by kind of item, with what blocks it (an unresolved game group
+  says so and links to the **Select** stage, where you resolve it), the games it places and returns under single copy
+  with how each moves and the space it frees and needs, its choices, the built files no longer selected, approval and
+  the build live, with a way to cancel it; its latest build's outcome, which says when every file is in place; what it
+  lacks, naming the dependency a game lacks; its latest check, which you can run again, and a cleanup of what it
+  found; its builds; the files built into it, each file placed there now marked **Only copy**, or **Not known** while
+  that's being read or can't be; planning a build of another selection, and rebinding it; then, folded, **RomM** and
+  **Permissions**, what its check found differs from your permission policy, with a plan to restore it and the
+  commands to run on the host for the rest; and last, under help, its facts, with the coverage it has from its source
+  set (for a MAME folder, why it has none, the MAME version it was built for and which emulators run it, its disk
+  folders, and, under **Using RomM?**, the RomM `exclude` settings ready to copy). An old link's `?tab=` shows its
+  part (`&part=plan`, `drift`, `builds`, …), and its Kept files tab opens Activity's kept files of the folder. A plan
+  with unresolved game groups offers to build resolved game groups only, each conflict you can adopt has a choice to
+  leave or adopt it, and each conflict you can set aside has a choice to set it aside and rebuild. A cleanup offers
+  an action for each entry not built here, kept files to put back and built files to repack as TorrentZip, reviewed
+  and approved as a plan; an entry added as an addition asks for its system, name and parent game. Each build shows
+  every file it wrote or failed to write.
 - **Ingest** (`/ingest`) lists each ingest root with how many of its items wait on your decision and when it was
   last scanned, and registers one. Opening one shows its items in a list, each with a status: arriving (with how often
   the folder is scanned), matches a source set, duplicate, no DAT match, DAT file, unreadable, dismissed, moving or
@@ -2972,7 +2978,7 @@ Its screens:
   parent game and where it came from. You rename an addition, set or clear its parent, retire or restore it, and
   check the additions set for drift. Each set lists its kept files, which you pick, review and approve deleting, and
   any found entries a stop left.
-- **Unregister, set aside or move**, at the foot of a source set's overview, a library folder's overview (where it
+- **Unregister, set aside or move**, at the foot of a source set's overview, an open library folder (where it
   is **Unregister, delete, set aside or move**), an additions set and an ingest folder, says what holds it, or asks
   you to confirm before unregistering it. A source set's "Set aside…" and a library folder's "Remove built files…"
   and "Delete library folder…" make a plan and open it for your review; a plan that deletes the folder says what it
@@ -3130,7 +3136,7 @@ change files Stage Select built:
 **Arcade.** RomM 5.5 splits arcade into separate platforms, such as `mame`, `fbneo` and `fba`. When you upgrade RomM,
 check that each arcade library folder's name is still the platform you want. RomM takes every folder in a platform for
 a game of its own, so without a workaround it shows each MAME game with disks twice: once for its ZIP, and once for its
-disk folder, `<game>/`, which doesn't run. The library folder's page lists its disk folders, ready to copy into
+disk folder, `<game>/`, which doesn't run. The open library folder lists its disk folders, ready to copy into
 `exclude.roms.multi_file.names` in RomM's `config.yml`; Stage Select doesn't write RomM's configuration for you. That
 setting is one list for every platform, so RomM leaves out a folder of these names on every platform, not only arcade.
 A list for each platform is an open request upstream,

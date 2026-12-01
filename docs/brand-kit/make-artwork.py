@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the Stage Select artwork beside this file: the emblem, the lockups and the READY lettering.
+"""Writes the Stage Select artwork beside this file: the emblem and the lockups.
 
 The artwork is drawn here, from the numbers below, so every file is a vector master and a change is one edit and
 one run: `python3 docs/brand-kit/make-artwork.py`. It needs only the standard library.
@@ -121,26 +121,6 @@ def line(ink: str, plaque: str) -> str:
     return svg(x2 + select * scale + LEAN * CAP * scale, BOX, "Stage Select", body)
 
 
-READY = {
-    "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
-    "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-    "A": ["01110", "10001", "10001", "11111", "10001", "10001", "10001"],
-    "D": ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
-    "Y": ["10001", "10001", "01010", "00100", "00100", "00100", "00100"],
-}
-
-
-def ready() -> str:
-    """READY on a 5 x 7 grid of whole cells: the one piece of pixel lettering."""
-    cells = []
-    for i, ch in enumerate("READY"):
-        for y, row in enumerate(READY[ch]):
-            for x, on in enumerate(row):
-                if on == "1":
-                    cells.append(f'<rect x="{i * 6 + x}" y="{y}" width="1" height="1"/>')
-    return svg(29, 7, "Ready", f'<g fill="{YELLOW}" shape-rendering="crispEdges">{"".join(cells)}</g>')
-
-
 FILES = {
     "stage-select-emblem.svg": svg(BOX, BOX, "Stage Select", emblem(NIGHT, True)),
     "stage-select-emblem-on-dark.svg": svg(BOX, BOX, "Stage Select", emblem(DECK, True)),
@@ -150,7 +130,6 @@ FILES = {
     "stage-select-logo-on-dark.svg": stacked(WHITE, DECK),
     "stage-select-logo-line.svg": line(NIGHT, NIGHT),
     "stage-select-logo-line-on-dark.svg": line(WHITE, DECK),
-    "stage-select-ready.svg": ready(),
 }
 
 if __name__ == "__main__":

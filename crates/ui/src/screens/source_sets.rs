@@ -165,9 +165,9 @@ pub fn preview_href(name: &str) -> String {
     format!("/selections/new?source_set={}", encode(name))
 }
 
-/// Where you make a library folder for the source set.
+/// Where you make a library folder for the source set: its system's Build stage, with the form open.
 pub fn new_library_href(name: &str) -> String {
-    format!("/libraries/new?source_set={}", encode(name))
+    crate::system_model::build::new_folder_href(name, None)
 }
 
 /// Queues an incremental audit of `name` against its default DAT revision, and reports the job or its refusal.

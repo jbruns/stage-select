@@ -980,7 +980,7 @@ pub fn selection_facts(r: SelectionRecord) -> impl IntoView {
                         .map(|(i, folder)| {
                             view! {
                                 {(i > 0).then_some(", ")}
-                                <A href=format!("/libraries/{folder}")>{format!("Library folder #{folder}")}</A>
+                                <A href=crate::system_model::build::folder_link(*folder)>{format!("Library folder #{folder}")}</A>
                             }
                         })
                         .collect_view()
