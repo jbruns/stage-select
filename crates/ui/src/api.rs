@@ -179,6 +179,30 @@ pub async fn delete<T: DeserializeOwned>(path: &str) -> Result<T, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Like `delete`, but tells the Service refusing, changing nothing (`409`, as while something depends on what you
+/// delete), apart from failing.
+pub async fn delete_refusable<T: DeserializeOwned>(
+    path: &str,
+) -> Result<T, crate::parts::review_model::DirectError> {
+    use crate::parts::review_model::DirectError;
+    let response = Request::delete(&url(path))
+        .send()
+        .await
+        .map_err(|e| DirectError::Failed(failed(e)))?;
+    let conflict = response.status() == 409;
+    wrote(checked(response).await)
+        .map_err(|error| {
+            if conflict {
+                DirectError::Refused(error)
+            } else {
+                DirectError::Failed(error)
+            }
+        })?
+        .json()
+        .await
+        .map_err(|e| DirectError::Failed(e.to_string()))
+}
+
 pub async fn post_form<T: DeserializeOwned>(
     path: &str,
     form: web_sys::FormData,

@@ -13,7 +13,7 @@ use leptos::tachys::view::any_view::AnyView;
 use super::list::{Clip, Column, ListRow, Width, last_good_rows};
 use super::plan::{self, ApproveBar, PlanReview, PlanRow};
 use super::plan_model::Approval;
-use super::review_model::{DirectItem, DirectReview};
+use super::review_model::{DirectError, DirectItem, DirectReview};
 use super::status::{DirectKind, ItemOutcome, Status, StatusBadge, StatusIcon};
 
 /// A checked row in a direct action's review, with what the review says of it.
@@ -103,12 +103,13 @@ impl<T: ListRow + Eq> ListRow for DirectRow<T> {
 }
 
 /// Reviews `review`, made over `rows` (the checked rows, keyed alike), in the plan shape, and on approval runs `act`
-/// on each row it goes ahead on, in order, recording what the Service answered. `detail` is a row's own detail,
+/// on each row it goes ahead on, in order, recording what the Service answered: a `DirectError::Refused` leaves the
+/// row refused with its reason, any other error failed. `detail` is a row's own detail,
 /// shown under what the review says of it; `note` says beside Approve what can't be undone ("A deleted DAT revision
 /// is gone for good."); `back` returns to the list, offered as Cancel and, once every row has its outcome, as "Back
 /// to the list"; `help` holds the action's notes.
 #[allow(clippy::too_many_arguments)]
-pub fn direct_review<T, Fut>(
+pub fn direct_review<T, Fut, E>(
     id: &'static str,
     label: String,
     review: DirectReview,
@@ -121,7 +122,8 @@ pub fn direct_review<T, Fut>(
 ) -> impl IntoView
 where
     T: ListRow + Eq,
-    Fut: Future<Output = Result<(), String>> + 'static,
+    Fut: Future<Output = Result<(), E>> + 'static,
+    E: Into<DirectError>,
 {
     let review = RwSignal::new(review);
     let rows = StoredValue::new(Arc::new(rows));
@@ -132,10 +134,16 @@ where
             for key in going {
                 let row = rows.with_value(|r| r.iter().find(|r| r.key() == key).cloned());
                 let result = match row {
-                    Some(row) => act(row).await,
-                    None => Err("it is no longer in the list".to_string()),
+                    Some(row) => act(row).await.map_err(Into::into),
+                    None => Err(DirectError::Failed(
+                        "it is no longer in the list".to_string(),
+                    )),
                 };
-                review.update(|r| r.record(&key, result));
+                review.update(|r| match result {
+                    Ok(()) => r.record(&key, Ok(())),
+                    Err(DirectError::Refused(why)) => r.refuse(&key, why),
+                    Err(DirectError::Failed(error)) => r.record(&key, Err(error)),
+                });
             }
             review.update(DirectReview::stopped);
         }
@@ -163,7 +171,7 @@ where
             return Some(
                 view! {
                     <p class="plan-line" role="status">
-                        {format!("Working: {done} of {} answered.", r.going().len())}
+                        {format!("Working: {done} of {} answered.", r.items.len())}
                     </p>
                 }
                 .into_any(),

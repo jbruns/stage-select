@@ -655,6 +655,69 @@ fn the_api_removes_a_cue_pack_and_answers_404_for_one_it_doesnt_have() {
 }
 
 #[test]
+fn the_api_downloads_a_cue_packs_kept_file_and_nothing_but_a_recorded_packs() {
+    let env = Env::new();
+    let service = env.start();
+    let client = Client::new(&service);
+    client.upload("Test - System.dat", &env.dat());
+    let zip = |name: &str, cue: &[u8]| {
+        let path = env.tmp.path().join(name);
+        write_zip(&path, &[("Pong (USA).cue", cue)]);
+        std::fs::read(path).unwrap()
+    };
+    let import = |file: &str, bytes: &[u8]| {
+        let (status, body) = client.upload_form(
+            "/cue-packs",
+            &[("dat", "No-Intro/Test - System")],
+            file,
+            bytes,
+        );
+        assert_eq!(status, 201, "{body}");
+        serde_json::from_value::<stage_select_api::CuePackImport>(body)
+            .unwrap()
+            .pack
+    };
+    let first = zip("a.zip", b"FILE \"Pong (USA).bin\" BINARY\n");
+    let older = import("older.zip", &first);
+    let newest_bytes = zip("b.zip", b"FILE \"Pong (USA) (Track 1).bin\" BINARY\n");
+    let newest = import("Test - System (cues).zip", &newest_bytes);
+    let file = |sha: &str| format!("/cue-packs/{sha}/file");
+
+    let mut response = client.get(&file(&newest.sha256)).call().unwrap();
+    assert_eq!(response.status(), 200);
+    let header = |response: &ureq::http::Response<ureq::Body>, name: &str| {
+        response.headers()[name].to_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        header(&response, "content-disposition"),
+        "attachment; filename=\"Test - System (cues).zip\"; filename*=UTF-8''Test%20-%20System%20%28cues%29.zip"
+    );
+    assert_eq!(header(&response, "content-type"), "application/zip");
+    assert_eq!(response.body_mut().read_to_vec().unwrap(), newest_bytes);
+
+    // The older pack is not the newest and no repair plan refers to it, so its file was deleted as the newer arrived.
+    let mut response = client.get(&file(&older.sha256)).call().unwrap();
+    assert_eq!(response.status(), 410);
+    let body: ErrorBody = response.body_mut().read_json().unwrap();
+    assert!(body.error.contains("isn't kept"), "{}", body.error);
+
+    assert_eq!(status_of(client.get(&file(&"0".repeat(64))).call()), 404);
+    for bad in [
+        newest.sha256.to_uppercase(),
+        newest.sha256[..63].to_owned(),
+        "%2E%2E%2Fdats".to_owned(),
+        "..%2F..%2Fstore.db".to_owned(),
+    ] {
+        assert_eq!(status_of(client.get(&file(&bad)).call()), 400, "{bad}");
+    }
+    let missing = Client {
+        auth: None,
+        ..Client::new(&service)
+    };
+    assert_eq!(status_of(missing.get(&file(&newest.sha256)).call()), 401);
+}
+
+#[test]
 fn the_api_uploads_a_support_file_and_lists_it() {
     let env = Env::new();
     let service = env.start();

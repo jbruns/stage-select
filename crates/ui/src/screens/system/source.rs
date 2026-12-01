@@ -345,7 +345,7 @@ impl MomentRow {
             Happened::Ingested { root, .. } => format!("/ingest/{}", api::segment(root)),
             Happened::Build { id, .. } => format!("/builds/{id}"),
             Happened::FilesChanged { audit, .. } => format!("/audits/{audit}"),
-            Happened::NewerRevision { .. } => "/dats".to_string(),
+            Happened::NewerRevision { sha256, .. } => crate::dats_model::revision_href(sha256),
         }
     }
 }

@@ -173,8 +173,8 @@ nothing is fetched at runtime. The licence ships at `/licences/lucide.txt` and i
 is told apart by colour alone. Vocabularies: `FindingStatus`, `GameStatus`, `SourceSetStatus`, `LibraryStatus`,
 `PlanKind` (repair plans, `From<RepairKind>`), `BuildKind` (build plans, builds and cleanups, `From<ItemKind>`),
 `IngestStatus`, `KeptDeletionKind` (a kept file in a deletion plan), `KeptRestoreKind` (a kept file in a restore
-plan), `KeptFileKind` (either, in Activity's review across places), `DirectKind` (a checked row in the review of a direct action: refused or going ahead), `JobState`, `DatFileStatus`, `CuePackStatus` (a
-row of the DATs screen's Cue packs tab), `FetchState` (a row of its Fetching tab), `RootKind` (a row of Settings ›
+plan), `KeptFileKind` (either, in Activity's review across places), `DirectKind` (a checked row in the review of a direct action: refused or going ahead), `JobState`, `CuePackStatus` (a
+row of the DATs screen's Cue packs view, and a DAT's Cue pack cell), `FetchState` (where fetching a DAT stands, on its Revisions view), `RootKind` (a row of Settings ›
 Roots, by kind), `SupportFileStatus` (an arcade selection's support files), `StepStatus`
 (a first-run step), `Outcome` (a game's selection outcome), `AvailabilityStatus` (what you have of a game, on claims or
 verified, `of(status, claimed)`), `ChoiceStatus`, `SelectionFlag` (a group's flags), `Derived` (an audit entry),
@@ -419,7 +419,7 @@ toolbar fit, column template) is in `parts::list_model`. `screens/dats.rs` is th
      `RowAction::run(glyph, label, || ..)`, `RowAction::download(glyph, label, api::url(..))` (a plain link the
      browser saves, not a route) or `RowAction::unavailable(glyph, label)` (disabled; its label says why). Labels are full ("Open its latest audit, #12"). A destructive action is
      `RowAction::destructive(glyph, label, || ..)`: never a quick icon (it, and any action after it, stays under ⋯),
-     and its `run` only opens a confirmation, such as a `Drawer`, never acts at once ("Delete revision" on DATs).
+     and its `run` only opens a confirmation or a review, never acts at once ("Delete the DAT…" on DATs).
    - `filters: ViewFn` adds controls beside the filter text; `keep: Signal<Keep<T>>` is the matching predicate
      (`Option<Arc<dyn Fn(&T) -> bool>>`), applied with the filter text. Changing it clears an "every match"
      selection.
@@ -463,7 +463,12 @@ page. It is the one `List`, used this way:
    Activity's kept files do (`kept_model::KeptPlans`). Where the Service acts directly, `parts::review::direct_review` shows the
    same review over a `review_model::DirectReview`: the checked rows, each going ahead or refused with its reason
    (`DirectKind`), Approve counting what goes ahead, then each row's outcome as the Service answers, one row after
-   another, a failure keeping its reason and stopping none of the rest. No plan kind is added for it.
+   another, a failure keeping its reason and stopping none of the rest. A refused row ends Not done with its reason,
+   and so does one the Service refuses as you approve (`409`: `act` answers `DirectError::Refused`, as
+   `api::delete_refusable` does); the summary then counts what was done, failed and refused. The review is held in
+   the screen, not the URL: it has no id the Service knows, so a reload goes back to the list, where nothing was done.
+   No plan kind is added for it. The DATs screen's deletions and cue pack removals are the reference
+   (`dats_model::deletion`, `removal`).
 4. **State what can't be undone** beside Approve ("A deleted kept file is gone for good."), never only in `Help`.
 
 ### URL state

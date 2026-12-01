@@ -49,7 +49,8 @@ target/screenshots/.work/<label>/:
 - 36 more source sets, each of a DAT the platform table lists (so each has a short code) with three invented games,
   every third audited, so the systems panel holds 40 systems;
 - two disc DATs from Redump, each game a track and its cue sheet: Test - Disc Console, with a cue pack imported, and
-  Test - CD Player, with none, so the DATs screen's Cue packs tab lists it as needing one.
+  Test - CD Player, with none, so the DATs screen's Cue packs view lists it as needing one, and two revisions, so its
+  older one can be deleted, as no source set uses it.
 
 It doesn't seed curation, RomM, notifications, a stale library folder, a
 DAT fetch, kept files from an approved repair, or a running or interrupted job. The activity-running
@@ -95,8 +96,15 @@ the old source-set ones), the pipeline shows five stages with the path's stage t
 the query, each lands on the stage LANDS_ON names (an old `?tab=` link redirects to its stage), system-audit-failed
 says what failed and offers "Audit again", system-audit-no-game lists the entries of no game, and
 system-audit-unmatched (the Unmatched finding filter) lists the unmatched entries of no game beside the games;
-system-keys opens stages by Enter and Space from the pipeline and asserts the focus stays on the stage opened. Later slices add
-theirs to LAYOUT_SCREENS and `layout`.
+system-keys opens stages by Enter and Space from the pipeline and asserts the focus stays on the stage opened.
+On the DATs screen (dats, dats-cue-packs,
+dats-fetching, dats-delete-refused, dats-deletion, cue-removal): dats-fetching asserts an old link to the Fetching tab
+opens the Revisions list; dats-delete-refused checks the Game Boy DAT and asserts the bar refuses Delete the DAT…,
+naming its source set; dats-deletion checks Test - CD Player, chooses Delete older revisions… and asserts Approve
+sits above the revisions saying it deletes 1 DAT revision and what can't be undone; cue-removal downloads the kept cue
+pack from its route, checks every Cue packs row, chooses Remove… and asserts the review removes the pack and refuses
+the DAT that needs one; dats-revision-link opens a revision by its SHA-256 and asserts its DAT's row opens showing it.
+None of them approves. Later slices add theirs to LAYOUT_SCREENS and `layout`.
 """
 
 import argparse
@@ -204,6 +212,10 @@ SCREENS = {
     "row-states": "/dats",
     "dats-cue-packs": "/dats?tab=cue-packs",
     "dats-fetching": "/dats?tab=fetching",
+    "dats-delete-refused": "/dats",
+    "dats-deletion": "/dats",
+    "cue-removal": "/dats?tab=cue-packs",
+    "dats-revision-link": "/dats",
     "messages": "/systems/{findings_set}?tab=repair",
     "root-register": "/settings/roots",
     "root-edit": "/settings/roots?row=sets",
@@ -283,7 +295,10 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "ingest-kept",
                   "source-set-repair", "source-set-kept", "system-source", "system-audit", "system-audit-no-game",
                   "system-audit-failed", "system-repair", "system-select", "system-build",
-                  "system-audit-unmatched", "system-keys"}
+                  "system-audit-unmatched", "system-keys",
+                  "dats", "dats-cue-packs", "dats-fetching", "dats-delete-refused", "dats-deletion", "cue-removal",
+                  "dats-revision-link"}
+
 
 # The stage each system screen opens, by the path it lands on: an old `?tab=` link redirects to its stage, and a bare
 # `/systems/<name>` to the first stage waiting on you, else Audit.
@@ -372,6 +387,13 @@ def layout(page, name, width):
         results.append((
             bool(kept),
             f"{name} at {width}: the source set's kept files link into Activity's list, filtered to it ({kept})",
+        ))
+    if name == "dats-fetching":
+        current = page.locator(".tabs [aria-current=page]").first.text_content().strip()
+        results.append((
+            current == "Revisions" and page.locator(".list-toolbar").get_by_text("Fetch from Redump now").count() > 0,
+            f"{name} at {width}: an old link to the Fetching tab opens the Revisions list, which carries fetching "
+            f"(open view: {current!r})",
         ))
     if name == "kept-deletion-old-link":
         here = urllib.parse.urlsplit(page.url)
@@ -571,7 +593,8 @@ def row_states(page):
     """The DATs list's second row hovered, checked, under the keyboard cursor and open at once, its fourth checked."""
     rows = page.locator(".list-row")
     rows.nth(3).locator("input[type=checkbox]").click()
-    rows.nth(1).locator(".list-cell").last.click()
+    # The last cell that shows something: a DAT nobody fetches leaves its Fetching cell empty.
+    rows.nth(1).locator(".list-cell", has_text=re.compile(r"\S")).last.click()
     page.keyboard.press(" ")
     rows.nth(1).locator(".list-cell").first.hover()
     page.wait_for_timeout(300)
@@ -762,9 +785,105 @@ def kept_restore_across(page):
     return page
 
 
+def filter_list(page, text):
+    """Types `text` into the list's filter and waits for the rows to follow."""
+    page.locator(".list-toolbar input[type=search]").first.fill(text)
+    page.wait_for_timeout(500)
+
+
+def dats_delete_refused(page):
+    """The Game Boy DAT checked: a source set uses it, so the bar refuses deleting it, naming the source set, before
+    any review opens."""
+    filter_list(page, "Nintendo - Game Boy")
+    page.locator(".list-row").first.locator("input[type=checkbox]").click()
+    page.wait_for_timeout(300)
+    button = page.locator(".list-bar button").filter(has_text="Delete the DAT…")
+    text = button.text_content().strip() if button.count() else ""
+    refused = button.count() > 0 and "refused" in (button.get_attribute("class") or "")
+    DRIVEN_CHECKS.append((
+        refused and "Nintendo - Game Boy" in text and "Unregister it first" in text,
+        f"dats-delete-refused: deleting the DAT of a registered source set is refused, naming it ({text!r})",
+    ))
+    return page
+
+
+def dats_deletion(page):
+    """The CD Player DAT checked and Delete older revisions… chosen: the review of its older revision, Approve above
+    it saying what it deletes and what can't be undone."""
+    filter_list(page, CD_PLAYER)
+    page.locator(".list-row").first.locator("input[type=checkbox]").click()
+    page.locator(".list-bar").get_by_role("button", name="Delete older revisions…").click()
+    page.locator(".plan-approve").first.wait_for(timeout=15000)
+    page.wait_for_timeout(300)
+    m = page.evaluate(KEPT_MEASURE)
+    approve = page.locator(".plan-approve button.primary").first.text_content().strip()
+    body = page.locator("main").text_content()
+    DRIVEN_CHECKS.append((
+        m["approve"] is not None and m["grid"] is not None and m["approve"] < m["grid"]
+        and approve == "Approve and delete 1 DAT revision" and "gone from the store" in body,
+        f"dats-deletion: Approve sits above the revisions ({m['approve']} < {m['grid']}), reads {approve!r}, and says "
+        f"a deleted revision is gone from the store",
+    ))
+    return page
+
+
+def dats_revision_link(page):
+    """A link to the CD Player DAT's older revision, as an ingest folder's "Open the DAT revision" names it, by its
+    SHA-256: it opens that DAT's row, showing the revision."""
+    dats = page.evaluate("async () => (await fetch('/api/v1/dats')).json()")
+    player = next((d for d in dats if d["name"] == CD_PLAYER), None)
+    if not player or len(player["revisions"]) < 2:
+        DRIVEN_CHECKS.append((False, "dats-revision-link: the seed has no CD Player DAT of two revisions"))
+        return page
+    older = player["revisions"][0]["sha256"]
+    page.goto(f"{urllib.parse.urlsplit(page.url)._replace(query='').geturl()}?row={older}")
+    page.locator(".revision.named").first.wait_for(timeout=15000)
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(page.url).query)
+    shown = page.locator(".revision[aria-current=true]")
+    DRIVEN_CHECKS.append((
+        query.get("row") == [player["dat"]] and query.get("revision") == [older] and shown.count() == 1,
+        f"dats-revision-link: a link to a revision by its SHA-256 opens its DAT's row ({query.get('row')}) showing "
+        f"that revision ({shown.count()} shown)",
+    ))
+    return page
+
+
+def cue_removal(page):
+    """The Disc Console's cue pack downloads from its own route; then every Cue packs row checked and Remove… chosen:
+    the pack goes ahead and the DAT that needs one is refused, saying why, before you approve."""
+    packs = page.evaluate("async () => (await fetch('/api/v1/cue-packs')).json()")
+    kept = [p for p in packs if p["blob_present"]]
+    if kept:
+        origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(page.url))
+        response = page.request.get(f"{origin}/api/v1/cue-packs/{kept[0]['sha256']}/file")
+        body = response.body()
+        DRIVEN_CHECKS.append((
+            response.status == 200 and response.headers.get("content-type") == "application/zip"
+            and body[:2] == b"PK",
+            f"cue-removal: a cue pack downloads ({response.status}, {response.headers.get('content-type')}, "
+            f"{len(body)} bytes)",
+        ))
+    else:
+        DRIVEN_CHECKS.append((False, "cue-removal: the seed has no cue pack whose file is kept"))
+    page.locator(".list-head input[type=checkbox]").click()
+    page.locator(".list-bar").get_by_role("button", name="Remove…").click()
+    page.locator(".plan-approve").first.wait_for(timeout=15000)
+    page.wait_for_timeout(300)
+    line = page.locator(".plan-line").first.text_content().strip()
+    DRIVEN_CHECKS.append((
+        line == "Removes 1 cue pack. 1 is refused and stays as it is.",
+        f"cue-removal: the review says what goes and what is refused ({line!r})",
+    ))
+    return page
+
+
 DRIVEN = {
     "kept-across": kept_across,
     "kept-restore-across": kept_restore_across,
+    "dats-delete-refused": dats_delete_refused,
+    "dats-deletion": dats_deletion,
+    "cue-removal": cue_removal,
+    "dats-revision-link": dats_revision_link,
     "systems-filtered": filtered,
     "systems-rail-end": rail_end,
     "systems-keys-in-dialog": keys_in_dialog,
@@ -787,7 +906,8 @@ RUNNING = {"activity-running"}
 
 # Screens that show only what the seed made, besides any whose route names `{…}`: a job to run, DAT rows to drive, a
 # profile or an ingest folder by its seeded name. `--empty` leaves them out.
-SEEDED = {"activity-running", "row-states", "profile", "ingest-folder", "folder-picker"}
+SEEDED = {"activity-running", "row-states", "profile", "ingest-folder", "folder-picker", "dats-delete-refused",
+          "dats-deletion", "cue-removal", "dats-revision-link"}
 
 
 def needs_seed(name, route):
@@ -938,9 +1058,12 @@ DISC_DATS = {
 }
 
 
-def disc_dat_xml(system):
+CD_PLAYER = "Test - CD Player"
+
+
+def disc_dat_xml(system, version="2026-01-01 00-00-00"):
     out = ['<?xml version="1.0"?>', "<datafile>", "  <header>", f"    <name>{system}</name>",
-           "    <version>2026-01-01 00-00-00</version>", "    <homepage>redump.org</homepage>",
+           f"    <version>{version}</version>", "    <homepage>redump.org</homepage>",
            "    <url>http://redump.org/</url>", "  </header>"]
     for game in DISC_DATS[system]:
         out.append(f'  <game name="{game}">')
@@ -1082,6 +1205,9 @@ def seed(api, data):
 
     for system in DISC_DATS:
         step(f"DAT {system}", lambda s=system: api.upload_dat(f"{s} (2026-01-01).dat", disc_dat_xml(s)))
+    # A newer revision of a DAT no source set uses, so its older one can be deleted.
+    step(f"DAT {CD_PLAYER}, a newer revision", lambda: api.upload_dat(
+        f"{CD_PLAYER} (2026-02-01).dat", disc_dat_xml(CD_PLAYER, "2026-02-01 00-00-00")))
     step("cue pack", lambda: api.upload_cue_pack(
         "Redump/Test - Disc Console", "Test - Disc Console (cues).zip", cue_pack("Test - Disc Console")))
 

@@ -6233,6 +6233,60 @@ fn a_fetched_cue_pack_is_removed_and_an_unknown_one_is_not_found() {
 }
 
 #[test]
+fn a_cue_pack_opens_only_by_its_sha256_and_only_while_its_file_is_kept() {
+    use std::io::Read;
+
+    let env = Env::with("Redump", &disc_games());
+    import_cue_pack(
+        &env,
+        &[("Other (USA).cue", b"FILE \"Other (USA).bin\" BINARY\n")],
+    );
+    import_cue_pack(
+        &env,
+        &[("Another (USA).cue", b"FILE \"Another (USA).bin\" BINARY\n")],
+    );
+    let packs = env.store.cue_packs().unwrap();
+    let (older, newest) = (packs[0].clone(), packs[1].clone());
+    assert!(!older.blob_present, "nothing holds the older pack");
+
+    let (record, file) = env.store.open_cue_pack_file(&newest.sha256).unwrap();
+    assert_eq!(record, newest);
+    let mut bytes = Vec::new();
+    file.expect("the newest pack keeps its file")
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(
+        bytes,
+        std::fs::read(env.store.cue_pack_path(&newest.sha256)).unwrap()
+    );
+
+    let (record, file) = env.store.open_cue_pack_file(&older.sha256).unwrap();
+    assert!(
+        record == older && file.is_none(),
+        "a dropped file is not kept"
+    );
+
+    // A file in the cue packs' directory that no pack is recorded for is never served.
+    let stray = "1".repeat(64);
+    std::fs::write(env.store.cue_pack_path(&stray), b"stray").unwrap();
+    assert!(matches!(
+        env.store.open_cue_pack_file(&stray),
+        Err(Error::NotFound(_))
+    ));
+    for bad in [
+        "../dats".to_string(),
+        newest.sha256.to_uppercase(),
+        newest.sha256[..63].to_string(),
+        format!("{}/", &newest.sha256[..63]),
+    ] {
+        assert!(
+            matches!(env.store.open_cue_pack_file(&bad), Err(Error::Refused(_))),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
 fn garbage_collection_finishes_deleting_a_cue_pack_and_removes_a_stray_file() {
     let env = Env::with("Redump", &disc_games());
     import_cue_pack(&env, &[("A (USA).cue", b"FILE \"A (USA).bin\" BINARY\n")]);

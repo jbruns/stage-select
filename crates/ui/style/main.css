@@ -300,6 +300,21 @@ main:focus {
   line-height: var(--line-meta);
 }
 
+/* One DAT revision in its DAT's detail, newest first: its version in the data face, its facts, its actions */
+.revision {
+  border-top: var(--border-width) solid var(--color-divider);
+  padding-top: var(--space-3);
+}
+
+.revision.named {
+  border-top-color: var(--color-open-edge);
+}
+
+.revision h4 {
+  margin: 0 0 var(--space-2);
+  font-family: var(--font-data);
+}
+
 /* Facts */
 
 .facts {
