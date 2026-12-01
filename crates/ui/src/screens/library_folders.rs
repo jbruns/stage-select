@@ -1341,8 +1341,8 @@ fn FolderLifecycle(folder: LibraryFolder, set: String, refresh: RwSignal<u64>) -
                 label="Remove built files"
                 explain="This plans to move every file the folder's builds wrote into its kept files, renamed in \
                     place, and to return each game placed here under single copy to your source set. You review the \
-                    plan before anything moves; then unregister the folder, or delete the kept files from its Kept \
-                    tab."
+                    plan before anything moves; then unregister the folder, or delete its kept files from \
+                    Activity's kept files."
                     .to_string()
                 path=format!("{base}/removals")
                 href=Callback::new(move |_| part_href(&set.get_value(), id, Part::Plan))

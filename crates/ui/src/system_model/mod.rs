@@ -108,7 +108,7 @@ pub const HISTORY_SCOPE: &str = "history";
 pub const PERMISSIONS_SCOPE: &str = "permissions";
 
 /// The list keys a scoped list prefixes with its scope.
-const LIST_KEYS: [&str; 5] = ["q", "sort", "row", "sel", "all"];
+pub(crate) const LIST_KEYS: [&str; 5] = ["q", "sort", "row", "sel", "all"];
 
 /// An old tab's query key as the stage it lands on reads it: renamed, or `None` to drop it. The Entries tab's open
 /// row names an entry and its checked rows entries, and the Games tab's its games by number, none of which the games

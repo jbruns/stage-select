@@ -27,7 +27,7 @@ use crate::parts::message::{Problem, Said};
 use crate::parts::overlay::Drawer;
 use crate::parts::status::{GameFlag, Placement, StatusIcon};
 use crate::placement_model::{
-    Holding, flag_detail, folder_name, lost_line, placed_line, review_line,
+    Holding, flag_detail, folder_at, folder_name, lost_line, placed_line, review_line,
 };
 use crate::profiles_model::scoped_profile_href;
 use crate::screens::coverage::{self, CoverageDrawer};
@@ -899,7 +899,7 @@ fn SingleCopy(name: String, present: Option<u64>) -> impl IntoView {
                                 <li>
                                     <StatusIcon status=Placement::Placed />
                                     " "
-                                    <A href=format!("/libraries/{}", p.library_folder)>{line}</A>
+                                    <A href=folder_at(&folders, p.library_folder)>{line}</A>
                                     {lost}
                                 </li>
                             }
@@ -915,7 +915,7 @@ fn SingleCopy(name: String, present: Option<u64>) -> impl IntoView {
             Holding::Only(id) => view! {
                 <span>"Library folder holding placed games"</span>
                 <span class="val">
-                    <A href=format!("/libraries/{id}")>{folder_name(&folders, id)}</A>
+                    <A href=folder_at(&folders, id)>{folder_name(&folders, id)}</A>
                 </span>
             }
             .into_any(),

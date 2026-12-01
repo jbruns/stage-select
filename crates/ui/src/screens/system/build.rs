@@ -31,7 +31,8 @@ use crate::screens::library_folders::{
 };
 use crate::screens::library_plan::provide_staging;
 use crate::system_model::build::{
-    FOLDER, FOLDERS_SCOPE, NEW, Open, PART, Part, SELECTION, empty_line, folder_rows, open_folder,
+    FOLDER, FOLDERS_SCOPE, NEW, Open, PART, Part, SELECTION, empty_line, folder_link, folder_rows,
+    open_folder,
 };
 
 #[component]
@@ -290,7 +291,7 @@ fn Folders(cx: SystemContext, refresh: RwSignal<u64>) -> impl IntoView {
                     <p>
                         {format!("Library folder {asked} isn't built from this system. ")}
                         {asked.parse::<i64>().ok().map(|id| view! {
-                            <A href=format!("/libraries/{id}")>"Open it in its own system"</A>
+                            <A href=folder_link(id)>"Open it in its own system"</A>
                         })}
                     </p>
                 </Message>

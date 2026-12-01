@@ -4,7 +4,7 @@
 use stage_select_api::Job;
 use stage_select_api::build::LibraryFolder;
 
-use super::{Stage, StageBlock, SystemFacts, count, stage_href};
+use super::{LIST_KEYS, Stage, StageBlock, SystemFacts, count, stage_href};
 use crate::kept_model::KeptPlace;
 use crate::library_model::checked_in;
 use crate::parts::status::{LibraryStatus, StageState, Status, highest};
@@ -177,8 +177,6 @@ fn library_place(id: i64) -> KeptPlace {
     }
 }
 
-/// The list keys a list on the folder's own page kept unscoped.
-const LIST_KEYS: [&str; 5] = ["q", "sort", "row", "sel", "all"];
 /// The old key of the folder's own review of a deletion of its kept files.
 const OLD_KEPT_DELETION: &str = "kept-deletion";
 
@@ -209,7 +207,12 @@ pub fn old_folder_link(set: &str, id: i64, pairs: &[(String, String)]) -> String
             continue;
         }
         let key = match scope {
-            Some(scope) if LIST_KEYS.contains(&k.as_str()) => format!("{scope}-{k}"),
+            Some(scope)
+                if LIST_KEYS.contains(&k.as_str())
+                    || (scope == PERMISSIONS_SCOPE && matches!(k.as_str(), "kind" | "outcome")) =>
+            {
+                format!("{scope}-{k}")
+            }
             _ => k.clone(),
         };
         href.push_str(&format!("&{}={}", encode(&key), encode(v)));
@@ -469,10 +472,27 @@ pub(crate) mod tests {
             old_folder_link("NES", 3, &pairs(&[("tab", "permissions"), ("q", "x")])),
             "/systems/NES/build?folder=3&part=permissions&folder-permissions-q=x"
         );
+        assert_eq!(
+            old_folder_link(
+                "NES",
+                3,
+                &pairs(&[
+                    ("tab", "permissions"),
+                    ("kind", "write"),
+                    ("outcome", "denied")
+                ])
+            ),
+            "/systems/NES/build?folder=3&part=permissions&folder-permissions-kind=write&folder-permissions-outcome=denied"
+        );
         // The plan is the stage's one unscoped list, and the drift lists were scoped already.
         assert_eq!(
             old_folder_link("NES", 3, &pairs(&[("tab", "plan"), ("kind", "write")])),
             "/systems/NES/build?folder=3&part=plan&kind=write"
+        );
+        // Planning a cleanup elsewhere hands off to the folder's plan, naming it.
+        assert_eq!(
+            old_folder_link("NES", 3, &pairs(&[("tab", "plan"), ("plan", "12")])),
+            "/systems/NES/build?folder=3&part=plan&plan=12"
         );
         assert_eq!(
             old_folder_link("NES", 3, &pairs(&[("tab", "drift"), ("drift-q", "y")])),

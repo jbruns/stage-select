@@ -1114,7 +1114,10 @@ def library_remove(page):
 
 def library_delete(page):
     """A library folder's lifecycle fold open, asking you to confirm making the plan that deletes the folder."""
-    fold = page.locator("details.lifecycle").filter(has=page.get_by_role("button", name="Delete library folder…"))
+    # The open folder holds more than one lifecycle fold, and a closed fold's buttons are hidden, so find it by its summary.
+    fold = page.locator("details.lifecycle").filter(
+        has=page.locator("summary", has_text="Unregister, delete, set aside or move")
+    )
     fold.locator("summary").click()
     fold.get_by_role("button", name="Delete library folder…").click()
     page.wait_for_timeout(300)
