@@ -58,7 +58,7 @@ stream, and the Service never sees it. A step the Service
 refuses (as an older ref may) is reported and skipped, and so is any screen whose route needs what it would have
 made.
 
-Eleven screens aren't a route alone. library-remove checks two of play/atari-2600-removed's built files and opens
+Twelve screens aren't a route alone. library-remove checks two of play/atari-2600-removed's built files and opens
 the drawer that removes their games, with Delete chosen. library-delete opens play/atari-2600-old's lifecycle fold
 and asks to delete the folder. root-register and source-set-register open the Register drawer of Roots and of
 Source sets, the latter with "Only some regions" chosen, and capture the drawer whole; root-edit opens the root
@@ -72,13 +72,19 @@ system's mark shows in the rail; systems-keys-in-dialog opens Change DAT, presse
 asserts the system stays open and the panel shown. systems-cells, systems-list and systems-rail set the panel's view, or collapse it, in local
 storage before capturing; every other screen clears those keys, so the panel picks tiles for 40 systems. messages sets every Repack item of the repair plan to Leave, a draft that changes nothing in the store, and
 captures the page down to that notice. folder-picker opens the source set form's folder picker in the root `sets`.
+kept-across checks every row of Activity's kept files, of play/atari-2600-spare and `drop`, chooses Delete…, and
+asserts the review shows files of two places, one line for each place's plan, and Approve above the files saying a
+deleted kept file is gone for good. It plans those deletions in the scratch store, once per theme and width.
 
-Layout assertions run on the systems and Profiles screens (LAYOUT_SCREENS) in each theme and width, and the run
-prints each as PASS or FAIL and exits non-zero if any fails: no horizontal page scroll at 1440 and 1000 wide, and, at
-1440 x 900, the panel opening in tiles with at least 40 systems, neither it nor the page scrolling vertically. On the
-Profiles screens (profile, profile-system, which opens the editor scoped to the Game Boy's system, and new-profile):
-the profiles, the editor and the preview side by side at 1440, the profiles 240px and the preview 420px wide, and
-stacked below 1100px; and the editor's scope the one the URL names. Later slices add theirs to LAYOUT_SCREENS and
+Layout assertions run on the systems, Profiles and kept-files screens (LAYOUT_SCREENS) in each theme and width, and
+the run prints each as PASS or FAIL and exits non-zero if any fails: no horizontal page scroll at 1440 and 1000 wide,
+and, at 1440 x 900, the panel opening in tiles with at least 40 systems, neither it nor the page scrolling vertically.
+On the Profiles screens (profile, profile-system, which opens the editor scoped to the Game Boy's system, and
+new-profile): the profiles, the editor and the preview side by side at 1440, the profiles 240px and the preview 420px
+wide, and stacked below 1100px; and the editor's scope the one the URL names. On Activity's kept files (activity-kept,
+activity-kept-place) they assert the selection bar sits above the rows saying what checking allows, and that deleting
+every kept file of a place is refused until one place is chosen; kept-deletion-old-link asserts a saved link to a
+library folder's own deletion review lands on that review in Activity. Later slices add theirs to LAYOUT_SCREENS and
 `layout`.
 """
 
@@ -142,7 +148,8 @@ SCREENS = {
     "library-pending-plan": "/libraries/{pending_library}?tab=plan",
     "library-drift": "/libraries/{library}?tab=drift",
     "library-kept": "/libraries/{kept_library}?tab=kept",
-    "kept-deletion": "/libraries/{kept_library}?tab=kept&kept-deletion={kept_deletion}",
+    "kept-deletion": "/activity/kept?deleting=library-folder-{kept_deletion}",
+    "kept-deletion-old-link": "/libraries/{kept_library}?tab=kept&kept-deletion={kept_deletion}",
     "library-cleanup": "/libraries/{cleanup_library}?tab=plan",
     "library-removed": "/libraries/{removed_library}",
     "library-removal-plan": "/libraries/{removed_library}?tab=plan",
@@ -162,6 +169,8 @@ SCREENS = {
     "source-set-no-repair": "/systems/{incomplete_set}?tab=repair",
     "activity": "/activity",
     "activity-kept": "/activity/kept",
+    "activity-kept-place": "/activity/kept?place=library-folder:{kept_library}",
+    "kept-across": "/activity/kept",
     "activity-running": "/activity",
     "welcome": "/welcome",
     "roots": "/settings/roots",
@@ -246,7 +255,9 @@ PROFILES_MEASURE = """
 # The screens the layout assertions measure. Later slices add theirs.
 LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "systems-filtered", "source-sets",
                   "source-set", "old-source-set-link", "systems-rail-end", "systems-keys-in-dialog",
-                  "profile", "profile-system", "new-profile"}
+                  "profile", "profile-system", "new-profile",
+                  "activity-kept", "activity-kept-place", "kept-across", "kept-deletion", "library-kept",
+                  "kept-deletion-old-link"}
 # At least this many systems fit the tiles view at 1440 x 900 without scrolling.
 TILES_FIT = 40
 
@@ -258,6 +269,28 @@ def layout(page, name, width):
         m["pageScrollWidth"] <= m["pageClientWidth"],
         f"{name} at {width}: no horizontal page scroll ({m['pageScrollWidth']} <= {m['pageClientWidth']})",
     )]
+    if name in ("activity-kept", "activity-kept-place"):
+        k = page.evaluate(KEPT_MEASURE)
+        results.append((
+            k["bar"] is not None and k["grid"] is not None and k["bar"] < k["grid"]
+            and "to act on several at once" in (k["barText"] or ""),
+            f"{name} at {width}: the selection bar sits above the rows and says what checking allows "
+            f"({k['bar']} < {k['grid']}: {k['barText']!r})",
+        ))
+        refused = any("Delete every kept file here" in b for b in k["refusedAction"])
+        results.append((
+            refused == (name == "activity-kept"),
+            f"{name} at {width}: deleting every kept file of a place is refused until one place is chosen "
+            f"(refused: {refused})",
+        ))
+    if name == "kept-deletion-old-link":
+        here = urllib.parse.urlsplit(page.url)
+        query = urllib.parse.parse_qs(here.query)
+        results.append((
+            here.path == "/activity/kept" and query.get("deleting", [""])[0].startswith("library-folder-"),
+            f"{name} at {width}: a saved link to a library folder's deletion reopens it in Activity "
+            f"({here.path}?{here.query})",
+        ))
     if name == "systems" and width == 1440:
         results.append((
             "view-tiles" in (m["panelClass"] or ""),
@@ -518,7 +551,48 @@ def library_delete(page):
     return page
 
 
+# Where Activity's kept files put their selection bar and the review across places its approve bar, against the rows.
+KEPT_MEASURE = """
+() => {
+  const top = (el) => el ? Math.round(el.getBoundingClientRect().top) : null;
+  const grid = document.querySelector('.list-grid');
+  const bar = document.querySelector('.list-bar:not([hidden])');
+  const approve = document.querySelector('.plan-approve');
+  const places = [...document.querySelectorAll('.list-row')].map((r) => r.children[2]?.textContent.trim());
+  return {
+    grid: top(grid), bar: top(bar), barText: bar?.textContent.trim() ?? null, approve: top(approve),
+    goneForGood: document.body.textContent.includes('A deleted kept file is gone for good'),
+    places: [...new Set(places.filter(Boolean))],
+    placeLines: document.querySelectorAll('.place-lines li').length,
+    refusedAction: [...document.querySelectorAll('.list-toolbar button.refused')].map((b) => b.textContent.trim()),
+  };
+}
+"""
+
+
+def kept_across(page):
+    """Activity's kept files with every row checked, files of two places, and Delete… chosen: one plan per place,
+    reviewed together, Approve above the files and saying a deleted file is gone for good."""
+    page.locator(".list-head input[type=checkbox]").click()
+    page.locator(".list-bar").get_by_role("button", name="Delete…").click()
+    page.locator(".plan-approve, .place-lines").first.wait_for(timeout=15000)
+    page.wait_for_timeout(500)
+    m = page.evaluate(KEPT_MEASURE)
+    DRIVEN_CHECKS.append((
+        m["approve"] is not None and m["grid"] is not None and m["approve"] < m["grid"] and m["goneForGood"],
+        f"kept-across: Approve sits above the files ({m['approve']} < {m['grid']}) and says a deleted kept file is "
+        f"gone for good ({m['goneForGood']})",
+    ))
+    DRIVEN_CHECKS.append((
+        len(m["places"]) >= 2 and m["placeLines"] >= 2,
+        f"kept-across: files of {len(m['places'])} places ({', '.join(m['places'])}), one line for each of "
+        f"{m['placeLines']} plans",
+    ))
+    return page
+
+
 DRIVEN = {
+    "kept-across": kept_across,
     "systems-filtered": filtered,
     "systems-rail-end": rail_end,
     "systems-keys-in-dialog": keys_in_dialog,

@@ -987,6 +987,35 @@ impl Status for KeptDeletionKind {
     }
 }
 
+/// What a review of an action the Service performs directly says of each checked row: refused, which leads, or going
+/// ahead once you approve. Not a plan kind: the Service has no plan for such an action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DirectKind {
+    Refused,
+    Goes,
+}
+
+impl Status for DirectKind {
+    const ALL: &'static [Self] = &[DirectKind::Refused, DirectKind::Goes];
+
+    fn look(self) -> Look {
+        match self {
+            DirectKind::Refused => look(
+                Glyph::Hand,
+                Tone::Review,
+                "Refused",
+                "The action can't be taken on it, so it stays as it is; open it to see why.",
+            ),
+            DirectKind::Goes => look(
+                Glyph::Play,
+                Tone::Active,
+                "Goes ahead",
+                "The action is taken on it once you approve.",
+            ),
+        }
+    }
+}
+
 /// What restoring kept files does with each: puts it back where it was, or did, refuses to, or left it kept, which
 /// leads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2372,6 +2401,7 @@ pub(crate) mod tests {
             ("ingest plan kinds", vocabulary::<IngestPlanKind>()),
             ("kept file deletions", vocabulary::<KeptDeletionKind>()),
             ("kept file restores", vocabulary::<KeptRestoreKind>()),
+            ("direct actions", vocabulary::<DirectKind>()),
             ("recreate plan kinds", vocabulary::<RecreateKind>()),
             ("jobs", vocabulary::<JobState>()),
             ("RomM scans", vocabulary::<RommScanOutcome>()),

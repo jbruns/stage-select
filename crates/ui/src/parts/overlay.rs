@@ -147,6 +147,10 @@ pub fn Tooltip(
     let fit = RwSignal::new(None::<i32>);
     let tip = NodeRef::<html::Div>::new();
     let open = move |pinned: bool| {
+        // An empty label has nothing to say, such as an action's reason while it isn't refused.
+        if label.with_untracked(String::is_empty) {
+            return;
+        }
         if let Some(el) = anchor.get_untracked() {
             if clipped && el.scroll_width() <= el.client_width() {
                 return;
@@ -218,7 +222,7 @@ pub fn Tooltip(
 }
 
 fn menu_items(menu: &web_sys::Element) -> Vec<web_sys::HtmlElement> {
-    let Ok(list) = menu.query_selector_all("[role=menuitem]:not([disabled])") else {
+    let Ok(list) = menu.query_selector_all("[role=menuitem]") else {
         return Vec::new();
     };
     (0..list.length())
@@ -321,7 +325,8 @@ pub fn Menu(
 }
 
 /// One choice in a `Menu`. A destructive choice names what it destroys and asks you to confirm after it's chosen.
-/// A `disabled` choice is shown but skipped by the arrow keys.
+/// A `disabled` choice is shown, and the arrow keys still reach it so its label, which says why, is heard; choosing
+/// it does nothing and leaves the menu open.
 #[component]
 pub fn MenuItem(
     #[prop(into)] label: Signal<String>,
@@ -334,8 +339,14 @@ pub fn MenuItem(
             type="button"
             role="menuitem"
             class="menu-item"
-            disabled=move || disabled.get().unwrap_or(false)
-            on:click=move |_| on_select.run(())
+            aria-disabled=move || disabled.get().unwrap_or(false).then_some("true")
+            on:click=move |ev| {
+                if disabled.get_untracked().unwrap_or(false) {
+                    ev.stop_propagation();
+                } else {
+                    on_select.run(())
+                }
+            }
         >
             {glyph.map(|glyph| view! { <Svg glyph /> })}
             <span>{move || label.get()}</span>

@@ -1,7 +1,9 @@
 //! The kept-files view's pure logic: one row model for the kept files of a Library Folder, an Ingest Folder, a Source
 //! Set and an Additions Set, what set each aside and where that links, the count and total size the view leads with,
 //! a deletion of kept files, planned and carried out, as one plan whatever folder it is of, and a restore of a source
-//! set's or an ingest folder's kept files, each back where it was.
+//! set's or an ingest folder's kept files, each back where it was. On Activity's one list of every place's kept files: its filters (by
+//! place, by what set a file aside, by age), the space kept per kind of place and in total, and deleting checked files
+//! of several places as one plan per place, reviewed and approved together, each place's outcome under it.
 
 use stage_select_api::build::{
     KeptDeletion, KeptDeletionOutcome, KeptFile, KeptRestoreOutcome, PlanKeptDeletion,
@@ -16,6 +18,7 @@ use stage_select_api::repair::{
 use crate::build_model::keep_reason_label;
 use crate::ingest_model::size;
 use crate::parts::plan_model::PlanBlocker;
+use crate::parts::plan_model::{Does, plan_line};
 use crate::parts::status::{ItemOutcome, KeptDeletionKind, KeptRestoreKind};
 use crate::parts::tabs::tab_href;
 use crate::parts::url_state::encode;
@@ -41,6 +44,43 @@ impl KeptPlace {
             KeptPlace::SourceSet(_) => "source-set",
             KeptPlace::AdditionsSet(_) => "additions-set",
         }
+    }
+
+    /// What kind of place it is.
+    pub fn place_kind(&self) -> PlaceKind {
+        match self {
+            KeptPlace::LibraryFolder { .. } => PlaceKind::LibraryFolder,
+            KeptPlace::IngestFolder(_) => PlaceKind::IngestFolder,
+            KeptPlace::SourceSet(_) => PlaceKind::SourceSet,
+            KeptPlace::AdditionsSet(_) => PlaceKind::AdditionsSet,
+        }
+    }
+
+    /// Names this one place in the "Kept in" filter: `library-folder:3`, `source-set:Atari 2600`.
+    pub fn slug(&self) -> String {
+        match self {
+            KeptPlace::LibraryFolder { id, .. } => format!("{}:{id}", self.kind()),
+            _ => format!("{}:{}", self.kind(), self.name()),
+        }
+    }
+
+    /// Activity's review of this place's deletion `deletion`: where an old link to the place's own review now goes.
+    pub fn deletion_href(&self, deletion: i64) -> String {
+        format!(
+            "{}&{DELETING_KEY}={}",
+            self.kept_href(),
+            encode(&deletion_token(self.place_kind(), deletion))
+        )
+    }
+
+    /// Activity's kept files, filtered to this place: where its kept files are listed and deleted.
+    pub fn kept_href(&self) -> String {
+        format!("/activity/kept?{PLACE_KEY}={}", encode(&self.slug()))
+    }
+
+    /// Its kind and name, lowercase: "library folder play/atari".
+    pub fn label(&self) -> String {
+        format!("{} {}", self.place_kind().one(), self.name())
     }
 
     /// The folder's name.
@@ -80,13 +120,7 @@ impl KeptPlace {
     }
 
     pub fn deletion_path(&self, deletion: i64) -> String {
-        let deletions = match self {
-            KeptPlace::LibraryFolder { .. } => "kept-deletions",
-            KeptPlace::IngestFolder(_) => "ingest-kept-deletions",
-            KeptPlace::SourceSet(_) => "source-kept-deletions",
-            KeptPlace::AdditionsSet(_) => "additions-kept-deletions",
-        };
-        format!("/{deletions}/{deletion}")
+        self.place_kind().deletion_path(deletion)
     }
 
     /// Where restoring its kept files is planned: only a source set's and an ingest folder's kept files are restored
@@ -214,6 +248,20 @@ pub struct KeptRow {
 }
 
 impl KeptRow {
+    /// The text a list's filter matches: its name, place, reason and what set it aside.
+    pub fn search_text(&self) -> String {
+        format!(
+            "{} {} {} {}",
+            self.name,
+            self.place.name(),
+            self.reason,
+            self.set_aside_by
+                .as_ref()
+                .map(SetAsideBy::label)
+                .unwrap_or_default()
+        )
+    }
+
     /// Unique across every folder: kept files are numbered per kind of folder.
     pub fn key(&self) -> String {
         format!("{}-{}", self.place.kind(), self.id)
@@ -317,11 +365,583 @@ pub fn summary(rows: &[KeptRow]) -> String {
     format!("{}, {}", files(rows.len()), size(total))
 }
 
-fn files(n: usize) -> String {
+/// "1 kept file", "3 kept files".
+pub fn files(n: usize) -> String {
     if n == 1 {
         "1 kept file".into()
     } else {
         format!("{n} kept files")
+    }
+}
+
+/// The URL key of Activity's "Kept in" filter.
+pub const PLACE_KEY: &str = "place";
+/// The URL key of its "Set aside by" filter.
+pub const BY_KEY: &str = "by";
+/// The URL key of its "Older than" filter, in days.
+pub const AGE_KEY: &str = "age";
+/// The URL key naming the deletions under review, one per place.
+pub const DELETING_KEY: &str = "deleting";
+
+/// A kind of place kept files are kept in, in the order the list's strip shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PlaceKind {
+    SourceSet,
+    LibraryFolder,
+    IngestFolder,
+    AdditionsSet,
+}
+
+impl PlaceKind {
+    pub const ALL: [PlaceKind; 4] = [
+        PlaceKind::SourceSet,
+        PlaceKind::LibraryFolder,
+        PlaceKind::IngestFolder,
+        PlaceKind::AdditionsSet,
+    ];
+
+    /// Names it in the URL, as `KeptPlace`'s slug starts.
+    pub fn slug(self) -> &'static str {
+        match self {
+            PlaceKind::SourceSet => "source-set",
+            PlaceKind::LibraryFolder => "library-folder",
+            PlaceKind::IngestFolder => "ingest-folder",
+            PlaceKind::AdditionsSet => "additions-set",
+        }
+    }
+
+    fn of_slug(slug: &str) -> Option<PlaceKind> {
+        PlaceKind::ALL.into_iter().find(|k| k.slug() == slug)
+    }
+
+    /// Where a deletion of this kind of place's kept files is, under `/api/v1`: deletions are numbered per kind.
+    pub fn deletion_path(self, deletion: i64) -> String {
+        let deletions = match self {
+            PlaceKind::LibraryFolder => "kept-deletions",
+            PlaceKind::IngestFolder => "ingest-kept-deletions",
+            PlaceKind::SourceSet => "source-kept-deletions",
+            PlaceKind::AdditionsSet => "additions-kept-deletions",
+        };
+        format!("/{deletions}/{deletion}")
+    }
+
+    /// Every place of the kind: "Source sets".
+    pub fn many(self) -> &'static str {
+        match self {
+            PlaceKind::SourceSet => "Source sets",
+            PlaceKind::LibraryFolder => "Library folders",
+            PlaceKind::IngestFolder => "Ingest folders",
+            PlaceKind::AdditionsSet => "Additions sets",
+        }
+    }
+
+    /// One place of the kind, lowercase: "source set".
+    pub fn one(self) -> &'static str {
+        match self {
+            PlaceKind::SourceSet => "source set",
+            PlaceKind::LibraryFolder => "library folder",
+            PlaceKind::IngestFolder => "ingest folder",
+            PlaceKind::AdditionsSet => "additions set",
+        }
+    }
+}
+
+/// What the "Kept in" filter keeps: every place, every place of one kind, or one place by its slug.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PlaceFilter {
+    #[default]
+    Every,
+    Kind(PlaceKind),
+    One(String),
+}
+
+impl PlaceFilter {
+    /// The filter the URL's value names: a kind's slug, or a place's.
+    pub fn parse(value: Option<&str>) -> PlaceFilter {
+        match value.filter(|v| !v.is_empty()) {
+            None => PlaceFilter::Every,
+            Some(v) if v.contains(':') => PlaceFilter::One(v.to_string()),
+            Some(v) => PlaceKind::of_slug(v).map_or(PlaceFilter::Every, PlaceFilter::Kind),
+        }
+    }
+
+    /// Its value in the URL: none for every place.
+    pub fn value(&self) -> Option<String> {
+        match self {
+            PlaceFilter::Every => None,
+            PlaceFilter::Kind(kind) => Some(kind.slug().to_string()),
+            PlaceFilter::One(slug) => Some(slug.clone()),
+        }
+    }
+
+    pub fn keeps(&self, row: &KeptRow) -> bool {
+        match self {
+            PlaceFilter::Every => true,
+            PlaceFilter::Kind(kind) => row.place.place_kind() == *kind,
+            PlaceFilter::One(slug) => row.place.slug() == *slug,
+        }
+    }
+}
+
+/// What the "Set aside by" filter keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ByFilter {
+    #[default]
+    Anything,
+    Repair,
+    Build,
+    IngestPlan,
+    Retired,
+}
+
+impl ByFilter {
+    pub const ALL: [ByFilter; 5] = [
+        ByFilter::Anything,
+        ByFilter::Repair,
+        ByFilter::Build,
+        ByFilter::IngestPlan,
+        ByFilter::Retired,
+    ];
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            ByFilter::Anything => "",
+            ByFilter::Repair => "repair",
+            ByFilter::Build => "build",
+            ByFilter::IngestPlan => "ingest-plan",
+            ByFilter::Retired => "retired",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ByFilter::Anything => "Anything",
+            ByFilter::Repair => "A repair",
+            ByFilter::Build => "A build or cleanup",
+            ByFilter::IngestPlan => "An ingest plan",
+            ByFilter::Retired => "Retiring an addition",
+        }
+    }
+
+    pub fn parse(value: Option<&str>) -> ByFilter {
+        (ByFilter::ALL.into_iter())
+            .find(|b| Some(b.slug()) == value)
+            .unwrap_or_default()
+    }
+
+    pub fn keeps(self, row: &KeptRow) -> bool {
+        matches!(
+            (self, &row.set_aside_by),
+            (ByFilter::Anything, _)
+                | (ByFilter::Repair, Some(SetAsideBy::Repair { .. }))
+                | (ByFilter::Build, Some(SetAsideBy::Build(_)))
+                | (ByFilter::IngestPlan, Some(SetAsideBy::IngestPlan { .. }))
+                | (ByFilter::Retired, Some(SetAsideBy::Retired(_)))
+        )
+    }
+}
+
+/// The ages the "Older than" filter offers, in days.
+pub const AGES: [u32; 3] = [7, 30, 90];
+
+/// The "Older than" filter the URL's value names, in days: only an age it offers.
+pub fn parse_age(value: Option<&str>) -> Option<u32> {
+    value
+        .and_then(|v| v.parse().ok())
+        .filter(|d| AGES.contains(d))
+}
+
+/// Whether a file kept at `kept_at` was kept before `cutoff`: both the Service's UTC timestamps, which order as text.
+pub fn kept_before(kept_at: &str, cutoff: &str) -> bool {
+    kept_at < cutoff
+}
+
+/// Activity's filters together: by place, by what set a file aside, and kept before a cutoff.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KeptFilter {
+    pub place: PlaceFilter,
+    pub by: ByFilter,
+    /// Kept before this timestamp: now less the age chosen.
+    pub before: Option<String>,
+}
+
+impl KeptFilter {
+    pub fn is_every(&self) -> bool {
+        *self == KeptFilter::default()
+    }
+
+    /// Whether the list shows `row` with the filter text `text` too, as its grid matches text: lowercased, trimmed.
+    pub fn shows(&self, row: &KeptRow, text: &str) -> bool {
+        let needle = text.trim().to_lowercase();
+        self.keeps(row) && (needle.is_empty() || row.search_text().to_lowercase().contains(&needle))
+    }
+
+    pub fn keeps(&self, row: &KeptRow) -> bool {
+        self.place.keeps(row)
+            && self.by.keeps(row)
+            && (self.before.as_deref()).is_none_or(|cutoff| kept_before(&row.kept_at, cutoff))
+    }
+}
+
+/// The places `rows` are kept in, each once, by kind and then name: the "Kept in" filter's choices.
+pub fn places(rows: &[KeptRow]) -> Vec<KeptPlace> {
+    let mut places: Vec<KeptPlace> = Vec::new();
+    for row in rows {
+        if !places.contains(&row.place) {
+            places.push(row.place.clone());
+        }
+    }
+    places.sort_by_key(|p| (p.place_kind(), p.name()));
+    places
+}
+
+/// The space kept in each kind of place `rows` are kept in, with how many files: the list's strip.
+pub fn space(rows: &[KeptRow]) -> Vec<(PlaceKind, usize, u64)> {
+    PlaceKind::ALL
+        .into_iter()
+        .filter_map(|kind| {
+            let of: Vec<&KeptRow> = (rows.iter())
+                .filter(|r| r.place.place_kind() == kind)
+                .collect();
+            (!of.is_empty()).then(|| (kind, of.len(), of.iter().map(|r| r.size).sum()))
+        })
+        .collect()
+}
+
+/// What checked rows add up to, for the selection bar: "4.0 MB in 2 places".
+pub fn tally(rows: &[KeptRow]) -> String {
+    let total = rows.iter().map(|r| r.size).sum();
+    let n = places(rows).len();
+    format!(
+        "{} in {n} {}",
+        size(total),
+        if n == 1 { "place" } else { "places" }
+    )
+}
+
+/// Deleting the checked rows: one deletion of each place's files, in the order the places first come.
+pub fn deletions_by_place(rows: &[KeptRow]) -> Vec<(KeptPlace, PlanKeptDeletion)> {
+    let mut by: Vec<(KeptPlace, Vec<KeptRow>)> = Vec::new();
+    for row in rows {
+        match by.iter_mut().find(|(p, _)| *p == row.place) {
+            Some((_, of)) => of.push(row.clone()),
+            None => by.push((row.place.clone(), vec![row.clone()])),
+        }
+    }
+    by.into_iter()
+        .map(|(place, of)| (place, deleting(&of)))
+        .collect()
+}
+
+/// The one place the filters name, whose every kept file "Delete every kept file here" deletes, or why there is none:
+/// `places` are the places files are kept in, `text` the list's filter text. It deletes every file of the place, so it
+/// waits while any other filter, the text too, hides some of them.
+pub fn one_place(
+    filter: &KeptFilter,
+    text: &str,
+    places: &[KeptPlace],
+) -> Result<KeptPlace, String> {
+    let PlaceFilter::One(slug) = &filter.place else {
+        return Err("Choose one place under Kept in first.".to_string());
+    };
+    if filter.by != ByFilter::Anything || filter.before.is_some() || !text.trim().is_empty() {
+        return Err(
+            "Clear the filter text, Set aside by and Older than first: this deletes every kept file of the place."
+                .to_string(),
+        );
+    }
+    (places.iter())
+        .find(|p| p.slug() == *slug)
+        .cloned()
+        .ok_or_else(|| "This place keeps no files.".to_string())
+}
+
+/// One deletion under review in the URL's `deleting`: its kind of place, which says where it is, and its id.
+pub fn deletion_token(kind: PlaceKind, id: i64) -> String {
+    format!("{}-{id}", kind.slug())
+}
+
+/// The deletions the URL's `deleting` names, in its order.
+pub fn parse_deletions(value: &str) -> Vec<(PlaceKind, i64)> {
+    (value.split(','))
+        .filter_map(|token| {
+            let (kind, id) = token.rsplit_once('-')?;
+            Some((PlaceKind::of_slug(kind)?, id.parse().ok()?))
+        })
+        .collect()
+}
+
+/// The place a deletion of `kind` deletes from, by its owner: a library folder's path from `path`, where known. None
+/// once its owner is unregistered.
+pub fn owner_place(
+    kind: PlaceKind,
+    deletion: &Deletion,
+    path: impl Fn(i64) -> Option<String>,
+) -> Option<KeptPlace> {
+    match (&deletion.owner, kind) {
+        (DeletionOwner::LibraryFolder(id), _) => Some(KeptPlace::LibraryFolder {
+            id: *id,
+            path: path(*id).unwrap_or_else(|| format!("library folder #{id}")),
+        }),
+        (DeletionOwner::Named { name: Some(n), .. }, PlaceKind::IngestFolder) => {
+            Some(KeptPlace::IngestFolder(n.clone()))
+        }
+        (DeletionOwner::Named { name: Some(n), .. }, PlaceKind::SourceSet) => {
+            Some(KeptPlace::SourceSet(n.clone()))
+        }
+        (DeletionOwner::Named { name: Some(n), .. }, PlaceKind::AdditionsSet) => {
+            Some(KeptPlace::AdditionsSet(n.clone()))
+        }
+        _ => None,
+    }
+}
+
+/// One place's part of a deletion across places: its plan, or why the place refused planning or approving it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlaceDeletion {
+    pub place: KeptPlace,
+    pub deletion: Option<Deletion>,
+    pub refused: Option<String>,
+}
+
+impl PlaceDeletion {
+    pub fn planned(place: KeptPlace, deletion: Deletion) -> Self {
+        PlaceDeletion {
+            place,
+            deletion: Some(deletion),
+            refused: None,
+        }
+    }
+
+    pub fn refused(place: KeptPlace, why: String) -> Self {
+        PlaceDeletion {
+            place,
+            deletion: None,
+            refused: Some(why),
+        }
+    }
+
+    /// The place refused approving, saying `why`: every file it hasn't recorded an outcome for is left kept, with the
+    /// reason, so it reads as not done; outcomes the Service recorded stay.
+    pub fn refuse(&mut self, why: String) {
+        if let Some(d) = &mut self.deletion {
+            for row in d
+                .rows
+                .iter_mut()
+                .filter(|r| r.kind == KeptDeletionKind::Delete)
+            {
+                row.kind = KeptDeletionKind::Left;
+                row.detail = Some(format!("Its place refused: {why}"));
+            }
+        }
+        self.refused = Some(why);
+    }
+
+    /// A deletion of `kind` named in the URL, loaded: under its owner, or refused once its owner is unregistered,
+    /// since approving names the place it deletes from.
+    pub fn loaded(
+        kind: PlaceKind,
+        deletion: Deletion,
+        path: impl Fn(i64) -> Option<String>,
+    ) -> Self {
+        match owner_place(kind, &deletion, path) {
+            Some(place) => PlaceDeletion::planned(place, deletion),
+            None => {
+                let name = format!("An unregistered {}", kind.one());
+                let place = match kind {
+                    PlaceKind::LibraryFolder => KeptPlace::LibraryFolder {
+                        id: deletion.owner_id(),
+                        path: name,
+                    },
+                    PlaceKind::IngestFolder => KeptPlace::IngestFolder(name),
+                    PlaceKind::SourceSet => KeptPlace::SourceSet(name),
+                    PlaceKind::AdditionsSet => KeptPlace::AdditionsSet(name),
+                };
+                PlaceDeletion {
+                    place,
+                    deletion: Some(deletion),
+                    refused: Some(
+                        "it is no longer registered, so its kept files are deleted under Settings, Unregistered."
+                            .to_string(),
+                    ),
+                }
+            }
+        }
+    }
+
+    /// A deletion of `kind` named in the URL that couldn't be loaded: named by its plan, saying why.
+    pub fn unloaded(kind: PlaceKind, id: i64, why: String) -> Self {
+        let name = format!("plan #{id}");
+        let place = match kind {
+            PlaceKind::LibraryFolder => KeptPlace::LibraryFolder { id, path: name },
+            PlaceKind::IngestFolder => KeptPlace::IngestFolder(name),
+            PlaceKind::SourceSet => KeptPlace::SourceSet(name),
+            PlaceKind::AdditionsSet => KeptPlace::AdditionsSet(name),
+        };
+        PlaceDeletion::refused(place, format!("its plan couldn't be loaded: {why}"))
+    }
+
+    /// What became of this place's part, or what it will do: one line under the place's name.
+    pub fn line(&self) -> String {
+        match (&self.refused, &self.deletion) {
+            (Some(why), _) => format!("Refused: {why}"),
+            (None, Some(d)) => d.summary(),
+            (None, None) => String::new(),
+        }
+    }
+}
+
+/// A row of a deletion across places: the place, its plan's id, and the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedDeletionRow {
+    pub place: KeptPlace,
+    pub plan: i64,
+    pub row: DeletionRow,
+}
+
+impl PlacedDeletionRow {
+    /// Unique across places: deletions are numbered per kind of place, and a file belongs to one deletion.
+    pub fn key(&self) -> String {
+        format!("{}-{}-{}", self.place.kind(), self.plan, self.row.id)
+    }
+}
+
+/// Deleting checked kept files of several places: one plan per place, reviewed and approved together, place by place,
+/// a place that refuses saying why and not stopping the others.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Deletions(pub Vec<PlaceDeletion>);
+
+impl Deletions {
+    /// The deletions still going ahead: planned, and not refused.
+    fn planned(&self) -> impl Iterator<Item = &Deletion> {
+        (self.0.iter())
+            .filter(|p| p.refused.is_none())
+            .filter_map(|p| p.deletion.as_ref())
+    }
+
+    /// What approving approves: each planned deletion not yet approved, with the place it deletes from.
+    pub fn to_approve(&self) -> Vec<(KeptPlace, Deletion)> {
+        (self.0.iter())
+            .filter(|p| p.refused.is_none())
+            .filter_map(|p| {
+                (p.deletion.as_ref())
+                    .filter(|d| !d.approved)
+                    .map(|d| (p.place.clone(), d.clone()))
+            })
+            .collect()
+    }
+
+    /// The URL's `deleting`, naming every deletion planned.
+    pub fn tokens(&self) -> String {
+        (self.0.iter())
+            .filter_map(|p| {
+                (p.deletion.as_ref()).map(|d| deletion_token(p.place.place_kind(), d.id))
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// The review's head: "Delete 3 kept files".
+    pub fn title(&self) -> String {
+        format!("Delete {}", files(self.rows().len()))
+    }
+
+    /// The one line the review leads with: what it deletes, from how many places, and that each is a plan; once
+    /// nothing is left to approve and anything was approved, what was deleted of every file, refused places' too.
+    pub fn summary(&self) -> String {
+        let approved = (self.0.iter()).any(|p| p.deletion.as_ref().is_some_and(|d| d.approved));
+        if approved && self.settled() {
+            let rows = self.rows();
+            let deleted = (rows.iter())
+                .filter(|r| r.row.kind == KeptDeletionKind::Deleted)
+                .count();
+            let mut line = if deleted == rows.len() {
+                format!("Deleted {}.", files(rows.len()))
+            } else {
+                format!("Deleted {deleted} of {}.", files(rows.len()))
+            };
+            match self.0.iter().filter(|p| p.refused.is_some()).count() {
+                0 => {}
+                1 => line.push_str(" 1 place refused, and says why below."),
+                r => line.push_str(&format!(" {r} places refused, and say why below.")),
+            }
+            return line;
+        }
+        let (n, total) = self.planned().fold((0, 0), |(n, total), d| {
+            (
+                n + d.rows.len(),
+                total + d.rows.iter().map(|r| r.size).sum::<u64>(),
+            )
+        });
+        let places = self.planned().count();
+        let refused = self.0.iter().filter(|p| p.refused.is_some()).count();
+        let deletes = plan_line(
+            [(Does::new("Deletes", "kept file", "kept files"), n)],
+            "Deletes nothing.",
+        );
+        let mut line = if places == 0 {
+            deletes
+        } else {
+            format!(
+                "{deletes}, {}, in {places} {}. {}",
+                size(total),
+                if places == 1 { "place" } else { "places" },
+                if places == 1 {
+                    "One plan, for its place."
+                } else {
+                    "One plan for each place, approved together."
+                }
+            )
+        };
+        match refused {
+            0 => {}
+            1 => line.push_str(" 1 place refused, and says why below."),
+            r => line.push_str(&format!(" {r} places refused, and say why below.")),
+        }
+        line
+    }
+
+    /// The approve button's label, counting the plans and the files: "Approve 2 plans and delete 3 kept files".
+    pub fn approve_label(&self) -> String {
+        let going = self.to_approve();
+        let n: usize = going.iter().map(|(_, d)| d.rows.len()).sum();
+        match going.len() {
+            1 => format!("Approve the plan and delete {}", files(n)),
+            plans => format!("Approve {plans} plans and delete {}", files(n)),
+        }
+    }
+
+    /// Every file of every planned deletion, grouped by place in the order the places come.
+    pub fn rows(&self) -> Vec<PlacedDeletionRow> {
+        (self.0.iter())
+            .flat_map(|p| {
+                (p.deletion.iter()).flat_map(move |d| {
+                    d.rows.iter().map(move |row| PlacedDeletionRow {
+                        place: p.place.clone(),
+                        plan: d.id,
+                        row: row.clone(),
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// The place `place` answered approving with: its deletion as it now stands, or why it refused.
+    pub fn approved(&mut self, place: &KeptPlace, result: Result<Deletion, String>) {
+        if let Some(p) = self.0.iter_mut().find(|p| p.place == *place) {
+            match result {
+                Ok(d) => {
+                    p.deletion = Some(d);
+                    p.refused = None;
+                }
+                Err(why) => p.refuse(why),
+            }
+        }
+    }
+
+    /// Whether every place's part has been approved, or refused.
+    pub fn settled(&self) -> bool {
+        self.to_approve().is_empty()
     }
 }
 
@@ -1395,5 +2015,568 @@ mod tests {
                 .iter()
                 .all(|r| r.kind == KeptDeletionKind::Delete)
         );
+    }
+
+    fn kept(
+        place: KeptPlace,
+        id: i64,
+        size: u64,
+        kept_at: &str,
+        by: Option<SetAsideBy>,
+    ) -> KeptRow {
+        KeptRow {
+            place,
+            id,
+            name: format!("file-{id}"),
+            kept_name: format!("file-{id}.kept"),
+            generation: 1,
+            reason: "replaced".into(),
+            size,
+            kept_at: kept_at.into(),
+            sha256: None,
+            game: None,
+            set_aside_by: by,
+            directory: false,
+        }
+    }
+
+    fn atari() -> KeptPlace {
+        KeptPlace::SourceSet("Atari 2600".into())
+    }
+
+    fn play() -> KeptPlace {
+        KeptPlace::LibraryFolder {
+            id: 3,
+            path: "play/atari".into(),
+        }
+    }
+
+    fn drop_folder() -> KeptPlace {
+        KeptPlace::IngestFolder("My Drop".into())
+    }
+
+    fn every_place() -> Vec<KeptRow> {
+        vec![
+            kept(
+                atari(),
+                1,
+                1_000,
+                "2026-11-29T00:00:00Z",
+                Some(SetAsideBy::Repair {
+                    source_set: "Atari 2600".into(),
+                    plan: 7,
+                }),
+            ),
+            kept(
+                play(),
+                2,
+                2_000,
+                "2026-10-01T00:00:00Z",
+                Some(SetAsideBy::Build(12)),
+            ),
+            kept(atari(), 3, 500, "2026-08-01T00:00:00Z", None),
+            kept(
+                drop_folder(),
+                4,
+                4,
+                "2026-11-01T00:00:00Z",
+                Some(SetAsideBy::IngestPlan {
+                    root: "My Drop".into(),
+                    plan: 6,
+                }),
+            ),
+            kept(
+                KeptPlace::AdditionsSet("No-Intro/Atari 2600".into()),
+                5,
+                6,
+                "2026-11-02T00:00:00Z",
+                Some(SetAsideBy::Retired(8)),
+            ),
+        ]
+    }
+
+    fn ids(rows: &[KeptRow], filter: &KeptFilter) -> Vec<i64> {
+        rows.iter()
+            .filter(|r| filter.keeps(r))
+            .map(|r| r.id)
+            .collect()
+    }
+
+    #[test]
+    fn each_place_links_to_the_list_filtered_to_it() {
+        assert_eq!(atari().slug(), "source-set:Atari 2600");
+        assert_eq!(
+            play().slug(),
+            "library-folder:3",
+            "a library folder by its id"
+        );
+        assert_eq!(
+            atari().kept_href(),
+            "/activity/kept?place=source-set%3AAtari%202600"
+        );
+        assert_eq!(
+            play().kept_href(),
+            "/activity/kept?place=library-folder%3A3"
+        );
+        assert_eq!(
+            PlaceFilter::parse(Some("source-set:Atari 2600")),
+            PlaceFilter::One("source-set:Atari 2600".into())
+        );
+    }
+
+    #[test]
+    fn the_list_filters_by_place_kind_or_one_place() {
+        let rows = every_place();
+        let by_place = |value: Option<&str>| {
+            ids(
+                &rows,
+                &KeptFilter {
+                    place: PlaceFilter::parse(value),
+                    ..KeptFilter::default()
+                },
+            )
+        };
+        assert_eq!(by_place(None), [1, 2, 3, 4, 5]);
+        assert_eq!(by_place(Some("source-set")), [1, 3]);
+        assert_eq!(by_place(Some("library-folder")), [2]);
+        assert_eq!(by_place(Some("additions-set")), [5]);
+        assert_eq!(by_place(Some("library-folder:3")), [2]);
+        assert_eq!(by_place(Some("library-folder:4")), Vec::<i64>::new());
+        assert_eq!(
+            by_place(Some("nonsense")),
+            [1, 2, 3, 4, 5],
+            "an unknown kind keeps every place"
+        );
+        assert_eq!(
+            PlaceFilter::parse(Some("source-set")).value().as_deref(),
+            Some("source-set")
+        );
+        assert_eq!(PlaceFilter::Every.value(), None);
+    }
+
+    #[test]
+    fn the_list_filters_by_what_set_a_file_aside() {
+        let rows = every_place();
+        let by = |value: Option<&str>| {
+            ids(
+                &rows,
+                &KeptFilter {
+                    by: ByFilter::parse(value),
+                    ..KeptFilter::default()
+                },
+            )
+        };
+        assert_eq!(by(None), [1, 2, 3, 4, 5]);
+        assert_eq!(by(Some("repair")), [1]);
+        assert_eq!(by(Some("build")), [2]);
+        assert_eq!(by(Some("ingest-plan")), [4]);
+        assert_eq!(by(Some("retired")), [5]);
+        assert_eq!(by(Some("nonsense")), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn the_list_filters_by_age_and_the_filters_combine() {
+        let rows = every_place();
+        assert_eq!(parse_age(Some("30")), Some(30));
+        assert_eq!(parse_age(Some("12")), None, "only an age it offers");
+        assert_eq!(parse_age(None), None);
+        // 30 days before 2026-11-30.
+        let older = KeptFilter {
+            before: Some("2026-10-31T00:00:00.000Z".into()),
+            ..KeptFilter::default()
+        };
+        assert_eq!(ids(&rows, &older), [2, 3]);
+        let both = KeptFilter {
+            place: PlaceFilter::Kind(PlaceKind::SourceSet),
+            by: ByFilter::Anything,
+            before: older.before.clone(),
+        };
+        assert_eq!(ids(&rows, &both), [3]);
+        assert!(KeptFilter::default().is_every());
+        assert!(!both.is_every());
+    }
+
+    #[test]
+    fn the_strip_sums_the_space_kept_per_kind_of_place_and_the_bar_what_is_checked() {
+        let rows = every_place();
+        assert_eq!(
+            space(&rows),
+            [
+                (PlaceKind::SourceSet, 2, 1_500),
+                (PlaceKind::LibraryFolder, 1, 2_000),
+                (PlaceKind::IngestFolder, 1, 4),
+                (PlaceKind::AdditionsSet, 1, 6),
+            ]
+        );
+        assert_eq!(space(&rows[..1]), [(PlaceKind::SourceSet, 1, 1_000)]);
+        assert_eq!(summary(&rows), "5 kept files, 3.5 KB");
+        assert_eq!(tally(&rows[..3]), "3.5 KB in 2 places");
+        assert_eq!(tally(&rows[..1]), "1.0 KB in 1 place");
+        let shown: Vec<String> = places(&rows).iter().map(KeptPlace::slug).collect();
+        assert_eq!(
+            shown,
+            [
+                "source-set:Atari 2600",
+                "library-folder:3",
+                "ingest-folder:My Drop",
+                "additions-set:No-Intro/Atari 2600",
+            ]
+        );
+    }
+
+    #[test]
+    fn checked_rows_of_several_places_make_one_deletion_per_place() {
+        let rows = every_place();
+        let split = deletions_by_place(&rows[..4]);
+        let shown: Vec<(String, Vec<i64>, bool)> = split
+            .into_iter()
+            .map(|(p, d)| (p.slug(), d.ids, d.all))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("source-set:Atari 2600".to_string(), vec![1, 3], false),
+                ("library-folder:3".to_string(), vec![2], false),
+                ("ingest-folder:My Drop".to_string(), vec![4], false),
+            ]
+        );
+    }
+
+    #[test]
+    fn deleting_every_file_of_a_place_needs_one_place_chosen() {
+        let rows = places(&every_place());
+        let at = |place: PlaceFilter| KeptFilter {
+            place,
+            ..KeptFilter::default()
+        };
+        let library = || PlaceFilter::One("library-folder:3".into());
+        assert_eq!(one_place(&at(library()), "", &rows), Ok(play()));
+        assert_eq!(
+            one_place(&at(PlaceFilter::Every), "", &rows),
+            Err("Choose one place under Kept in first.".into())
+        );
+        assert_eq!(
+            one_place(&at(PlaceFilter::Kind(PlaceKind::SourceSet)), "", &rows),
+            Err("Choose one place under Kept in first.".into())
+        );
+        assert_eq!(
+            one_place(&at(PlaceFilter::One("library-folder:9".into())), "", &rows),
+            Err("This place keeps no files.".into())
+        );
+        let hiding = "Clear the filter text, Set aside by and Older than first: this deletes every kept file of the place.";
+        let by = KeptFilter {
+            by: ByFilter::Build,
+            ..at(library())
+        };
+        assert_eq!(
+            one_place(&by, "", &rows),
+            Err(hiding.into()),
+            "it would delete files the list hides"
+        );
+        let older = KeptFilter {
+            before: Some("2026-10-31T00:00:00Z".into()),
+            ..at(library())
+        };
+        assert_eq!(one_place(&older, "", &rows), Err(hiding.into()));
+    }
+
+    fn planned(id: i64, files: &[(i64, u64)]) -> Deletion {
+        Deletion {
+            id,
+            digest: format!("d{id}"),
+            approved: false,
+            finished: false,
+            recovery_error: None,
+            rows: files
+                .iter()
+                .map(|(file, size)| DeletionRow {
+                    id: *file,
+                    name: format!("file-{file}"),
+                    kept_name: format!("file-{file}.kept"),
+                    generation: 1,
+                    size: *size,
+                    reviewed: None,
+                    kind: KeptDeletionKind::Delete,
+                    detail: None,
+                })
+                .collect(),
+            owner: DeletionOwner::Named {
+                id: 4,
+                name: Some("Atari 2600".into()),
+            },
+        }
+    }
+
+    fn carried_out(mut d: Deletion, left: &[i64]) -> Deletion {
+        d.approved = true;
+        d.finished = true;
+        for row in &mut d.rows {
+            row.kind = if left.contains(&row.id) {
+                KeptDeletionKind::Left
+            } else {
+                KeptDeletionKind::Deleted
+            };
+        }
+        d
+    }
+
+    #[test]
+    fn a_deletion_across_places_says_it_is_one_plan_per_place_approved_together() {
+        let across = Deletions(vec![
+            PlaceDeletion::planned(atari(), planned(5, &[(1, 1_000), (3, 500)])),
+            PlaceDeletion::planned(play(), planned(9, &[(2, 2_000)])),
+            PlaceDeletion::refused(drop_folder(), "the folder is busy with a job".into()),
+        ]);
+        assert_eq!(across.title(), "Delete 3 kept files");
+        assert_eq!(
+            across.summary(),
+            "Deletes 3 kept files, 3.5 KB, in 2 places. One plan for each place, approved together. 1 place \
+             refused, and says why below."
+        );
+        assert_eq!(
+            across.approve_label(),
+            "Approve 2 plans and delete 3 kept files"
+        );
+        assert_eq!(across.tokens(), "source-set-5,library-folder-9");
+        assert_eq!(
+            parse_deletions("source-set-5,library-folder-9,nonsense,ingest-folder-x"),
+            [(PlaceKind::SourceSet, 5), (PlaceKind::LibraryFolder, 9)]
+        );
+        assert_eq!(across.0[2].line(), "Refused: the folder is busy with a job");
+        let rows: Vec<(String, i64)> = across
+            .rows()
+            .iter()
+            .map(|r| (r.place.slug(), r.row.id))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("source-set:Atari 2600".to_string(), 1),
+                ("source-set:Atari 2600".to_string(), 3),
+                ("library-folder:3".to_string(), 2),
+            ],
+            "each file under its place"
+        );
+        assert_eq!(across.rows()[2].key(), "library-folder-9-2");
+
+        let one = Deletions(vec![PlaceDeletion::planned(
+            atari(),
+            planned(5, &[(1, 1_000)]),
+        )]);
+        assert_eq!(
+            one.summary(),
+            "Deletes 1 kept file, 1.0 KB, in 1 place. One plan, for its place."
+        );
+        assert_eq!(
+            one.approve_label(),
+            "Approve the plan and delete 1 kept file"
+        );
+    }
+
+    #[test]
+    fn approving_goes_place_by_place_and_one_place_refusing_doesnt_stop_the_others() {
+        let mut across = Deletions(vec![
+            PlaceDeletion::planned(atari(), planned(5, &[(1, 1_000), (3, 500)])),
+            PlaceDeletion::planned(play(), planned(9, &[(2, 2_000)])),
+            PlaceDeletion::planned(drop_folder(), planned(2, &[(4, 4)])),
+        ]);
+        let going: Vec<i64> = across.to_approve().iter().map(|(_, d)| d.id).collect();
+        assert_eq!(going, [5, 9, 2]);
+
+        across.approved(
+            &atari(),
+            Ok(carried_out(planned(5, &[(1, 1_000), (3, 500)]), &[3])),
+        );
+        across.approved(&play(), Err("its folder is missing".into()));
+        assert!(!across.settled());
+        assert!(
+            across
+                .summary()
+                .ends_with("1 place refused, and says why below."),
+            "a place refusing approval no longer counts as deleting: {}",
+            across.summary()
+        );
+        across.approved(&drop_folder(), Ok(carried_out(planned(2, &[(4, 4)]), &[])));
+        assert!(across.settled(), "a refused place is settled too");
+
+        let lines: Vec<String> = across.0.iter().map(PlaceDeletion::line).collect();
+        assert_eq!(
+            lines,
+            [
+                "Deleted 1 of 2 kept files. 1 was left kept.",
+                "Refused: its folder is missing",
+                "Deleted 1 kept file.",
+            ]
+        );
+        let outcomes: Vec<(String, Option<ItemOutcome>)> = across
+            .rows()
+            .iter()
+            .map(|r| (r.place.slug(), r.row.outcome()))
+            .collect();
+        assert_eq!(
+            outcomes,
+            [
+                ("source-set:Atari 2600".to_string(), Some(ItemOutcome::Done)),
+                (
+                    "source-set:Atari 2600".to_string(),
+                    Some(ItemOutcome::NotDone)
+                ),
+                ("library-folder:3".to_string(), Some(ItemOutcome::NotDone)),
+                ("ingest-folder:My Drop".to_string(), Some(ItemOutcome::Done)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_deletion_under_review_finds_its_place_by_its_owner() {
+        let set = planned(5, &[(1, 1)]);
+        assert_eq!(
+            owner_place(PlaceKind::SourceSet, &set, |_| None),
+            Some(atari())
+        );
+        assert_eq!(
+            owner_place(PlaceKind::IngestFolder, &set, |_| None),
+            Some(KeptPlace::IngestFolder("Atari 2600".into()))
+        );
+        let mut library = planned(9, &[(2, 1)]);
+        library.owner = DeletionOwner::LibraryFolder(3);
+        assert_eq!(
+            owner_place(PlaceKind::LibraryFolder, &library, |id| (id == 3)
+                .then(|| "play/atari".to_string())),
+            Some(play())
+        );
+        assert_eq!(
+            owner_place(PlaceKind::LibraryFolder, &library, |_| None).map(|p| p.name()),
+            Some("library folder #3".to_string())
+        );
+        let mut forgotten = planned(5, &[(1, 1)]);
+        forgotten.owner = DeletionOwner::Named { id: 4, name: None };
+        assert_eq!(
+            owner_place(PlaceKind::SourceSet, &forgotten, |_| None),
+            None
+        );
+    }
+
+    #[test]
+    fn a_deletion_of_an_unregistered_place_is_refused_here() {
+        let mut forgotten = planned(5, &[(1, 1)]);
+        forgotten.owner = DeletionOwner::Named { id: 4, name: None };
+        let part = PlaceDeletion::loaded(PlaceKind::SourceSet, forgotten, |_| None);
+        assert_eq!(part.place.name(), "An unregistered source set");
+        assert!(part.refused.is_some());
+        let across = Deletions(vec![part]);
+        assert!(across.to_approve().is_empty(), "never approved from here");
+        assert_eq!(across.rows().len(), 1, "its files still show");
+        let part = PlaceDeletion::loaded(PlaceKind::SourceSet, planned(5, &[(1, 1)]), |_| None);
+        assert_eq!(part, PlaceDeletion::planned(atari(), planned(5, &[(1, 1)])));
+        assert_eq!(
+            PlaceKind::AdditionsSet.deletion_path(9),
+            "/additions-kept-deletions/9"
+        );
+    }
+
+    #[test]
+    fn a_plan_that_cant_be_loaded_says_why_and_leaves_the_others() {
+        let across = Deletions(vec![
+            PlaceDeletion::unloaded(PlaceKind::IngestFolder, 7, "not found".into()),
+            PlaceDeletion::planned(atari(), planned(5, &[(1, 1_000)])),
+        ]);
+        assert_eq!(
+            across.0[0].line(),
+            "Refused: its plan couldn't be loaded: not found"
+        );
+        assert_eq!(across.0[0].place.name(), "plan #7");
+        assert_eq!(across.to_approve().len(), 1);
+    }
+
+    #[test]
+    fn deleting_every_file_of_a_place_waits_while_the_filter_text_hides_some() {
+        let rows = places(&every_place());
+        let at = KeptFilter {
+            place: PlaceFilter::One("source-set:Atari 2600".into()),
+            ..KeptFilter::default()
+        };
+        assert_eq!(one_place(&at, "  ", &rows), Ok(atari()));
+        assert!(one_place(&at, "file-1", &rows).is_err());
+        let kept = every_place();
+        let shown: Vec<i64> = kept
+            .iter()
+            .filter(|r| at.shows(r, "FILE-1"))
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(shown, [1], "the text matches as the grid does");
+        let shown: Vec<i64> = kept
+            .iter()
+            .filter(|r| at.shows(r, ""))
+            .map(|r| r.id)
+            .collect();
+        assert_eq!(shown, [1, 3]);
+    }
+
+    #[test]
+    fn library_folders_of_one_path_under_two_roots_are_two_places() {
+        let play = KeptPlace::LibraryFolder {
+            id: 3,
+            path: "play: atari-2600".into(),
+        };
+        let spare = KeptPlace::LibraryFolder {
+            id: 4,
+            path: "spare: atari-2600".into(),
+        };
+        let rows = vec![
+            kept(play.clone(), 1, 1, "2026-01-01T00:00:00Z", None),
+            kept(spare.clone(), 2, 1, "2026-01-01T00:00:00Z", None),
+        ];
+        let labels: Vec<String> = places(&rows).iter().map(KeptPlace::label).collect();
+        assert_eq!(
+            labels,
+            [
+                "library folder play: atari-2600",
+                "library folder spare: atari-2600"
+            ]
+        );
+        assert_ne!(play.slug(), spare.slug());
+    }
+
+    #[test]
+    fn an_old_link_to_a_places_review_opens_it_in_activity() {
+        assert_eq!(
+            play().deletion_href(12),
+            "/activity/kept?place=library-folder%3A3&deleting=library-folder-12"
+        );
+    }
+
+    #[test]
+    fn a_place_refusing_approval_leaves_its_files_not_done_and_the_summary_counts_them() {
+        let mut across = Deletions(vec![
+            PlaceDeletion::planned(atari(), planned(5, &[(1, 1_000)])),
+            PlaceDeletion::planned(play(), planned(9, &[(2, 2_000), (6, 10)])),
+        ]);
+        let mut partly = planned(9, &[(2, 2_000), (6, 10)]);
+        partly.rows[0].kind = KeptDeletionKind::Deleted;
+        across.0[1].deletion = Some(partly);
+        across.approved(&atari(), Ok(carried_out(planned(5, &[(1, 1_000)]), &[])));
+        across.approved(&play(), Err("its folder is missing".into()));
+        assert!(across.settled());
+        let outcomes: Vec<Option<ItemOutcome>> =
+            across.rows().iter().map(|r| r.row.outcome()).collect();
+        assert_eq!(
+            outcomes,
+            [
+                Some(ItemOutcome::Done),
+                Some(ItemOutcome::Done),
+                Some(ItemOutcome::NotDone)
+            ],
+            "an outcome the Service recorded stays; the rest are not done"
+        );
+        assert_eq!(
+            across.rows()[2].row.detail.as_deref(),
+            Some("Its place refused: its folder is missing")
+        );
+        assert_eq!(
+            across.summary(),
+            "Deleted 2 of 3 kept files. 1 place refused, and says why below."
+        );
+        assert_eq!(across.title(), "Delete 3 kept files");
     }
 }

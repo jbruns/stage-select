@@ -278,6 +278,9 @@ pub fn ApproveBar(
     on_approve: Callback<()>,
     #[prop(optional)] on_plan_again: Option<Callback<()>>,
     #[prop(optional, into)] busy: Signal<bool>,
+    /// What approving does that can't be undone, in the bar beside Approve: "A deleted kept file is gone for good."
+    #[prop(optional, into)]
+    note: Option<String>,
 ) -> impl IntoView {
     view! {
         <div class="actions plan-approve">
@@ -305,6 +308,7 @@ pub fn ApproveBar(
                     </button>
                 })
             }}
+            {note.filter(|n| !n.is_empty()).map(|n| view! { <p class="note">{n}</p> })}
         </div>
         {move || approval.get().notice().map(|said| view! { <Message kind=MessageKind::NOTICE>{said}</Message> })}
     }
