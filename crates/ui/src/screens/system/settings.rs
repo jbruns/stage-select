@@ -11,7 +11,7 @@ use stage_select_api::build::{ChangeLibraryFolder, LibraryFolder};
 use stage_select_api::storage::{StoragePolicy, StorageScope, is_disc_system};
 use stage_select_api::{
     AuditSummary, Dat, DatChange, DatFormat, Placements, ProfileRecord, SetDat, SetFollow,
-    SetHoldingFolder, SetRepairsMayChange, SourceSetChanged, SourceSetRecord,
+    SetHoldingFolder, SetRepairsMayChange, SourceSetChanged, SourceSetRecord, SourceSetSystem,
 };
 
 use super::SystemContext;
@@ -48,7 +48,7 @@ use crate::storage_model::{
 };
 use crate::system_model::settings::{
     FolderProfile, Rare, additions_line, folder_profiles, others_of_dat, profile_choices,
-    reach_line, set_aside_href, uses_line,
+    profile_system, reach_line, set_aside_href, uses_line,
 };
 
 /// What following a DAT does.
@@ -202,7 +202,7 @@ fn SourceSetSettings(cx: SystemContext) -> impl IntoView {
             <Choice
                 checked=follows
                 on_change=follow
-                note=|| view! {
+                note=move || view! {
                     {FOLLOW_NOTE}
                     " Fetching its DAT: "
                     <A href=dat_href(&dat.get().unwrap_or_default())>"where it stands"</A>
@@ -580,17 +580,19 @@ fn note(
 fn LibraryFolders(cx: SystemContext) -> impl IntoView {
     let live = use_live();
     let writes = api::writes();
-    let system = Memo::new(move |_| {
-        cx.facts
-            .with(|f| f.as_ref().map(|f| f.summary.set.dat.clone()))
-    });
+    // A profile files this system's settings under the name its DAT's header gives it, which `/systems` reports,
+    // not under the DAT's own name.
     let loaded = LocalResource::new(move || {
         live.settled.track();
         writes.track();
         async move {
             let folders = api::get::<Vec<LibraryFolder>>("/libraries").await?;
             let profiles = api::get::<Vec<ProfileRecord>>("/profiles").await?;
-            Ok::<_, String>((folders, profiles))
+            // Without them, each folder still shows, saying it can't tell whether additions are built.
+            let systems = api::get::<Vec<SourceSetSystem>>("/systems")
+                .await
+                .unwrap_or_default();
+            Ok::<_, String>((folders, profiles, systems))
         }
     });
     // The last folders and profiles loaded, kept while they load again.
@@ -602,31 +604,14 @@ fn LibraryFolders(cx: SystemContext) -> impl IntoView {
     );
     let problem = RwSignal::new(None::<String>);
     let changing = RwSignal::new(false);
-    let rebind = Callback::new(move |(id, profile): (i64, String)| {
-        changing.set(true);
-        problem.set(None);
-        let request = ChangeLibraryFolder {
-            source_set: None,
-            profile: Some(profile),
-        };
-        leptos::task::spawn_local(async move {
-            if let Err(message) =
-                api::patch::<_, LibraryFolder>(&format!("/libraries/{id}"), &request).await
-            {
-                problem.set(Some(format!(
-                    "Couldn't change the library folder's selection profile: {message}"
-                )));
-            }
-            changing.set(false);
-        });
-    });
     view! {
         {move || {
-            let system = system.get()?;
             Some(match good.get()? {
                 Err(message) => view! { <Problem message /> }.into_any(),
-                Ok((folders, profiles)) => {
-                    let rows = folder_profiles(&folders, &profiles, &cx.name(), &system);
+                Ok((folders, profiles, systems)) => {
+                    let name = cx.name();
+                    let system = profile_system(&systems, &name).map(str::to_owned);
+                    let rows = folder_profiles(&folders, &profiles, &name, system.as_deref());
                     if rows.is_empty() {
                         return Some(view! {
                             <div class="set">
@@ -643,7 +628,7 @@ fn LibraryFolders(cx: SystemContext) -> impl IntoView {
                     rows.into_iter()
                         .map(|row| {
                             let choices = profile_choices(&profiles, &row.profile);
-                            view! { <FolderSetting row choices system=system.clone() changing rebind /> }
+                            view! { <FolderSetting row choices system=system.clone() changing problem /> }
                         })
                         .collect_view()
                         .into_any()
@@ -652,7 +637,7 @@ fn LibraryFolders(cx: SystemContext) -> impl IntoView {
         }}
         {move || problem.get().map(|message| view! { <Problem message /> })}
         {move || {
-            good.with(|g| matches!(g, Some(Ok((folders, _))) if folders.iter().any(|f| f.source_set == cx.name())))
+            good.with(|g| matches!(g, Some(Ok((folders, _, _))) if folders.iter().any(|f| f.source_set == cx.name())))
                 .then(|| view! {
                     <div class="set">
                         <small>"Another selection profile changes what the folder's next plan builds."</small>
@@ -667,13 +652,38 @@ fn LibraryFolders(cx: SystemContext) -> impl IntoView {
 fn FolderSetting(
     row: FolderProfile,
     choices: Vec<String>,
-    system: String,
+    /// The name profiles file this system under; `None` when its DAT can't be read.
+    system: Option<String>,
     changing: RwSignal<bool>,
-    rebind: Callback<(i64, String)>,
+    problem: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let id = row.id;
     let select = format!("folder-{id}-profile");
     let current = row.profile.clone();
+    let node = NodeRef::<leptos::html::Select>::new();
+    let saved = StoredValue::new(row.profile.clone());
+    let rebind = move |profile: String| {
+        changing.set(true);
+        problem.set(None);
+        let request = ChangeLibraryFolder {
+            source_set: None,
+            profile: Some(profile),
+        };
+        leptos::task::spawn_local(async move {
+            if let Err(message) =
+                api::patch::<_, LibraryFolder>(&format!("/libraries/{id}"), &request).await
+            {
+                // The folder keeps its profile, so its select shows it again.
+                if let Some(select) = node.get_untracked() {
+                    select.set_value(&saved.get_value());
+                }
+                problem.set(Some(format!(
+                    "Couldn't change the library folder's selection profile: {message}"
+                )));
+            }
+            changing.set(false);
+        });
+    };
     let options = choices
         .into_iter()
         .map(|p| {
@@ -681,7 +691,13 @@ fn FolderSetting(
             view! { <option value=p.clone() selected=selected>{p.clone()}</option> }
         })
         .collect_view();
-    let edit = scoped_profile_href(&row.profile, Some(&system));
+    // Without the system's name, the profile opens on its defaults: a scope under the DAT's name is one no build
+    // reads.
+    let edit = scoped_profile_href(&row.profile, system.as_deref());
+    let edit_label = match system {
+        Some(_) => format!("Edit it in {} for this system", row.profile),
+        None => format!("Open {}", row.profile),
+    };
     view! {
         <div class="set folder-set">
             <A href=format!("/libraries/{id}")><code class="path">{row.place.clone()}</code></A>
@@ -689,15 +705,16 @@ fn FolderSetting(
             <label for=select.clone()>"Selection profile"</label>
             <select
                 id=select
+                node_ref=node
                 disabled=changing
-                on:change=move |ev| rebind.run((id, event_target_value(&ev)))
+                on:change=move |ev| rebind(event_target_value(&ev))
             >
                 {options}
             </select>
             <span>"Build additions too"</span>
             <span class="val">{additions_line(row.additions)}</span>
             <small>
-                <A href=edit>{format!("Edit it in {} for this system", row.profile)}</A>
+                <A href=edit>{edit_label}</A>
                 ". "
                 {uses_line(&row.profile, row.uses)}
             </small>

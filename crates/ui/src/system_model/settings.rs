@@ -2,7 +2,7 @@
 //! Source Set with their Selection Profiles.
 
 use stage_select_api::build::LibraryFolder;
-use stage_select_api::{ProfileRecord, SourceSetRecord};
+use stage_select_api::{ProfileRecord, SourceSetRecord, SourceSetSystem};
 
 /// The other Source Sets bound to `dat` than `this`, by name: a Storage Policy override of the System reaches them
 /// too.
@@ -33,19 +33,39 @@ pub struct FolderProfile {
     /// Where it is, as "root: path".
     pub place: String,
     pub profile: String,
-    /// Whether the profile's latest version builds this System's additions; `None` before its first save, or when
-    /// the profile is gone.
-    pub additions: Option<bool>,
+    /// Whether the profile's latest version builds this System's additions.
+    pub additions: Additions,
     /// How many Library Folders use the profile, this one among them.
     pub uses: usize,
 }
 
-/// The Library Folders built from Source Set `set`, of System `system`, each with its profile.
+/// Whether a profile builds a System's additions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Additions {
+    On,
+    Off,
+    /// The profile has no saved version, or is gone.
+    NotSaved,
+    /// The System's name, which a profile files its settings under, isn't known: its DAT can't be read.
+    Unknown,
+}
+
+/// The name a Selection Profile files Source Set `set`'s System under: the system its DAT's header names, as
+/// `GET /systems` reports it, not the DAT's `<provider>/<name>`. `None` when its DAT can't be read.
+pub fn profile_system<'a>(systems: &'a [SourceSetSystem], set: &str) -> Option<&'a str> {
+    systems
+        .iter()
+        .find(|s| s.source_set == set)
+        .and_then(|s| s.system.as_deref())
+}
+
+/// The Library Folders built from Source Set `set`, each with its profile. `system` is the name profiles file the
+/// System under ([`profile_system`]).
 pub fn folder_profiles(
     folders: &[LibraryFolder],
     profiles: &[ProfileRecord],
     set: &str,
-    system: &str,
+    system: Option<&str>,
 ) -> Vec<FolderProfile> {
     folders
         .iter()
@@ -56,9 +76,17 @@ pub fn folder_profiles(
                 id: f.id,
                 place: format!("{}: {}", f.root, f.path),
                 profile: f.profile.clone(),
-                additions: profile
-                    .and_then(|p| p.latest.as_ref())
-                    .map(|v| v.profile.systems.get(system).is_some_and(|s| s.additions)),
+                additions: match (profile.and_then(|p| p.latest.as_ref()), system) {
+                    (None, _) => Additions::NotSaved,
+                    (Some(_), None) => Additions::Unknown,
+                    (Some(v), Some(system)) => {
+                        if v.profile.systems.get(system).is_some_and(|s| s.additions) {
+                            Additions::On
+                        } else {
+                            Additions::Off
+                        }
+                    }
+                },
                 uses: profile.map_or(1, |p| p.library_folders.len().max(1)),
             }
         })
@@ -66,11 +94,12 @@ pub fn folder_profiles(
 }
 
 /// Whether a profile builds this System's additions, as the column says it.
-pub fn additions_line(additions: Option<bool>) -> &'static str {
+pub fn additions_line(additions: Additions) -> &'static str {
     match additions {
-        Some(true) => "On for this system",
-        Some(false) => "Off for this system",
-        None => "Not saved yet",
+        Additions::On => "On for this system",
+        Additions::Off => "Off for this system",
+        Additions::NotSaved => "Not saved yet",
+        Additions::Unknown => "Can't tell: its system's name isn't known",
     }
 }
 
@@ -138,7 +167,7 @@ pub fn set_aside_href(name: &str, plan: i64) -> String {
 mod tests {
     use serde_json::json;
     use stage_select_api::build::LibraryFolder;
-    use stage_select_api::{ProfileRecord, SourceSetRecord};
+    use stage_select_api::{ProfileRecord, SourceSetRecord, SourceSetSystem};
 
     use super::*;
 
@@ -151,6 +180,8 @@ mod tests {
     }
 
     const GB: &str = "No-Intro/Nintendo - Game Boy";
+    /// The system a profile files the Game Boy's settings under: the DAT header's name, not the DAT's.
+    const GB_SYSTEM: &str = "Nintendo - Game Boy (No-Intro)";
 
     /// The override is per System: it names the other Source Sets of the DAT it reaches, and says when there are
     /// none.
@@ -214,13 +245,13 @@ mod tests {
         ];
         let profiles = [
             profile("Everyday", None, &[1, 2]),
-            profile("Handheld", Some(GB), &[3]),
+            profile("Handheld", Some(GB_SYSTEM), &[3]),
             ProfileRecord {
                 latest: None,
                 ..profile("Draft", None, &[4])
             },
         ];
-        let rows = folder_profiles(&folders, &profiles, "Game Boy", GB);
+        let rows = folder_profiles(&folders, &profiles, "Game Boy", Some(GB_SYSTEM));
         let shown: Vec<_> = rows
             .iter()
             .map(|r| (r.id, r.profile.as_str(), r.additions, r.uses))
@@ -228,14 +259,14 @@ mod tests {
         assert_eq!(
             shown,
             [
-                (1, "Everyday", Some(false), 2),
-                (3, "Handheld", Some(true), 1),
-                (4, "Draft", None, 1),
+                (1, "Everyday", Additions::Off, 2),
+                (3, "Handheld", Additions::On, 1),
+                (4, "Draft", Additions::NotSaved, 1),
             ]
         );
-        assert_eq!(additions_line(Some(true)), "On for this system");
-        assert_eq!(additions_line(Some(false)), "Off for this system");
-        assert_eq!(additions_line(None), "Not saved yet");
+        assert_eq!(additions_line(Additions::On), "On for this system");
+        assert_eq!(additions_line(Additions::Off), "Off for this system");
+        assert_eq!(additions_line(Additions::NotSaved), "Not saved yet");
         assert_eq!(
             uses_line("Everyday", 2),
             "Saving Everyday changes every library folder that uses it: 2 now."
@@ -262,6 +293,36 @@ mod tests {
             set_aside_href("Game Boy", 7),
             "/systems/Game%20Boy/repair?plan=7"
         );
+    }
+
+    /// A profile files a system's settings under the DAT header's system name, which differs from the DAT's name:
+    /// one filed under the DAT's name is read by no build, so it doesn't count; and with no system name known, the
+    /// column can't tell.
+    #[test]
+    fn a_profile_is_read_under_the_dat_headers_system_name_not_the_dats() {
+        let folders = [folder(1, "Game Boy", "Handheld")];
+        let under_dat = [profile("Handheld", Some(GB), &[1])];
+        let under_system = [profile("Handheld", Some(GB_SYSTEM), &[1])];
+        let additions = |profiles: &[ProfileRecord], system| {
+            folder_profiles(&folders, profiles, "Game Boy", system)[0].additions
+        };
+        assert_eq!(additions(&under_dat, Some(GB_SYSTEM)), Additions::Off);
+        assert_eq!(additions(&under_system, Some(GB_SYSTEM)), Additions::On);
+        assert_eq!(additions(&under_system, None), Additions::Unknown);
+        assert_eq!(
+            additions_line(Additions::Unknown),
+            "Can't tell: its system's name isn't known"
+        );
+
+        let systems: Vec<SourceSetSystem> = serde_json::from_value(json!([
+            { "source_set": "NES", "system": "Nintendo - NES (No-Intro)" },
+            { "source_set": "Game Boy", "system": GB_SYSTEM },
+            { "source_set": "Unread", "system": null },
+        ]))
+        .unwrap();
+        assert_eq!(profile_system(&systems, "Game Boy"), Some(GB_SYSTEM));
+        assert_eq!(profile_system(&systems, "Unread"), None);
+        assert_eq!(profile_system(&systems, "Gone"), None);
     }
 
     /// A folder can be bound to a saved, unretired profile, or keep the retired one it has.
