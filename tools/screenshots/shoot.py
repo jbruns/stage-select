@@ -93,8 +93,9 @@ activity-kept-place) they assert the selection bar sits above the rows saying wh
 every kept file of a place is refused until one place is chosen; kept-deletion-old-link and kept-restore-old-link
 assert a saved link to a library folder's own deletion review, or to an ingest folder's own restore review, lands on
 that review in Activity; kept-restore asserts the restore's review puts Approve above the files and says what a
-restore does for the ingest folder; and ingest-kept and source-set-kept assert a place's own kept files are a link
-into Activity, with no list of their own. On the system page (the system-* screens and
+restore does for the ingest folder; source-set-kept asserts a source set's own kept files are a link into Activity,
+with no list of its own; and ingest-kept asserts a saved link to an ingest folder's kept tab opens Activity's kept files
+filtered to it. On the system page (the system-* screens and
 the old source-set ones), the pipeline shows five stages with the path's stage the one selected and no `tab` left in
 the query, each lands on the stage LANDS_ON names (an old `?tab=` link redirects to its stage), system-audit-failed
 says what failed and offers "Audit again", system-audit-no-game lists the entries of no game, and
@@ -755,7 +756,15 @@ def layout(page, name, width):
             f"overwritten ({k['nothingOverwritten']}), and the ingest folder's line says what a restore does there "
             f"({k['linesText']!r})",
         ))
-    if name in ("ingest-kept", "source-set-kept"):
+    if name == "ingest-kept":
+        here = urllib.parse.urlsplit(page.url)
+        query = urllib.parse.parse_qs(here.query)
+        results.append((
+            here.path == "/activity/kept" and query.get("place") == ["ingest-folder:drop"],
+            f"{name} at {width}: a saved link to an ingest folder's kept files opens Activity's list, filtered to it "
+            f"({here.path}?{here.query})",
+        ))
+    if name == "source-set-kept":
         k = page.evaluate(KEPT_MEASURE)
         results.append((
             k["grid"] is None and k["openInActivity"],

@@ -2759,11 +2759,10 @@ Its screens:
   filter, sort and open row stay in the query, and an old `?tab=` link opens the stage that now holds it. A system
   whose latest audit failed, with none finished since, shows **Audit failed**.
   - **Source** shows its root and path, DAT, evidence and when it was registered, and its kept files and additions as
-    counts that open their lists: its kept files here (`?view=kept`), its additions on the Ingest page's Additions
-    lens, filtered to its DAT. When its folder can't be used, it says what is
+    counts that open their lists: its kept files in Activity's **Kept files**, its additions on the Ingest page's
+    Additions lens, each filtered to it. When its folder can't be used, it says what is
     wrong and offers **Audit again** and your roots. **Permissions** lists what its latest check for changes found
-    differs from your permission policy, as a library folder's does; **Kept files** lists what its repairs set aside,
-    where you pick some and approve deleting them, or restoring them where they were. **History** is one timeline of its
+    differs from your permission policy, as a library folder's does; **History** is one timeline of its
     audits, repairs, ingests into it, builds from it and what made it stale (checks that found changes and newer
     revisions of the DAT it follows), newest first; a past audit opens read-only. **Change DAT…** binds it to another
     DAT of the same DAT format, showing what that changes first. Its settings follow, until they move to a column of
@@ -2966,8 +2965,8 @@ Its screens:
   of every ingest folder in one list, each with its folder and a status: arriving (with how often the folder is
   scanned), matches a source set, duplicate, no DAT match, DAT file, unreadable, dismissed, moving or done. The
   **Folder** filter (`?folder=<root>`) shows one folder's items, and beside it that folder's own actions: register
-  it, **Scan now**, its **Kept files** in Activity, and **Restore or delete kept files**, its own kept files, where
-  you pick some and review restoring them into the folder or deleting them. A line under the filter says when the
+  it, **Scan now**, and its **Kept files**, which open Activity's kept files filtered to it, where you restore or
+  delete them. A line under the filter says when the
   folder was last scanned and how often it is. Each item shows its folder and its system: the source set it fills,
   or the system you add it to. An item that matches only games outside their source set's coverage reads "Outside your coverage" where its
   proposal would be, and "Coverage unknown" when the clone lists aren't there to tell; neither fills the game. A strip above the list counts the items of each status and offers what you can decide for all of them at
@@ -2985,7 +2984,8 @@ Its screens:
   approve it before anything moves. Dismissing moves nothing. A plan waiting for your approval, and one you approved
   that is still moving items, show above the list with a link to it, and each item being moved shows as moving, then
   as done or with what went wrong, without reloading. An old link to an ingest folder (`/ingest/<root>`) opens this
-  page filtered to it, and one naming a plan opens that plan.
+  page filtered to it, one naming a plan opens that plan, and one to its kept files, or to a review of
+  restoring or deleting them, opens that in Activity.
   **Additions** says how many additions it lists and their size in all, and lists every system's additions, with each one's state, name, system, where it came from and size;
   counts by state filter it, and the **System** filter (`?system=`) shows one system's, as a source set's overview
   links here. Check additions and choose **Download** (one at a time), **Retire…** or **Restore…**: retiring and

@@ -661,15 +661,14 @@ lens's own filter). Its pure logic is `ingest_model` and `additions_model`.
 
 - **Items** fetches every ingest root, then each registered folder's items and plans (no API of its own), and lists
   the items as one list (`ingest_model::merged`), filtered by `folder`. The folder filter carries that folder's own
-  actions (register, Scan now, its kept files in Activity, and its own kept files at `view=kept`, where restoring
-  lives until it moves to Activity). A plan is one folder's: every decision, from the strip, the bar, a row or the
+  actions (register, Scan now, and its kept files, a link into Activity's list filtered to it). A plan is one folder's: every decision, from the strip, the bar, a row or the
   staged **Your choice** column, goes through `ingest_model::asks`, which makes at most one plan per folder per press (approving one makes the
   folder's others stale), holding the folder's other planned decisions staged with a note, plus its dismissals;
   one plan alone opens at `?folder=<root>&view=plan&plan=<id>`, in the list's place, and several are listed with
   what each came to (`ingest_model::Made`); a refused request names its items, which keep the decision staged. **Plan
   N decisions** plans only the picks on rows the folder, status and text filters show, and counts the hidden ones
-  apart: never act on rows the Operator didn't see. An old `/ingest/:root` lands here through `folder_redirect`, its Plan and
-  Kept tabs, or a `plan` alone, becoming `view`.
+  apart: never act on rows the Operator didn't see. An old `/ingest/:root` lands here through `folder_redirect`, its Plan tab, or a `plan` alone, becoming
+  `view`; its Kept tab, and a saved `kept-deletion` or `kept-restore` review, land in Activity's kept files.
 - **Additions** is `screens::additions::AdditionsList` as a managed list: counts by state (`state`), a `system`
   filter, and a bar with Download (one at a time, `GET /additions/{id}/file`), Restore… and Retire…, each a
   `direct_review` over the rows seen checked when it was chosen (`additions_model::Change`), held in a signal: a

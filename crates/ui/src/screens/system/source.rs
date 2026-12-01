@@ -132,13 +132,6 @@ fn Main(cx: SystemContext) -> impl IntoView {
             })
         })
     });
-    let link = move |view: &'static str, n: usize, one: &'static str, many: &'static str| {
-        let href = format!(
-            "{}?{VIEW}={view}",
-            stage_href(&name.get_value(), Stage::Source)
-        );
-        view! { <A href=href>{count(n, one, many)}</A> }
-    };
     let facts = move || {
         let (set, latest, _) = shown.get()?;
         Some(view! {

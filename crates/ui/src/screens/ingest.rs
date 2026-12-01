@@ -23,8 +23,7 @@ use crate::api;
 use crate::app::{Loading, navigator, use_ingest_changed};
 use crate::events::use_live;
 use crate::ingest_model::{
-    self, Ask, Asked, Choices, Count, Decision, FOLDER, FolderItem, Lens, Made, VIEW, VIEW_KEPT,
-    VIEW_PLAN,
+    self, Ask, Asked, Choices, Count, Decision, FOLDER, FolderItem, Lens, Made, VIEW, VIEW_PLAN,
 };
 use crate::kept_model::KeptPlace;
 use crate::model::when;
@@ -47,7 +46,6 @@ use crate::screens::additions::{
     AdditionFields, AdditionsList, SYSTEM, SetView, in_system, new_addition,
 };
 use crate::screens::ingest_plan::IngestPlanReview;
-use crate::screens::kept::KeptFiles;
 use crate::screens::lifecycle::{LifecycleSection, Paths, UnregisterAction};
 use crate::screens::source_sets::set_href;
 use crate::source_set_model::PageTab;
@@ -198,13 +196,6 @@ fn ItemsLens() -> impl IntoView {
                     });
                     view! { <FolderPlan shown refresh /> }.into_any()
                 }
-                (Some(root), Some(VIEW_KEPT)) => view! {
-                    <p>
-                        <A href=ingest_model::ingest_href(Some(&root))>"Back to the items"</A>
-                    </p>
-                    <KeptFiles place=KeptPlace::IngestFolder(root) refresh />
-                }
-                .into_any(),
                 _ => view! { <Items latest folder refresh edits picks /> }.into_any(),
             }
         }}
@@ -311,7 +302,6 @@ fn FolderBar(
                             <LabelledIcon glyph=Glyph::RefreshCw label="Scan now" />
                         </button>
                         <A href=kept.kept_href()>"Kept files"</A>
-                        <A href=ingest_model::kept_view_href(&f.root)>"Restore or delete kept files"</A>
                     }
                     .into_any()
                 }

@@ -607,11 +607,9 @@ pub fn plan_made_link(plan: &IngestPlan) -> Option<Link> {
 
 /// The `folder` URL value: the one Ingest Folder the Items lens shows, by its Root's name.
 pub const FOLDER: &str = "folder";
-/// The `view` URL value: with a folder chosen, one of its own views in the list's place: its plan (`plan`) or its
-/// own kept files (`kept`).
+/// The `view` URL value: with a folder chosen, its plan (`plan`) in the list's place.
 pub const VIEW: &str = "view";
 pub const VIEW_PLAN: &str = "plan";
-pub const VIEW_KEPT: &str = "kept";
 
 /// An item with the Ingest Folder it is in, by its Root's name.
 #[derive(Debug, Clone, PartialEq)]
@@ -928,21 +926,28 @@ pub fn plan_href(folder: &str, plan: i64) -> String {
     )
 }
 
-/// `folder`'s own kept files, where restoring them is planned and reviewed, in the Items lens's list's place.
-pub fn kept_view_href(folder: &str) -> String {
-    format!(
-        "/ingest{}",
-        query_string(&[
-            (FOLDER.into(), folder.into()),
-            (VIEW.into(), VIEW_KEPT.into()),
-        ])
-    )
-}
-
 /// Where an old link to an Ingest Folder's own page, `/ingest/{root}` with the query `pairs`, goes: the Items lens
-/// filtered to the folder, its Plan tab now the folder's plan view and its Kept tab the folder's own kept files, the
-/// rest of the query kept.
+/// filtered to the folder, its Plan tab now the folder's plan view, the rest of the query kept. Its Kept tab is
+/// Activity's kept files filtered to the folder, and a saved review there of deleting or restoring them
+/// (`kept-deletion`, `kept-restore`) reopens in Activity.
 pub fn folder_redirect(root: &str, pairs: &[(String, String)]) -> String {
+    let value = |key: &str| {
+        pairs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    let place = crate::kept_model::KeptPlace::IngestFolder(root.to_string());
+    let review = |key: &str| value(key).and_then(|v| v.parse::<i64>().ok());
+    if let Some(deletion) = review("kept-deletion") {
+        return place.deletion_href(deletion);
+    }
+    if let Some(restore) = review("kept-restore") {
+        return place.restore_href(restore);
+    }
+    if value("tab") == Some("kept") {
+        return place.kept_href();
+    }
     let mut out = vec![(FOLDER.to_string(), root.to_string())];
     // An older link named a plan alone, which opened the plan tab.
     let tab = pairs.iter().any(|(k, _)| k == "tab");
@@ -955,7 +960,7 @@ pub fn folder_redirect(root: &str, pairs: &[(String, String)]) -> String {
     for (k, v) in pairs {
         match (k.as_str(), v.as_str()) {
             (FOLDER, _) => {}
-            ("tab", tab @ (VIEW_PLAN | VIEW_KEPT)) => out.push((VIEW.into(), tab.into())),
+            ("tab", VIEW_PLAN) => out.push((VIEW.into(), VIEW_PLAN.into())),
             ("tab", _) => {}
             _ => out.push((k.clone(), v.clone())),
         }
@@ -975,6 +980,8 @@ pub fn additions_redirect(pairs: &[(String, String)]) -> String {
 mod tests {
     use super::*;
     use stage_select_api::ingest::ItemMove;
+
+    use crate::kept_model::KeptPlace;
 
     #[test]
     fn a_dat_shows_its_name_not_its_checksum_but_a_game_file_keeps_its_own() {
@@ -1854,10 +1861,21 @@ mod tests {
             "/ingest?folder=drop&view=plan&plan=7",
             "its plan tab is the folder's plan, in the list's place"
         );
+        let drop = KeptPlace::IngestFolder("drop".into());
+        assert_eq!(
+            folder_redirect("drop", &pairs(&[("tab", "kept")])),
+            drop.kept_href(),
+            "its kept tab is Activity's kept files, filtered to the folder"
+        );
         assert_eq!(
             folder_redirect("drop", &pairs(&[("tab", "kept"), ("kept-restore", "3")])),
-            "/ingest?folder=drop&view=kept&kept-restore=3",
-            "its kept tab is the folder's own kept files, where restoring is reviewed"
+            drop.restore_href(3),
+            "a saved review of restoring its kept files reopens in Activity"
+        );
+        assert_eq!(
+            folder_redirect("drop", &pairs(&[("tab", "kept"), ("kept-deletion", "4")])),
+            drop.deletion_href(4),
+            "a saved review of deleting its kept files reopens in Activity"
         );
         assert_eq!(
             folder_redirect("drop", &pairs(&[("plan", "7")])),
@@ -1871,7 +1889,7 @@ mod tests {
         );
         assert_eq!(
             folder_redirect("drop", &pairs(&[("tab", "kept"), ("plan", "7")])),
-            "/ingest?folder=drop&view=kept&plan=7",
+            drop.kept_href(),
             "a tab the link names wins"
         );
         assert_eq!(
