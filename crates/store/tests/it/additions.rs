@@ -2493,3 +2493,63 @@ fn an_additions_old_file_stays_while_its_new_file_is_not_written() {
         "the addition's old file stays while its new file is not in place"
     );
 }
+
+/// Reads all of `file`.
+fn read_all(mut file: std::fs::File) -> Vec<u8> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).unwrap();
+    bytes
+}
+
+#[test]
+fn an_additions_own_file_is_read_while_it_is_that_file_and_nothing_else_is() {
+    let env = with_hack();
+    let a = env.only_addition();
+    let zip = env.additions().join("My Hack.zip");
+    let published = std::fs::read(&zip).unwrap();
+    let before = files(&env.additions());
+
+    let (addition, file) = env.store.open_addition_file(a.id).unwrap();
+    assert_eq!(addition.id, a.id);
+    assert_eq!(read_all(file.expect("its published file")), published);
+    assert_eq!(
+        files(&env.additions()),
+        before,
+        "reading its file changes nothing"
+    );
+
+    env.store.retire_addition(a.id).unwrap();
+    assert!(
+        matches!(env.store.open_addition_file(a.id), Err(Error::Conflict(_))),
+        "a file being moved is not read"
+    );
+    env.settle();
+    let (_, file) = env.store.open_addition_file(a.id).unwrap();
+    assert_eq!(
+        read_all(file.expect("its kept file")),
+        published,
+        "a retired addition's file is read from the kept files"
+    );
+    env.store.restore_addition(a.id).unwrap();
+    env.settle();
+
+    // Another file at its name is not its file, nor is a symlink to it.
+    let aside = env.tmp.path().join("aside.zip");
+    std::fs::rename(&zip, &aside).unwrap();
+    write_file(&zip, b"something else");
+    assert!(env.store.open_addition_file(a.id).unwrap().1.is_none());
+    std::fs::remove_file(&zip).unwrap();
+    std::os::unix::fs::symlink(&aside, &zip).unwrap();
+    assert!(env.store.open_addition_file(a.id).unwrap().1.is_none());
+    std::fs::remove_file(&zip).unwrap();
+    assert!(
+        env.store.open_addition_file(a.id).unwrap().1.is_none(),
+        "a file that is gone is gone"
+    );
+
+    assert!(matches!(
+        env.store.open_addition_file(a.id + 1000),
+        Err(Error::NotFound(_))
+    ));
+}

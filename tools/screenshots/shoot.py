@@ -38,7 +38,8 @@ target/screenshots/.work/<label>/:
   approval; play/game-boy-built, built, so its overview lists the games its source set lacks; and
   play/atari-2600-cleanup, built, then given a stray file and checked, and a cleanup planned that sets the stray file
   aside, so its plan tab shows a cleanup plan;
-- the ingest folder `drop`, scanned, holding a file that a source set is missing and one nobody knows;
+- the ingest folder `drop`, scanned, holding a file that a source set is missing and one nobody knows, and the ingest
+  folder `downloads`, scanned, holding one more file nobody knows, so the Ingest page lists the items of two folders;
 - the root `additions`, of kind additions, with one Game Boy addition added from `drop` through an approved plan;
 - kept files: play/atari-2600-spare, built, then two strays set aside from it by an approved cleanup, with a plan to
   delete them waiting for approval; and a file discarded from `drop` through an approved plan, with a plan to
@@ -92,8 +93,9 @@ activity-kept-place) they assert the selection bar sits above the rows saying wh
 every kept file of a place is refused until one place is chosen; kept-deletion-old-link and kept-restore-old-link
 assert a saved link to a library folder's own deletion review, or to an ingest folder's own restore review, lands on
 that review in Activity; kept-restore asserts the restore's review puts Approve above the files and says what a
-restore does for the ingest folder; and ingest-kept and source-set-kept assert a place's own kept files are a link
-into Activity, with no list of their own. On the system page (the system-* screens and
+restore does for the ingest folder; source-set-kept asserts a source set's own kept files are a link into Activity,
+with no list of its own; and ingest-kept asserts a saved link to an ingest folder's kept tab opens Activity's kept files
+filtered to it. On the system page (the system-* screens and
 the old source-set ones), the pipeline shows five stages with the path's stage the one selected and no `tab` left in
 the query, each lands on the stage LANDS_ON names (an old `?tab=` link redirects to its stage), system-audit-failed
 says what failed and offers "Audit again", system-audit-no-game lists the entries of no game, and
@@ -136,8 +138,13 @@ groups 240px and the setting pane 340px, stacked at 1000; every group's glance h
 changing the setting does. settings-romm and settings-notifications assert the token, webhook URL and secret fields
 are empty, and settings-romm's pane shows the connection and RomM's platforms. settings-override gives the Game Boy's
 DAT its own source set format in the page's own reading of /storage-policy (the store is untouched), asserts the pane
-lists it with its source set, resets it, asserts "1 unsaved change" and discards. Later slices add
-theirs to LAYOUT_SCREENS and `layout`.
+lists it with its source set, resets it, asserts "1 unsaved change" and discards.
+On Ingest, ingest lists the items of both
+ingest folders in one list and ingest-folder only drop's; additions asserts the selection bar sits above the additions;
+ingest-old-link and additions-old-link assert a saved link to an ingest folder's plan, and to the additions, land on
+the Ingest page, and system-additions-old-view a source set's old additions view on the Additions lens filtered to
+its DAT; additions-retire checks every addition, chooses Retire… and asserts the review leads with what it
+does and puts Approve above the additions, approving nothing. Later slices add theirs to LAYOUT_SCREENS and `layout`.
 """
 
 import argparse
@@ -224,10 +231,14 @@ SCREENS = {
     "library-folder-deletion": "/libraries/{deleting_library}?tab=plan",
     "library-delete": "/libraries/{deleting_library}",
     "build": "/builds/{build}",
-    "additions": "/additions",
-    "source-set-additions": "/systems/{additions_set}?tab=additions",
+    "additions": "/ingest?tab=additions",
+    "additions-old-link": "/additions",
+    "additions-retire": "/ingest?tab=additions",
+    "source-set-additions": "/systems/{additions_set}/source",
+    "system-additions-old-view": "/systems/{additions_set}/source?view=additions",
     "ingest": "/ingest",
-    "ingest-folder": "/ingest/drop",
+    "ingest-folder": "/ingest?folder=drop",
+    "ingest-old-link": "/ingest/drop?tab=plan&plan={addition_plan}",
     "ingest-kept": "/ingest/drop?tab=kept",
     "kept-restore": "/activity/kept?restoring=ingest-folder-{ingest_restore}",
     "kept-restore-old-link": "/ingest/drop?tab=kept&kept-restore={ingest_restore}",
@@ -354,7 +365,9 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "settings", "roots", "storage", "settings-source-sets", "settings-jobs", "settings-fetching",
                   "settings-ingest", "settings-romm", "settings-notifications", "settings-permissions",
                   "settings-override", "operations", "operations-calibration", "operations-fetching", "unregistered",
-                  "about"}
+                  "about",
+                  "ingest", "ingest-folder", "ingest-old-link", "additions", "additions-old-link", "additions-retire",
+                  "system-additions-old-view"}
 
 # Where each Settings screen lands, as (path, the setting in hand): `/settings` alone on Storage, and each old tab on
 # the group that holds its settings.
@@ -743,7 +756,15 @@ def layout(page, name, width):
             f"overwritten ({k['nothingOverwritten']}), and the ingest folder's line says what a restore does there "
             f"({k['linesText']!r})",
         ))
-    if name in ("ingest-kept", "source-set-kept"):
+    if name == "ingest-kept":
+        here = urllib.parse.urlsplit(page.url)
+        query = urllib.parse.parse_qs(here.query)
+        results.append((
+            here.path == "/activity/kept" and query.get("place") == ["ingest-folder:drop"],
+            f"{name} at {width}: a saved link to an ingest folder's kept files opens Activity's list, filtered to it "
+            f"({here.path}?{here.query})",
+        ))
+    if name == "source-set-kept":
         k = page.evaluate(KEPT_MEASURE)
         results.append((
             k["grid"] is None and k["openInActivity"],
@@ -764,6 +785,36 @@ def layout(page, name, width):
             f"{name} at {width}: an old link to the Fetching tab opens the Revisions list, which carries fetching "
             f"(open view: {current!r})",
         ))
+    if name in ("ingest", "ingest-folder"):
+        folders = page.evaluate(FOLDERS_SHOWN)
+        want = ["downloads", "drop"] if name == "ingest" else ["drop"]
+        results.append((
+            folders == want,
+            f"{name} at {width}: the items of {', '.join(want)} show in one list ({folders})",
+        ))
+    if name == "additions":
+        k = page.evaluate(KEPT_MEASURE)
+        results.append((
+            k["bar"] is not None and k["grid"] is not None and k["bar"] < k["grid"]
+            and "Check additions to act on several at once" in (k["barText"] or ""),
+            f"{name} at {width}: the selection bar sits above the additions and says what checking allows "
+            f"({k['bar']} < {k['grid']}: {k['barText']!r})",
+        ))
+    if name in ("ingest-old-link", "additions-old-link", "system-additions-old-view"):
+        here = urllib.parse.urlsplit(page.url)
+        query = urllib.parse.parse_qs(here.query)
+        if name == "ingest-old-link":
+            landed = (here.path == "/ingest" and query.get("folder") == ["drop"]
+                      and query.get("view") == ["plan"] and "plan" in query)
+            what = "a saved link to an ingest folder's plan opens it on the Ingest page"
+        elif name == "system-additions-old-view":
+            landed = (here.path == "/ingest" and query.get("tab") == ["additions"]
+                      and bool(query.get("system")))
+            what = "a saved link to a source set's additions opens the Additions lens filtered to its DAT"
+        else:
+            landed = here.path == "/ingest" and query.get("tab") == ["additions"]
+            what = "a saved link to the additions opens the Additions lens"
+        results.append((landed, f"{name} at {width}: {what} ({here.path}?{here.query})"))
     if name == "kept-deletion-old-link":
         here = urllib.parse.urlsplit(page.url)
         query = urllib.parse.parse_qs(here.query)
@@ -1305,6 +1356,36 @@ KEPT_MEASURE = """
 """
 
 
+# The ingest folders whose items the Ingest page's list shows, from its Folder column.
+FOLDERS_SHOWN = """
+() => {
+  const heads = [...document.querySelectorAll('.list-head [role=columnheader]')].map((h) => h.textContent.trim());
+  const at = heads.findIndex((h) => h.startsWith('Folder'));
+  if (at < 0) return [];
+  const rows = [...document.querySelectorAll('.list-row')].map((r) => r.children[at]?.textContent.trim());
+  return [...new Set(rows.filter(Boolean))].sort();
+}
+"""
+
+
+def additions_retire(page):
+    """The Additions lens with every addition checked and Retire… chosen: the review of retiring them, Approve above
+    the additions with what each will do. Nothing is approved."""
+    page.locator(".list-head input[type=checkbox]").click()
+    page.locator(".list-bar").get_by_role("button", name="Retire…").click()
+    page.locator(".plan-approve").first.wait_for(timeout=15000)
+    page.wait_for_timeout(500)
+    m = page.evaluate(KEPT_MEASURE)
+    summary = page.evaluate("() => document.querySelector('.plan-line')?.textContent.trim() ?? null")
+    DRIVEN_CHECKS.append((
+        m["approve"] is not None and m["grid"] is not None and m["approve"] < m["grid"]
+        and (summary or "").startswith("Retires "),
+        f"additions-retire: Approve sits above the additions ({m['approve']} < {m['grid']}) after the line "
+        f"saying what it does ({summary!r})",
+    ))
+    return page
+
+
 def kept_across(page):
     """Activity's kept files with every row checked, files of two places, and Delete… chosen: one plan per place,
     reviewed together, Approve above the files and saying a deleted file is gone for good."""
@@ -1459,6 +1540,7 @@ DRIVEN = {
     "dats-deletion": dats_deletion,
     "cue-removal": cue_removal,
     "dats-revision-link": dats_revision_link,
+    "additions-retire": additions_retire,
     "systems-filtered": filtered,
     "systems-rail-end": rail_end,
     "systems-keys-in-dialog": keys_in_dialog,
@@ -1481,8 +1563,8 @@ RUNNING = {"activity-running"}
 
 # Screens that show only what the seed made, besides any whose route names `{…}`: a job to run, DAT rows to drive, a
 # profile or an ingest folder by its seeded name. `--empty` leaves them out.
-SEEDED = {"activity-running", "row-states", "profile", "ingest-folder", "folder-picker", "dats-delete-refused",
-          "dats-deletion", "cue-removal", "dats-revision-link"}
+SEEDED = {"activity-running", "row-states", "profile", "ingest", "ingest-folder", "folder-picker", "additions",
+          "additions-retire", "dats-delete-refused", "dats-deletion", "cue-removal", "dats-revision-link"}
 
 
 def needs_seed(name, route):
@@ -1758,10 +1840,12 @@ def seed(api, data):
             return None
 
     sets, play, drop, additions = data / "sets", data / "play", data / "drop", data / "additions"
+    downloads = data / "downloads"
     for system in SYSTEMS:
         write_set(sets / system, system)
     play.mkdir(parents=True)
     drop.mkdir(parents=True)
+    downloads.mkdir(parents=True)
     additions.mkdir(parents=True)
 
     step("root sets", lambda: api.post("/roots", {
@@ -1770,6 +1854,8 @@ def seed(api, data):
         "name": "play", "path": str(play), "kind": "library"}))
     step("root drop", lambda: api.post("/roots", {
         "name": "drop", "path": str(drop), "kind": "ingest"}))
+    step("root downloads", lambda: api.post("/roots", {
+        "name": "downloads", "path": str(downloads), "kind": "ingest"}))
 
     for system in SYSTEMS:
         step(f"DAT {system}", lambda s=system: api.upload_dat(
@@ -1900,6 +1986,15 @@ def seed(api, data):
             api.follow(api.post("/ingest-folders/drop/scans"))
 
     step("ingest folder drop", ingest)
+
+    def second_folder():
+        api.call("PATCH", "/settings", {"ingest_folders": {"downloads": {"settle_secs": 0}}})
+        api.post("/ingest-folders", {"root": "downloads"})
+        (downloads / "homebrew-0921.bin").write_bytes(payload("homebrew nobody knows"))
+        for _ in range(2):
+            api.follow(api.post("/ingest-folders/downloads/scans"))
+
+    step("ingest folder downloads", second_folder)
 
     def addition():
         api.post("/roots", {"name": "additions", "path": str(additions), "kind": "additions"})

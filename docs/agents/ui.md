@@ -44,8 +44,7 @@ the shape; a departure not named here is a defect.
   pane included, see "Settings page" below), and First
   run ("Set up Stage Select", `/welcome`). None has the shared list or a strip of counts.
 - **Prose**: About is prose by design, with no list.
-- **A list with no strip of counts**, because every row is one kind: Settings › Roots › Unregistered folders and Additions
-  (`/additions` and Source Set › Additions). Activity › Kept files has a strip of the space kept
+- **A list with no strip of counts**, because every row is one kind: Settings › Roots › Unregistered folders. Activity › Kept files has a strip of the space kept
   per kind of place and in all, which doesn't filter: its filters are the "Kept in", "Set aside by" and "Older than"
   selects beside the filter text.
 - **A table inside a page**: Source Set › Overview's "By region" stays a plain table of counts by region, not rows
@@ -654,6 +653,27 @@ links keep both; an old `/profiles?row=<name>` opens that profile. Below 1100px 
 - **Below the columns**: the library folders, previews and versions in tabs (`uses`), then retiring, collapsed. The
   editor's foot links to them, keeping the query as it is now. The foot and the tabs follow the profile as the
   Service has it after every write and settled job, and the versions list reads again after a save.
+
+### Ingest
+
+`screens::ingest` is one page with two lenses in the URL's `tab` (`ingest_model::Lens`; `lens_href` keeps only each
+lens's own filter). Its pure logic is `ingest_model` and `additions_model`.
+
+- **Items** fetches every ingest root, then each registered folder's items and plans (no API of its own), and lists
+  the items as one list (`ingest_model::merged`), filtered by `folder`. The folder filter carries that folder's own
+  actions (register, Scan now, and its kept files, a link into Activity's list filtered to it). A plan is one folder's: every decision, from the strip, the bar, a row or the
+  staged **Your choice** column, goes through `ingest_model::asks`, which makes at most one plan per folder per press (approving one makes the
+  folder's others stale), holding the folder's other planned decisions staged with a note, plus its dismissals;
+  one plan alone opens at `?folder=<root>&view=plan&plan=<id>`, in the list's place, and several are listed with
+  what each came to (`ingest_model::Made`); a refused request names its items, which keep the decision staged. **Plan
+  N decisions** plans only the picks on rows the folder, status and text filters show, and counts the hidden ones
+  apart: never act on rows the Operator didn't see. An old `/ingest/:root` lands here through `folder_redirect`, its Plan tab, or a `plan` alone, becoming
+  `view`; its Kept tab, and a saved `kept-deletion` or `kept-restore` review, land in Activity's kept files.
+- **Additions** is `screens::additions::AdditionsList` as a managed list: counts by state (`state`), a `system`
+  filter, and a bar with Download (one at a time, `GET /additions/{id}/file`), Restore… and Retire…, each a
+  `direct_review` over the rows seen checked when it was chosen (`additions_model::Change`), held in a signal: a
+  direct review has no id for the URL. An old `/additions` lands here through `additions_redirect`. A system's
+  Source stage shows a count and a link here, filtered to its DAT, and its old `?view=additions` redirects here.
 
 ### Systems panel
 

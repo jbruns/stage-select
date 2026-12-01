@@ -17,8 +17,8 @@ use crate::parts::theme::ThemeToggle;
 #[cfg(feature = "bench")]
 use crate::screens::Bench;
 use crate::screens::{
-    Activity, Additions, AuditScreen, BuildScreen, DatRevisions, Home, IngestFolderScreen,
-    IngestFolders, Jobs, KeptFiles, NewProfile, NewSelection, OldLibraryLink, OldNewLibraryLink,
+    Activity, AuditScreen, BuildScreen, DatRevisions, Home, Ingest, Jobs, KeptFiles, NewProfile,
+    NewSelection, OldAdditionsLink, OldFolderLink, OldLibraryLink, OldNewLibraryLink,
     OldSourceSetLink, ProfileScreen, Profiles, SelectionScreen, SettingsPage, SourceSets,
     SystemPage, SystemsShell, Welcome, provide_planner, provide_settings_drafts,
 };
@@ -72,10 +72,10 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/libraries/new") view=OldNewLibraryLink />
                     <Route path=path!("/libraries/:id") view=OldLibraryLink />
                     <Route path=path!("/builds/:id") view=BuildScreen />
-                    <Route path=path!("/ingest") view=IngestFolders />
-                    <Route path=path!("/ingest/:root") view=IngestFolderScreen />
-                    // Every additions set; a source set's Additions tab shows its DAT's.
-                    <Route path=path!("/additions") view=Additions />
+                    <Route path=path!("/ingest") view=Ingest />
+                    <Route path=path!("/ingest/:root") view=OldFolderLink />
+                    // Old links to the additions open the Ingest page's Additions lens.
+                    <Route path=path!("/additions") view=OldAdditionsLink />
                     <ParentRoute path=path!("/activity") view=Activity>
                         <Route path=path!("") view=Jobs />
                         <Route path=path!("kept") view=|| view! { <KeptFiles /> } />

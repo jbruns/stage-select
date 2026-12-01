@@ -96,7 +96,8 @@ The top bar takes you to each part of your collection:
   review or failed, or a repair or build plan open. Open a system to audit, check for changes, propose a repair,
   preview a selection or make a library folder. `[` hides the panel to a rail of short codes, and Alt with Up or Down
   steps from one system to the next.
-- **Ingest:** the files arriving in your ingest folders, each assessed against your DATs, waiting on your decision.
+- **Ingest:** the files arriving in your ingest folders, each assessed against your DATs, waiting on your decision,
+  and your additions.
 - **Activity:** every job, live, with what failed and why. Its count is the failures you haven't opened yet.
 - **Profiles:** your selection profiles.
 - **DATs:** every DAT revision you've imported or fetched.
@@ -2373,6 +2374,7 @@ What these versions promise you:
 | `POST /api/v1/additions-set/checks?system=`        | check it for drift; changes nothing                          |
 | `GET /api/v1/additions/{id}`                       | one addition                                                 |
 | `PATCH /api/v1/additions/{id}`                     | rename it or set its parent: `{"name"?, "parent"?: name \| null}` |
+| `GET /api/v1/additions/{id}/file`                  | its own file, byte for byte, as an attachment under its name in the additions set: the published file, or the kept one once retired; reads only; `409` while its file is written or moved, `410` when it has none or its file is gone or was replaced |
 | `POST /api/v1/additions/{id}/retirement`           | retire it: builds no longer read it, and its file is set aside |
 | `POST /api/v1/additions/{id}/restoration`          | restore a retired one: its file is moved back                |
 | `GET /api/v1/additions-set/kept-files?system=`     | the files of additions retired from it                       |
@@ -2757,10 +2759,10 @@ Its screens:
   filter, sort and open row stay in the query, and an old `?tab=` link opens the stage that now holds it. A system
   whose latest audit failed, with none finished since, shows **Audit failed**.
   - **Source** shows its root and path, DAT, evidence and when it was registered, and its kept files and additions as
-    counts that open their lists (`?view=kept`, `?view=additions`). When its folder can't be used, it says what is
+    counts that open their lists: its kept files in Activity's **Kept files**, its additions on the Ingest page's
+    Additions lens, each filtered to it. When its folder can't be used, it says what is
     wrong and offers **Audit again** and your roots. **Permissions** lists what its latest check for changes found
-    differs from your permission policy, as a library folder's does; **Kept files** lists what its repairs set aside,
-    where you pick some and approve deleting them, or restoring them where they were. **History** is one timeline of its
+    differs from your permission policy, as a library folder's does; **History** is one timeline of its
     audits, repairs, ingests into it, builds from it and what made it stale (checks that found changes and newer
     revisions of the DAT it follows), newest first; a past audit opens read-only. **Change DAT…** binds it to another
     DAT of the same DAT format, showing what that changes first. Its settings follow, until they move to a column of
@@ -2959,20 +2961,38 @@ Its screens:
   an action for each entry not built here, kept files to put back and built files to repack as TorrentZip, reviewed
   and approved as a plan; an entry added as an addition asks for its system, name and parent game. Each build shows
   every file it wrote or failed to write.
-- **Ingest** (`/ingest`) lists each ingest root with how many of its items wait on your decision and when it was
-  last scanned, and registers one. Opening one shows its items in a list, each with a status: arriving (with how often
-  the folder is scanned), matches a source set, duplicate, no DAT match, DAT file, unreadable, dismissed, moving or
-  done. An item that matches only games outside their source set's coverage reads "Outside your coverage" where its
+- **Ingest** (`/ingest`) has two lenses, **Items** and **Additions** (`?tab=additions`). **Items** lists the items
+  of every ingest folder in one list, each with its folder and a status: arriving (with how often the folder is
+  scanned), matches a source set, duplicate, no DAT match, DAT file, unreadable, dismissed, moving or done. The
+  **Folder** filter (`?folder=<root>`) shows one folder's items, and beside it that folder's own actions: register
+  it, **Scan now**, and its **Kept files**, which open Activity's kept files filtered to it, where you restore or
+  delete them. A line under the filter says when the
+  folder was last scanned and how often it is. Each item shows its folder and its system: the source set it fills,
+  or the system you add it to. An item that matches only games outside their source set's coverage reads "Outside your coverage" where its
   proposal would be, and "Coverage unknown" when the clone lists aren't there to tell; neither fills the game. A strip above the list counts the items of each status and offers what you can decide for all of them at
   once, such as **Add 2 as additions**, **Discard 3** or **Dismiss 3**; clicking a count shows only that status. You
-  can also check items, or select every item matching the filter, and decide for those from the toolbar, or decide
-  for one item from its row; an item a decision doesn't apply to is left out, and the page says how many. Opening an
+  can also check items and decide for those from the bar above the list, decide for one item from its row, or pick a
+  decision in each item's **Your choice** and then **Plan N decisions**, which plans only the items your filters
+  show and says how many picked items they hide. An item a decision doesn't apply to is left out, and the page says
+  how many. A plan is one folder's, and a folder gets one plan at a time: decisions on items of two folders make a plan
+  for each, and the page lists them with what each came to, while a folder's other decisions stay picked, saying
+  why, for you to plan once you approve or reject its plan; one plan alone opens. Items the service refuses are named with why, and keep the decision
+  for you to try again. Opening an
   item shows the evidence its assessment found, what is proposed, and its last move; for a candidate addition, the
-  system, name and parent game to add it as; for a DAT, the DAT it is a revision of, read from its header. Adding, discarding or importing makes a plan, which shows
-  in place of the items as a list of each item and where it goes, with its reason and outcome when you open it; you
-  approve it before anything moves. Dismissing moves nothing. While a plan you approved is moving items, the page says so and links to its job, and each item
-  being moved shows as moving, then as done or with what went wrong, without reloading. The folder's kept files
-  are under the list, where you pick some and approve deleting them, or restoring them into the folder.
+  system, name and parent game to add it as; for a DAT, the DAT it is a revision of, read from its header. A plan shows
+  in place of the items (`?folder=<root>&view=plan&plan=<id>`) as a list of each item and where it goes, with its reason and outcome when you open it; you
+  approve it before anything moves. Dismissing moves nothing. A plan waiting for your approval, and one you approved
+  that is still moving items, show above the list with a link to it, and each item being moved shows as moving, then
+  as done or with what went wrong, without reloading. An old link to an ingest folder (`/ingest/<root>`) opens this
+  page filtered to it, one naming a plan opens that plan, and one to its kept files, or to a review of
+  restoring or deleting them, opens that in Activity.
+  **Additions** says how many additions it lists and their size in all, and lists every system's additions, with each one's state, name, system, where it came from and size;
+  counts by state filter it, and the **System** filter (`?system=`) shows one system's, as a system's Source stage
+  links here. Check additions and choose **Download** (one at a time), **Retire…** or **Restore…**: retiring and
+  restoring open a review of the checked additions, each going ahead or refused with why, and once you approve, each
+  one's outcome shows as the service answers. You rename an addition or set or clear its parent in its detail. Below
+  the list, each additions set can be checked for drift, links to its kept files in Activity, and lists any found
+  entries a stop left. An old link to `/additions` opens this lens.
 - **Repair**, a source set's tab, also opened from an audit, proposes a repair of the source set and says it is
   making the plan while it waits, as a large source set can take a while. The plan's items count by kind (rename,
   repack, fill, set aside, convert), each kind a filter with an "apply to all" choice that starts at "no change";
@@ -2983,10 +3003,6 @@ Its screens:
   choices to review what they change, and approve with the plan's digest to see what happened to each item. While a
   repair is open or hasn't finished, the tab opens on it, with its job's progress and a way to cancel it, and says
   what stopped it if it was left unfinished; a link to a past repair shows it read-only.
-- **Additions** (`/additions`, linked from a source set's Additions tab) lists each system's additions set and its additions, with each one's name, hashes, state,
-  parent game and where it came from. You rename an addition, set or clear its parent, retire or restore it, and
-  check the additions set for drift. Each set lists its kept files, which you pick, review and approve deleting, and
-  any found entries a stop left.
 - **Unregister, set aside or move**, at the foot of a source set's overview, an open library folder (where it
   is **Unregister, delete, set aside or move**), an additions set and an ingest folder, says what holds it, or asks
   you to confirm before unregistering it. A source set's "Set aside…" and a library folder's "Remove built files…"

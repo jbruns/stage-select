@@ -220,7 +220,7 @@ mod tests {
         let mut scan = job(1, JobState::Running);
         scan.ingest_folder = Some("My Drop".into());
         assert_eq!(Subject::of(&scan), Subject::IngestFolder("My Drop".into()));
-        assert_eq!(Subject::of(&scan).href(), "/ingest/My%20Drop");
+        assert_eq!(Subject::of(&scan).href(), "/ingest?folder=My%20Drop");
 
         let mut build = job(2, JobState::Queued);
         build.library_folder = Some(7);
@@ -228,7 +228,10 @@ mod tests {
 
         let mut additions = job(3, JobState::Queued);
         additions.additions_set = Some("No-Intro/Atari - 2600".into());
-        assert_eq!(Subject::of(&additions).href(), "/additions");
+        assert_eq!(
+            Subject::of(&additions).href(),
+            "/ingest?tab=additions&system=No-Intro%2FAtari%20-%202600"
+        );
 
         let audit = job(4, JobState::Succeeded);
         assert_eq!(Subject::of(&audit).href(), "/systems/Atari%202600");

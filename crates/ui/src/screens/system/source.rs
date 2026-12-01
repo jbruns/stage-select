@@ -1,13 +1,15 @@
 //! The Source stage: the Source Set itself. Where it is, its DAT, its Evidence and when it was registered; its kept
-//! files and its DAT's additions, each a count and a link (kept files to Activity's list, filtered to this set); what
-//! its latest audit read it against; its permissions and its history. Its settings are in the column beside the
-//! stage. An unusable folder shows what is wrong and how to recover first.
+//! files, a count and a link into Activity's list filtered to this set, and its DAT's additions, a count and a link to
+//! the Ingest page's Additions lens filtered to its DAT; what its latest audit read it against; its permissions and
+//! its history. Its settings are in the column beside the stage. An unusable folder shows what is wrong and how to
+//! recover first.
 
 use std::cmp::Ordering;
 
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
-use leptos_router::components::A;
+use leptos_router::NavigateOptions;
+use leptos_router::components::{A, Redirect};
 use leptos_router::hooks::use_query_map;
 use stage_select_api::additions::AdditionsSet;
 use stage_select_api::build::{BuildSummary, LibraryFolder};
@@ -20,6 +22,7 @@ use crate::api;
 use crate::app::Loading;
 use crate::build_model::build_state_label;
 use crate::events::use_live;
+use crate::ingest_model;
 use crate::kept_model::KeptPlace;
 use crate::model::{audit_evidence_label, when};
 use crate::parts::help::Help;
@@ -27,7 +30,6 @@ use crate::parts::icon::Glyph;
 use crate::parts::list::{Column, List, ListRow, RowAction, Width, last_good_rows};
 use crate::parts::message::{Live, Message, MessageKind, Problem};
 use crate::parts::status::{StaleCause, Status, StatusIcon};
-use crate::screens::additions::{AdditionsList, SetView};
 use crate::screens::kept::KeptFiles;
 use crate::screens::permissions::{PermissionsTab, Place};
 use crate::source_set_model::{self as model, Happened, Moment};
@@ -41,7 +43,7 @@ pub fn Pane(cx: SystemContext) -> impl IntoView {
     let view = Memo::new(move |_| query.read().get(VIEW));
     move || match view.get().as_deref() {
         Some(VIEW_KEPT) => view! { <Kept cx /> }.into_any(),
-        Some(VIEW_ADDITIONS) => view! { <Additions cx /> }.into_any(),
+        Some(VIEW_ADDITIONS) => view! { <OldAdditionsView cx /> }.into_any(),
         _ => view! { <Main cx /> }.into_any(),
     }
 }
@@ -71,41 +73,24 @@ async fn additions_set(system: String) -> Result<Option<AdditionsSet>, String> {
     Ok(sets.into_iter().find(|s| s.system == system))
 }
 
+/// An old link to the Source stage's additions view: the Ingest page's Additions lens, filtered to its DAT, holds them
+/// now.
 #[component]
-fn Additions(cx: SystemContext) -> impl IntoView {
-    let live = use_live();
-    let refresh = RwSignal::new(0u64);
-    let system = Memo::new(move |_| {
-        cx.facts
-            .with(|f| f.as_ref().map(|f| f.summary.set.dat.clone()))
-    });
-    let set = LocalResource::new(move || {
-        live.settled.track();
-        refresh.track();
-        let system = system.get().unwrap_or_default();
-        additions_set(system)
-    });
-    view! {
-        {back(cx)}
-        <h2>"Additions"</h2>
-        <p class="lede">
-            "Files no DAT knows that you chose to keep for this DAT, each known by its own hashes and a name you give \
-            it. A repair adds one when you choose to add an unmatched file as an addition. "
-            <A href="/additions">"Every additions set"</A>
-        </p>
-        {move || match set.get() {
+fn OldAdditionsView(cx: SystemContext) -> impl IntoView {
+    move || {
+        let dat = cx
+            .facts
+            .with(|f| f.as_ref().map(|f| f.summary.set.dat.clone()));
+        match dat {
             None => view! { <Loading what="its additions" /> }.into_any(),
-            Some(Err(message)) => view! { <Problem message /> }.into_any(),
-            Some(Ok(None)) => view! { <p class="note">"This DAT has no additions yet."</p> }.into_any(),
-            Some(Ok(Some(set))) => {
-                let additions = Signal::stored(std::sync::Arc::new(set.additions.clone()));
-                view! {
-                    <AdditionsList additions refresh />
-                    <SetView set refresh />
-                }
-                .into_any()
+            Some(dat) => view! {
+                <Redirect
+                    path=ingest_model::additions_href(Some(&dat))
+                    options=NavigateOptions { replace: true, ..Default::default() }
+                />
             }
-        }}
+            .into_any(),
+        }
     }
 }
 
@@ -147,13 +132,6 @@ fn Main(cx: SystemContext) -> impl IntoView {
             })
         })
     });
-    let link = move |view: &'static str, n: usize, one: &'static str, many: &'static str| {
-        let href = format!(
-            "{}?{VIEW}={view}",
-            stage_href(&name.get_value(), Stage::Source)
-        );
-        view! { <A href=href>{count(n, one, many)}</A> }
-    };
     let facts = move || {
         let (set, latest, _) = shown.get()?;
         Some(view! {
@@ -202,7 +180,12 @@ fn Main(cx: SystemContext) -> impl IntoView {
                     {move || match counts.get() {
                         None => "…".into_any(),
                         Some(Err(_)) => "Unknown".into_any(),
-                        Some(Ok((_, additions))) => link(VIEW_ADDITIONS, additions, "addition", "additions").into_any(),
+                        Some(Ok((_, additions))) => view! {
+                            <A href=ingest_model::additions_href(Some(&set.dat))>
+                                {count(additions, "addition", "additions")}
+                            </A>
+                        }
+                        .into_any(),
                     }}
                 </dd>
             </dl>
@@ -361,7 +344,7 @@ impl MomentRow {
             Happened::Repair { id, .. } | Happened::Ingest { repair: id, .. } => {
                 format!("{}?plan={id}", stage_href(&self.set, Stage::Repair))
             }
-            Happened::Ingested { root, .. } => format!("/ingest/{}", api::segment(root)),
+            Happened::Ingested { id, root, .. } => ingest_model::plan_href(root, *id),
             Happened::Build { id, .. } => format!("/builds/{id}"),
             Happened::FilesChanged { audit, .. } => format!("/audits/{audit}"),
             Happened::NewerRevision { sha256, .. } => crate::dats_model::revision_href(sha256),

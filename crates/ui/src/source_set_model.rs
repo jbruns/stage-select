@@ -320,7 +320,6 @@ pub enum PageTab {
     Games,
     Entries,
     Libraries,
-    Additions,
     History,
     Kept,
     Permissions,
@@ -328,12 +327,11 @@ pub enum PageTab {
 }
 
 impl PageTab {
-    pub const ALL: [PageTab; 9] = [
+    pub const ALL: [PageTab; 8] = [
         PageTab::Overview,
         PageTab::Games,
         PageTab::Entries,
         PageTab::Libraries,
-        PageTab::Additions,
         PageTab::History,
         PageTab::Kept,
         PageTab::Permissions,
@@ -346,7 +344,6 @@ impl PageTab {
             PageTab::Games => "games",
             PageTab::Entries => "entries",
             PageTab::Libraries => "libraries",
-            PageTab::Additions => "additions",
             PageTab::History => "history",
             PageTab::Kept => "kept",
             PageTab::Permissions => "permissions",
@@ -360,7 +357,6 @@ impl PageTab {
             PageTab::Games => "Games",
             PageTab::Entries => "Entries",
             PageTab::Libraries => "Library folders",
-            PageTab::Additions => "Additions",
             PageTab::History => "History",
             PageTab::Kept => "Kept files",
             PageTab::Permissions => "Permissions",

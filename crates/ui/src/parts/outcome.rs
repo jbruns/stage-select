@@ -55,8 +55,8 @@ impl Subject {
         match self {
             Subject::SourceSet(name) => format!("/systems/{}", encode(name)),
             Subject::LibraryFolder(id) => folder_link(*id),
-            Subject::IngestFolder(root) => format!("/ingest/{}", encode(root)),
-            Subject::AdditionsSet(_) => "/additions".to_string(),
+            Subject::IngestFolder(root) => crate::ingest_model::ingest_href(Some(root)),
+            Subject::AdditionsSet(system) => crate::ingest_model::additions_href(Some(system)),
             Subject::KeptFiles(job) => approval_href(*job),
         }
     }
@@ -831,7 +831,10 @@ mod tests {
         assert_eq!(s.text, "The scan of My Drop finished.");
         assert_eq!(
             s.link,
-            Some(Link::new("/ingest/My%20Drop", "Open the ingest folder"))
+            Some(Link::new(
+                "/ingest?folder=My%20Drop",
+                "Open the ingest folder"
+            ))
         );
         let mut kept = job(JobKind::KeptFiles, JobState::Succeeded);
         kept.source_set = String::new();
