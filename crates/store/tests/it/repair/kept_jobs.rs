@@ -559,3 +559,124 @@ fn a_cancel_that_comes_once_every_place_is_done_stops_nothing() {
 
     assert_eq!(ended.state, JobState::Succeeded, "{ended:#?}");
 }
+
+/// Runs `job` until `fault` stops it, as a stop of the service would, then cancels it, as you did just before.
+fn stopped_then_cancelled(env: &Env, job: &Job, fault: stage_select_store::Fault) {
+    env.store.inject_fault(Some(fault));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.store.run_kept_files_job(job.id, None)
+    }));
+    env.store.inject_fault(None);
+    assert!(ran.is_err(), "{ran:?}");
+    env.store.cancel_job(job.id).unwrap();
+}
+
+#[test]
+fn a_deletion_whose_job_you_cancelled_before_a_stop_is_recovered_only_as_far_as_the_file_in_flight()
+{
+    let env = Env::new();
+    kept_in_alpha(&env, &["notes.txt", "readme.txt"]);
+    let ids = alpha_kept(&env);
+    let deletion = planned(
+        &env,
+        (KeptOperation::Delete, KeptPlace::SourceSet, alpha_id(&env)),
+        ids.clone(),
+    );
+    let job = enqueue(&env, vec![deletion.clone()]);
+    stopped_then_cancelled(
+        &env,
+        &job,
+        stage_select_store::Fault::SourceKeptMoved(ids[0]),
+    );
+
+    let left = env.store.recover_source_kept_deletions().unwrap();
+
+    assert!(left.is_empty(), "{left:?}");
+    let own = env.store.source_kept_deletion(deletion.plan).unwrap();
+    let [first, second] = &own.outcomes[..] else {
+        panic!("{own:#?}")
+    };
+    // Settled as any stopped deletion's file is: with no SHA-256 recorded to prove it, moved back and left kept.
+    assert!(
+        (first.detail.as_deref()).is_some_and(|d| d.contains("stopped while deleting it")),
+        "{first:#?}"
+    );
+    assert!(
+        !second.deleted
+            && second
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("cancelled")),
+        "{second:#?}"
+    );
+    assert_eq!(alpha_kept(&env), ids, "the file not yet touched stays kept");
+}
+
+#[test]
+fn a_restore_whose_job_you_cancelled_before_a_stop_is_recovered_only_as_far_as_the_file_in_flight()
+{
+    let env = Env::new();
+    kept_in_alpha(&env, &["notes.txt", "readme.txt"]);
+    let ids = alpha_kept(&env);
+    let restore = planned(
+        &env,
+        (KeptOperation::Restore, KeptPlace::SourceSet, alpha_id(&env)),
+        ids.clone(),
+    );
+    let job = enqueue(&env, vec![restore.clone()]);
+    stopped_then_cancelled(
+        &env,
+        &job,
+        stage_select_store::Fault::SourceKeptRestoreMoved(ids[0]),
+    );
+
+    let left = env.store.recover_kept_restores().unwrap();
+
+    assert!(left.is_empty(), "{left:?}");
+    let own = env.store.source_kept_restore(restore.plan).unwrap();
+    let [first, second] = &own.outcomes[..] else {
+        panic!("{own:#?}")
+    };
+    assert!(first.restored, "the file in flight is settled: {first:#?}");
+    assert!(
+        !second.restored
+            && second
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("cancelled")),
+        "{second:#?}"
+    );
+    assert_eq!(alpha_kept(&env), [ids[1]]);
+}
+
+#[test]
+fn a_first_deletion_stopped_as_it_made_its_folder_is_finished_at_the_next_start() {
+    let env = Env::new();
+    kept_in_alpha(&env, &["readme.txt"]);
+    let deletion = planned(
+        &env,
+        (KeptOperation::Delete, KeptPlace::SourceSet, alpha_id(&env)),
+        alpha_kept(&env),
+    );
+    // Stopped once the folder kept files are deleted from is renamed into place, before it is recorded there.
+    env.store
+        .inject_fault(Some(stage_select_store::Fault::PublishedDir));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.store.approve_source_kept_deletion(
+            deletion.plan,
+            deletion.id,
+            &deletion.digest,
+            "Operator",
+        )
+    }));
+    env.store.inject_fault(None);
+    assert!(ran.is_err(), "{ran:?}");
+
+    let left = env.store.recover_source_kept_deletions().unwrap();
+
+    assert!(left.is_empty(), "{left:?}");
+    let own = env.store.source_kept_deletion(deletion.plan).unwrap();
+    assert!(own.finished_at.is_some(), "{own:#?}");
+    assert!(own.outcomes.iter().all(|o| o.deleted), "{own:#?}");
+    assert!(alpha_kept(&env).is_empty());
+}

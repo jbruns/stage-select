@@ -15,14 +15,16 @@ use stage_select_api::repair::{
 use super::{MarkerRule, open_repairable, repair_active};
 use crate::additions::{additions_kept_reservations, set_of_system, source_kept_reservations};
 use crate::folder_dir::{FolderDir, Identity, ctime_ns, file_stat};
+use crate::kept::settle_dir_temps;
 use crate::kept::{
     DELETING, Generations, Proof, Scope, Unlinked, open_area_deleting, open_retention,
     reads_as_reviewed, review_kept, unlink_verified,
 };
-use crate::kept_jobs::{CANCELLED_FILE, Steps};
+use crate::kept_jobs::{CANCELLED_FILE, Steps, cancelled_by_job, place_of};
 use crate::plans::{json, to_json};
 use crate::sets::set_by_name;
 use crate::{Error, Result, Store, now};
+use stage_select_api::kept::KeptOperation;
 use stage_select_engine::meter::Tally;
 
 /// Whose kept files: a Source Set's, kept by its repairs, an Additions Set's, kept as its additions retire, or an
@@ -324,6 +326,23 @@ fn review(
 }
 
 const CHANGED: &str = "it changed since you reviewed its deletion";
+
+/// Whether kept file `file`, recorded as being deleted, is still where it was kept, and not in its slot in
+/// `deleting`: nothing of its deletion was done.
+fn untouched(
+    owner: Owner,
+    (generations, deleting): (&mut Generations, &FolderDir),
+    file: &SourceKeptFile,
+) -> Result<bool> {
+    let io = |e: std::io::Error| Error::Io(e.to_string());
+    if deleting.stat(&slot(owner, file)).map_err(io)?.is_some() {
+        return Ok(false);
+    }
+    Ok(match generations.get(file.generation)? {
+        Ok(Some((_, generation))) => generation.stat(&file.kept_name).map_err(io)?.is_some(),
+        _ => false,
+    })
+}
 
 fn slot(owner: Owner, file: &SourceKeptFile) -> String {
     match owner {
@@ -689,7 +708,7 @@ impl Store {
             })?;
             for id in unfinished {
                 // Whatever stops one deletion stays with it: the service starts, and the others are finished.
-                match self.carry_out_kept_deletion(owner, id, Steps::NONE) {
+                match self.recover_kept_deletion(owner, id) {
                     Ok(Ok(())) => {}
                     Ok(Err(why)) => left.push((id, why)),
                     Err(e) => left.push((id, e.to_string())),
@@ -697,6 +716,29 @@ impl Store {
             }
         }
         Ok(left)
+    }
+
+    /// Finishes deletion `id`, which a stop interrupted. A folder a stop left under its temporary name, such as the
+    /// one kept files are deleted from as the first deletion made it, is settled first, by the identity recorded for
+    /// it. Once the Kept Files Job that approved it was cancelled, the file it was deleting is settled and the rest stay
+    /// kept, as the Job would have left them.
+    fn recover_kept_deletion(
+        &self,
+        owner: Owner,
+        id: i64,
+    ) -> Result<std::result::Result<(), String>> {
+        let set = self
+            .read(|c| deletion_by_id(c, owner, id))?
+            .content
+            .source_set;
+        if let Ok(dir) = self.open_owner(owner, set)?
+            && let Err(why) = settle_dir_temps(self, owner.scope(set), &dir)?
+        {
+            return Ok(Err(why));
+        }
+        let cancelled =
+            self.read(|c| cancelled_by_job(c, KeptOperation::Delete, place_of(owner), id))?;
+        self.carry_out_kept_deletion(owner, id, Steps::recovering(cancelled))
     }
 
     /// Deletes each file of deletion `id` still recorded as being deleted, then records it finished. `Err` says why
@@ -768,7 +810,10 @@ impl Store {
         let mut outcomes = Vec::new();
         for file in &plan.content.files {
             let state = states.get(&file.id).map_or("kept", String::as_str);
-            if state == "deleting" && steps.stopped() {
+            if state == "deleting"
+                && steps.stopped()
+                && untouched(owner, (&mut generations, &deleting), file)?
+            {
                 // Not yet touched: it stays kept, as it was before you approved its deletion.
                 self.settle_source_kept(owner, file, "kept", None)?;
                 outcomes.push(outcome(file, false, Some(CANCELLED_FILE.into())));

@@ -19,11 +19,13 @@ use stage_select_api::repair::{
 use super::deletion::{Owner, all_still_kept, kept_of};
 use super::reserved;
 use crate::folder_dir::{FolderDir, Identity, ctime_ns, file_stat, parent_made};
+use crate::kept::settle_dir_temps;
 use crate::kept::{Generations, review_kept};
-use crate::kept_jobs::{CANCELLED_FILE, Steps};
+use crate::kept_jobs::{CANCELLED_FILE, Steps, cancelled_by_job, place_of};
 use crate::plans::{json, to_json};
 use crate::sets::set_by_name;
 use crate::{Error, Fault, Result, Store, now};
+use stage_select_api::kept::KeptOperation;
 use stage_select_api::lifecycle::RegistrationKind;
 
 /// Whose kept files a restore puts back: a Source Set's, kept by its repairs, or an Ingest Folder's, kept by its
@@ -208,6 +210,16 @@ fn make_parents(dir: &FolderDir, name: &str) -> std::io::Result<()> {
 }
 
 const CHANGED: &str = "it changed since you reviewed its restore, so it was left kept";
+
+/// Whether kept file `file` is still at its kept entry.
+fn still_kept(generations: &mut Generations, file: &SourceKeptFile) -> Result<bool> {
+    Ok(match generations.get(file.generation)? {
+        Ok(Some((_, generation))) => (generation.stat(&file.kept_name))
+            .map_err(|e| Error::Io(e.to_string()))?
+            .is_some(),
+        _ => false,
+    })
+}
 
 impl Store {
     /// Plans restoring the kept files of Source Set `name` that `request` picks, each back to where it was, and stores
@@ -505,7 +517,7 @@ impl Store {
             for id in unfinished {
                 // Whatever stops one restore stays with it: the service starts, and the others are finished.
                 let what = place.a_what();
-                match self.carry_out_kept_restore(place, id, Steps::NONE) {
+                match self.recover_kept_restore(place, id) {
                     Ok(Ok(())) => {}
                     Ok(Err(why)) => left.push((what, id, why)),
                     Err(e) => left.push((what, id, e.to_string())),
@@ -513,6 +525,30 @@ impl Store {
             }
         }
         Ok(left)
+    }
+
+    /// Finishes restore `id`, which a stop interrupted. A folder a stop left under its temporary name is settled
+    /// first, by the identity recorded for it. Once the Kept Files Job that approved it was cancelled, the file it was
+    /// putting back is settled and the rest stay kept, as the Job would have left them.
+    fn recover_kept_restore(
+        &self,
+        place: Place,
+        id: i64,
+    ) -> Result<std::result::Result<(), String>> {
+        let owner = place.owner();
+        let set = self
+            .read(|c| restore_by_id(c, place, id))?
+            .content
+            .source_set;
+        if let Ok(dir) = self.open_owner(owner, set)?
+            && let Err(why) = settle_dir_temps(self, owner.scope(set), &dir)?
+        {
+            self.restore_unfinished(place, id, &why)?;
+            return Ok(Err(why));
+        }
+        let cancelled =
+            self.read(|c| cancelled_by_job(c, KeptOperation::Restore, place_of(owner), id))?;
+        self.carry_out_kept_restore(place, id, Steps::recovering(cancelled))
     }
 
     /// Records why restore `id` is left unfinished, for the next start to try again.
@@ -588,7 +624,8 @@ impl Store {
             }
             let untouched =
                 matches!(states.get(&file.id), Some((state, None, None)) if state == "kept");
-            if untouched && steps.stopped() {
+            // Still among the kept files, not moved back: nothing of its restore was done.
+            if untouched && steps.stopped() && still_kept(&mut generations, file)? {
                 outcomes.push(self.left_kept(place, file, CANCELLED_FILE.into())?);
                 continue;
             }

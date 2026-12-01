@@ -55,6 +55,10 @@ fn never() -> bool {
     false
 }
 
+fn always() -> bool {
+    true
+}
+
 fn nothing() {}
 
 impl Steps<'static> {
@@ -63,6 +67,43 @@ impl Steps<'static> {
         stop: &never,
         done: &nothing,
     };
+
+    /// Stops before each file not yet touched: recovering what a Job you cancelled had approved.
+    pub(crate) const STOP: Steps<'static> = Steps {
+        stop: &always,
+        done: &nothing,
+    };
+
+    /// What recovery is told of a plan: to stop where the Job that approved it was cancelled, else nothing.
+    pub(crate) fn recovering(cancelled: bool) -> Steps<'static> {
+        if cancelled { Steps::STOP } else { Steps::NONE }
+    }
+}
+
+/// Whether the Kept Files Job that approved `operation` plan `plan` of a `place` was cancelled. A plan approved on its
+/// own, with no Job, never was.
+pub(crate) fn cancelled_by_job(
+    c: &rusqlite::Connection,
+    operation: KeptOperation,
+    place: KeptPlace,
+    plan: i64,
+) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM kept_files_job_places p JOIN jobs j ON j.id = p.job_id
+                        WHERE p.operation = ?1 AND p.place = ?2 AND p.plan_id = ?3
+                          AND p.state IN ('approving', 'approved') AND j.cancel_requested_at IS NOT NULL)",
+        params![operation.as_str(), place.as_str(), plan],
+        |r| r.get(0),
+    )?)
+}
+
+/// The kind of place whose kept files `owner` deletes.
+pub(crate) fn place_of(owner: Owner) -> KeptPlace {
+    match owner {
+        Owner::Source => KeptPlace::SourceSet,
+        Owner::Ingest => KeptPlace::IngestFolder,
+        Owner::Additions => KeptPlace::AdditionsSet,
+    }
 }
 
 impl<'a> Steps<'a> {

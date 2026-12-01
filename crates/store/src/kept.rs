@@ -2232,6 +2232,20 @@ impl Store {
             let rows = stmt.query_map([deletion], |r| Ok((r.get(0)?, r.get(1)?)))?;
             Ok(rows.collect::<Result<_, _>>()?)
         })?;
+        // A file not yet touched stays kept either way; once you cancelled the Job that approved it, it says so.
+        let cancelled = self.read(|c| {
+            crate::kept_jobs::cancelled_by_job(
+                c,
+                stage_select_api::kept::KeptOperation::Delete,
+                stage_select_api::kept::KeptPlace::LibraryFolder,
+                deletion,
+            )
+        })?;
+        let untouched = if cancelled {
+            crate::kept_jobs::CANCELLED_BEFORE
+        } else {
+            "the service stopped before it was deleted"
+        };
         let outcomes: Vec<KeptDeletionOutcome> = plan
             .content
             .files
@@ -2239,12 +2253,7 @@ impl Store {
             .map(|f| match states.get(&f.id).map(String::as_str) {
                 Some("deleted") => deleted_outcome(f),
                 Some("gone") => gone_outcome(f),
-                _ => left(
-                    f,
-                    notes
-                        .remove(&f.id)
-                        .unwrap_or_else(|| "the service stopped before it was deleted".into()),
-                ),
+                _ => left(f, notes.remove(&f.id).unwrap_or_else(|| untouched.into())),
             })
             .collect();
         if let Some(reason) = self.read(|c| unresolved(c, deletion, &outcomes))? {
