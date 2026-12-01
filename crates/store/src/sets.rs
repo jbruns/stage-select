@@ -30,7 +30,8 @@ const SET_QUERY: &str =
             CASE WHEN r.dat_id <> s.dat_id THEN ad.provider || '/' || ad.name END,
             (SELECT changed_at FROM source_set_dat_changes WHERE source_set_id = s.id ORDER BY id DESC LIMIT 1),
             (SELECT CASE WHEN u.audit_id = a.id THEN u.unconfirmed END FROM stat_walks u
-             WHERE u.source_set_id = s.id ORDER BY u.id DESC LIMIT 1)
+             WHERE u.source_set_id = s.id ORDER BY u.id DESC LIMIT 1),
+            k.id, k.finished_at, k.restored
      FROM source_sets s
      JOIN dats d ON d.id = s.dat_id
      LEFT JOIN audits a ON a.id = (SELECT id FROM audits
@@ -44,7 +45,12 @@ const SET_QUERY: &str =
                                AND n.id = (SELECT id FROM dat_revisions
                                            WHERE dat_id = s.dat_id AND deleted_at IS NULL
                                            ORDER BY header_order DESC LIMIT 1)
-                               AND n.header_order > r.header_order";
+                               AND n.header_order > r.header_order
+     LEFT JOIN (SELECT source_set_id, audit_id, max(id) AS id, max(finished_at) AS finished_at,
+                       sum(restored) AS restored
+                FROM source_kept_restores WHERE finished_at IS NOT NULL AND restored > 0
+                GROUP BY source_set_id, audit_id) k
+            ON k.source_set_id = s.id AND k.audit_id IS a.id";
 
 /// Each registered Source Set that is Stale, by name, with why.
 pub(crate) fn stale_sets(c: &Connection) -> Result<Vec<(String, Vec<SourceSetStale>)>> {
@@ -91,6 +97,13 @@ fn set_from_row(row: &Row) -> rusqlite::Result<SourceSetRow> {
         stale.push(SourceSetStale::DatChanged {
             from,
             changed_at: row.get::<_, Option<String>>(24)?.unwrap_or_default(),
+        });
+    }
+    if let Some(restore) = row.get::<_, Option<i64>>(26)? {
+        stale.push(SourceSetStale::KeptFilesRestored {
+            restore,
+            restored_at: row.get::<_, Option<String>>(27)?.unwrap_or_default(),
+            files: row.get::<_, i64>(28)? as u64,
         });
     }
     let coverage = coverage_from_row(row, 19)?;

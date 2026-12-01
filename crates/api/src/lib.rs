@@ -406,6 +406,13 @@ pub enum SourceSetStale {
     /// You changed its DAT since its latest Audit, which was against `from`, at `changed_at`: an Audit against its DAT
     /// now ends this.
     DatChanged { from: String, changed_at: String },
+    /// You restored kept files to it since its latest Audit, through restore `restore`, finished at `restored_at`:
+    /// its next Audit reads them and ends this.
+    KeptFilesRestored {
+        restore: i64,
+        restored_at: String,
+        files: u64,
+    },
 }
 
 /// What a stat walk of a Source Set found, compared with the Audit it names: files whose stamp changed, files the

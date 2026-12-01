@@ -256,6 +256,13 @@ pub fn stale_causes(stale: &[SourceSetStale]) -> Vec<(StaleCause, String)> {
             SourceSetStale::DatChanged { from, .. } => {
                 (StaleCause::DatChanged, format!("DAT changed from {from}"))
             }
+            SourceSetStale::KeptFilesRestored { files, .. } => (
+                StaleCause::KeptFilesRestored,
+                match files {
+                    1 => "1 kept file restored".to_string(),
+                    n => format!("{n} kept files restored"),
+                },
+            ),
         })
         .collect()
 }
@@ -1192,6 +1199,21 @@ mod tests {
             ]
         );
         assert_eq!(change_counts(0, 3, 0), "3 added");
+        let restored = |files| SourceSetStale::KeptFilesRestored {
+            restore: 4,
+            restored_at: "t".into(),
+            files,
+        };
+        assert_eq!(
+            stale_causes(&[restored(1), restored(3)]),
+            [
+                (StaleCause::KeptFilesRestored, "1 kept file restored".into()),
+                (
+                    StaleCause::KeptFilesRestored,
+                    "3 kept files restored".into()
+                ),
+            ]
+        );
     }
 
     #[test]

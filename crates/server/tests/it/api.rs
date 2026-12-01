@@ -2309,9 +2309,12 @@ fn the_api_previews_and_changes_a_source_sets_dat_refusing_with_409() {
 
 #[test]
 fn the_api_repairs_a_source_set_only_through_an_approved_plan_and_keeps_what_it_sets_aside() {
-    use stage_select_api::repair::{RepairPlan, SourceKeptDeletion, SourceKeptFile};
+    use stage_select_api::repair::{
+        RepairPlan, SourceKeptDeletion, SourceKeptFile, SourceKeptRestore,
+    };
     let env = Env::new();
     let set = env.tmp.path().join("roots/sets").join(SET);
+    std::fs::write(set.join("readme.txt"), b"hello").unwrap();
     let full = |client: &Client| {
         let job: Job = client
             .post("/audits")
@@ -2444,6 +2447,47 @@ fn the_api_repairs_a_source_set_only_through_an_approved_plan_and_keeps_what_it_
     assert!(deleted.outcomes.iter().all(|o| o.deleted), "{deleted:?}");
     let kept: Vec<SourceKeptFile> = client.json("/source-sets/Test%20-%20System/kept-files");
     assert!(kept.iter().all(|k| k.id != notes.id));
+
+    let readme = kept
+        .iter()
+        .find(|k| k.name == "readme.txt")
+        .expect("readme.txt is kept");
+    let mut response = client
+        .post("/source-sets/Test%20-%20System/kept-restores")
+        .send_json(serde_json::json!({"ids": [readme.id]}))
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    let restore: SourceKeptRestore = response.body_mut().read_json().unwrap();
+    assert_eq!(restore.owner.as_deref(), Some("Test - System"));
+    let fetched: SourceKeptRestore = client.json(&format!("/source-kept-restores/{}", restore.id));
+    assert_eq!(fetched, restore);
+    let approval = format!("/source-kept-restores/{}/approval", restore.id);
+    let elsewhere = client.post(&approval).send_json(
+        serde_json::json!({"digest": restore.digest, "owner": restore.content.source_set + 1}),
+    );
+    assert_eq!(status_of(elsewhere), 409);
+    let mut response = client
+        .post(&approval)
+        .send_json(
+            serde_json::json!({"digest": restore.digest, "owner": restore.content.source_set}),
+        )
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let restored: SourceKeptRestore = response.body_mut().read_json().unwrap();
+    assert!(restored.outcomes.iter().all(|o| o.restored), "{restored:?}");
+    assert_eq!(std::fs::read(set.join("readme.txt")).unwrap(), b"hello");
+    let record: SourceSetRecord = client.json("/source-sets/Test%20-%20System");
+    assert!(
+        record.stale.iter().any(|s| matches!(
+            s,
+            stage_select_api::SourceSetStale::KeptFilesRestored { files: 1, .. }
+        )),
+        "{record:?}"
+    );
+    let taken = client
+        .post("/source-sets/Test%20-%20System/kept-restores")
+        .send_json(serde_json::json!({"ids": [readme.id]}));
+    assert_eq!(status_of(taken), 400, "no longer kept");
 }
 
 #[test]

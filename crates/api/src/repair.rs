@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::additions::NewAddition;
-use crate::build::{Approval, ExpectedRom, FileIdentity, FileStat, KeptDeletionOutcome};
+use crate::build::{
+    Approval, ExpectedRom, FileIdentity, FileStat, KeptDeletionOutcome, KeptRestoreOutcome,
+};
 use crate::ingest::FolderEntry;
 use crate::storage::Storage;
 
@@ -575,6 +577,36 @@ pub struct SourceKeptDeletion {
     pub finished_at: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub outcomes: Vec<KeptDeletionOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_error: Option<String>,
+}
+
+/// What restoring kept files of a Source Set covers: each file as the store recorded it, and as `fstat` showed it when
+/// the restore was planned. Each goes back to its `name` only while that name is free and it is still as reviewed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceKeptRestoreContent {
+    pub source_set: i64,
+    pub files: Vec<SourceKeptFile>,
+    pub reviewed: Vec<KeptFileReviewed>,
+}
+
+/// A plan to restore kept files of a Source Set, each back to where it was, carried out once you approve it with its
+/// digest. The Source Set is Stale once it restored any, until its next Audit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceKeptRestore {
+    pub id: i64,
+    /// The name of the Source Set whose kept files it restores; none once it is forgotten. Not part of what the
+    /// digest binds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    pub digest: String,
+    pub created_at: String,
+    pub content: SourceKeptRestoreContent,
+    pub approval: Option<Approval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outcomes: Vec<KeptRestoreOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_error: Option<String>,
 }

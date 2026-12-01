@@ -369,7 +369,8 @@ fn SetPage(set: SourceSetRecord) -> impl IntoView {
                 PageTab::Additions => view! { <Additions system=summary.set.dat.clone() /> }.into_any(),
                 PageTab::History => view! { <History name=name.get_value() /> }.into_any(),
                 PageTab::Kept => {
-                    view! { <KeptFiles place=KeptPlace::SourceSet(name.get_value()) /> }.into_any()
+                    view! { <KeptFiles place=KeptPlace::SourceSet(name.get_value()) refresh /> }
+                        .into_any()
                 }
                 PageTab::Permissions => view! {
                     <PermissionsTab

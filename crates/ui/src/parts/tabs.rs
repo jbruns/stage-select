@@ -38,9 +38,9 @@ const TAB_STATE: [&str; 17] = [
 ];
 
 /// A scoped list's own keys, such as `changes-q`, which a second list on a page uses, and the kind its review filters
-/// by and the deletion it shows: they go with the tab too.
-const LIST_KEYS: [&str; 8] = [
-    "q", "sort", "row", "sel", "all", "kind", "outcome", "deletion",
+/// by and the deletion or restore it shows: they go with the tab too.
+const LIST_KEYS: [&str; 9] = [
+    "q", "sort", "row", "sel", "all", "kind", "outcome", "deletion", "restore",
 ];
 
 fn is_tab_state(key: &str) -> bool {
@@ -336,6 +336,7 @@ mod tests {
             ("kept-deletion", "4"),
             ("kept-7-kind", "left"),
             ("kept-7-deletion", "5"),
+            ("kept-restore", "6"),
             ("saved", "2"),
         ];
         assert_eq!(

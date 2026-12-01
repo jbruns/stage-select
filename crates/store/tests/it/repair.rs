@@ -17,6 +17,8 @@ use stage_select_api::{AuditEvidence, Finding, GameStatus, ImportOutcome, JobKin
 use stage_select_engine::build::is_torrentzip;
 use stage_select_store::{Error, Fault, Store, Workers};
 
+mod restore;
+
 const WORKERS: Workers = Workers {
     readers: 1,
     hashers: 1,

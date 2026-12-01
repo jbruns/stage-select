@@ -1,16 +1,20 @@
 //! The kept-files view's pure logic: one row model for the kept files of a Library Folder, an Ingest Folder, a Source
 //! Set and an Additions Set, what set each aside and where that links, the count and total size the view leads with,
-//! and a deletion of kept files, planned and carried out, as one plan whatever folder it is of.
+//! a deletion of kept files, planned and carried out, as one plan whatever folder it is of, and a restore of a source
+//! set's kept files, each back where it was.
 
 use stage_select_api::build::{
-    KeptDeletion, KeptDeletionOutcome, KeptFile, PlanKeptDeletion, RETENTION,
+    KeptDeletion, KeptDeletionOutcome, KeptFile, KeptRestoreOutcome, PlanKeptDeletion,
+    PlanKeptRestore, RETENTION,
 };
 use stage_select_api::ingest::IngestKeptFile;
-use stage_select_api::repair::{KeptFileReviewed, SourceKeptDeletion, SourceKeptFile};
+use stage_select_api::repair::{
+    KeptFileReviewed, SourceKeptDeletion, SourceKeptFile, SourceKeptRestore,
+};
 
 use crate::build_model::keep_reason_label;
 use crate::ingest_model::size;
-use crate::parts::status::{ItemOutcome, KeptDeletionKind};
+use crate::parts::status::{ItemOutcome, KeptDeletionKind, KeptRestoreKind};
 use crate::parts::tabs::tab_href;
 use crate::parts::url_state::encode;
 
@@ -83,6 +87,19 @@ impl KeptPlace {
             KeptPlace::AdditionsSet(_) => "additions-kept-deletions",
         };
         format!("/{deletions}/{deletion}")
+    }
+
+    /// Where restoring its kept files is planned: only a source set's kept files are restored this way.
+    pub fn restore_plan_path(&self) -> Option<String> {
+        matches!(self, KeptPlace::SourceSet(_)).then(|| self.under("kept-restores"))
+    }
+
+    pub fn restore_path(&self, restore: i64) -> String {
+        format!("/source-kept-restores/{restore}")
+    }
+
+    pub fn restore_approval_path(&self, restore: i64) -> String {
+        format!("{}/approval", self.restore_path(restore))
     }
 
     fn under(&self, what: &str) -> String {
@@ -290,6 +307,141 @@ pub fn deleting_all() -> PlanKeptDeletion {
     PlanKeptDeletion {
         ids: Vec::new(),
         all: true,
+    }
+}
+
+/// Restoring the kept files you checked, each back where it was.
+pub fn restoring(rows: &[KeptRow]) -> PlanKeptRestore {
+    PlanKeptRestore {
+        ids: rows.iter().map(|r| r.id).collect(),
+    }
+}
+
+/// One kept file a restore covers: where it goes back to, and what became of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreRow {
+    pub id: i64,
+    /// Where it was, and goes back to, in its folder.
+    pub name: String,
+    pub kept_name: String,
+    pub generation: u64,
+    pub size: u64,
+    pub kind: KeptRestoreKind,
+    /// Why it was left kept.
+    pub detail: Option<String>,
+}
+
+impl RestoreRow {
+    pub fn kept_path(&self) -> String {
+        format!("{RETENTION}/{}/{}", self.generation, self.kept_name)
+    }
+
+    /// What became of the file once the restore was carried out: none while it is still to restore.
+    pub fn outcome(&self) -> Option<ItemOutcome> {
+        match self.kind {
+            KeptRestoreKind::Restore => None,
+            KeptRestoreKind::Restored => Some(ItemOutcome::Done),
+            KeptRestoreKind::Left => Some(ItemOutcome::NotDone),
+        }
+    }
+}
+
+/// A restore of a source set's kept files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Restore {
+    pub id: i64,
+    pub digest: String,
+    pub approved: bool,
+    pub finished: bool,
+    /// Why it isn't finished yet, when the service could not finish it.
+    pub recovery_error: Option<String>,
+    pub rows: Vec<RestoreRow>,
+    /// The source set by its id, and by its name while it is registered.
+    pub owner_id: i64,
+    pub owner: Option<String>,
+}
+
+impl Restore {
+    /// The one line the review leads with, in numbers.
+    pub fn summary(&self) -> String {
+        let n = self.rows.len();
+        if !self.approved {
+            let total = self.rows.iter().map(|r| r.size).sum();
+            return format!("Restores {}, {}.", files(n), size(total));
+        }
+        if !self.finished {
+            return format!("Restoring {}.", files(n));
+        }
+        let restored = (self.rows.iter())
+            .filter(|r| r.kind == KeptRestoreKind::Restored)
+            .count();
+        match n - restored {
+            0 => format!("Restored {}.", files(n)),
+            1 => format!("Restored {restored} of {}. 1 was left kept.", files(n)),
+            left => format!(
+                "Restored {restored} of {}. {left} were left kept.",
+                files(n)
+            ),
+        }
+    }
+
+    /// Whether it restores kept files of `place`: only there is approving it approving what you see.
+    pub fn belongs_to(&self, place: &KeptPlace) -> bool {
+        matches!((&self.owner, place), (Some(name), KeptPlace::SourceSet(here)) if name == here)
+    }
+
+    /// Where its own kept files are: none once its source set is unregistered.
+    pub fn owner_href(&self) -> Option<String> {
+        (self.owner.clone()).map(|name| KeptPlace::SourceSet(name).href())
+    }
+
+    /// The approve button's label: what approving does.
+    pub fn approve_label(&self) -> String {
+        format!("Approve and restore {}", files(self.rows.len()))
+    }
+}
+
+fn restore_rows(
+    files: Vec<SourceKeptFile>,
+    finished: bool,
+    outcomes: &[KeptRestoreOutcome],
+) -> Vec<RestoreRow> {
+    files
+        .into_iter()
+        .map(|f| {
+            let ended = outcomes.iter().find(|o| o.id == f.id);
+            let kind = match ended {
+                Some(o) if o.restored => KeptRestoreKind::Restored,
+                Some(_) => KeptRestoreKind::Left,
+                None if finished => KeptRestoreKind::Left,
+                None => KeptRestoreKind::Restore,
+            };
+            RestoreRow {
+                id: f.id,
+                name: f.name,
+                kept_name: f.kept_name,
+                generation: f.generation,
+                size: f.file.size,
+                kind,
+                detail: ended.and_then(|o| o.detail.clone()),
+            }
+        })
+        .collect()
+}
+
+impl From<SourceKeptRestore> for Restore {
+    fn from(r: SourceKeptRestore) -> Self {
+        let finished = r.finished_at.is_some();
+        Restore {
+            id: r.id,
+            digest: r.digest,
+            approved: r.approval.is_some(),
+            finished,
+            recovery_error: r.recovery_error,
+            rows: restore_rows(r.content.files, finished, &r.outcomes),
+            owner_id: r.content.source_set,
+            owner: r.owner,
+        }
     }
 }
 
@@ -911,6 +1063,135 @@ mod tests {
             "a deletion of an unregistered set is no registered set's"
         );
         assert_eq!(forgotten.owner_href(&named("Atari 2600")), None);
+    }
+
+    fn source_restore(approved: bool, outcomes: Vec<KeptRestoreOutcome>) -> SourceKeptRestore {
+        SourceKeptRestore {
+            id: 6,
+            owner: Some("Atari 2600".into()),
+            digest: "r1".into(),
+            created_at: "2026-01-05T00:00:00Z".into(),
+            content: stage_select_api::repair::SourceKeptRestoreContent {
+                source_set: 4,
+                files: vec![source_file(1, Some(7), None), source_file(2, Some(7), None)],
+                reviewed: vec![],
+            },
+            approval: approved.then(|| Approval {
+                digest: "r1".into(),
+                actor: "you".into(),
+                at: "2026-01-05T00:00:01Z".into(),
+            }),
+            finished_at: (!outcomes.is_empty()).then(|| "2026-01-05T00:00:02Z".into()),
+            outcomes,
+            recovery_error: None,
+        }
+    }
+
+    fn restored(id: i64, restored: bool, detail: Option<&str>) -> KeptRestoreOutcome {
+        KeptRestoreOutcome {
+            id,
+            name: "Combat.a26".into(),
+            kept_name: "Combat.a26.kept".into(),
+            generation: 1,
+            restored,
+            detail: detail.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn only_a_source_sets_kept_files_are_restored_from_its_list() {
+        let set = KeptPlace::SourceSet("Atari 2600".into());
+        assert_eq!(
+            set.restore_plan_path().as_deref(),
+            Some("/source-sets/Atari%202600/kept-restores")
+        );
+        assert_eq!(
+            set.restore_approval_path(6),
+            "/source-kept-restores/6/approval"
+        );
+        for elsewhere in [
+            KeptPlace::LibraryFolder {
+                id: 3,
+                path: "roms".into(),
+            },
+            KeptPlace::IngestFolder("My Drop".into()),
+            KeptPlace::AdditionsSet("No-Intro/Atari 2600".into()),
+        ] {
+            assert_eq!(elsewhere.restore_plan_path(), None, "{elsewhere:?}");
+        }
+        let rows = [
+            KeptRow::source("Atari 2600", source_file(4, None, None)),
+            KeptRow::source("Atari 2600", source_file(2, None, None)),
+        ];
+        assert_eq!(restoring(&rows), PlanKeptRestore { ids: vec![4, 2] });
+    }
+
+    #[test]
+    fn a_restore_says_what_it_will_put_back_then_what_it_did_a_file_left_kept_first() {
+        let planned = Restore::from(source_restore(false, vec![]));
+        assert_eq!(planned.summary(), "Restores 2 kept files, 8 bytes.");
+        assert_eq!(planned.approve_label(), "Approve and restore 2 kept files");
+        assert!(
+            planned
+                .rows
+                .iter()
+                .all(|r| r.kind == KeptRestoreKind::Restore && r.outcome().is_none())
+        );
+        assert_eq!(planned.rows[0].name, "Combat.a26");
+        assert_eq!(
+            planned.rows[0].kept_path(),
+            ".stage-select/retained/1/Combat.a26.kept"
+        );
+        assert_eq!(
+            Restore::from(source_restore(true, vec![])).summary(),
+            "Restoring 2 kept files."
+        );
+
+        let taken = "Combat.a26 is taken in the source set, so its kept file can't go back there";
+        let done = Restore::from(source_restore(
+            true,
+            vec![restored(1, true, None), restored(2, false, Some(taken))],
+        ));
+        assert_eq!(
+            done.summary(),
+            "Restored 1 of 2 kept files. 1 was left kept."
+        );
+        let shown: Vec<_> = done.rows.iter().map(|r| (r.kind, r.outcome())).collect();
+        assert_eq!(
+            shown,
+            [
+                (KeptRestoreKind::Restored, Some(ItemOutcome::Done)),
+                (KeptRestoreKind::Left, Some(ItemOutcome::NotDone)),
+            ]
+        );
+        assert_eq!(done.rows[1].detail.as_deref(), Some(taken));
+        assert_eq!(
+            KeptRestoreKind::ALL[0],
+            KeptRestoreKind::Left,
+            "a file left kept leads"
+        );
+        let every = Restore::from(source_restore(
+            true,
+            vec![restored(1, true, None), restored(2, true, None)],
+        ));
+        assert_eq!(every.summary(), "Restored 2 kept files.");
+    }
+
+    #[test]
+    fn a_restore_is_approved_only_under_the_source_set_whose_kept_files_it_restores() {
+        let restore = Restore::from(source_restore(false, vec![]));
+        assert!(restore.belongs_to(&KeptPlace::SourceSet("Atari 2600".into())));
+        assert!(!restore.belongs_to(&KeptPlace::SourceSet("Atari 7800".into())));
+        assert_eq!(restore.owner_id, 4);
+        assert_eq!(
+            restore.owner_href().as_deref(),
+            Some("/source-sets/Atari%202600?tab=kept")
+        );
+        let mut forgotten = source_restore(false, vec![]);
+        forgotten.owner = None;
+        let forgotten = Restore::from(forgotten);
+        assert!(!forgotten.belongs_to(&KeptPlace::SourceSet("Atari 2600".into())));
+        assert_eq!(forgotten.owner_href(), None);
     }
 
     #[test]

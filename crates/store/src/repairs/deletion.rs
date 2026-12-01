@@ -180,6 +180,11 @@ fn kept_of(c: &Connection, owner: Owner, set: i64, state: &str) -> Result<Vec<So
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// The kept files of Source Set `set`, newest generation first.
+pub(super) fn kept_of_source(c: &Connection, set: i64) -> Result<Vec<SourceKeptFile>> {
+    kept_of(c, Owner::Source, set, "kept")
+}
+
 /// The kept files of Additions Set `set`, newest generation first.
 pub(crate) fn additions_kept_of(c: &Connection, set: i64) -> Result<Vec<SourceKeptFile>> {
     kept_of(c, Owner::Additions, set, "kept")
@@ -233,7 +238,7 @@ fn deletion_by_id(c: &Connection, owner: Owner, id: i64) -> Result<SourceKeptDel
 }
 
 /// Whether each of `files` is among `kept`, as it was recorded.
-fn all_still_kept(kept: &[SourceKeptFile], files: &[SourceKeptFile]) -> bool {
+pub(super) fn all_still_kept(kept: &[SourceKeptFile], files: &[SourceKeptFile]) -> bool {
     let by_id: HashMap<i64, &SourceKeptFile> = kept.iter().map(|k| (k.id, k)).collect();
     files.iter().all(|f| by_id.get(&f.id) == Some(&f))
 }
