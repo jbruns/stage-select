@@ -9,6 +9,10 @@ Library. "Stage Select" is the product's name, not a domain term.
 A published inventory of expected game files and their identifying checksums (e.g. No-Intro, Redump, MAME).
 _Avoid_: datfile, database
 
+**System**:
+The platform one DAT describes, such as one console or the arcade. A per-system setting applies to every Source Set
+and Library Folder of that DAT. The workbench's system page is a view of one Source Set, not this term.
+
 **DAT Format**:
 The structure used to express a DAT, such as Logiqx XML, MAME ListXML or a MAME software list. A DAT Format does not
 establish its DAT Provider.
@@ -379,7 +383,7 @@ select it, until the Operator restores it.
 _Avoid_: Excluded Game, blocklist
 
 **Kept File**:
-A file or folder removed from a Library Folder by a Build or a cleanup, from a Source Set by a Repair, or from an
-Ingest Folder by a plan, set aside in that folder's retention area so that no tool or Audit scans it, until the
-Operator approves deleting or restoring it.
+A file or folder removed from a Library Folder by a Build or a cleanup, from a Source Set by a Repair, from an
+Ingest Folder by a plan, or from an Additions Set by Retiring its Addition, set aside in that folder's retention area
+so that no tool or Audit scans it, until the Operator approves deleting or restoring it.
 _Avoid_: Trash, backup
