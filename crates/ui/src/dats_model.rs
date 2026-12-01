@@ -210,9 +210,7 @@ pub const REMOVES: Does = Does::new("Removes", "cue pack", "cue packs");
 
 /// Why a Cue packs row can't be removed: a DAT that needs a cue pack is no cue pack.
 fn not_removable(row: &CueRow) -> Option<String> {
-    matches!(row, CueRow::Needs { .. }).then(|| {
-        "It's a DAT that needs a cue pack, not a cue pack, so there is nothing to remove.".to_string()
-    })
+    matches!(row, CueRow::Needs { .. }).then(|| NOT_A_PACK.to_string())
 }
 
 /// The review of removing the checked Cue packs `rows`, in list order: each cue pack goes ahead, as only the Service
@@ -421,6 +419,15 @@ pub enum Deleting {
 }
 
 impl Deleting {
+    /// The action's label, on the bar and a row: it opens a review.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Deleting::Older => "Delete older revisions…",
+            Deleting::Whole => "Delete the DAT…",
+            Deleting::One(_) => "Delete…",
+        }
+    }
+
     /// What the review is titled.
     pub fn title(&self) -> &'static str {
         match self {
@@ -431,13 +438,20 @@ impl Deleting {
     }
 }
 
+/// Why a checked row that is no DAT you have is refused in a deletion's review.
+pub const NOTHING_TO_DELETE: &str = "It isn't a DAT you have, so there is nothing of it to delete.";
+
+/// Why a DAT that needs a cue pack is refused in a removal's review.
+pub const NOT_A_PACK: &str =
+    "It's a DAT that needs a cue pack, not a cue pack, so there is nothing to remove.";
+
 /// What a deletion of DAT Revisions does, as its review counts it.
 pub const DELETES: Does = Does::new("Deletes", "DAT revision", "DAT revisions");
 
 /// One row of a deletion's review: a DAT Revision it deletes or refuses to, or a checked row it can't delete anything
 /// of, with why.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Doomed {
+pub struct DeletionItem {
     pub key: String,
     /// The DAT it is of, as `<provider>/<name>`, or the checked row's name.
     pub dat: String,
@@ -485,22 +499,22 @@ pub fn sentence(clause: &str) -> String {
 /// The review of `deleting` over `rows`, the rows checked (or the one row a revision is deleted from), in list order:
 /// each DAT Revision it covers, oldest first within each DAT, going ahead or refused by its blockers, and each checked
 /// row it can delete nothing of, refused with why. Returns the review and its rows, keyed alike.
-pub fn deletion(deleting: &Deleting, rows: &[DatRow]) -> (DirectReview, Vec<Doomed>) {
-    let mut doomed: Vec<(Doomed, Option<String>)> = Vec::new();
+pub fn deletion(deleting: &Deleting, rows: &[DatRow]) -> (DirectReview, Vec<DeletionItem>) {
+    let mut items: Vec<(DeletionItem, Option<String>)> = Vec::new();
     for row in rows {
         let item = match row {
             DatRow::Dat(item) => item,
             DatRow::Fetch(f) => {
                 if !matches!(deleting, Deleting::One(_)) {
                     let what = format!("{}: {}", f.provider.name(), f.what());
-                    doomed.push((
-                        Doomed {
+                    items.push((
+                        DeletionItem {
                             key: row.key(),
                             dat: what.clone(),
                             title: what,
                             revision: None,
                         },
-                        Some("It isn't a DAT you have, so there is nothing of it to delete.".into()),
+                        Some(NOTHING_TO_DELETE.into()),
                     ));
                 }
                 continue;
@@ -508,13 +522,16 @@ pub fn deletion(deleting: &Deleting, rows: &[DatRow]) -> (DirectReview, Vec<Doom
         };
         let revisions = &item.dat.revisions;
         let covered: Vec<&DatRevisionRecord> = match deleting {
-            Deleting::Older => revisions.iter().take(revisions.len().saturating_sub(1)).collect(),
+            Deleting::Older => revisions
+                .iter()
+                .take(revisions.len().saturating_sub(1))
+                .collect(),
             Deleting::Whole => revisions.iter().collect(),
             Deleting::One(sha) => revisions.iter().filter(|r| r.sha256 == *sha).collect(),
         };
         if covered.is_empty() && *deleting == Deleting::Older {
-            doomed.push((
-                Doomed {
+            items.push((
+                DeletionItem {
                     key: row.key(),
                     dat: item.dat.dat.clone(),
                     title: item.dat.name.clone(),
@@ -524,8 +541,8 @@ pub fn deletion(deleting: &Deleting, rows: &[DatRow]) -> (DirectReview, Vec<Doom
             ));
         }
         for r in covered {
-            doomed.push((
-                Doomed {
+            items.push((
+                DeletionItem {
                     key: r.sha256.clone(),
                     dat: r.dat.clone(),
                     title: revision_label(r),
@@ -538,30 +555,54 @@ pub fn deletion(deleting: &Deleting, rows: &[DatRow]) -> (DirectReview, Vec<Doom
     let review = DirectReview::new(
         DELETES,
         "delete",
-        doomed.iter().map(|(d, why)| (d.key.clone(), why.clone())),
+        items.iter().map(|(d, why)| (d.key.clone(), why.clone())),
     );
-    (review, doomed.into_iter().map(|(d, _)| d).collect())
+    (review, items.into_iter().map(|(d, _)| d).collect())
 }
 
-/// Why the selection bar refuses `deleting` for the checked `rows`: when it would delete nothing, the reason, which
-/// names the source sets using a lone DAT; nothing when it deletes at least one revision, the rest refused in its
-/// review.
+/// Why the selection bar refuses `deleting` for the checked `rows`: when it would delete nothing, the reason. A source
+/// set using a DAT leads, named, whatever else also refuses a revision; nothing when it deletes at least one revision,
+/// the rest refused in its review.
 pub fn deletion_refused(deleting: &Deleting, rows: &[DatRow]) -> Option<String> {
-    let (review, _) = deletion(deleting, rows);
+    let (review, items) = deletion(deleting, rows);
     if !review.going().is_empty() || review.items.is_empty() {
         return None;
     }
-    let mut reasons: Vec<&str> = review
-        .items
-        .iter()
+    let mut sets: Vec<&str> = (items.iter())
+        .filter_map(|d| d.revision.as_ref()?.blockers.as_ref())
+        .flatten()
+        .filter(|b| b.kind == DeletionBlockerKind::SourceSet)
+        .flat_map(|b| b.names.iter().map(String::as_str))
+        .collect();
+    sets.sort_unstable();
+    sets.dedup();
+    let dats = rows.iter().filter(|r| r.item().is_some()).count();
+    if !sets.is_empty() {
+        return Some(if dats == 1 {
+            let blocker = DeletionBlocker {
+                kind: DeletionBlockerKind::SourceSet,
+                count: sets.len() as u64,
+                names: sets.iter().map(|s| s.to_string()).collect(),
+            };
+            deletion_refusal(Some(&[blocker])).unwrap_or_default()
+        } else {
+            format!(
+                "Source sets use these DATs ({}). Unregister them first.",
+                sets.join(", ")
+            )
+        });
+    }
+    let mut reasons: Vec<&str> = (review.items.iter())
         .filter_map(|i| i.refused.as_deref())
         .collect();
+    reasons.sort_unstable();
     reasons.dedup();
     match reasons.as_slice() {
         [one] => Some((*one).to_string()),
         _ => Some(match deleting {
             Deleting::Older => {
-                "None of these DATs has an older revision you can delete. Open one to see why.".into()
+                "None of these DATs has an older revision you can delete. Open one to see why."
+                    .into()
             }
             _ => "Every revision of these DATs is in use. Open one to see why.".into(),
         }),
@@ -764,7 +805,9 @@ mod tests {
         );
         assert_eq!(
             review.items[0].refused.as_deref(),
-            Some("It's a DAT that needs a cue pack, not a cue pack, so there is nothing to remove.")
+            Some(
+                "It's a DAT that needs a cue pack, not a cue pack, so there is nothing to remove."
+            )
         );
         assert_eq!(review.items[0].key, format!("needs:{PCE}"));
         assert_eq!(
@@ -774,7 +817,9 @@ mod tests {
         assert_eq!(review.approve_label(), "Approve and remove 2 cue packs");
         assert_eq!(
             removal_refused(&rows[..1]).as_deref(),
-            Some("It's a DAT that needs a cue pack, not a cue pack, so there is nothing to remove.")
+            Some(
+                "It's a DAT that needs a cue pack, not a cue pack, so there is nothing to remove."
+            )
         );
         assert_eq!(removal_refused(&rows), None);
     }
@@ -852,7 +897,12 @@ mod tests {
     }
 
     /// The revision `version` of `dat`, its SHA-256 `sha` repeated, with what stops you deleting it.
-    fn revision(dat: &str, sha: &str, version: &str, blockers: Vec<DeletionBlocker>) -> DatRevisionRecord {
+    fn revision(
+        dat: &str,
+        sha: &str,
+        version: &str,
+        blockers: Vec<DeletionBlocker>,
+    ) -> DatRevisionRecord {
         let mut r = dat_of(dat, &[]).revisions.remove(0);
         r.sha256 = sha.repeat(64);
         r.version = version.into();
@@ -889,7 +939,8 @@ mod tests {
     }
 
     #[test]
-    fn a_registered_source_set_refuses_every_revision_of_its_dat_naming_it_before_anything_is_deleted() {
+    fn a_registered_source_set_refuses_every_revision_of_its_dat_naming_it_before_anything_is_deleted()
+     {
         let alpha = || vec![blocker(DeletionBlockerKind::SourceSet, &["Alpha"])];
         let psx = row(dat_of(
             PSX,
@@ -899,18 +950,21 @@ mod tests {
             ],
         ));
 
-        let (review, doomed) = deletion(&Deleting::Whole, std::slice::from_ref(&psx));
+        let (review, items) = deletion(&Deleting::Whole, std::slice::from_ref(&psx));
 
         let why = "1 source set uses its DAT (Alpha). Unregister it first.";
         assert_eq!(
             going_and_refused(&review),
             (
                 vec![],
-                vec![("a".repeat(64), why.to_string()), ("b".repeat(64), why.to_string())]
+                vec![
+                    ("a".repeat(64), why.to_string()),
+                    ("b".repeat(64), why.to_string())
+                ]
             ),
             "every revision, older ones included, oldest first"
         );
-        assert_eq!(doomed[1].title, "Sony - PlayStation 2");
+        assert_eq!(items[1].title, "Sony - PlayStation 2");
         assert_eq!(
             deletion_refused(&Deleting::Whole, std::slice::from_ref(&psx)).as_deref(),
             Some(why),
@@ -919,6 +973,32 @@ mod tests {
         assert_eq!(
             deletion_refused(&Deleting::Older, &[psx]).as_deref(),
             Some(why)
+        );
+    }
+
+    #[test]
+    fn the_bar_names_the_source_sets_even_when_an_audit_also_refuses_a_revision() {
+        let set = |name: &str| blocker(DeletionBlockerKind::SourceSet, &[name]);
+        let audit = blocker(DeletionBlockerKind::Audit, &[]);
+        let psx = row(dat_of(
+            PSX,
+            &[
+                revision(PSX, "a", "1", vec![set("Alpha")]),
+                revision(PSX, "b", "2", vec![set("Alpha"), audit.clone()]),
+            ],
+        ));
+        let gb = row(dat_of(
+            GB,
+            &[revision(GB, "c", "1", vec![set("Beta"), audit])],
+        ));
+
+        assert_eq!(
+            deletion_refused(&Deleting::Whole, std::slice::from_ref(&psx)).as_deref(),
+            Some("1 source set uses its DAT (Alpha). Unregister it first.")
+        );
+        assert_eq!(
+            deletion_refused(&Deleting::Whole, &[psx, gb]).as_deref(),
+            Some("Source sets use these DATs (Alpha, Beta). Unregister them first.")
         );
     }
 
@@ -934,7 +1014,7 @@ mod tests {
             ],
         ));
 
-        let (review, doomed) = deletion(&Deleting::Older, std::slice::from_ref(&psx));
+        let (review, items) = deletion(&Deleting::Older, std::slice::from_ref(&psx));
 
         assert_eq!(
             going_and_refused(&review),
@@ -946,8 +1026,11 @@ mod tests {
                 )]
             )
         );
-        assert_eq!(doomed.len(), 2, "the newest is not in the review");
-        assert_eq!(deletion_refused(&Deleting::Older, std::slice::from_ref(&psx)), None);
+        assert_eq!(items.len(), 2, "the newest is not in the review");
+        assert_eq!(
+            deletion_refused(&Deleting::Older, std::slice::from_ref(&psx)),
+            None
+        );
         assert_eq!(
             review.summary(),
             "Deletes 1 DAT revision. 1 is refused and stays as it is."
@@ -966,7 +1049,10 @@ mod tests {
         let gb = row(dat_of(GB, &[revision(GB, "d", "1", vec![])]));
         let psx = row(dat_of(
             PSX,
-            &[revision(PSX, "a", "1", vec![]), revision(PSX, "b", "2", vec![])],
+            &[
+                revision(PSX, "a", "1", vec![]),
+                revision(PSX, "b", "2", vec![]),
+            ],
         ));
         let nothing = DatRow::Fetch(FetchRow {
             provider: crate::fetch_model::Provider {
@@ -977,10 +1063,13 @@ mod tests {
             fetched: Fetched::Nothing,
         });
 
-        let (review, doomed) = deletion(&Deleting::Older, &[gb.clone(), psx, nothing.clone()]);
+        let (review, items) = deletion(&Deleting::Older, &[gb.clone(), psx, nothing.clone()]);
 
-        let keys: Vec<_> = doomed.iter().map(|d| d.key.clone()).collect();
-        assert_eq!(keys, [GB.to_string(), "a".repeat(64), "fetch:mame".to_string()]);
+        let keys: Vec<_> = items.iter().map(|d| d.key.clone()).collect();
+        assert_eq!(
+            keys,
+            [GB.to_string(), "a".repeat(64), "fetch:mame".to_string()]
+        );
         assert_eq!(review.going(), ["a".repeat(64)]);
         assert_eq!(
             review.items[0].refused.as_deref(),
@@ -1015,7 +1104,8 @@ mod tests {
     }
 
     #[test]
-    fn each_dat_carries_its_source_sets_audits_cue_packs_and_fetching_and_the_rest_of_fetching_follows() {
+    fn each_dat_carries_its_source_sets_audits_cue_packs_and_fetching_and_the_rest_of_fetching_follows()
+     {
         use stage_select_api::fetch::{FetchProvider, FetchProviderStatus, FetchSystem};
         let system = |dat: &str| FetchSystem {
             system: Some("x".into()),
@@ -1053,7 +1143,11 @@ mod tests {
         let keys: Vec<_> = rows.iter().map(DatRow::key).collect();
         assert_eq!(
             keys,
-            [PSX.to_string(), GB.to_string(), format!("fetch:redump:{PCE}")],
+            [
+                PSX.to_string(),
+                GB.to_string(),
+                format!("fetch:redump:{PCE}")
+            ],
             "a DAT followed but not imported yet is fetching's own row"
         );
         let psx = rows[0].item().unwrap();
@@ -1062,6 +1156,9 @@ mod tests {
         assert_eq!(psx.cue(), Some(CuePackStatus::Needed));
         assert!(matches!(&psx.fetch, Some(f) if f.what() == PSX));
         let gb = rows[1].item().unwrap();
-        assert_eq!((gb.cue(), gb.fetch.is_none()), (Some(CuePackStatus::Deleted), true));
+        assert_eq!(
+            (gb.cue(), gb.fetch.is_none()),
+            (Some(CuePackStatus::Deleted), true)
+        );
     }
 }

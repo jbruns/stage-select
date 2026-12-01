@@ -2281,10 +2281,7 @@ fn stored_file(mut file: std::fs::File, name: &str, content_type: &'static str) 
     });
     let mut response = (
         [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static(content_type),
-            ),
+            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
             (header::CONTENT_DISPOSITION, attachment(name)),
         ],
         Body::from_stream(ReceiverStream::new(rx)),

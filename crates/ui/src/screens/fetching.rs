@@ -141,7 +141,10 @@ impl Fetching {
 
 /// The open row: where it stands and why, what it fetches and for which source sets, when it was last fetched and
 /// is next, and each failed request's error.
-pub(crate) fn fetch_detail(row: FetchRow, fetch: Action<String, Result<FetchStatus, String>>) -> AnyView {
+pub(crate) fn fetch_detail(
+    row: FetchRow,
+    fetch: Action<String, Result<FetchStatus, String>>,
+) -> AnyView {
     // Below the list's width for a detail pane, the detail is a drawer over the page, which hides the page's status
     // of the fetch: the drawer shows it beside its button.
     let narrow = use_media_query(NARROW);

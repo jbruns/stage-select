@@ -798,4 +798,3 @@ mod tests {
         assert_eq!(version_key(&format!("000{huge}")), version_key(&huge));
     }
 }
-

@@ -590,7 +590,8 @@ def row_states(page):
     """The DATs list's second row hovered, checked, under the keyboard cursor and open at once, its fourth checked."""
     rows = page.locator(".list-row")
     rows.nth(3).locator("input[type=checkbox]").click()
-    rows.nth(1).locator(".list-cell").last.click()
+    # The last cell that shows something: a DAT nobody fetches leaves its Fetching cell empty.
+    rows.nth(1).locator(".list-cell", has_text=re.compile(r"\S")).last.click()
     page.keyboard.press(" ")
     rows.nth(1).locator(".list-cell").first.hover()
     page.wait_for_timeout(300)
@@ -829,7 +830,8 @@ def cue_removal(page):
     packs = page.evaluate("async () => (await fetch('/api/v1/cue-packs')).json()")
     kept = [p for p in packs if p["blob_present"]]
     if kept:
-        response = page.request.get(f"/api/v1/cue-packs/{kept[0]['sha256']}/file")
+        origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(page.url))
+        response = page.request.get(f"{origin}/api/v1/cue-packs/{kept[0]['sha256']}/file")
         body = response.body()
         DRIVEN_CHECKS.append((
             response.status == 200 and response.headers.get("content-type") == "application/zip"

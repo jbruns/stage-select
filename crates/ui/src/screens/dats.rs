@@ -24,7 +24,7 @@ use super::fetching::{Fetching, fetch_actions, fetch_detail};
 use crate::api;
 use crate::app::Loading;
 use crate::dats_model::{
-    self as model, CueRow, DAT, DatItem, DatRow, DatsTab, Deleting, Doomed, UsedBy,
+    self as model, CueRow, DAT, DatItem, DatRow, DatsTab, Deleting, DeletionItem, UsedBy,
     cue_packs_href, deletion, deletion_refused, needed_sheets, origin_label, removal,
     removal_consequences, removal_refused, sentence, sheets,
 };
@@ -95,10 +95,7 @@ impl DatRow {
 
     fn provider(&self) -> String {
         match self {
-            DatRow::Dat(item) => item
-                .newest()
-                .map_or("Unknown", provider_label)
-                .to_string(),
+            DatRow::Dat(item) => item.newest().map_or("Unknown", provider_label).to_string(),
             DatRow::Fetch(f) => f.provider.name().to_string(),
         }
     }
@@ -170,7 +167,7 @@ impl ListRow for DatRow {
                 .sortable()
                 .numeric()
                 .hint("How many revisions of it the store has"),
-            DatCol::SourceSets => Column::new("source-sets", "Source sets", Width::Fixed(6.0))
+            DatCol::SourceSets => Column::new("source-sets", "Source sets", Width::Fixed(6.5))
                 .sortable()
                 .numeric()
                 .hint("How many source sets use it"),
@@ -247,8 +244,9 @@ impl ListRow for DatRow {
             DatCol::Revisions => self.revision_count().cmp(&other.revision_count()),
             DatCol::SourceSets => self.set_count().cmp(&other.set_count()),
             DatCol::Cue => (self.cue().map(Status::rank)).cmp(&other.cue().map(Status::rank)),
-            DatCol::Fetching => (self.fetch_state().map(Status::rank))
-                .cmp(&other.fetch_state().map(Status::rank)),
+            DatCol::Fetching => {
+                (self.fetch_state().map(Status::rank)).cmp(&other.fetch_state().map(Status::rank))
+            }
         }
     }
 }
@@ -312,14 +310,17 @@ fn download_action(r: &DatRevisionRecord, what: &str) -> RowAction {
 fn deletion_action(
     row: &DatRow,
     deleting: Deleting,
-    label: &'static str,
     ask: Callback<(Deleting, Vec<DatRow>)>,
 ) -> RowAction {
+    let label = deleting.label();
     let rows = vec![row.clone()];
     match deletion_refused(&deleting, &rows) {
         Some(why) => RowAction::unavailable(
             Glyph::Trash2,
-            format!("Can't {}: {why}", label.trim_end_matches('…').to_lowercase()),
+            format!(
+                "Can't {}. {why}",
+                label.trim_end_matches('…').to_lowercase()
+            ),
         ),
         None => RowAction::destructive(Glyph::Trash2, label, move || {
             ask.run((deleting.clone(), rows.clone()))
@@ -336,7 +337,10 @@ fn dat_actions(
     ask: Callback<(Deleting, Vec<DatRow>)>,
 ) -> Vec<RowAction> {
     let DatRow::Dat(item) = row else {
-        return row.fetch().map(|f| fetch_actions(f, fetch)).unwrap_or_default();
+        return row
+            .fetch()
+            .map(|f| fetch_actions(f, fetch))
+            .unwrap_or_default();
     };
     let mut actions = Vec::new();
     if let Some(newest) = item.newest() {
@@ -355,14 +359,20 @@ fn dat_actions(
     if let Some(f) = &item.fetch {
         actions.extend(fetch_actions(f, fetch));
     }
-    actions.push(deletion_action(
-        row,
-        Deleting::Older,
-        "Delete older revisions…",
-        ask,
-    ));
-    actions.push(deletion_action(row, Deleting::Whole, "Delete the DAT…", ask));
+    actions.push(deletion_action(row, Deleting::Older, ask));
+    actions.push(deletion_action(row, Deleting::Whole, ask));
     actions
+}
+
+/// The list's state in the URL (filter text, sort, open and checked rows, its counts' filter `filter`, and a review's
+/// own), cleared as a review opens or closes, so the review shows every row it covers and the list starts afresh.
+fn fresh_list(edit: Callback<Vec<(&'static str, Option<String>)>>, filter: &'static str) {
+    edit.run(
+        ["q", "sort", "row", "sel", "all", "kind", "outcome", filter]
+            .into_iter()
+            .map(|k| (k, None))
+            .collect(),
+    );
 }
 
 /// The DATs screen: its two views, Revisions and Cue packs, in the URL's `tab`. Fetching lives with the page, so a
@@ -418,14 +428,13 @@ fn RevisionsView(fetching: Fetching, changed: RwSignal<u32>) -> impl IntoView {
     let rows = last_good_rows(move || {
         let fetched = status.get().and_then(Result::ok);
         base.get().map(|r| {
-            r.map(|b| {
-                model::dat_rows(b.dats, &b.sets, &b.packs, b.used_by, fetched.as_ref())
-            })
+            r.map(|b| model::dat_rows(b.dats, &b.sets, &b.packs, b.used_by, fetched.as_ref()))
         })
     });
     let (only, show_only) = use_status_filter::<FetchState>("state");
-    let counts =
-        Signal::derive(move || rows.with(|r| kind_counts(r.iter().filter_map(DatRow::fetch_state))));
+    let counts = Signal::derive(move || {
+        rows.with(|r| kind_counts(r.iter().filter_map(DatRow::fetch_state)))
+    });
     let looks = Signal::derive(move || {
         rows.with(|r| {
             let mut looks = present_looks(r.iter().filter_map(DatRow::cue));
@@ -443,14 +452,17 @@ fn RevisionsView(fetching: Fetching, changed: RwSignal<u32>) -> impl IntoView {
     let importing = RwSignal::new(false);
     let importing_support = RwSignal::new(false);
     let reviewing = RwSignal::new(None::<(Deleting, Vec<DatRow>)>);
+    let edit = use_query_edit();
     let ask = Callback::new(move |asked: (Deleting, Vec<DatRow>)| {
         // Exactly the rows you checked, or the one you acted on: nothing else is reviewed.
         if !asked.1.is_empty() {
+            fresh_list(edit, "state");
             reviewing.set(Some(asked));
         }
     });
     let bump = Callback::new(move |_: ()| changed.update(|n| *n += 1));
     let back = Callback::new(move |()| {
+        fresh_list(edit, "state");
         reviewing.set(None);
         changed.update(|n| *n += 1);
     });
@@ -487,15 +499,14 @@ fn RevisionsView(fetching: Fetching, changed: RwSignal<u32>) -> impl IntoView {
         )
         .refused_when(move |_| why.get())
     }));
-    for (deleting, label) in [
-        (Deleting::Older, "Delete older revisions…"),
-        (Deleting::Whole, "Delete the DAT…"),
-    ] {
+    for deleting in [Deleting::Older, Deleting::Whole] {
         let refusing = deleting.clone();
         actions.push(
-            ToolAction::checked(Glyph::Trash2, label, move |chosen: Selected<DatRow>| {
-                ask.run((deleting.clone(), chosen.rows))
-            })
+            ToolAction::checked(
+                Glyph::Trash2,
+                deleting.label(),
+                move |chosen: Selected<DatRow>| ask.run((deleting.clone(), chosen.rows)),
+            )
             .refused_when(move |rows| deletion_refused(&refusing, rows)),
         );
     }
@@ -574,18 +585,18 @@ fn RevisionsView(fetching: Fetching, changed: RwSignal<u32>) -> impl IntoView {
 
 /// A row of a deletion's review: a DAT Revision, or a checked row it deletes nothing of.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DoomedRow(Doomed);
+struct DeletionRow(DeletionItem);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DoomedCol {
+pub enum DeletionCol {
     Name,
 }
 
-impl ListRow for DoomedRow {
-    type Col = DoomedCol;
-    const COLUMNS: &'static [DoomedCol] = &[DoomedCol::Name];
+impl ListRow for DeletionRow {
+    type Col = DeletionCol;
+    const COLUMNS: &'static [DeletionCol] = &[DeletionCol::Name];
 
-    fn column(_: DoomedCol) -> Column {
+    fn column(_: DeletionCol) -> Column {
         Column::new(
             "name",
             "Name",
@@ -609,17 +620,17 @@ impl ListRow for DoomedRow {
         format!("{} {}", self.0.title, self.0.dat)
     }
 
-    fn cell(&self, _: DoomedCol) -> AnyView {
+    fn cell(&self, _: DeletionCol) -> AnyView {
         view! { <Clip text=self.0.title.clone() /> }.into_any()
     }
 
-    fn compare(&self, other: &Self, _: DoomedCol) -> Ordering {
+    fn compare(&self, other: &Self, _: DeletionCol) -> Ordering {
         self.0.title.cmp(&other.0.title)
     }
 }
 
 /// What a deletion's review says of one revision, under whether it goes ahead and why not.
-fn doomed_detail(row: DoomedRow) -> AnyView {
+fn deletion_detail(row: DeletionRow) -> AnyView {
     let Some(r) = row.0.revision else {
         return ().into_any();
     };
@@ -643,14 +654,14 @@ fn doomed_detail(row: DoomedRow) -> AnyView {
 /// The review of `deleting` over `rows`: each revision it deletes or refuses to, and why, then on approval
 /// `DELETE /dat-revisions/{sha256}` for each that goes ahead, one after another, each row then showing its outcome.
 fn deletion_review(deleting: Deleting, rows: Vec<DatRow>, back: Callback<()>) -> impl IntoView {
-    let (review, doomed) = deletion(&deleting, &rows);
+    let (review, items) = deletion(&deleting, &rows);
     direct_review(
         "dat-deletion",
         deleting.title().to_string(),
         review,
-        doomed.into_iter().map(DoomedRow).collect(),
-        Callback::new(doomed_detail),
-        |row: DoomedRow| async move {
+        items.into_iter().map(DeletionRow).collect(),
+        Callback::new(deletion_detail),
+        |row: DeletionRow| async move {
             match row.0.revision {
                 Some(r) => api::delete_refusable::<DeletedDatRevision>(&format!(
                     "/dat-revisions/{}",
@@ -658,9 +669,8 @@ fn deletion_review(deleting: Deleting, rows: Vec<DatRow>, back: Callback<()>) ->
                 ))
                 .await
                 .map(drop),
-                None => Err(DirectError::Refused(
-                    "There is nothing of it to delete.".to_string(),
-                )),
+                // A row with no revision is refused in the review, so it is never acted on.
+                None => Err(DirectError::Refused(model::NOTHING_TO_DELETE.to_string())),
             }
         },
         Some(
@@ -784,7 +794,9 @@ fn revision_section(
     let blockers = r.blockers.clone();
     let deletable = blockers.as_ref().is_some_and(Vec::is_empty);
     let deletion = match blockers {
-        Some(b) if b.is_empty() => view! { "Nothing depends on it, so you can delete it" }.into_any(),
+        Some(b) if b.is_empty() => {
+            view! { "Nothing depends on it, so you can delete it" }.into_any()
+        }
         Some(b) => view! { <Blockers blockers=b /> }.into_any(),
         None => "Not known".into_any(),
     };
@@ -1094,9 +1106,11 @@ fn CuePacksView(
         importing.set(true);
     });
     let reviewing = RwSignal::new(None::<Vec<CueRow>>);
+    let edit = use_query_edit();
     let ask_remove = Callback::new(move |rows: Vec<CueRow>| {
         // Exactly the rows you checked, or the one you acted on: nothing else is reviewed.
         if !rows.is_empty() {
+            fresh_list(edit, "status");
             reviewing.set(Some(rows));
         }
     });
@@ -1104,9 +1118,11 @@ fn CuePacksView(
         ToolAction::page(Glyph::Upload, "Import a cue pack", move || {
             ask_import.run(only_dat.get_untracked())
         }),
-        ToolAction::checked(Glyph::Trash2, "Remove…", move |chosen: Selected<CueRow>| {
-            ask_remove.run(chosen.rows)
-        })
+        ToolAction::checked(
+            Glyph::Trash2,
+            "Remove…",
+            move |chosen: Selected<CueRow>| ask_remove.run(chosen.rows),
+        )
         .refused_when(removal_refused),
     ]);
     let dats = Signal::derive(move || {
@@ -1117,6 +1133,7 @@ fn CuePacksView(
     });
     let done = Callback::new(move |_| changed.update(|n| *n += 1));
     let back = Callback::new(move |()| {
+        fresh_list(edit, "status");
         reviewing.set(None);
         changed.update(|n| *n += 1);
     });
@@ -1143,7 +1160,7 @@ fn CuePacksView(
                 keep
                 legend=move || view! { <Legend statuses list="cue-packs" /> }
             />
-            <Help summary="About cue packs">
+            <Help summary="A cue pack holds a disc system's cue sheets, so a repair can fill or replace one.">
                 <p>
                     "A cue pack is a ZIP of a disc system's cue sheets, such as Redump publishes for each system. With one \
                      for its DAT, a repair can fill a missing cue sheet, or replace one that doesn't match, from it."
@@ -1194,9 +1211,8 @@ fn removal_review(rows: Vec<CueRow>, back: Callback<()>) -> impl IntoView {
                         .await
                         .map(drop)
                 }
-                CueRow::Needs { .. } => Err(DirectError::Refused(
-                    "It's a DAT that needs a cue pack, so there is nothing to remove.".to_string(),
-                )),
+                // A DAT that needs a cue pack is refused in the review, so it is never acted on.
+                CueRow::Needs { .. } => Err(DirectError::Refused(model::NOT_A_PACK.to_string())),
             }
         },
         Some(
@@ -1722,7 +1738,12 @@ mod tests {
         assert_eq!(ListRow::title(&row), "Homebrew");
 
         let dated = dat_row(
-            vec![revision("Sony - PlayStation", Some("Redump"), "", Some("2026-11-01"))],
+            vec![revision(
+                "Sony - PlayStation",
+                Some("Redump"),
+                "",
+                Some("2026-11-01"),
+            )],
             &[],
         );
         assert_eq!(dated.newest_text(), "2026-11-01");
@@ -1732,14 +1753,21 @@ mod tests {
     fn columns_sort_by_name_provider_revisions_and_source_sets() {
         let a = dat_row(vec![revision("A", Some("Redump"), "1", None)], &[]);
         let b = dat_row(
-            vec![revision("B", None, "1", None), revision("B", None, "2", None)],
+            vec![
+                revision("B", None, "1", None),
+                revision("B", None, "2", None),
+            ],
             &["gb", "gbc"],
         );
         assert_eq!(a.compare(&b, DatCol::Name), Ordering::Less);
         assert_eq!(a.compare(&b, DatCol::Provider), Ordering::Less);
         assert_eq!(a.compare(&b, DatCol::Revisions), Ordering::Less);
         assert_eq!(a.compare(&b, DatCol::SourceSets), Ordering::Less);
-        assert_eq!(b.newest_text(), "2", "the newest is the last the catalogue lists");
+        assert_eq!(
+            b.newest_text(),
+            "2",
+            "the newest is the last the catalogue lists"
+        );
     }
 
     #[test]
@@ -1803,14 +1831,11 @@ mod tests {
             if *url == format!("/api/v1/dat-revisions/{}/file", "9".repeat(64))));
         assert!(actions[2].destructive && actions[3].destructive);
 
-        let lone = dat_row(
-            vec![revision("Homebrew", Some("Mine"), "1", None)],
-            &[],
-        );
+        let lone = dat_row(vec![revision("Homebrew", Some("Mine"), "1", None)], &[]);
         let actions = dat_actions(&lone, fetch, ask);
         assert_eq!(
             actions[1].label,
-            "Can't delete older revisions: It has only its newest revision, which this keeps."
+            "Can't delete older revisions. It has only its newest revision, which this keeps."
         );
         assert!(matches!(actions[1].act, Act::Unavailable));
     }
@@ -1850,7 +1875,11 @@ mod tests {
         let actions = cue_actions(&pack(true), import, remove);
         assert!(matches!(&actions[0].act, Act::Download(url)
             if *url == format!("/api/v1/cue-packs/{}/file", "c".repeat(64))));
-        assert!(actions.last().is_some_and(|a| a.destructive && a.label == "Remove…"));
+        assert!(
+            actions
+                .last()
+                .is_some_and(|a| a.destructive && a.label == "Remove…")
+        );
 
         let actions = cue_actions(&pack(false), import, remove);
         assert_eq!(
