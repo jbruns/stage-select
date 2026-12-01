@@ -15,19 +15,22 @@ use stage_select_api::repair::{
 use super::{MarkerRule, open_repairable, repair_active};
 use crate::additions::{additions_kept_reservations, set_of_system, source_kept_reservations};
 use crate::folder_dir::{FolderDir, Identity, ctime_ns, file_stat};
+use crate::kept::settle_dir_temps;
 use crate::kept::{
     DELETING, Generations, Proof, Scope, Unlinked, open_area_deleting, open_retention,
     reads_as_reviewed, review_kept, unlink_verified,
 };
+use crate::kept_jobs::{CANCELLED_FILE, Steps, cancelled_by_job, place_of};
 use crate::plans::{json, to_json};
 use crate::sets::set_by_name;
 use crate::{Error, Result, Store, now};
+use stage_select_api::kept::KeptOperation;
 use stage_select_engine::meter::Tally;
 
 /// Whose kept files: a Source Set's, kept by its repairs, an Additions Set's, kept as its additions retire, or an
 /// Ingest Folder's, kept by its plans.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Owner {
+pub(crate) enum Owner {
     Source,
     Additions,
     Ingest,
@@ -74,7 +77,7 @@ impl Owner {
         }
     }
 
-    pub(super) fn what(self) -> &'static str {
+    pub(crate) fn what(self) -> &'static str {
         match self {
             Owner::Source => "source set",
             Owner::Additions => "additions set",
@@ -84,7 +87,7 @@ impl Owner {
 
     /// The name `set` is registered under: a Source Set's name, an Additions Set's system or an Ingest Folder's Root;
     /// `None` once it is unregistered.
-    pub(super) fn registered_name(self, c: &Connection, set: i64) -> Result<Option<String>> {
+    pub(crate) fn registered_name(self, c: &Connection, set: i64) -> Result<Option<String>> {
         let sql = match self {
             Owner::Source => {
                 "SELECT name FROM source_sets WHERE id = ?1 AND unregistered_at IS NULL"
@@ -324,6 +327,23 @@ fn review(
 
 const CHANGED: &str = "it changed since you reviewed its deletion";
 
+/// Whether kept file `file`, recorded as being deleted, is still where it was kept, and not in its slot in
+/// `deleting`: nothing of its deletion was done.
+fn untouched(
+    owner: Owner,
+    (generations, deleting): (&mut Generations, &FolderDir),
+    file: &SourceKeptFile,
+) -> Result<bool> {
+    let io = |e: std::io::Error| Error::Io(e.to_string());
+    if deleting.stat(&slot(owner, file)).map_err(io)?.is_some() {
+        return Ok(false);
+    }
+    Ok(match generations.get(file.generation)? {
+        Ok(Some((_, generation))) => generation.stat(&file.kept_name).map_err(io)?.is_some(),
+        _ => false,
+    })
+}
+
 fn slot(owner: Owner, file: &SourceKeptFile) -> String {
     match owner {
         Owner::Source => format!("source-kept-{}", file.id),
@@ -560,6 +580,56 @@ impl Store {
         digest_reviewed: &str,
         actor: &str,
     ) -> Result<SourceKeptDeletion> {
+        self.record_kept_deletion_of(owner, id, owner_reviewed, digest_reviewed, actor)?;
+        if let Err(why) = self.finish_kept_deletion_of(owner, id, Steps::NONE)? {
+            return Err(Error::Refused(why));
+        }
+        self.read(|c| deletion_by_id(c, owner, id))
+    }
+
+    /// Carries out deletion `id`, approved, and settles its folder's marker. `steps` is told of each file, and may
+    /// stop it between two. `Err` says why it was left unfinished.
+    pub(crate) fn finish_kept_deletion_of(
+        &self,
+        owner: Owner,
+        id: i64,
+        steps: Steps,
+    ) -> Result<std::result::Result<(), String>> {
+        if let Err(why) = self.carry_out_kept_deletion(owner, id, steps)? {
+            return Ok(Err(why));
+        }
+        let set = self
+            .read(|c| deletion_by_id(c, owner, id))?
+            .content
+            .source_set;
+        let kind = match owner {
+            Owner::Source => RegistrationKind::SourceSet,
+            Owner::Additions => RegistrationKind::AdditionsSet,
+            Owner::Ingest => RegistrationKind::IngestFolder,
+        };
+        self.settle_marker(kind, set)?;
+        Ok(Ok(()))
+    }
+
+    /// The deletion of kept files of `owner`'s set by `id`.
+    pub(crate) fn source_kept_deletion_of(
+        &self,
+        owner: Owner,
+        id: i64,
+    ) -> Result<SourceKeptDeletion> {
+        self.read(|c| deletion_by_id(c, owner, id))
+    }
+
+    /// Records your approval of deletion `id`, as [`Store::approve_source_kept_deletion`] does, without carrying it
+    /// out.
+    pub(crate) fn record_kept_deletion_of(
+        &self,
+        owner: Owner,
+        id: i64,
+        owner_reviewed: i64,
+        digest_reviewed: &str,
+        actor: &str,
+    ) -> Result<()> {
         let plan = self.read(|c| deletion_by_id(c, owner, id))?;
         if plan.approval.is_some() {
             return Err(Error::Conflict(format!(
@@ -595,13 +665,19 @@ impl Store {
                     "the kept files changed since you reviewed deletion {id}; plan it again"
                 )));
             }
-            tx.execute(
+            let approved = tx.execute(
                 &owner.sql(
                     "UPDATE {deletions} SET approved_digest = ?2, approved_by = ?3, approved_at = ?4
                      WHERE id = ?1 AND approved_at IS NULL",
                 ),
                 params![id, plan.digest, actor, now()],
             )?;
+            // Approved meanwhile by another request, which carries it out.
+            if approved != 1 {
+                return Err(Error::Conflict(format!(
+                    "deletion {id} is already approved"
+                )));
+            }
             for file in &content.files {
                 tx.execute(
                     &owner.sql(
@@ -613,16 +689,7 @@ impl Store {
             Ok(())
         })?;
         drop(lifecycle);
-        if let Err(why) = self.carry_out_kept_deletion(owner, id)? {
-            return Err(Error::Refused(why));
-        }
-        let kind = match owner {
-            Owner::Source => RegistrationKind::SourceSet,
-            Owner::Additions => RegistrationKind::AdditionsSet,
-            Owner::Ingest => RegistrationKind::IngestFolder,
-        };
-        self.settle_marker(kind, set)?;
-        self.read(|c| deletion_by_id(c, owner, id))
+        Ok(())
     }
 
     /// Finishes each approved deletion of kept files of a Source Set, an Additions Set or an Ingest Folder that a stop
@@ -640,12 +707,38 @@ impl Store {
                     .collect::<rusqlite::Result<Vec<_>>>()?)
             })?;
             for id in unfinished {
-                if let Err(why) = self.carry_out_kept_deletion(owner, id)? {
-                    left.push((id, why));
+                // Whatever stops one deletion stays with it: the service starts, and the others are finished.
+                match self.recover_kept_deletion(owner, id) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(why)) => left.push((id, why)),
+                    Err(e) => left.push((id, e.to_string())),
                 }
             }
         }
         Ok(left)
+    }
+
+    /// Finishes deletion `id`, which a stop interrupted. A folder a stop left under its temporary name, such as the
+    /// one kept files are deleted from as the first deletion made it, is settled first, by the identity recorded for
+    /// it. Once the Kept Files Job that approved it was cancelled, the file it was deleting is settled and the rest stay
+    /// kept, as the Job would have left them.
+    fn recover_kept_deletion(
+        &self,
+        owner: Owner,
+        id: i64,
+    ) -> Result<std::result::Result<(), String>> {
+        let set = self
+            .read(|c| deletion_by_id(c, owner, id))?
+            .content
+            .source_set;
+        if let Ok(dir) = self.open_owner(owner, set)?
+            && let Err(why) = settle_dir_temps(self, owner.scope(set), &dir)?
+        {
+            return Ok(Err(why));
+        }
+        let cancelled =
+            self.read(|c| cancelled_by_job(c, KeptOperation::Delete, place_of(owner), id))?;
+        self.carry_out_kept_deletion(owner, id, Steps::recovering(cancelled))
     }
 
     /// Deletes each file of deletion `id` still recorded as being deleted, then records it finished. `Err` says why
@@ -654,6 +747,31 @@ impl Store {
         &self,
         owner: Owner,
         id: i64,
+        steps: Steps,
+    ) -> Result<std::result::Result<(), String>> {
+        match self.carry_out_kept_deletion_files(owner, id, steps) {
+            Err(e) => {
+                // Left unfinished, saying why, for the next start to try again; nothing else waits on it.
+                let why = e.to_string();
+                self.write(|tx| {
+                    tx.execute(
+                        &owner.sql("UPDATE {deletions} SET recovery_error = ?2 WHERE id = ?1"),
+                        params![id, why],
+                    )?;
+                    Ok(())
+                })?;
+                Ok(Err(why))
+            }
+            done => done,
+        }
+    }
+
+    /// [`Store::carry_out_kept_deletion`], but for recording why it failed.
+    fn carry_out_kept_deletion_files(
+        &self,
+        owner: Owner,
+        id: i64,
+        steps: Steps,
     ) -> Result<std::result::Result<(), String>> {
         let plan = self.read(|c| deletion_by_id(c, owner, id))?;
         let set = plan.content.source_set;
@@ -691,7 +809,18 @@ impl Store {
         let mut generations = Generations::new(self, owner.scope(set), &dir);
         let mut outcomes = Vec::new();
         for file in &plan.content.files {
-            let done = match states.get(&file.id).map_or("kept", String::as_str) {
+            let state = states.get(&file.id).map_or("kept", String::as_str);
+            if state == "deleting"
+                && steps.stopped()
+                && untouched(owner, (&mut generations, &deleting), file)?
+            {
+                // Not yet touched: it stays kept, as it was before you approved its deletion.
+                self.settle_source_kept(owner, file, "kept", None)?;
+                outcomes.push(outcome(file, false, Some(CANCELLED_FILE.into())));
+                continue;
+            }
+            let _step = steps.step();
+            let done = match state {
                 "deleting" => {
                     let generation = generations.get(file.generation)?.map(|g| g.map(|(_, g)| g));
                     self.delete_kept_of(

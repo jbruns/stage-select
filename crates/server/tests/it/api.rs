@@ -1958,6 +1958,113 @@ fn the_api_restores_an_ingest_folders_kept_item_only_through_an_approved_restore
     assert_eq!(status_of(again), 400, "no longer kept");
 }
 
+#[test]
+fn the_api_plans_and_approves_kept_files_of_several_places_as_a_planning_and_a_job() {
+    use stage_select_api::ingest::{IngestFolder, IngestItem, IngestKeptFile, IngestPlan};
+    use stage_select_api::kept::{KeptApproval, KeptPlaceState, KeptPlanning};
+    use stage_select_api::repair::SourceKeptDeletion;
+    let env = Env::new();
+    let (service, drop) = ingest_service(&env, 0);
+    let client = Client::new(&service);
+    write_file(&drop.join("mystery.bin"), b"nobody knows");
+    for _ in 0..2 {
+        let mut response = client
+            .post("/ingest-folders/drop/scans")
+            .send_empty()
+            .unwrap();
+        let job: Job = response.body_mut().read_json().unwrap();
+        assert_eq!(client.follow(job.id).1.state, JobState::Succeeded);
+    }
+    let items: Vec<IngestItem> = client.json("/ingest-folders/drop/items");
+    let mut response = client
+        .post("/ingest-folders/drop/plans")
+        .send_json(serde_json::json!({"action": "discard", "items": [items[0].id]}))
+        .unwrap();
+    let plan: IngestPlan = response.body_mut().read_json().unwrap();
+    let response = client
+        .post(&format!("/ingest-plans/{}/approval", plan.id))
+        .send_json(serde_json::json!({"digest": plan.digest}))
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let kept: Vec<IngestKeptFile> = client.json("/ingest-folders/drop/kept-files");
+    let folder = client
+        .json::<IngestFolder>("/ingest-folders/drop")
+        .id
+        .unwrap();
+
+    let mut response = client
+        .post("/kept-plannings")
+        .send_json(serde_json::json!({"picks": [
+            {"operation": "delete", "place": "ingest_folder", "id": folder, "ids": [kept[0].id]},
+            {"operation": "restore", "place": "library_folder", "id": 1, "ids": [1]},
+        ]}))
+        .unwrap();
+    assert_eq!(response.status(), 202);
+    let started: KeptPlanning = response.body_mut().read_json().unwrap();
+    assert_eq!(started.total, 2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let planning = loop {
+        let planning: KeptPlanning = client.json(&format!("/kept-plannings/{}", started.id));
+        if planning.ended {
+            break planning;
+        }
+        assert!(std::time::Instant::now() < deadline, "{planning:?}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    assert_eq!((planning.done, planning.cancelled), (2, false));
+    let deletion = planning.planned[0]
+        .plan
+        .expect("one plan for the ingest folder");
+    assert!(
+        planning.planned[1].plan.is_none()
+            && planning.planned[1]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("restored")),
+        "{planning:?}"
+    );
+    let ended = client
+        .post(&format!("/kept-plannings/{}/cancellation", started.id))
+        .send_empty();
+    assert_eq!(status_of(ended), 409);
+    assert_eq!(status_of(client.get("/kept-plannings/99").call()), 404);
+    assert!(drop.join(".stage-select").exists() && !drop.join("mystery.bin").exists());
+    let reviewed: SourceKeptDeletion = client.json(&format!("/ingest-kept-deletions/{deletion}"));
+
+    let none = client
+        .post("/kept-approvals")
+        .send_json(serde_json::json!({"plans": []}));
+    assert_eq!(status_of(none), 400);
+    let mut response = client
+        .post("/kept-approvals")
+        .send_json(serde_json::json!({"plans": [
+            {"operation": "delete", "place": "ingest_folder", "id": folder, "plan": deletion,
+             "digest": reviewed.digest},
+        ]}))
+        .unwrap();
+    assert_eq!(response.status(), 202);
+    let job: Job = response.body_mut().read_json().unwrap();
+    assert_eq!(job.kind, stage_select_api::JobKind::KeptFiles);
+    assert_eq!(client.follow(job.id).1.state, JobState::Succeeded);
+    let approval: KeptApproval = client.json(&format!("/kept-approvals/{}", job.id));
+    assert_eq!(approval.places.len(), 1);
+    assert_eq!(approval.places[0].state, KeptPlaceState::Finished);
+    assert!(
+        approval.places[0].outcomes.iter().all(|o| o.done),
+        "{approval:?}"
+    );
+    assert!(
+        client
+            .json::<Vec<IngestKeptFile>>("/ingest-folders/drop/kept-files")
+            .is_empty()
+    );
+    assert_eq!(
+        status_of(client.get("/kept-approvals/1").call()),
+        404,
+        "a scan's job"
+    );
+}
+
 /// Starts a Service with the ingest root `drop` settling after `settle_secs`, registered, and returns its folder.
 fn ingest_service(env: &Env, settle_secs: u64) -> (Handle, std::path::PathBuf) {
     let drop = env.tmp.path().join("drop");

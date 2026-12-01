@@ -28,6 +28,7 @@ use super::folder_dir::{
 use super::folders::{check_marker, folder_by_id, open_writable_folder, store_id};
 use super::plans::{json, to_json};
 use super::{Error, Fault, Result, Store, now};
+use crate::kept_jobs::Steps;
 use stage_select_engine::build::Probe;
 use stage_select_engine::meter::Tally;
 
@@ -1636,6 +1637,19 @@ impl Store {
         digest_reviewed: &str,
         actor: &str,
     ) -> Result<KeptDeletion> {
+        let plan =
+            self.record_kept_deletion_approval(id, folder_reviewed, digest_reviewed, actor)?;
+        self.carry_out_deletion(id, &plan.content, Steps::NONE)
+    }
+
+    /// Records your approval of deletion `id`, as [`Store::approve_kept_deletion`] does, without carrying it out.
+    pub(crate) fn record_kept_deletion_approval(
+        &self,
+        id: i64,
+        folder_reviewed: i64,
+        digest_reviewed: &str,
+        actor: &str,
+    ) -> Result<KeptDeletion> {
         let plan = self.kept_deletion(id)?;
         if plan.approval.is_some() {
             return Err(Error::Refused(format!("deletion {id} is already approved")));
@@ -1673,14 +1687,19 @@ impl Store {
                     "deletion {id} was planned without recording how its kept files stood; plan it again"
                 )));
             }
-            tx.execute(
-                "UPDATE kept_deletions SET approval_digest = ?2, actor = ?3, approved_at = ?4 WHERE id = ?1",
+            let approved = tx.execute(
+                "UPDATE kept_deletions SET approval_digest = ?2, actor = ?3, approved_at = ?4
+                 WHERE id = ?1 AND approved_at IS NULL",
                 params![id, plan.digest, actor, now()],
             )?;
+            // Approved meanwhile by another request, which carries it out.
+            if approved != 1 {
+                return Err(Error::Refused(format!("deletion {id} is already approved")));
+            }
             Ok(())
         })?;
         drop(lifecycle);
-        self.carry_out_deletion(id, content)
+        Ok(plan)
     }
 
     /// Deletes kept files of Library Folder `folder` as a deletion `actor` approved with the plan that deletes them,
@@ -1731,15 +1750,21 @@ impl Store {
         })?;
         drop(lifecycle);
         match deletion {
-            Some((id, content)) => self.carry_out_deletion(id, &content).map(Some),
+            Some((id, content)) => self.carry_out_deletion(id, &content, Steps::NONE).map(Some),
             None => Ok(None),
         }
     }
 
-    /// Carries out approved deletion `id` of kept files, `content`, and records its outcomes.
-    fn carry_out_deletion(&self, id: i64, content: &KeptDeletionContent) -> Result<KeptDeletion> {
+    /// Carries out approved deletion `id` of kept files, `content`, and records its outcomes. `steps` is told of each
+    /// file, and may stop it between two: each file it hadn't reached is left kept.
+    pub(crate) fn carry_out_deletion(
+        &self,
+        id: i64,
+        content: &KeptDeletionContent,
+        steps: Steps,
+    ) -> Result<KeptDeletion> {
         let folder = content.folder;
-        let outcomes = match self.delete_kept(id, content) {
+        let outcomes = match self.delete_kept(id, content, steps) {
             Ok(outcomes) => outcomes,
             // A kept file may have been mid-deletion: the deletion stays unfinished, and recovery settles it.
             Err(err) => {
@@ -1779,6 +1804,7 @@ impl Store {
         &self,
         deletion: i64,
         content: &KeptDeletionContent,
+        steps: Steps,
     ) -> Result<Vec<KeptDeletionOutcome>> {
         let roots = &*self.roots();
         let folder = content.folder;
@@ -1805,6 +1831,11 @@ impl Store {
         let mut generations = Generations::new(self, folder, &dir);
         let mut outcomes = Vec::new();
         for file in &content.files {
+            if steps.stopped() {
+                outcomes.push(left(file, crate::kept_jobs::CANCELLED_BEFORE.into()));
+                continue;
+            }
+            let _step = steps.step();
             if let Err(reason) = check_marker(&dir, &expected) {
                 outcomes.push(left(file, reason));
                 continue;
@@ -2133,7 +2164,11 @@ impl Store {
         })?;
         let mut blocked = Vec::new();
         for (deletion, folder) in unfinished {
-            let error = self.finish_deletion(deletion, folder)?.err();
+            // Whatever stops one deletion stays with it: the service starts, and the others are finished.
+            let error = match self.finish_deletion(deletion, folder) {
+                Ok(finished) => finished.err(),
+                Err(e) => Some(e.to_string()),
+            };
             self.write(|tx| {
                 tx.execute(
                     "UPDATE kept_deletions SET recovery_error = ?2 WHERE id = ?1",
@@ -2197,6 +2232,20 @@ impl Store {
             let rows = stmt.query_map([deletion], |r| Ok((r.get(0)?, r.get(1)?)))?;
             Ok(rows.collect::<Result<_, _>>()?)
         })?;
+        // A file not yet touched stays kept either way; once you cancelled the Job that approved it, it says so.
+        let cancelled = self.read(|c| {
+            crate::kept_jobs::cancelled_by_job(
+                c,
+                stage_select_api::kept::KeptOperation::Delete,
+                stage_select_api::kept::KeptPlace::LibraryFolder,
+                deletion,
+            )
+        })?;
+        let untouched = if cancelled {
+            crate::kept_jobs::CANCELLED_BEFORE
+        } else {
+            "the service stopped before it was deleted"
+        };
         let outcomes: Vec<KeptDeletionOutcome> = plan
             .content
             .files
@@ -2204,12 +2253,7 @@ impl Store {
             .map(|f| match states.get(&f.id).map(String::as_str) {
                 Some("deleted") => deleted_outcome(f),
                 Some("gone") => gone_outcome(f),
-                _ => left(
-                    f,
-                    notes
-                        .remove(&f.id)
-                        .unwrap_or_else(|| "the service stopped before it was deleted".into()),
-                ),
+                _ => left(f, notes.remove(&f.id).unwrap_or_else(|| untouched.into())),
             })
             .collect();
         if let Some(reason) = self.read(|c| unresolved(c, deletion, &outcomes))? {

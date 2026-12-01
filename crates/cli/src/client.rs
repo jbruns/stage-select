@@ -263,6 +263,7 @@ fn show_progress(kind: JobKind, progress: JobProgress, shown: &mut Option<usize>
         *shown = Some(tenth);
         let what = match kind {
             JobKind::Calibration => "measured: the host, then each root",
+            JobKind::KeptFiles => "kept files deleted, restored or left",
             _ => "files read",
         };
         eprintln!(

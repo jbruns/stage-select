@@ -2060,20 +2060,41 @@ impl Store {
     /// files, or within the staging of one: each file it put in place stays, recorded as built,
     /// and the original a conversion replaced is disposed of before it stops. An Additions Job stops between two
     /// additions: each it started is settled, and each it had not fails. A Calibration stops between two steps,
-    /// keeping what it measured of the Host and each Root it finished; a Queued one ends at once.
+    /// keeping what it measured of the Host and each Root it finished; a Queued one ends at once. A Kept Files Job
+    /// stops between two files: each it deleted or restored stays so, and the rest stay kept; a Queued one ends at
+    /// once.
     pub fn cancel_job(&self, id: i64) -> Result<Job> {
         self.write(|tx| {
             let job = job_by_id(tx, id)?;
             if !matches!(
                 job.kind,
-                JobKind::Repair | JobKind::Build | JobKind::Additions | JobKind::Calibration
+                JobKind::Repair
+                    | JobKind::Build
+                    | JobKind::Additions
+                    | JobKind::Calibration
+                    | JobKind::KeptFiles
             ) {
                 return Err(Error::Refused(format!(
-                    "job {id} is not a repair, a build, an additions job or a calibration; only those can be cancelled"
+                    "job {id} is not a repair, a build, an additions job, a calibration or a kept files job; only \
+                     those can be cancelled"
                 )));
             }
             if job.state.is_final() {
                 return Err(Error::Conflict(format!("job {id} has already ended")));
+            }
+            if job.kind == JobKind::KeptFiles && job.state == JobState::Queued {
+                // Nothing approved yet: it ends now, and changes nothing.
+                tx.execute(
+                    "UPDATE jobs SET cancel_requested_at = ?2 WHERE id = ?1",
+                    params![id, now()],
+                )?;
+                crate::jobs::end_queued(
+                    tx,
+                    id,
+                    JobState::Interrupted,
+                    crate::kept_jobs::CANCELLED_QUEUED,
+                )?;
+                return job_by_id(tx, id);
             }
             if job.kind == JobKind::Calibration && job.state == JobState::Queued {
                 // Nothing to stop at a safe point: it ends now, so it holds back no other Job.

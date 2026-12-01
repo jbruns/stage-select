@@ -23,6 +23,7 @@ mod folders;
 mod ingest;
 mod jobs;
 mod kept;
+mod kept_jobs;
 mod lifecycle;
 mod made_folders;
 mod migrations;

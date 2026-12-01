@@ -10,6 +10,7 @@ pub mod dat;
 pub mod discs;
 pub mod fetch;
 pub mod ingest;
+pub mod kept;
 pub mod lifecycle;
 pub mod paths;
 pub mod permissions;
@@ -1064,6 +1065,8 @@ pub enum JobKind {
     StatWalk,
     /// Measures how many hash workers the Host and payload readers each Root sustain, read-only and alone.
     Calibration,
+    /// Approves and carries out plans deleting or restoring kept files of several places, one place at a time.
+    KeptFiles,
 }
 
 impl JobKind {
@@ -1078,6 +1081,7 @@ impl JobKind {
             JobKind::Additions => "additions",
             JobKind::StatWalk => "stat_walk",
             JobKind::Calibration => "calibration",
+            JobKind::KeptFiles => "kept_files",
         }
     }
 
@@ -1092,6 +1096,7 @@ impl JobKind {
             JobKind::Additions,
             JobKind::StatWalk,
             JobKind::Calibration,
+            JobKind::KeptFiles,
         ]
         .into_iter()
         .find(|k| k.as_str() == s)
