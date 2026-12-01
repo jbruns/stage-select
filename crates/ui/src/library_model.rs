@@ -413,14 +413,13 @@ pub fn shown_plan(asked: Option<&str>, latest: Option<i64>) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use stage_select_api::build::IncompleteCounts;
     use stage_select_api::build::{
         BuildState, BuildSummary, CheckSummary, PlanSummary, Stale, UnfinishedBuild,
     };
     use stage_select_api::selection::{SelectionPins, SelectionSummary};
     use stage_select_api::{ProfileVersionRef, Workers};
-
-    use crate::parts::status::needing_a_look;
 
     fn folder() -> LibraryFolder {
         LibraryFolder {
@@ -886,7 +885,6 @@ mod tests {
                 ("a2600", LibraryStatus::NeverBuilt),
             ]
         );
-        assert_eq!(needing_a_look(rows.iter().map(|(s, _)| *s)), 2);
     }
 
     #[test]

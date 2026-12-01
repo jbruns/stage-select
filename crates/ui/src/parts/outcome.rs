@@ -22,8 +22,8 @@ use crate::build_model::{self, publishing};
 use crate::events::use_live;
 use crate::kept_model::approval_href;
 use crate::library_model::build_finished;
-use crate::source_set_model::PageTab;
 use crate::system_model::build::{Part, folder_href, folder_link, part_href};
+use crate::system_model::{Stage, stage_href};
 
 /// What a Job works on: the plans of kept files a Kept Files Job approves, by its own ID; the Ingest Folder it scans,
 /// the Library Folder it builds or checks, the Additions Set it works on, or else its Source Set.
@@ -98,8 +98,8 @@ impl Outcome {
             Outcome::Selection(id) => format!("/selections/{id}"),
             Outcome::Build(id) => format!("/builds/{id}"),
             Outcome::Repair { source_set, plan } => tab_link(
-                &format!("/systems/{}", encode(source_set)),
-                Some(PageTab::Repair.slug()),
+                &stage_href(source_set, Stage::Repair),
+                None,
                 &[("plan", &plan.to_string())],
             ),
         }
@@ -784,7 +784,7 @@ mod tests {
         repair.repair = Some(9);
         assert_eq!(
             shown(&repair, None, None, true).link.unwrap().href,
-            "/systems/NES?tab=repair&plan=9"
+            "/systems/NES/repair?plan=9"
         );
     }
 

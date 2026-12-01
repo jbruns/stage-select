@@ -36,7 +36,7 @@ pub use ingest::{Ingest, OldAdditionsLink, OldFolderLink};
 pub use jobs::{Activity, Jobs};
 pub use kept::KeptFiles;
 pub use library_folders::{
-    BuildScreen, OldLibraryLink, OldNewLibraryLink, PlanABuild, provide_planner, use_planner,
+    BuildScreen, OldLibraryLink, OldNewLibraryLink, PlanABuild, provide_planner,
 };
 pub use profiles::{NewProfile, ProfileScreen, Profiles};
 pub use selection::{NewSelection, SelectionScreen};

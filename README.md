@@ -7,8 +7,8 @@ and other game systems are all in scope, including MAME collections. It preserve
 builds play libraries from them for a device, a purpose or a preference.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/source-sets-dark.png">
-  <img alt="The Source sets screen: four source sets with their status, games found, coverage, DAT and latest audit" src="docs/images/source-sets-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/system-dark.png">
+  <img alt="A system's page: the systems panel of 40 systems beside Nintendo - Game Boy, its five stages from source to build, the Audit stage's counts and games, and its settings in a column beside them" src="docs/images/system-light.png">
 </picture>
 
 What it does, in the order you'll meet it:
@@ -101,9 +101,12 @@ The top bar takes you to each part of your collection:
 - **Activity:** every job, live, with what failed and why. Its count is the failures you haven't opened yet.
 - **Profiles:** your selection profiles.
 - **DATs:** every DAT revision you've imported or fetched.
-- **Settings:** your roots, storage policy and operations settings.
+- **Settings:** every default in one page of groups (storage, source sets, jobs, fetching DATs, ingest folders,
+  RomM, notifications and roots), with what changing the setting in hand does and which systems differ from it.
 
-Library folders are each system's **Build** stage: a link to a library folder (`/libraries/<id>`) opens it there.
+A system's page holds everything of its source set in five stages, **Source**, **Audit**, **Repair**, **Select** and
+**Build**, with every setting that applies to it in a column beside the open stage. Library folders are its **Build**
+stage: a link to a library folder (`/libraries/<id>`) opens it there.
 
 Most lists have a strip of counts that filter them, and a row opens with its reasons beside it. Nothing that changes a
 file happens until you approve a change plan that lists every change. The workbench follows your system's light or
@@ -572,7 +575,7 @@ can see; see "Browsing for a folder". Each root has:
   register a root of a writable kind, or change a root's kind or path. A source set goes only in a `sources` root,
   and a play library folder only in a `library` root.
 - **Its ceilings**, the most every job together may do in it; see "Jobs". You set them with the root, or under
-  "Adjust ceilings" in Operations.
+  Settings, then Jobs, then Ceilings.
 
 No part of a path inside a root may be a symlink: not a source set's, a play library folder's, or where you move a
 play library folder. The root's own path may be one. Registering a path through a symlink, or moving a folder to one,
@@ -640,11 +643,11 @@ as is a group Stage Select isn't in.
   access control list's mask may make it, is what the next check reports. Its own `.stage-select` folders keep their
   own rule (see "Library folders and builds").
 - **Each check compares it.** A check for changes of a source set, and a library folder's check, compare the
-  permissions of what they already look at with your policy: no other pass is made. The source set's or library
-  folder's **Permissions** tab lists what differs, from its latest check since the service started. A difference
+  permissions of what they already look at with your policy: no other pass is made. The **Permissions** list of a source
+  set's **Source** stage, or of an open library folder, shows what differs, from its latest check since the service started. A difference
   never makes a source set stale or a library folder drift, and never stops an audit or a build.
 - **What Stage Select owns, it restores through a plan.** In a library folder, and a source set Stage Select may
-  change, the Permissions tab offers to restore what differs. It restores only what you reviewed: once your policy
+  change, the Permissions list offers to restore what differs. It restores only what you reviewed: once your policy
   or the folder changed since the check, it changes nothing and asks you to check again.
 - **What it can't restore, it explains.** A file another user owns, a group Stage Select isn't in, and every file of
   a source set it may not change come with what is wrong, what you chose, and one command to run on the host, such
@@ -784,7 +787,7 @@ being `synced`, `stopped` or `error`, and `unresolved` the names of the addition
 
 Once the scan a build asked for finishes, Stage Select reads every ROM RomM lists for that folder's platform, with
 their files, and compares them with the files your builds made there. It needs the token's `roms.read` and
-`platforms.read` scopes. The library folder's **RomM** tab shows the latest comparison: how many files agree, and each
+`platforms.read` scopes. An open library folder's **RomM** part shows the latest comparison: how many files agree, and each
 file RomM sees otherwise, flagged as one or more of:
 
 - **Unidentified**: RomM matched the file's game to no game.
@@ -796,12 +799,12 @@ file RomM sees otherwise, flagged as one or more of:
 
 Stage Select never changes what RomM matched: fix a match in RomM, or use a file's **Ask RomM to scan again**, which
 scans an unidentified ROM for a match and any other ROM again whole. It needs the `tasks.run` scope, and RomM turned
-on; if RomM refuses, the tab says why. Once you change RomM's address, or the folder's RomM platform, a comparison's
+on; if RomM refuses, the part says why. Once you change RomM's address, or the folder's RomM platform, a comparison's
 ROMs may not be the ones RomM lists now, so a rescan from it is refused until you compare again. **Compare again**
 compares now, without waiting for a build. Files your builds didn't make aren't compared: checking the folder covers
 them. Only the latest comparison of each folder is kept; one that couldn't read RomM says why, as does one that ran
 out of time because RomM took more than 10 minutes to list the platform's ROMs. One read while you turned RomM off or
-changed its address or root is discarded. The tab shows a new comparison as soon as it is kept. In the API,
+changed its address or root is discarded. The part shows a new comparison as soon as it is kept. In the API,
 `GET /api/v1/libraries/{id}/romm` returns it.
 
 ### Browsing for a folder
@@ -947,7 +950,7 @@ and only for a source set it may change, as creating it writes to a read-only `s
 can't go together. The new source set is empty, so its first audit counts every game missing; a repair then fills
 it from your ingest folders. The source set records who had its folder created and when, and the service's log says
 so. `set edit` prints whether Stage Select may change a
-source set; `--may-change` or `--read-only` switches it, as on its overview in the workbench, and lists each approved
+source set; `--may-change` or `--read-only` switches it, as its system's settings column does in the workbench, and lists each approved
 plan the switch voided (see "Roots"). `set edit --dat` binds the source set to another imported DAT of the same
 DAT format, in place, as **Change DAT…** does in the workbench (see "Changing a source set's DAT"). `set coverage` prints a source set's coverage. With `--preset` or
 `--region`, both repeatable, it sets the coverage to those regions instead, and `--clear` covers every game again; it
@@ -1260,8 +1263,8 @@ clears each:
 
 A source set registered against the wrong DAT, such as an Atari 7800 set of headerless `.bin` files registered against
 the headered (A78) DAT, can be bound to the right one in place: `set edit <source set> --dat <provider>/<name>`, or
-**Change DAT…** under the more actions menu of its page, which shows what the change does before you confirm it
-(`GET /source-sets/{name}/dat-change?dat=`). Its name, root, path, history, kept files and marker stay, and every
+**Change DAT…** under **Rarely needed** in its system's **Settings for this system** column, which shows what the
+change does before you confirm it (`GET /api/v1/source-sets/{name}/dat-change?dat=`). Its name, root, path, history, kept files and marker stay, and every
 earlier audit, selection and build keeps the DAT revision it used. Then audit it, a full audit is best, and a repair
 against the new DAT can fix its files, such as repacking loose files to your storage policy.
 
@@ -1654,8 +1657,8 @@ or its `.m3u` file, stands for each of its discs. If the service stops before a 
 it deletes them when it next starts. Each removal is
 a build plan, made from the folder's current build's selection, that you review and approve; approving it adds the
 games to the folder's removed games, and a plan you don't approve adds nothing. Every later build leaves a removed
-game out, as if its selection didn't select it, and its plan says you removed it. Restore a game from the folder's
-overview (`POST /libraries/{id}/game-restorations`, `{"games": [game]}`) and the next build puts it back; a deleted
+game out, as if its selection didn't select it, and its plan says you removed it. Restore a game from the open
+library folder (`POST /libraries/{id}/game-restorations`, `{"games": [game]}`) and the next build puts it back; a deleted
 game is built again from your source set. Removing every built file ignores the removed games.
 
 Kept files stay until you delete them: list them (`GET /libraries/{id}/kept-files`), plan deleting some or all
@@ -1789,8 +1792,8 @@ the same format on a filesystem that clones. Single copy keeps each game once in
 Single copy is a storage policy setting for play libraries, set globally and for each system, and off by default.
 With it on, a build of the library folder that holds your source set's placed games places each selected game there
 instead of copying it: the game leaves your source set and lives in your library folder. A placed game is still your
-source set's: its audits, coverage, game status, fixdats and repairs follow it to where it is. The source set's
-overview says how many of its games are placed, as "N of the M games in your source set are placed in *folder*",
+source set's: its audits, coverage, game status, fixdats and repairs follow it to where it is. Its system's settings
+column says how many of its games are placed, as "N of the M games in your source set are placed in *folder*",
 linking to the folder, where M is the games its latest audit found present; the audit's game statuses show each
 game's placement; and the library folder's built files mark each file placed there now **Only copy**, whichever
 way its build wrote it.
@@ -1831,7 +1834,7 @@ rename that still fails across mounts as the build runs is copied instead only w
 otherwise the game stays where it was, and the build says why.
 
 Games are placed in one library folder: the one that holds the source set's placed games. When one library folder is
-built from the source set, that one holds them. When several are, choose one on the source set's overview (or with
+built from the source set, that one holds them. When several are, choose one in its system's settings column (or with
 `PUT /api/v1/source-sets/{name}/holding-folder`); until you do, builds place nothing and copy each game, and the plan
 says why. The other library folders build their copies from the placed files. Choosing another folder moves nothing
 at once: the next build of the old folder returns its placed games to your source set, then the next build of the
@@ -1883,7 +1886,7 @@ reuses that read while the CHD is unchanged; and a quick inventory only takes cl
 verifies the game. Stage Select keeps the disc's `.cue` sheet in the store, exactly as the DAT lists it, checks it on
 every audit, and writes it back when the game returns to your source set: back up the store along with your library
 folders. If a build finds a placed CHD doesn't hold its disc as the DAT lists it, it leaves the CHD in place, deletes
-nothing, and flags the game **Needs review** with the reason: on its source set's overview, beside its game status in
+nothing, and flags the game **Needs review** with the reason: on its system's Audit stage, beside its game status in
 every audit's game statuses and entries, and beside its availability in the source set's selections. A past audit
 shows the flag as the game's now, not as part of that audit. A full audit that verifies the file, returning the
 game, or a repair that sets the file aside clears the flag.
@@ -1945,8 +1948,8 @@ A 7z is read only here, in an ingest folder: in a source set or a library folder
 never opened, and Stage Select never writes one. A file is a 7z when it begins as one. Its members are read when it is
 compressed with LZMA, LZMA2 or zstd, with or without the usual executable filters, solid or not, within the same
 limits as a game's ZIP. Before any member is decoded, Stage Select reads from its header the dictionary it needs. One
-that needs more than the largest dictionary you allow (`max_dictionary_mib`, under Settings, then Jobs, then 7z
-archives) is unsupported, with "this 7z needs a <N> MiB dictionary, more than
+that needs more than the largest dictionary you allow (`max_dictionary_mib`, under Settings, then Jobs, then
+Largest 7z dictionary) is unsupported, with "this 7z needs a <N> MiB dictionary, more than
 max_dictionary_mib (<M>); unpack it yourself or raise the limit"; it is read again on the next scan, so raising the
 limit takes effect without touching the file. Every zstd frame in a 7z is held to the same limit, counted with the
 other dictionaries decoding beside it, and to 128 MiB whatever the limit, as it streams. A header larger than 8 MiB, or one that lists more than 4096 entries, is
@@ -2712,8 +2715,8 @@ short code and status icon (a system whose DAT has no short code shows its icon 
 focus); press it again, or the button at the top, to bring it back. The panel is one tab stop: the arrow keys move
 through it, Enter opens a system, and Alt with Up or Down steps to the next system from anywhere. Corner brackets
 mark the open system. The panel's view and whether it is hidden are remembered in your browser; the address carries
-the open system. Until the system page lands, an open system shows its source set's page, and `/systems` alone the
-source sets list. An old link to `/source-sets` or a source set's page lands on its system, keeping its tab.
+the open system. `/systems` alone lists the source sets beside the panel. An old link to `/source-sets` or a source
+set's page lands on its system, on the stage that now holds the tab it named.
 
 Once jobs have run, a strip at the top of Activity shows how fast the service reads and writes, against the byte-rate
 caps in force ("312 MiB/s of 400 MiB/s cap"; just the rate where nothing caps it), files per second, its CPU use where
@@ -2741,7 +2744,7 @@ Its screens:
   the regions, and an icon shows "Coverage not applied" when the clone lists aren't there to read games' regions.
   Each row audits
   in one click and offers checking it for changes, proposing or reviewing its repair, previewing a selection, making a library folder, and
-  its tabs; check rows to audit them, check them for changes or propose their repairs together, which says it is making each plan while it
+  opening its library folders, additions, history or kept files; check rows to audit them, check them for changes or propose their repairs together, which says it is making each plan while it
   waits. Register adds another from a root, a DAT, a path in the root and its coverage, every region unless you
   choose otherwise in the coverage editor described below. The path template proposes the path from
   the DAT, with a live preview of the folder it names; change the template, or type over the path and use "Use the
@@ -2749,37 +2752,23 @@ Its screens:
   **Browse…** beside the path opens the folder browser in the root you chose (see "Browsing for a folder").
 - **A system** (`/systems/<name>/<stage>`, beside the systems panel) is one page: its name and status, at most one
   primary action (shown only when it leads to a stage other than the one open), **Audit**, **Audit with options** and
-  a more actions menu (**Check for changes**, **Preview a selection**, **New library folder**, **Change DAT…**). Under
+  a more actions menu (**Check for changes**, **Preview a selection**, **New library folder**). Under
   the head, a pipeline of five stages, **Source**, **Audit**, **Repair**, **Select** and **Build**, each a block with
-  its state and one figure; a stage waiting on you says so in its first line, and a failed one is drawn in the failed
+  its state, one figure and two facts; a stage waiting on you says so in its first line, and a failed one is drawn in the failed
   tone. Open one by clicking it, or move between them with the arrow keys and open one with Enter or Space. `/systems/<name>` opens the first stage
   that waits on you (Source when its folder can't be used; Audit when it was never audited, its latest audit failed,
   or it is stale, on claims or needs review; Repair while a repair plan is open; Select while a game group waits on
   your choice; Build while a library folder has a plan open, drift, or is incomplete or stale), else Audit. A list's
   filter, sort and open row stay in the query, and an old `?tab=` link opens the stage that now holds it. A system
   whose latest audit failed, with none finished since, shows **Audit failed**.
-  - **Source** shows its root and path, DAT, evidence and when it was registered, and its kept files and additions as
+  - **Source** shows its root and path, DAT, evidence and when it was registered, the DAT revision of its latest
+    audit with its warnings, the revision it was last verified against, and its kept files and additions as
     counts that open their lists: its kept files in Activity's **Kept files**, its additions on the Ingest page's
     Additions lens, each filtered to it. When its folder can't be used, it says what is
     wrong and offers **Audit again** and your roots. **Permissions** lists what its latest check for changes found
     differs from your permission policy, as a library folder's does; **History** is one timeline of its
     audits, repairs, ingests into it, builds from it and what made it stale (checks that found changes and newer
-    revisions of the DAT it follows), newest first; a past audit opens read-only. **Change DAT…** binds it to another
-    DAT of the same DAT format, showing what that changes first. Its settings follow, until they move to a column of
-    their own: **Single copy**, shown once a library folder is built from it, says how many of its games each library
-    folder holds as their only copy, linking to it, names the library folder that holds its placed games, lets you
-    choose it when several are built from it, and lists the games a build flagged as needing review, with why. The
-    **Coverage** section shows the coverage and its regions, and **Edit coverage** opens the coverage editor (or
-    `?edit=coverage`): choose **Every region** or **Only some regions**, then check presets, or open **Choose
-    regions** to check single regions, grouped by preset, with **Other regions** last. World games are always covered,
-    and a game with no region tag only when you choose Unknown. Before you save, a line previews the change, such as
-    "Missing in your coverage: 1204 now, 312 after saving. 2 library folders will become stale." **Save coverage**
-    saves it; no file changes and no new audit is needed. A MAME ListXML's source set shows no **Edit coverage**: its
-    **Coverage** section says in one line why it has none. **About it** links to fetching its DAT, names the DAT
-    revision of the latest audit, its warnings and the revision it was last verified against, and lets you follow its
-    DAT. The export downloads a fixdat or have/miss CSV of what the latest audit found missing, for **Missing in your
-    coverage** (the default with a coverage), **The whole DAT** or the games one selection kept; the have/miss CSV
-    lists every game of the DAT unless you choose a selection.
+    revisions of the DAT it follows), newest first; a past audit opens read-only.
   - **Audit** is one list of the latest audit's games, one row each, and says which audit its counts are from; after
     a failed audit it says what failed and offers **Audit again**. Counts by game status filter the list in place,
     beside its text filter: with a coverage they are headed **In your coverage**, and a line under the list counts
@@ -2801,11 +2790,36 @@ Its screens:
     with a row of every game once; a game in several regions counts in each. It lists the regions in your coverage,
     and **All regions** shows the rest. Why it is stale shows above the list.
   - **Repair** shows the repair plan open, or the one a link names, and proposes one when none is.
-  - **Select** lists the selections made for it, newest first, each opening its page, and offers **Preview a
-    selection**.
+  - **Select** shows the current selection of each selection profile its library folders use, one at a time: the
+    profile picker (`?profile=<name>`) chooses which. Its game groups list as on a selection's page, with counts of
+    chosen, unresolved and left out, at zero too. Your choices are kept, unsaved, while you move between profiles,
+    stages and systems, and the picker marks a profile that has some; saving makes them the profile's next version.
+    Choices you made on an older selection are held, read-only, until you apply them to the one shown or discard them.
+    Check game groups to export their kept games. Every selection made of the system is listed below.
   - **Build** is its library folders: see "Library folders" below.
 
   An empty or blocked stage says what comes next and offers it.
+
+  **Settings for this system**, in a column beside the open stage (under it below 1100px), holds every setting that
+  applies to the system, never folded:
+  - **This source set:** its **Coverage**, with **Edit coverage** (or `?edit=coverage`), the coverage editor: choose
+    **Every region** or **Only some regions**, then check presets, or open **Choose regions** to check single regions,
+    grouped by preset, with **Other regions** last. World games are always covered, and a game with no region tag only
+    when you choose Unknown. Before you save, a line previews the change, such as "Missing in your coverage: 1204 now,
+    312 after saving. 2 library folders will become stale." **Save coverage** saves it; no file changes and no new
+    audit is needed. A MAME ListXML's source set takes no coverage, and says in one line why. Then **Follow its DAT**,
+    whether **Stage Select may change this source set**, and, once a library folder is built from it, **Library
+    folder holding placed games** under single copy: it names the folder that holds its placed games, lets you choose
+    it when several are built from it, and lists the games a build flagged as needing review, with why.
+  - **Export what's missing** downloads a fixdat or have/miss CSV of what the latest audit found missing, for
+    **Missing in your coverage** (the default with a coverage), **The whole DAT** or the games one selection kept;
+    the have/miss CSV lists every game of the DAT unless you choose a selection.
+  - **Storage** is the storage policy as it applies here: each setting says whether it is your default or differs
+    from it, with a reset. A change here applies to every source set of the same DAT; your defaults are in Settings.
+  - **Library folders** names each library folder's selection profile, which you change here, and whether it builds
+    additions too.
+  - **Rarely needed**, last: **Change DAT…** binds the source set to another DAT of the same DAT format, showing what
+    that changes first; **Set aside…** and unregistering it (see "Unregister, set aside or move").
 - **DATs** (`/dats`) has two views, **Revisions** and **Cue packs**. Both are managed lists: check rows, and the bar
   above the list names what the checked rows can do, or why it can't.
   **Revisions** lists each DAT with its name, provider ("Unknown" when its header doesn't show one), newest revision
@@ -2857,28 +2871,33 @@ Its screens:
   needing review is marked beside its status, in its game statuses and its entries, and its detail says why, as the
   game's flag now rather than this audit's. While the flags are read, first or again after a job, the tables say so; if they can't be read, the tables say that, and keep marking the games last read as flagged. A
   pruned audit shows only its summary.
-- **Selection profiles** lists your selection profiles. A new one starts as an unsaved draft with the defaults:
-  preview what it selects, change anything, and confirm to save version 1. The editor has your settings on the left
-  and a live selection preview against a source set you choose on the right; on a narrow screen the preview comes
-  under the settings. The settings have a global settings tab and a tab for every system with a registered source
-  set, and for every system the profile has settings or choices for, so you needn't preview first. A system can opt
-  in to its additions set on its tab; a tab for a system without settings of its own says that every setting comes
-  from your global settings. Opening a system's tab previews against its source set. Each system setting says
-  whether it comes from your global settings or is set for that system,
-  with "Use global setting" to go back. "Reset to defaults" and "Reset to default choices" work per game group, per system
-  and for the whole profile. An empty region or video order shows the default order it stands for, which you can
-  expand, start your own order from, or reset to, with a link to how the default orders work. The preview follows your edits 500 ms after you stop, cancelling a preview still
-  running; when a preview of a source set takes more than 2 seconds, it waits for the Preview button instead. While
-  a preview runs, it shows how long it has taken (a large system takes several seconds). It shows what changed from
-  the latest saved selection. Saving creates the next version and can make a selection. A profile's page lists its
-  previews, the selections no library folder uses, with "Preview a selection" to make another. The tab of
-  an arcade DAT's system, such as MAME, holds its arcade settings instead: what to leave out and keep, the election
-  order, region and language orders, and your include and exclude lists. It says whether they are the defaults, come
-  from your global arcade settings or are set for that system; changing one sets them all for that system. It also
-  holds the curated list switch, the lowest rating to keep and whether to drop unrated families.
+- **Profiles** (`/profiles`, and `/profiles/<name>` for one) is one page in three columns: your selection profiles,
+  the open profile's editor, and a live preview of your unsaved changes; below 1100px they stack. Filter the profiles
+  by name or by who saved them, and sort them by name or by when they were saved. **New profile** starts an unsaved
+  draft with the defaults. **Settings for** chooses what the editor edits: the profile's defaults, or one system's
+  settings (`?system=<system>`), with every system that has a registered source set, or settings or choices in the
+  profile, offered; each system setting says whether it is your default or set for that system, with **Use your
+  defaults for this system** to go back. A system's settings can opt in to its additions set. **Reset to defaults**
+  resets what is open, and **Reset to default choices** resets the game group choices of a system or of the whole
+  profile. An empty region or video order
+  shows the default order it stands for, which you can expand, start your own order from, or reset to, with a link to
+  how the default orders work. Your unsaved changes are kept for each profile while the workbench is open, and the
+  list marks a profile that has some; the head counts them, and **Save** saves them as the next version (refused, with
+  your changes kept, when another was saved meanwhile) and **Discard changes** drops them. The preview, against the
+  source set you choose in **Against**, follows your edits 500 ms after you stop (once a preview takes more than 2
+  seconds, it waits for the **Preview** button instead), shows how long it took, changes no selection, and says what
+  changes compared with
+  the latest saved selection for that DAT revision and which profile made it; one made before your latest change
+  shows dimmed as out of date. **When you save, make a selection of** that source set queues one with the save. Below
+  the columns, its library folders, previews (the selections no library folder uses) and versions, then retiring it.
+  The arcade settings of an arcade DAT's system, such as MAME, replace its other settings: what to leave out and
+  keep, the election order, region and language orders, and your include and exclude lists, the curated list switch,
+  the lowest rating to keep and whether to drop unrated families. They say whether they are the defaults, come from
+  your arcade defaults or are set for that system; changing one sets them all for that system.
 - **Preview a selection** (`/selections/new`) makes a selection without changing any library folder: from a
-  profile (`?profile=`) you pick a source set, and from a source set (`?source_set=`) you pick a profile. It is
-  listed on its profile, not on its source set, until a library folder uses it.
+  profile (`?profile=`) you pick a source set, and from a source set (`?source_set=`) you pick a profile. Until a library folder
+  uses it, it is listed among its profile's previews, and under **Every selection of this system** on its system's
+  **Select** stage.
 - **Selection** lists its game groups on the left, each chosen, unresolved, your choice, a choice to review, or
   left out, with the games kept, the rule that chose them and whether you have them in the latest audit against the
   same DAT revision, marked when a build flagged a kept game as needing review. A strip of counts across the top
@@ -2917,10 +2936,10 @@ Its screens:
   **RomM** (with a connection test and RomM's platforms) and **Notifications** hold the settings in "Operations
   settings". **Roots** lists your roots, with a strip of counts by kind that filters the list: each one's kind, name, path, whether
   it's writable, which follows from its kind, how many source sets in a source sets root Stage Select may change, and
-  when it last changed. Its detail adds those source sets, each linking to its page, its ceilings, and who changed it
+  when it last changed. Its detail adds those source sets, each linking to its system, its ceilings, and who changed it
   last; editing a source sets root lists them too.
   You switch each on its source set: the **Stage Select may change this source set** choice when you register it, on
-  by default, and in its overview's **About it**, where turning it off lists the approved plans it voided. **Register a root** registers one, with **Browse…** beside its path to
+  by default, and in its system's settings column, where turning it off lists the approved plans it voided. **Register a root** registers one, with **Browse…** beside its path to
   browse from `/` and **Create this folder** for a folder that doesn't exist yet. Each root's actions edit it, its
   name aside, or, under its ⋯ menu, unregister it after you confirm; a refusal says why, and an edit that voids approved plans lists them. Under them, **Permission policy** sets the file mode, folder mode and group for every root, and any root's own;
   see "Permission policy". Under that, **Unregistered folders** lists what you unregistered (see below). **About**, also linked
@@ -2993,7 +3012,7 @@ Its screens:
   one's outcome shows as the service answers. You rename an addition or set or clear its parent in its detail. Below
   the list, each additions set can be checked for drift, links to its kept files in Activity, and lists any found
   entries a stop left. An old link to `/additions` opens this lens.
-- **Repair**, a source set's tab, also opened from an audit, proposes a repair of the source set and says it is
+- **Repair**, a system's **Repair** stage (`/systems/<name>/repair`), also opened from an audit, proposes a repair of the source set and says it is
   making the plan while it waits, as a large source set can take a while. The plan's items count by kind (rename,
   repack, fill, set aside, convert), each kind a filter with an "apply to all" choice that starts at "no change";
   set a choice for every item of a kind, for the rows you check, or for every row matching the filter, and the
@@ -3001,9 +3020,9 @@ Its screens:
   now and what is proposed, and its choice; opening it shows why, the plan's note and its changes. An unmatched
   entry you add as an addition asks for its system, name and parent game, one item at a time. Plan again with your
   choices to review what they change, and approve with the plan's digest to see what happened to each item. While a
-  repair is open or hasn't finished, the tab opens on it, with its job's progress and a way to cancel it, and says
+  repair is open or hasn't finished, the stage opens on it, with its job's progress and a way to cancel it, and says
   what stopped it if it was left unfinished; a link to a past repair shows it read-only.
-- **Unregister, set aside or move**, at the foot of a source set's overview, an open library folder (where it
+- **Unregister, set aside or move**, last in a system's settings column, an open library folder (where it
   is **Unregister, delete, set aside or move**), an additions set and an ingest folder, says what holds it, or asks
   you to confirm before unregistering it. A source set's "Set aside…" and a library folder's "Remove built files…"
   and "Delete library folder…" make a plan and open it for your review; a plan that deletes the folder says what it
@@ -3032,10 +3051,10 @@ Its screens:
   what it does there: a source set's file goes back in place of what the repair wrote, and the source set is stale
   until your next audit; an ingest folder's goes back to be assessed again at your next scan. A library folder's file
   goes back through its cleanup, and an additions set's by restoring its addition: the review lists those apart, with
-  **Plan the cleanup**, which opens the cleanup's plan on the library folder's **Plan** tab, and a link to each
+  **Plan the cleanup**, which opens the cleanup's plan under the library folder on its system's **Build** stage, and a link to each
   addition. Restore is refused, saying why, when none of the files you
-  checked can go back, such as when Stage Select may not change their source set. Each place's own kept files tab
-  links here, filtered to it.
+  checked can go back, such as when Stage Select may not change their source set. A system's **Source** stage, an open library
+  folder and an ingest folder link here, filtered to them.
 
 Every table is virtualized, sorts by its column headers and works from the keyboard: Tab to the table, then the arrow
 keys, Page Up, Page Down, Home and End move the selected row, Enter opens it and Escape clears it. Each screen's
@@ -3260,6 +3279,6 @@ list, Unlicense, with its licence. The workbench's icons are vendored from Lucid
 ([crates/ui/assets/licences/lucide.txt](crates/ui/assets/licences/lucide.txt)). Its fonts are Chakra Petch and IBM
 Plex Sans and Mono, subset and renamed Stage Sans and Stage Mono, all under the SIL Open Font License, each licence
 beside its fonts in [crates/ui/assets/fonts/](crates/ui/assets/fonts/). The Stage Select emblem and artwork are Stage
-Select's own, drawn by [docs/brand-kit/make-artwork.py](docs/brand-kit/make-artwork.py), and MIT like the rest. The
+Select's own, drawn by [crates/ui/assets/make-artwork.py](crates/ui/assets/make-artwork.py), and MIT like the rest. The
 image's chdman is built from MAME's source, GPL-2.0, at the release the Dockerfile pins. The image ships every licence
 text under `/ui/licences` and `/ui/fonts`, and the workbench's About page lists them all.

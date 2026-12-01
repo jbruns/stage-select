@@ -73,7 +73,7 @@ either scan and rebuild in modes that can disagree silently, or centre on metada
 
 ## Brand Commitments
 
-This section and `DESIGN.md` replace the brand kit's style guide. `GLOSSARY.md` is the source of every product term.
+This section and `DESIGN.md` replace the former brand kit's style guide. `GLOSSARY.md` is the source of every product term.
 
 - The name is Stage Select, two words, both capitalized; the descriptor is "ROM organizer".
 - The name is the screen where a player picks what to play next: a grid of choices and a cursor on one of them. The
@@ -82,7 +82,7 @@ This section and `DESIGN.md` replace the brand kit's style guide. `GLOSSARY.md` 
     square-cornered lettering.
   - **Not ours:** any character, portrait, sprite, logo, screen layout or lettering from a published game; any
     publisher's exact palette; any platform's hardware silhouette, seal or logo.
-- All artwork is drawn from scratch by `docs/brand-kit/make-artwork.py`. Keep it that way.
+- All artwork is drawn from scratch by `crates/ui/assets/make-artwork.py`. Keep it that way.
 - The product carries no slogan and has no landing screen. The brand shows as a working tool that is recognisably
   itself, not as copy.
 
@@ -143,7 +143,8 @@ goes into the product: not the workbench, not CLI help or output, not error mess
 
 - The workbench itself, `crates/ui`, and its rules, `docs/agents/ui.md`.
 - Screenshots over a synthetic store: `tools/screenshots/shoot.py` (invented game titles; never a real DAT or ROM).
-- `docs/brand-kit/`: the emblem and lockups drawn by `make-artwork.py`, and the tokens the workbench compiles in.
+- `crates/ui/assets/`: the emblem and lockups drawn by `make-artwork.py`, and the tokens the workbench serves,
+  written from `DESIGN.md`.
 - No customers, testimonials or benchmarks exist to cite, and none may be invented.
 
 ## Product Principles

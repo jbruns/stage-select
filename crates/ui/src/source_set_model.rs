@@ -215,9 +215,6 @@ pub fn evidence_coverage(audit: &AuditSummary) -> String {
     said
 }
 
-/// The status that shows a source set's stale causes beside it.
-pub const STALE: SourceSetStatus = SourceSetStatus::Stale;
-
 pub fn status(summary: &SourceSetSummary, running: bool) -> SourceSetStatus {
     SourceSetStatus::of(facts(summary, running))
 }
@@ -311,66 +308,6 @@ pub fn repair_state(
         (true, false) => PlanState::Approved,
         (false, _) => PlanState::Open,
     })
-}
-
-/// A tab of a source set's page, named in the URL's `tab`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PageTab {
-    Overview,
-    Games,
-    Entries,
-    Libraries,
-    History,
-    Kept,
-    Permissions,
-    Repair,
-}
-
-impl PageTab {
-    pub const ALL: [PageTab; 8] = [
-        PageTab::Overview,
-        PageTab::Games,
-        PageTab::Entries,
-        PageTab::Libraries,
-        PageTab::History,
-        PageTab::Kept,
-        PageTab::Permissions,
-        PageTab::Repair,
-    ];
-
-    pub fn slug(self) -> &'static str {
-        match self {
-            PageTab::Overview => "overview",
-            PageTab::Games => "games",
-            PageTab::Entries => "entries",
-            PageTab::Libraries => "libraries",
-            PageTab::History => "history",
-            PageTab::Kept => "kept",
-            PageTab::Permissions => "permissions",
-            PageTab::Repair => "repair",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            PageTab::Overview => "Overview",
-            PageTab::Games => "Games",
-            PageTab::Entries => "Entries",
-            PageTab::Libraries => "Library folders",
-            PageTab::History => "History",
-            PageTab::Kept => "Kept files",
-            PageTab::Permissions => "Permissions",
-            PageTab::Repair => "Repair",
-        }
-    }
-
-    /// The tab `tab` names; the overview when it names none.
-    pub fn from_query(tab: Option<&str>) -> PageTab {
-        PageTab::ALL
-            .into_iter()
-            .find(|t| Some(t.slug()) == tab)
-            .unwrap_or(PageTab::Overview)
-    }
 }
 
 /// What happened to a source set.
@@ -725,7 +662,6 @@ mod tests {
     use stage_select_api::roots::VoidedPlanKind;
 
     use super::*;
-    use crate::parts::status::needing_a_look;
 
     #[test]
     fn a_source_sets_api_paths_stay_under_source_sets_while_its_page_moves_to_systems() {
@@ -951,7 +887,6 @@ mod tests {
                 ("GB", SourceSetStatus::NeverAudited),
             ]
         );
-        assert_eq!(needing_a_look(rows.iter().map(|(s, _)| *s)), 1);
     }
 
     #[test]
@@ -969,7 +904,6 @@ mod tests {
                 ("SNES", SourceSetStatus::NeedsReview)
             ]
         );
-        assert_eq!(needing_a_look(rows.iter().map(|(s, _)| *s)), 1);
     }
 
     #[test]
@@ -1076,9 +1010,6 @@ mod tests {
             repair_state(Some(&open(true)), true, false),
             Some(PlanState::Running)
         );
-        assert_eq!(PageTab::from_query(Some("kept")), PageTab::Kept);
-        assert_eq!(PageTab::from_query(Some("nope")), PageTab::Overview);
-        assert_eq!(PageTab::from_query(None), PageTab::Overview);
     }
 
     #[test]

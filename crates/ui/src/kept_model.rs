@@ -24,8 +24,9 @@ use crate::ingest_model::size;
 use crate::parts::plan_model::PlanBlocker;
 use crate::parts::plan_model::{Does, plan_line};
 use crate::parts::status::{ItemOutcome, KeptDeletionKind, KeptFileKind, KeptRestoreKind};
-use crate::parts::tabs::tab_href;
+use crate::parts::tabs::tab_link;
 use crate::parts::url_state::encode;
+use crate::system_model::{Stage, stage_href};
 
 /// Where a kept file is kept: each folder Stage Select keeps files aside in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,13 +192,10 @@ impl SetAsideBy {
     pub fn href(&self) -> String {
         match self {
             SetAsideBy::Build(id) => format!("/builds/{id}"),
-            SetAsideBy::Repair { source_set, plan } => format!(
-                "{}&plan={plan}",
-                tab_href(
-                    &format!("/systems/{}", encode(source_set)),
-                    [],
-                    Some("repair")
-                )
+            SetAsideBy::Repair { source_set, plan } => tab_link(
+                &stage_href(source_set, Stage::Repair),
+                None,
+                &[("plan", &plan.to_string())],
             ),
             SetAsideBy::Retired(id) => crate::ingest_model::addition_href(*id),
             SetAsideBy::IngestPlan { root, plan } => crate::ingest_model::plan_href(root, *plan),
@@ -1955,7 +1953,7 @@ mod tests {
             [
                 Some((
                     "Repair #7".into(),
-                    "/systems/Atari%202600?tab=repair&plan=7".into()
+                    "/systems/Atari%202600/repair?plan=7".into()
                 )),
                 Some(("Build #30".into(), "/builds/30".into())),
                 Some(("Addition #8".into(), "/ingest?tab=additions&row=8".into())),

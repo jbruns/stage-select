@@ -223,7 +223,7 @@ folder_of() {
         echo "${rest%%/*}"
         ;;
     third_party/* | tools/clone-lists/* | tools/curated-list/*) echo selection ;;
-    docs/brand-kit/*) echo ui ;;
+    DESIGN.md) echo ui ;;
     esac
 }
 

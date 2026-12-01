@@ -13,7 +13,7 @@ use crate::model::when;
 use crate::parts::icon::Glyph;
 use crate::parts::outcome::Link;
 use crate::parts::plan_model::{self, Does};
-use crate::parts::status::{IngestStatus, ItemOutcome, PlanState, Status};
+use crate::parts::status::{IngestStatus, ItemOutcome, Status};
 use crate::parts::url_state::query_string;
 use crate::screens::additions::new_addition;
 
@@ -122,18 +122,6 @@ pub fn proposed(status: IngestStatus, item: &IngestItem, arriving: &str) -> Stri
         IngestStatus::Dismissed => "Dismissed until it changes".into(),
         IngestStatus::Done => "Moved out of the folder".into(),
     }
-}
-
-/// How many of `items` show each status, in the legend's order; those of no status, gone from the folder, are left
-/// out.
-pub fn status_counts(items: &[IngestItem]) -> Vec<(IngestStatus, usize)> {
-    IngestStatus::ALL
-        .iter()
-        .filter_map(|&s| {
-            let n = items.iter().filter(|i| status(i) == Some(s)).count();
-            (n > 0).then_some((s, n))
-        })
-        .collect()
 }
 
 /// A decision you make on items: one plan for the first three, nothing moved for the last.
@@ -516,21 +504,6 @@ pub fn plan_line(action: IngestAction, n: usize) -> String {
         IngestAction::Addition => Does::new("adds", "addition", "additions"),
     };
     plan_model::plan_line([(does, n)], "Moves nothing")
-}
-
-/// Where the folder's plans are, for its Plan tab's icon, from its plans newest first: a plan you approved still
-/// moving items, or else the newest plan waiting for your approval.
-pub fn plan_state(plans: &[IngestPlan]) -> Option<PlanState> {
-    if plans
-        .iter()
-        .any(|p| p.approval.is_some() && p.finished_at.is_none())
-    {
-        Some(PlanState::Running)
-    } else if plans.first().is_some_and(|p| p.approval.is_none()) {
-        Some(PlanState::Open)
-    } else {
-        None
-    }
 }
 
 /// The plan the Plan tab opens: the one the URL names (`wanted`), or else the newest of `plans`, which come newest
@@ -1188,31 +1161,6 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_counts_its_items_by_status_in_the_legends_order() {
-        let mut moved = homebrew(6, None);
-        moved.state = ItemState::Moved;
-        let items = [
-            duplicate(1),
-            fill(2),
-            fill(3),
-            item(4, "x.zip", "failed", serde_json::json!({})),
-            item(5, "y.a26", "gone", serde_json::json!({})),
-            moved,
-        ];
-        assert_eq!(
-            status_counts(&items),
-            [
-                (IngestStatus::MatchesSourceSet, 2),
-                (IngestStatus::Duplicate, 1),
-                (IngestStatus::Unreadable, 1),
-                (IngestStatus::Done, 1),
-            ],
-            "an item gone from the folder is counted under no status"
-        );
-        assert!(status_counts(&[]).is_empty());
-    }
-
-    #[test]
     fn adding_as_additions_takes_only_items_with_one_file_and_a_system() {
         let mut two_files = homebrew(3, Some("Atari"));
         two_files
@@ -1597,23 +1545,6 @@ mod tests {
             "finished_at": finished.then_some("2026-01-02T00:00:00Z"),
         }))
         .unwrap()
-    }
-
-    #[test]
-    fn the_plan_tab_shows_a_plan_moving_items_or_the_newest_waiting_on_you() {
-        assert_eq!(plan_state(&[]), None);
-        assert_eq!(
-            plan_state(&[plan(2, true, true), plan(1, false, false)]),
-            None
-        );
-        assert_eq!(
-            plan_state(&[plan(2, false, false), plan(1, true, true)]),
-            Some(PlanState::Open)
-        );
-        assert_eq!(
-            plan_state(&[plan(2, false, false), plan(1, true, false)]),
-            Some(PlanState::Running)
-        );
     }
 
     #[test]

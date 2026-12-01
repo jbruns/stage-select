@@ -41,24 +41,20 @@ use crate::screens::coverage::{self, CoverageEditor, UNAVAILABLE};
 use crate::screens::library_folders::live_jobs;
 use crate::screens::repair::MAKING_PLAN;
 use crate::source_set_model::{
-    self as model, CREATE_SET, CREATE_SET_NOTE, MAY_CHANGE, MAY_CHANGE_NOTE, PageTab,
+    self as model, CREATE_SET, CREATE_SET_NOTE, MAY_CHANGE, MAY_CHANGE_NOTE,
 };
+use crate::system_model::{Stage, VIEW, VIEW_KEPT, stage_href};
 
 /// A source set's page.
 pub fn set_href(name: &str) -> String {
     format!("/systems/{}", encode(name))
 }
 
-/// A tab of a source set's page.
-pub fn tab_href(name: &str, tab: PageTab) -> String {
-    tab_link(&set_href(name), Some(tab.slug()), &[])
-}
-
 /// Where you review the repair plan `id` of the source set `name`.
 pub fn repair_plan_href(name: &str, id: i64) -> String {
     tab_link(
-        &set_href(name),
-        Some(PageTab::Repair.slug()),
+        &stage_href(name, Stage::Repair),
+        None,
         &[("plan", &id.to_string())],
     )
 }
@@ -519,7 +515,7 @@ fn set_actions(row: &SetRow, ctx: Ctx) -> Vec<RowAction> {
         RowAction::go(
             Glyph::FolderTree,
             "Its library folders",
-            tab_href(&name, PageTab::Libraries),
+            stage_href(&name, Stage::Build),
         ),
         RowAction::go(
             Glyph::CirclePlus,
@@ -529,12 +525,16 @@ fn set_actions(row: &SetRow, ctx: Ctx) -> Vec<RowAction> {
         RowAction::go(
             Glyph::History,
             "Its history",
-            tab_href(&name, PageTab::History),
+            stage_href(&name, Stage::Source),
         ),
         RowAction::go(
             Glyph::Archive,
             "Its kept files",
-            tab_href(&name, PageTab::Kept),
+            tab_link(
+                &stage_href(&name, Stage::Source),
+                None,
+                &[(VIEW, VIEW_KEPT)],
+            ),
         ),
     ]);
     actions

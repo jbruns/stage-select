@@ -1,26 +1,12 @@
-//! Layouts over nested routes. A list page is a `ParentRoute` whose view puts its list in a `SplitView`; a child
-//! route, such as `:id`, renders into the split view's `<Outlet/>` as a `DetailPane`, and a `""` child leaves it
-//! empty.
+//! The detail pane beside a list's open row, and the trail above a page below a list.
 
 use leptos::prelude::*;
-use leptos_router::components::{A, Outlet};
+use leptos_router::components::A;
 
 use super::icon::{Glyph, Svg};
 use super::overlay::Tooltip;
 
-/// A list beside the detail pane its nested route renders. On a narrow screen the pane stacks over the list as a
-/// drawer.
-#[component]
-pub fn SplitView(children: Children) -> impl IntoView {
-    view! {
-        <div class="split">
-            <div class="split-list">{children()}</div>
-            <Outlet />
-        </div>
-    }
-}
-
-/// The detail of the row a nested route selected, titled `title`. `close` is where its close link goes: the list's
+/// The detail of the open row, titled `title`. `close` is where its close link goes: the list's
 /// own path, with its query string.
 #[component]
 pub fn DetailPane(

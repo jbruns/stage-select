@@ -4,9 +4,9 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use stage_select_api::GameStatus;
 use stage_select_api::arcade::{
     ArcadeSettings, Category, DriverStatus, ElectionStep, Variant, is_arcade_system,
-    takes_arcade_settings,
 };
 use stage_select_api::dat::MAME;
 use stage_select_api::selection::{
@@ -14,7 +14,6 @@ use stage_select_api::selection::{
     SelectionProfile, SupportFilePin,
 };
 use stage_select_api::support::{SupportFileKind, version_number};
-use stage_select_api::{GameStatus, SourceSetSystem};
 
 use crate::parts::status::SupportFileStatus;
 
@@ -152,31 +151,6 @@ pub fn curated_line(curated: &CuratedPin) -> String {
         n => format!("{n} names on it are not in this DAT revision, so they matched nothing."),
     };
     format!("The curated list, at commit {commit}, kept only the families it names. {lacking}")
-}
-
-/// The systems whose tabs hold the arcade settings in place of the Retool ones: those of the registered Arcade DATs,
-/// `previewed` when its preview is an arcade Selection, and MAME, the system of every Arcade DAT, when the Profile has
-/// system settings for it and no DAT is registered for it yet (`takes_arcade_settings`): a MAME whose registered DATs
-/// are all Logiqx DATs keeps its Retool settings. An `arcade` block on any other system never makes it arcade: the check refuses it.
-pub fn arcade_systems(
-    registered: &[SourceSetSystem],
-    previewed: Option<&str>,
-    profile: &SelectionProfile,
-) -> BTreeSet<String> {
-    let mut arcade: BTreeSet<String> = registered
-        .iter()
-        .filter(|s| s.arcade)
-        .filter_map(|s| s.system.clone())
-        .collect();
-    arcade.extend(previewed.map(str::to_owned));
-    arcade.extend(
-        profile
-            .systems
-            .keys()
-            .filter(|s| takes_arcade_settings(s, registered))
-            .cloned(),
-    );
-    arcade
 }
 
 /// How many Dependencies some Games need, by what the latest Audit says of each.
@@ -414,6 +388,14 @@ mod tests {
     }
 
     #[test]
+    fn arcade_settings_on_a_system_whose_dats_arent_arcade_say_they_never_apply() {
+        assert_eq!(
+            stray_arcade_problem("MAME"),
+            "Your MAME DATs aren't arcade DATs, so your arcade settings for MAME never apply. Remove them to save."
+        );
+    }
+
+    #[test]
     fn arcade_stages_read_in_plain_words_and_retool_stages_are_left_alone() {
         assert_eq!(stage_label("election:parent"), Some("Parent over clone"));
         assert_eq!(stage_label("structural"), Some("Not a game"));
@@ -643,75 +625,6 @@ mod tests {
         assert!(profile.systems["MAME"].additions);
         profile.arcade = None;
         assert_eq!(ArcadeSource::of(&profile, "Other"), ArcadeSource::Defaults);
-    }
-
-    #[test]
-    fn a_system_is_arcade_by_its_dat_never_by_an_arcade_block() {
-        let registered = vec![
-            SourceSetSystem {
-                source_set: "mame".into(),
-                system: Some("MAME".into()),
-                arcade: true,
-            },
-            SourceSetSystem {
-                source_set: "gb".into(),
-                system: Some("Nintendo - Game Boy".into()),
-                arcade: false,
-            },
-        ];
-        let mut profile = SelectionProfile::default();
-        for system in ["Nintendo - Game Boy", "Sega - Mega Drive"] {
-            profile.systems.insert(
-                system.into(),
-                SystemSettings {
-                    arcade: Some(ArcadeSettings::default()),
-                    ..SystemSettings::default()
-                },
-            );
-        }
-        assert_eq!(
-            arcade_systems(&registered, None, &profile),
-            BTreeSet::from(["MAME".to_owned()])
-        );
-        // With no MAME source set registered, a MAME preview, or MAME's own tab, still shows its arcade settings.
-        assert_eq!(
-            arcade_systems(&[], Some("MAME"), &SelectionProfile::default()),
-            BTreeSet::from(["MAME".to_owned()])
-        );
-        profile
-            .systems
-            .insert("MAME".into(), SystemSettings::default());
-        assert_eq!(
-            arcade_systems(&[], None, &profile),
-            BTreeSet::from(["MAME".to_owned()])
-        );
-    }
-
-    #[test]
-    fn a_logiqx_dat_named_mame_keeps_its_system_settings_editor() {
-        // A Logiqx DAT may name itself MAME; the Retool port selects it, so its tab keeps the Retool settings.
-        let registered = vec![SourceSetSystem {
-            source_set: "mame-logiqx".into(),
-            system: Some("MAME".into()),
-            arcade: false,
-        }];
-        let mut profile = SelectionProfile::default();
-        assert!(arcade_systems(&registered, None, &profile).is_empty());
-        profile.systems.insert(
-            "MAME".into(),
-            SystemSettings {
-                region_order: Some(vec!["Japan".into(), "USA".into()]),
-                ..SystemSettings::default()
-            },
-        );
-        assert!(arcade_systems(&registered, None, &profile).is_empty());
-        // Nor does an arcade block left on it: the tab says so and offers to remove it.
-        profile.systems.get_mut("MAME").unwrap().arcade = Some(ArcadeSettings::default());
-        assert!(arcade_systems(&registered, None, &profile).is_empty());
-        assert_eq!(
-            stray_arcade_problem("MAME"),
-            "Your MAME DATs aren't arcade DATs, so your arcade settings for MAME never apply. Remove them to save."
-        );
     }
 
     #[test]

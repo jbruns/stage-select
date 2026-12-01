@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 use stage_select_api::fetch::FetchStatus;
 use stage_select_api::{
     CuePackOrigin, CuePackRecord, Dat, DatRevisionRecord, DeletionBlocker, DeletionBlockerKind,
-    RemovedCuePack,
 };
 
 use crate::fetch_model::{FetchRow, Fetched, fetch_rows};
@@ -290,20 +289,6 @@ pub fn removal_consequences(pack: &CuePackRecord, newest: bool, others_kept: usi
         text.push_str(" Importing the same file again adds it back.");
     }
     text
-}
-
-/// What removing a cue pack did.
-pub fn removed_message(removed: &RemovedCuePack) -> String {
-    let p = &removed.pack;
-    let left = if removed.kept == 0 {
-        format!(
-            " No cue pack for {} keeps its file now: import one so a repair can fill its cue sheets.",
-            p.dat
-        )
-    } else {
-        String::new()
-    };
-    format!("Removed cue pack {} for {}.{left}", p.file, p.dat)
 }
 
 /// An Audit that refers to a DAT Revision.
@@ -972,21 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn a_removal_says_when_its_dat_has_no_kept_cue_pack_left() {
-        let last = RemovedCuePack {
-            pack: pack("a", PCE, true),
-            kept: 0,
-        };
-        assert_eq!(
-            removed_message(&last),
-            "Removed cue pack a.zip for Redump/NEC - PC Engine CD. No cue pack for Redump/NEC - PC Engine CD keeps \
-             its file now: import one so a repair can fill its cue sheets."
-        );
-        let more = RemovedCuePack { kept: 1, ..last };
-        assert_eq!(
-            removed_message(&more),
-            "Removed cue pack a.zip for Redump/NEC - PC Engine CD."
-        );
+    fn cue_sheets_are_counted_in_words() {
         assert_eq!(sheets(1), "1 cue sheet");
         assert_eq!(
             needed_sheets(400, 400),

@@ -111,11 +111,6 @@ impl Part {
         format!("folder-{}", self.slug())
     }
 
-    /// Whether its section is folded away until a link shows it.
-    pub fn folded(self) -> bool {
-        matches!(self, Part::Romm | Part::Permissions)
-    }
-
     /// The part an old tab of the folder's page shows: none for its Overview, the open folder's top.
     fn of_old_tab(tab: &str) -> Option<Part> {
         match tab {

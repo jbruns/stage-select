@@ -63,14 +63,6 @@ impl Scope {
     pub fn choice(&self) -> String {
         self.system().unwrap_or_default().to_string()
     }
-
-    /// How the scope select names it.
-    pub fn label(&self) -> String {
-        match self {
-            Scope::Defaults => DEFAULTS_LABEL.to_string(),
-            Scope::System(s) => s.clone(),
-        }
-    }
 }
 
 /// How the scope select names the Profile's defaults.
@@ -538,8 +530,6 @@ mod tests {
         ] {
             assert_eq!(Scope::from_choice(&scope.choice()), scope);
         }
-        assert_eq!(Scope::Defaults.label(), "Every system (your defaults)");
-        assert_eq!(Scope::System("Atari - 2600".into()).label(), "Atari - 2600");
     }
 
     #[test]

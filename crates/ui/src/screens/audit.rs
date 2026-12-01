@@ -370,7 +370,7 @@ pub fn FollowAudit(
     }
 }
 
-/// The one summary of an audit, on a source set's overview and on the audit's own page: its games by status beside
+/// The one summary of an audit, on the audit's own page: its games by status beside
 /// their meter, and its entries by finding. Each count opens the list it counts on `lists`, narrowed to it; the count
 /// picked shows while that list is open, and picking it again shows every row. `covered` when the games are counted
 /// in your coverage only.

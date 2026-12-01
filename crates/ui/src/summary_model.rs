@@ -20,12 +20,6 @@ pub struct Lists {
     pub entries: Option<&'static str>,
 }
 
-/// A source set's page: its Games and Entries tabs.
-pub const ON_SOURCE_SET: Lists = Lists {
-    games: Some("games"),
-    entries: Some("entries"),
-};
-
 /// An audit's page: its entries first, its games on the `games` tab.
 pub const ON_AUDIT: Lists = Lists {
     games: Some("games"),
@@ -237,6 +231,12 @@ pub(crate) fn finding_of(status: FindingStatus) -> Finding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page with its games and its entries each on a tab of its own, neither the first.
+    const GAMES_AND_ENTRIES_TABS: Lists = Lists {
+        games: Some("games"),
+        entries: Some("entries"),
+    };
 
     use stage_select_api::{OpenRepair, SourceSetRecord, SourceSetStale};
 
@@ -476,7 +476,7 @@ mod tests {
 
     #[test]
     fn picking_a_game_count_opens_the_games_narrowed_to_it() {
-        let edit = pick_game(ON_SOURCE_SET, Some(GameStatus::Missing), false);
+        let edit = pick_game(GAMES_AND_ENTRIES_TABS, Some(GameStatus::Missing), false);
         assert_eq!(value(&edit, "tab"), Some(Some("games".into())));
         assert_eq!(value(&edit, "status"), Some(Some("missing".into())));
         for key in [
@@ -495,7 +495,7 @@ mod tests {
 
     #[test]
     fn picking_a_finding_opens_the_entries_narrowed_to_it() {
-        let edit = pick_finding(ON_SOURCE_SET, Some(FindingStatus::Misnamed));
+        let edit = pick_finding(GAMES_AND_ENTRIES_TABS, Some(FindingStatus::Misnamed));
         assert_eq!(value(&edit, "tab"), Some(Some("entries".into())));
         assert_eq!(value(&edit, "finding"), Some(Some("misnamed".into())));
         assert_eq!(
@@ -512,24 +512,27 @@ mod tests {
     #[test]
     fn a_count_is_picked_only_while_its_list_is_open() {
         assert_eq!(
-            active_game(ON_SOURCE_SET, Some("games"), Some("missing")),
+            active_game(GAMES_AND_ENTRIES_TABS, Some("games"), Some("missing")),
             Some(GameStatus::Missing)
         );
         assert_eq!(
-            active_game(ON_SOURCE_SET, Some("entries"), Some("missing")),
-            None
-        );
-        assert_eq!(active_game(ON_SOURCE_SET, None, Some("missing")), None);
-        assert_eq!(
-            active_game(ON_SOURCE_SET, Some("games"), Some("bogus")),
+            active_game(GAMES_AND_ENTRIES_TABS, Some("entries"), Some("missing")),
             None
         );
         assert_eq!(
-            active_finding(ON_SOURCE_SET, Some("entries"), Some("misnamed")),
+            active_game(GAMES_AND_ENTRIES_TABS, None, Some("missing")),
+            None
+        );
+        assert_eq!(
+            active_game(GAMES_AND_ENTRIES_TABS, Some("games"), Some("bogus")),
+            None
+        );
+        assert_eq!(
+            active_finding(GAMES_AND_ENTRIES_TABS, Some("entries"), Some("misnamed")),
             Some(FindingStatus::Misnamed)
         );
         assert_eq!(
-            active_finding(ON_SOURCE_SET, Some("games"), Some("misnamed")),
+            active_finding(GAMES_AND_ENTRIES_TABS, Some("games"), Some("misnamed")),
             None
         );
         // An audit's entries are open on any tab but its games.
@@ -549,21 +552,21 @@ mod tests {
 
     #[test]
     fn a_game_count_of_covered_games_opens_only_the_covered_games() {
-        let covered = pick_game(ON_SOURCE_SET, Some(GameStatus::Missing), true);
+        let covered = pick_game(GAMES_AND_ENTRIES_TABS, Some(GameStatus::Missing), true);
         assert_eq!(value(&covered, "status"), Some(Some("missing".into())));
         assert_eq!(value(&covered, "covered"), Some(Some("yes".into())));
-        let whole = pick_game(ON_SOURCE_SET, Some(GameStatus::Missing), false);
+        let whole = pick_game(GAMES_AND_ENTRIES_TABS, Some(GameStatus::Missing), false);
         assert_eq!(value(&whole, "covered"), Some(None));
         assert_eq!(
             value(
-                &pick_finding(ON_SOURCE_SET, Some(FindingStatus::Matched)),
+                &pick_finding(GAMES_AND_ENTRIES_TABS, Some(FindingStatus::Matched)),
                 "covered"
             ),
             Some(None),
             "the entries aren't narrowed by coverage"
         );
         assert_eq!(
-            pick_game(ON_SOURCE_SET, None, true),
+            pick_game(GAMES_AND_ENTRIES_TABS, None, true),
             vec![("status", None), ("covered", None)]
         );
     }

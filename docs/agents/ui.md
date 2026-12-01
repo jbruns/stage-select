@@ -23,34 +23,55 @@ copy rules, the shape of a page and of a plan, and the shared parts in `crates/u
 
 ## Page shape
 
-Every screen reads in this order. A reviewer checks a screen against it.
+The workbench has six pages: Systems, Ingest, Activity, Profiles, DATs and Settings (ADR 0034). The system page is
+the main one, and every other screen reads in the list shape below it. A reviewer checks a screen against them.
 
-1. **Title, status badge, and at most one primary action.** The action is the usual next step ("Audit", "Plan
-   build"); everything else is a plain button, a row action or a menu item.
+### The system page
+
+`/systems/:name/:stage`, beside the systems panel, reads in this order:
+
+1. **The system's name, its status badge, and at most one primary action.** The action is the usual next step
+   ("Audit", "Review repair #12"); everything else is a plain button or a menu item.
+2. **The pipeline**: the five stages, Source, Audit, Repair, Select and Build, in that order, each with its state,
+   one figure and two facts. One stage is open, and the page opens on the first that waits on you.
+3. **The open stage beside the settings column.** The stage reads in the list shape. The column holds every setting
+   of the system, never folded, with rare and destructive actions last.
+
+A fact is shown once on the page: a stage never repeats another stage's list, and no stage repeats a page of its
+own.
+
+### The list shape
+
+Every other screen, and each stage of the system page, reads in this order:
+
+1. **Title, status badge, and at most one primary action.** On a stage, the page's head holds them.
 2. **A strip of counts** by status or kind. Each count filters the list below.
 3. **The list**, with reasons in the detail pane.
 4. **Explanations in `Help`.** One line stays in view. No paragraph sits above the list.
 5. **Rare and destructive actions last**, collapsed.
 
-A screen leads with what needs a decision: integrity, unresolved review items and failures come before facts, and a
-fact is shown once. Whatever starts a Job shows its state where it was started, and becomes a link to the result
+A screen leads with what needs a decision: integrity, unresolved review items and failures come before facts. Whatever starts a Job shows its state where it was started, and becomes a link to the result
 when the Job ends; a failure shows first, with its count.
+
+### Departures
 
 These screens depart from the shape by decision. A reviewer accepts the departure named here and checks the rest of
 the shape; a departure not named here is a defect.
 
 - **Forms and steps**, because the Operator edits or follows them rather than scans rows: the Selection Profile
   editor (see "Profiles" below), the Settings page's setting rows (the plain tables among them and in its setting
-  pane included, see "Settings page" below), and First
-  run ("Set up Stage Select", `/welcome`). None has the shared list or a strip of counts.
-- **Prose**: About is prose by design, with no list.
-- **A list with no strip of counts**, because every row is one kind: Settings › Roots › Unregistered folders. Activity › Kept files has a strip of the space kept
-  per kind of place and in all, which doesn't filter: its filters are the "Kept in", "Set aside by" and "Older than"
-  selects beside the filter text.
-- **A table inside a page**: Source Set › Overview's "By region" stays a plain table of counts by region, not rows
-  with a detail.
-- **A count that doesn't filter**: Source Set › Overview's "Repairs" strip has one count, of the games no repair can
-  fill, and the list it counts follows it whole, so the count has nothing to narrow.
+  pane included, see "Settings page" below), the system page's settings column, and First run ("Set up Stage
+  Select", `/welcome`). None has the shared list or a strip of counts.
+- **Prose**: Settings › About is prose by design, with no list.
+- **A list with no strip of counts**, because every row is one kind: Settings › Roots › Unregistered folders.
+  Activity › Kept files has a strip of the space kept per kind of place and in all, which doesn't filter: its filters
+  are the "Kept in", "Set aside by" and "Older than" selects beside the filter text.
+- **A table inside a stage**: the Audit stage's "By region" stays a plain table of counts by region, not rows with a
+  detail.
+- **A count that doesn't filter**: the Audit stage's "Repairs" strip has one count, of the games no repair can fill,
+  and the list it counts follows it whole, so the count has nothing to narrow.
+- **A stage with no list**: a stage that is empty or blocked shows `NextAction` (what comes next, and the action that
+  takes it) in place of its list.
 
 ## Plan shape
 
@@ -92,8 +113,8 @@ Approve is never below the list, and no paragraph sits above it.
   with why, and each place's line says what a restore does there (`KeptPlace::restore_does`). A library folder's
   kept files go back through its cleanup and an additions set's by restoring each addition, so the review lists those
   places apart, with "Plan the cleanup" and a link to each addition, not under the one approval. Its pure parts (rows,
-  filters, space, `split`, `made`, `KeptPlans` and the job's report) are in `kept_model`. A place's Kept tab
-  (`KeptFiles { place }`) is a link into that list filtered to the place (`KeptPlace::kept_href`), an open library
+  filters, space, `split`, `made`, `KeptPlans` and the job's report) are in `kept_model`. A place's own kept files view
+  (`KeptFiles { place }`: the Source stage's `view=kept`, an additions set's section) is a link into that list filtered to the place (`KeptPlace::kept_href`), an open library
   folder shows how many kept files it has beside the same link (`system_model::build::kept_href`), and an old link to
   a place's own review of a deletion or a restore redirects to that review in Activity.
 - **One tab mechanism.** The current tab is always in the URL, so a reload and a shared link keep it. Never hold a
@@ -149,8 +170,8 @@ pure logic there too.
 | An item's choice, in its cell and detail | `plan::choice_select(label, offers, planned, now, ..)` | `plan`      |
 | Light/dark override                    | `ThemeToggle` (already in the header)                  | `theme`     |
 
-Two screen-level pieces are shared the same way. An audit's Games and Findings counts, wherever they show (the
-source set overview, the audit page), are `screens::audit::AuditCounts { audit, lists, covered? }`, with its pure
+Two screen-level pieces are shared the same way. An audit's Games and Findings counts on the audit page are
+`screens::audit::AuditCounts { audit, lists, covered? }` (the audit page passes `ON_AUDIT` and no `covered`), with its pure
 logic in `summary_model`; with `covered`, its Games counts open the games with `covered=yes`. Proposing a repair and
 opening its plan is `screens::source_sets::propose_repair(name)` then `repair_plan_href(name, id)`; as a button, use
 `Proposal` with `RepairNow { proposal, name, title, secondary? }` and `ProposalStatus { proposal }`, which await the
@@ -184,7 +205,7 @@ Roots' list, by kind), `SupportFileStatus` (an arcade selection's support files)
 verified, `of(status, claimed)`), `ChoiceStatus`, `SelectionFlag` (a group's flags), `Derived` (an audit entry),
 `AdditionState`, `CheckFlag` (a folder check older than the build), `FileOutcome` (a folder check's file), build
 `ItemState`, `ItemOutcome` (what became of a plan's item once applied), `CleanupKind` (a cleanup's candidates),
-`Stream` (the live connection), `PlanState` (where a page's plan stands, on its Plan or Repair tab), `StageState`
+`Stream` (the live connection), `PlanState` (where a plan stands, on the Repair stage and an open library folder's plan), `StageState`
 (a system page stage's state where no other vocabulary fits) and `GameCount` (the Audit stage's counts: a game status,
 or the entries of no game).
 
@@ -194,7 +215,7 @@ or the entries of no game).
 
 - A row with several facts takes the highest-ranked status: build `SourceSetFacts` / `LibraryFacts` and call `of()`,
   or call `highest(iter)` for any vocabulary.
-- A status needs a look when its tone is `Review` or `Failed` (`needs_a_look`). An open plan waits on you, so
+- A status needs a look when its tone is `Review` or `Failed`. An open plan waits on you, so
   `SourceSetStatus::RepairOpen` and `LibraryStatus::PlanOpen` take the review tone, not the active one. The Source
   sets list and the Build stage's library folders open in that order, by rank then name (`by_attention`, through
   `source_set_model::checked_in` and `library_model::checked_in`). A sort in the URL still wins. Lists fetch again on
@@ -266,7 +287,7 @@ subtree that reloads when jobs settle, or the outcome is lost, or made again wit
 - Queued or running: the job's state, a `ProgressMeter` while it reports progress, and "Open the job", announced
   politely.
 - Succeeded: a done message linking to what it made (`Outcome::of`: the audit, selection, build, or the repair on
-  the source set's Repair tab), or else to what it worked on (`Subject::of`).
+  the system's Repair stage), or else to what it worked on (`Subject::of`).
 - Failed: a problem that says how far it got and what that left ("The build stopped at 412 of 620 files. Nothing was
   removed."), the error's first line, and "Open the job to see why." A build says what it removed only when its items
   account for every deletion: placing and returning delete files no item records, so then it says nothing about
@@ -379,7 +400,7 @@ item once the job ends is Uncertain, never Done. Rows show
 (`repair_model`, `build_model::ConflictChoice`, `cleanup_model`). `screens/repair.rs` (`RepairTab`) is the reference;
 `screens/library_plan.rs` reviews build and cleanup plans, and `screens/ingest_plan.rs` keeps its rows with
 `last_good_rows`. A plan the server can't store until you choose something, such as a cleanup, starts as a draft in
-the same shape (`CleanupDraft` on the Drift tab): every candidate left as it is, and "Plan the cleanup" in Approve's
+the same shape (`CleanupDraft` in the open library folder's Drift part): every candidate left as it is, and "Plan the cleanup" in Approve's
 place until you choose.
 
 ### Lists
@@ -610,9 +631,10 @@ first fact in `--color-failed`. Both repeat the state the icon already names, so
 
 The theme follows `prefers-color-scheme`; `ThemeToggle` cycles system → light → dark and stores the override in
 localStorage (`stage-select.theme`), applied before load by `assets/boot.js`. The colours, type and focus come from
-the brand kit's `docs/brand-kit/stage-select-tokens.css`, which `assets/` links to and `style/main.css` imports;
-`main.css` declares no colours of its own. Change a colour in the tokens file, in both themes, and keep the contrast
-tests in `theme.rs` passing: every tone, text, secondary text and action colour at least 4.5:1 on canvas, surface,
+`assets/stage-select-tokens.css`, written from `DESIGN.md`'s front matter, which the Service serves and
+`style/main.css` imports; `main.css` declares no colours of its own. Change a colour or a type step in `DESIGN.md`
+and in the tokens file together, in both themes: `theme.rs` tests that every colour and type step `DESIGN.md` names
+is the token's. Keep its contrast tests passing too: every tone, text, secondary text and action colour at least 4.5:1 on canvas, surface,
 hover and checked rows, each surface on its own; the state marks (cursor, open and current edges, focus, the
 control border) at least 3:1 on the same surfaces; and the primary button's label on its fill and hover fill.
 

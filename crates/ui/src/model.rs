@@ -53,11 +53,6 @@ pub fn status_text(status: GameStatus, claimed: bool) -> String {
     }
 }
 
-/// A Game's status, saying when it rests, for some ROM, on Claim Evidence alone.
-pub fn game_status_text(game: &Game) -> String {
-    status_text(game.status, !game.claimed_roms.is_empty())
-}
-
 /// Whether `game` need not have its ROM `rom` (ADR 0025): it has no good dump known, or is optional, so its absence
 /// never lowers the Game's Game Status.
 pub fn unneeded(game: &Game, rom: &str) -> bool {
@@ -498,10 +493,6 @@ impl AuditEntries {
         self.rows.is_empty()
     }
 
-    pub fn derived(&self, i: usize) -> Option<Derived> {
-        self.derived[i]
-    }
-
     pub fn primary_status(&self, i: usize) -> Option<GameStatus> {
         self.primary_status[i]
     }
@@ -530,6 +521,7 @@ impl AuditEntries {
     }
 
     /// The order of every Entry under `sort`; Entries that compare equal keep the report's order.
+    #[cfg(test)]
     pub fn sorted(&self, sort: Option<Sort<EntryColumn>>) -> Vec<u32> {
         let mut order: Vec<u32> = (0..self.len() as u32).collect();
         if let Some(sort) = sort {
@@ -542,6 +534,7 @@ impl AuditEntries {
     }
 
     /// The Entries of `order` that pass `filter`, in that order.
+    #[cfg(test)]
     pub fn filtered(&self, order: &[u32], filter: &EntryFilter) -> Vec<u32> {
         let text = filter.text.trim().to_lowercase();
         order
@@ -599,6 +592,7 @@ pub enum GameColumn {
     Placement,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sort<C> {
     pub column: C,
@@ -778,6 +772,7 @@ impl AuditGames {
         self.rows.is_empty()
     }
 
+    #[cfg(test)]
     pub fn sorted(&self, sort: Option<Sort<GameColumn>>) -> Vec<u32> {
         let mut order: Vec<u32> = (0..self.len() as u32).collect();
         if let Some(sort) = sort {
@@ -809,6 +804,7 @@ impl AuditGames {
     }
 
     /// The Games of `order` that pass `filter`, `outside` naming those outside the Coverage once known.
+    #[cfg(test)]
     pub fn filtered(
         &self,
         order: &[u32],
@@ -1067,9 +1063,10 @@ mod tests {
         let mut claimed = game("Pong (USA)", GameStatus::Complete).game;
         claimed.claimed_roms = vec!["Pong (USA).a26".into()];
 
-        assert_eq!(game_status_text(&claimed), "Complete (claim evidence only)");
+        let text = |game: &Game| status_text(game.status, !game.claimed_roms.is_empty());
+        assert_eq!(text(&claimed), "Complete (claim evidence only)");
         assert_eq!(
-            game_status_text(&game("Combat (USA)", GameStatus::Complete).game),
+            text(&game("Combat (USA)", GameStatus::Complete).game),
             "Complete"
         );
     }

@@ -11,7 +11,9 @@ use stage_select_api::selection::{
 };
 
 use crate::arcade_model::update_arcade;
-use crate::model::{Sort, status_text};
+#[cfg(test)]
+use crate::model::Sort;
+use crate::model::status_text;
 use crate::parts::status::{AvailabilityStatus, GroupStatus, SelectionFlag};
 use crate::placement_model::FlagsNow;
 
@@ -313,10 +315,6 @@ impl SelectionIndex {
         self.rows.is_empty()
     }
 
-    pub fn group_of(&self, i: usize) -> &SelectionGroup {
-        &self.selection.groups[self.group[i] as usize]
-    }
-
     pub fn availability(&self, i: usize) -> Option<GameStatus> {
         self.availability[i]
     }
@@ -339,6 +337,7 @@ impl SelectionIndex {
     }
 
     /// Release indices in the order `sort` asks for, or the Selection's own order.
+    #[cfg(test)]
     pub fn sorted(&self, sort: Option<Sort<ReleaseColumn>>) -> Vec<u32> {
         let mut order: Vec<u32> = (0..self.rows.len() as u32).collect();
         let Some(sort) = sort else {
@@ -369,6 +368,7 @@ impl SelectionIndex {
     }
 
     /// The releases of `order` that `filter` keeps.
+    #[cfg(test)]
     pub fn filtered(&self, order: &[u32], filter: &ReleaseFilter) -> Vec<u32> {
         let text = filter.text.trim().to_lowercase();
         order

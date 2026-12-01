@@ -25,48 +25,6 @@ pub fn artifact_state(status: &FetchArtifactStatus, enabled: bool, running: bool
     }
 }
 
-/// Where `artifacts` of `provider` stand together: the worst of them, or off when their provider is.
-fn artifacts_state(
-    provider: &FetchProviderStatus,
-    artifacts: &[FetchArtifactStatus],
-) -> FetchState {
-    let states = artifacts
-        .iter()
-        .map(|a| artifact_state(a, provider.enabled, provider.running));
-    match highest(states) {
-        Some(state) => state,
-        None if !provider.enabled => FetchState::Off,
-        None => FetchState::NotFetched,
-    }
-}
-
-/// Where a system stands: its worst artifact, or off when its provider is.
-pub fn system_state(provider: &FetchProviderStatus, system: &FetchSystem) -> FetchState {
-    artifacts_state(provider, &system.artifacts)
-}
-
-/// Where MAME's support files stand: their worst request, or off when MAME is.
-pub fn support_state(provider: &FetchProviderStatus, support: &FetchSupport) -> FetchState {
-    artifacts_state(provider, &support.artifacts)
-}
-
-/// Where a provider stands as a whole.
-pub fn provider_state(provider: &FetchProviderStatus) -> FetchState {
-    if provider.running {
-        return FetchState::Running;
-    }
-    if !provider.enabled {
-        return FetchState::Off;
-    }
-    let release = provider
-        .release
-        .iter()
-        .map(|r| artifact_state(r, true, false));
-    let systems = provider.systems.iter().map(|s| system_state(provider, s));
-    let support = provider.support.iter().map(|s| support_state(provider, s));
-    highest(release.chain(systems).chain(support)).unwrap_or(FetchState::NotFetched)
-}
-
 /// What an artifact is called, in a sentence.
 pub fn artifact_name(artifact: FetchArtifact) -> &'static str {
     match artifact {
@@ -104,20 +62,6 @@ pub fn next_fetch(artifacts: &[FetchArtifactStatus]) -> Option<String> {
 pub enum NextFetch {
     Now,
     At(String),
-}
-
-/// When MAME's support files are next fetched: none while MAME is off or they're fetched for every newest ListXML
-/// DAT revision, else when the store says every request of theirs may be sent.
-pub fn support_next(provider: &FetchProviderStatus, support: &FetchSupport) -> Option<NextFetch> {
-    if !provider.enabled || support.fetched_for_listxml {
-        return None;
-    }
-    Some(
-        support
-            .next_at
-            .clone()
-            .map_or(NextFetch::Now, NextFetch::At),
-    )
 }
 
 /// Each failed artifact's latest error, as `(artifact, error)`.
@@ -429,8 +373,7 @@ mod tests {
             ],
         );
         let system = &p.systems[0];
-        assert_eq!(system_state(&p, system), FetchState::Failed);
-        assert_eq!(provider_state(&p), FetchState::Failed);
+        assert_eq!(row(&p).state(), FetchState::Failed);
         assert_eq!(
             failures(&system.artifacts),
             [(FetchArtifact::Cues, "HTTP 503".to_string())]
@@ -460,13 +403,13 @@ mod tests {
             ],
             next_at: None,
         };
-        assert_eq!(support_state(&p, &support), FetchState::Failed);
+        assert_eq!(support_row(&p, &support).state(), FetchState::Failed);
         assert_eq!(
             failures(&support.artifacts),
             [(FetchArtifact::Languages, "HTTP 503".to_string())]
         );
         p.support = Some(support);
-        assert_eq!(provider_state(&p), FetchState::Failed);
+        assert_eq!(row(&p).state(), FetchState::Failed);
     }
 
     #[test]
@@ -484,20 +427,20 @@ mod tests {
         };
         let on = provider(true, false, vec![]);
         assert_eq!(
-            support_next(&on, &support),
+            support_row(&on, &support).next(),
             Some(NextFetch::At("2026-01-02T00:00:03Z".into())),
             "when every request is due, not the first"
         );
         support.next_at = None;
-        assert_eq!(support_next(&on, &support), Some(NextFetch::Now));
+        assert_eq!(support_row(&on, &support).next(), Some(NextFetch::Now));
         let off = provider(false, false, vec![]);
         assert_eq!(
-            support_next(&off, &support),
+            support_row(&off, &support).next(),
             None,
             "nothing is sent while MAME is off"
         );
         support.fetched_for_listxml = true;
-        assert_eq!(support_next(&on, &support), None, "nothing is owed");
+        assert_eq!(support_row(&on, &support).next(), None, "nothing is owed");
     }
 
     #[test]
@@ -512,13 +455,9 @@ mod tests {
             false,
             vec![status(FetchArtifact::Dat, Some(ok.clone()), Some(ok))],
         );
-        assert_eq!(system_state(&p, &p.systems[0]), FetchState::Off);
-        assert_eq!(provider_state(&p), FetchState::Off);
+        assert_eq!(row(&p).state(), FetchState::Off);
         let never = provider(true, false, vec![status(FetchArtifact::Dat, None, None)]);
-        assert_eq!(
-            system_state(&never, &never.systems[0]),
-            FetchState::NotFetched
-        );
+        assert_eq!(row(&never).state(), FetchState::NotFetched);
     }
 
     #[test]
@@ -529,19 +468,29 @@ mod tests {
             true,
             vec![status(FetchArtifact::Dat, Some(open.clone()), None)],
         );
-        assert_eq!(
-            system_state(&running, &running.systems[0]),
-            FetchState::Running
-        );
+        assert_eq!(row(&running).state(), FetchState::Running);
         let stopped = provider(
             true,
             false,
             vec![status(FetchArtifact::Dat, Some(open), None)],
         );
-        assert_eq!(
-            system_state(&stopped, &stopped.systems[0]),
-            FetchState::NotFetched
-        );
+        assert_eq!(row(&stopped).state(), FetchState::NotFetched);
+    }
+
+    /// The first row `p` lists.
+    fn row(p: &FetchProviderStatus) -> FetchRow {
+        fetch_rows(&FetchStatus {
+            providers: vec![p.clone()],
+        })
+        .remove(0)
+    }
+
+    /// The row of `support`, fetched by `p`.
+    fn support_row(p: &FetchProviderStatus, support: &FetchSupport) -> FetchRow {
+        let mut p = p.clone();
+        p.systems.clear();
+        p.support = Some(support.clone());
+        row(&p)
     }
 
     fn mame(enabled: bool, running: bool) -> FetchProviderStatus {

@@ -14,7 +14,7 @@ use stage_select_api::settings::{Pace, SecretUpdate, SettingsView};
 use stage_select_api::storage::{StoragePolicy, StorageScope};
 
 use crate::parts::tabs::LIST_KEYS;
-use crate::parts::url_state::{encode, query_string};
+use crate::parts::url_state::query_string;
 use crate::settings_model::{CeilingField, Draft, OwnCeilings, ceiling};
 use crate::storage_model::{self as storage, Against};
 
@@ -1017,11 +1017,6 @@ fn old_field(anchor: &str) -> Option<Entry> {
     })
 }
 
-/// The link to `entry` in hand, in its group.
-pub fn entry_href(entry: Entry) -> String {
-    format!("{}?{SETTING}={}", entry.group().href(), encode(entry.key()))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1653,10 +1648,6 @@ mod tests {
         assert_eq!(
             landing(Some("nowhere"), &[], "").as_deref(),
             Some("/settings/storage")
-        );
-        assert_eq!(
-            entry_href(Entry::Calibration),
-            "/settings/jobs?setting=calibration"
         );
     }
 
