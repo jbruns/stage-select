@@ -6,6 +6,7 @@
 //! browser.
 
 pub mod activity_model;
+pub mod additions_model;
 pub mod api;
 pub mod app;
 pub mod arcade_model;
