@@ -663,18 +663,6 @@ mod tests {
 
     use super::*;
 
-    /// How many of `rows` need a look: their status's tone is review or failed.
-    fn needing_a_look<S: crate::parts::status::Status, T>(rows: &[(S, T)]) -> usize {
-        rows.iter()
-            .filter(|(s, _)| {
-                matches!(
-                    s.look().tone,
-                    crate::parts::status::Tone::Review | crate::parts::status::Tone::Failed
-                )
-            })
-            .count()
-    }
-
     #[test]
     fn a_source_sets_api_paths_stay_under_source_sets_while_its_page_moves_to_systems() {
         assert_eq!(api_path("Atari 2600", None), "/source-sets/Atari%202600");
@@ -899,7 +887,6 @@ mod tests {
                 ("GB", SourceSetStatus::NeverAudited),
             ]
         );
-        assert_eq!(needing_a_look(&rows), 1);
     }
 
     #[test]
@@ -917,7 +904,6 @@ mod tests {
                 ("SNES", SourceSetStatus::NeedsReview)
             ]
         );
-        assert_eq!(needing_a_look(&rows), 1);
     }
 
     #[test]

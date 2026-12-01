@@ -50,8 +50,7 @@ Every other screen, and each stage of the system page, reads in this order:
 4. **Explanations in `Help`.** One line stays in view. No paragraph sits above the list.
 5. **Rare and destructive actions last**, collapsed.
 
-A screen leads with what needs a decision: integrity, unresolved review items and failures come before facts, and a
-fact is shown once. Whatever starts a Job shows its state where it was started, and becomes a link to the result
+A screen leads with what needs a decision: integrity, unresolved review items and failures come before facts. Whatever starts a Job shows its state where it was started, and becomes a link to the result
 when the Job ends; a failure shows first, with its count.
 
 ### Departures
@@ -114,8 +113,8 @@ Approve is never below the list, and no paragraph sits above it.
   with why, and each place's line says what a restore does there (`KeptPlace::restore_does`). A library folder's
   kept files go back through its cleanup and an additions set's by restoring each addition, so the review lists those
   places apart, with "Plan the cleanup" and a link to each addition, not under the one approval. Its pure parts (rows,
-  filters, space, `split`, `made`, `KeptPlans` and the job's report) are in `kept_model`. A place's Kept tab
-  (`KeptFiles { place }`) is a link into that list filtered to the place (`KeptPlace::kept_href`), an open library
+  filters, space, `split`, `made`, `KeptPlans` and the job's report) are in `kept_model`. A place's own kept files view
+  (`KeptFiles { place }`: the Source stage's `view=kept`, an additions set's section) is a link into that list filtered to the place (`KeptPlace::kept_href`), an open library
   folder shows how many kept files it has beside the same link (`system_model::build::kept_href`), and an old link to
   a place's own review of a deletion or a restore redirects to that review in Activity.
 - **One tab mechanism.** The current tab is always in the URL, so a reload and a shared link keep it. Never hold a
@@ -172,7 +171,7 @@ pure logic there too.
 | Light/dark override                    | `ThemeToggle` (already in the header)                  | `theme`     |
 
 Two screen-level pieces are shared the same way. An audit's Games and Findings counts on the audit page are
-`screens::audit::AuditCounts { audit, lists, covered? }`, with its pure
+`screens::audit::AuditCounts { audit, lists, covered? }` (the audit page passes `ON_AUDIT` and no `covered`), with its pure
 logic in `summary_model`; with `covered`, its Games counts open the games with `covered=yes`. Proposing a repair and
 opening its plan is `screens::source_sets::propose_repair(name)` then `repair_plan_href(name, id)`; as a button, use
 `Proposal` with `RepairNow { proposal, name, title, secondary? }` and `ProposalStatus { proposal }`, which await the
@@ -401,7 +400,7 @@ item once the job ends is Uncertain, never Done. Rows show
 (`repair_model`, `build_model::ConflictChoice`, `cleanup_model`). `screens/repair.rs` (`RepairTab`) is the reference;
 `screens/library_plan.rs` reviews build and cleanup plans, and `screens/ingest_plan.rs` keeps its rows with
 `last_good_rows`. A plan the server can't store until you choose something, such as a cleanup, starts as a draft in
-the same shape (`CleanupDraft` on the Drift tab): every candidate left as it is, and "Plan the cleanup" in Approve's
+the same shape (`CleanupDraft` in the open library folder's Drift part): every candidate left as it is, and "Plan the cleanup" in Approve's
 place until you choose.
 
 ### Lists

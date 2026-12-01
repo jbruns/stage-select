@@ -423,7 +423,8 @@ mod tests {
     }
 
     /// The `key: value` lines of `block`, a top-level key of `DESIGN.md`'s front matter, quotes dropped. A nested
-    /// entry's lines come under its name, as `display.fontSize`.
+    /// entry's lines come under its name, as `display.fontSize`. It reads the front matter as `DESIGN.md` writes it:
+    /// top-level keys unindented, their entries two spaces in, a nested entry's lines four, and `#` comments.
     fn entries(block: &str) -> HashMap<String, String> {
         let mut map = HashMap::new();
         let mut inside = false;
@@ -489,6 +490,7 @@ mod tests {
             ("shell-text", "--shell-text"),
             ("shell-dim", "--shell-dim"),
             ("shell-line", "--shell-line"),
+            // White on a fill: the shell's and the primary button's label alike.
             ("on-fill", "--shell-on-fill"),
             ("on-fill", "--color-on-action"),
             ("shell-good", "--shell-good"),

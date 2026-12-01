@@ -7,8 +7,8 @@ and other game systems are all in scope, including MAME collections. It preserve
 builds play libraries from them for a device, a purpose or a preference.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/source-sets-dark.png">
-  <img alt="The Source sets screen: four source sets with their status, games found, coverage, DAT and latest audit" src="docs/images/source-sets-light.png">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/system-dark.png">
+  <img alt="A system's page: the systems panel of 40 systems beside Nintendo - Game Boy, its five stages from source to build, the Audit stage's counts and games, and its settings in a column beside them" src="docs/images/system-light.png">
 </picture>
 
 What it does, in the order you'll meet it:
@@ -2754,7 +2754,7 @@ Its screens:
   primary action (shown only when it leads to a stage other than the one open), **Audit**, **Audit with options** and
   a more actions menu (**Check for changes**, **Preview a selection**, **New library folder**). Under
   the head, a pipeline of five stages, **Source**, **Audit**, **Repair**, **Select** and **Build**, each a block with
-  its state and one figure; a stage waiting on you says so in its first line, and a failed one is drawn in the failed
+  its state, one figure and two facts; a stage waiting on you says so in its first line, and a failed one is drawn in the failed
   tone. Open one by clicking it, or move between them with the arrow keys and open one with Enter or Space. `/systems/<name>` opens the first stage
   that waits on you (Source when its folder can't be used; Audit when it was never audited, its latest audit failed,
   or it is stale, on claims or needs review; Repair while a repair plan is open; Select while a game group waits on
@@ -2878,7 +2878,7 @@ Its screens:
   settings (`?system=<system>`), with every system that has a registered source set, or settings or choices in the
   profile, offered; each system setting says whether it is your default or set for that system, with **Use your
   defaults for this system** to go back. A system's settings can opt in to its additions set. **Reset to defaults**
-  resets what is open, and "Reset to default choices" resets the game group choices of a system or of the whole
+  resets what is open, and **Reset to default choices** resets the game group choices of a system or of the whole
   profile. An empty region or video order
   shows the default order it stands for, which you can expand, start your own order from, or reset to, with a link to
   how the default orders work. Your unsaved changes are kept for each profile while the workbench is open, and the
@@ -2893,7 +2893,7 @@ Its screens:
   The arcade settings of an arcade DAT's system, such as MAME, replace its other settings: what to leave out and
   keep, the election order, region and language orders, and your include and exclude lists, the curated list switch,
   the lowest rating to keep and whether to drop unrated families. They say whether they are the defaults, come from
-  your global arcade settings or are set for that system; changing one sets them all for that system.
+  your arcade defaults or are set for that system; changing one sets them all for that system.
 - **Preview a selection** (`/selections/new`) makes a selection without changing any library folder: from a
   profile (`?profile=`) you pick a source set, and from a source set (`?source_set=`) you pick a profile. It is
   listed on its profile, not on its source set, until a library folder uses it.
@@ -3052,8 +3052,8 @@ Its screens:
   goes back through its cleanup, and an additions set's by restoring its addition: the review lists those apart, with
   **Plan the cleanup**, which opens the cleanup's plan under the library folder on its system's **Build** stage, and a link to each
   addition. Restore is refused, saying why, when none of the files you
-  checked can go back, such as when Stage Select may not change their source set. Each place's own kept files tab
-  links here, filtered to it.
+  checked can go back, such as when Stage Select may not change their source set. A system's **Source** stage, an open library
+  folder and an ingest folder link here, filtered to them.
 
 Every table is virtualized, sorts by its column headers and works from the keyboard: Tab to the table, then the arrow
 keys, Page Up, Page Down, Home and End move the selected row, Enter opens it and Escape clears it. Each screen's
