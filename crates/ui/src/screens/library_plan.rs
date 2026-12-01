@@ -54,16 +54,30 @@ pub fn LibraryPlan(
     /// The Select stage with the folder's selection profile chosen, where an unresolved game group is resolved.
     #[prop(optional, into)]
     select: Option<String>,
+    /// The plan shown instead when `plan` isn't the folder's: a link may name another folder's plan.
+    #[prop(default = None)]
+    otherwise: Option<i64>,
 ) -> impl IntoView {
     let live = use_live();
     let loaded = LocalResource::new(move || {
         live.settled.track();
         refresh.track();
-        async move { api::get::<Plan>(&format!("/plans/{plan}")).await }
+        async move {
+            let asked = api::get::<Plan>(&format!("/plans/{plan}")).await?;
+            match otherwise {
+                Some(other) if asked.content.folder != folder && other != plan => {
+                    api::get::<Plan>(&format!("/plans/{other}")).await
+                }
+                _ => Ok(asked),
+            }
+        }
     });
     move || match loaded.get() {
         None => view! { <Loading what="the plan" /> }.into_any(),
         Some(Err(message)) => view! { <Problem message /> }.into_any(),
+        Some(Ok(plan)) if plan.content.folder != folder => {
+            view! { <p class="note">"No plan yet. Choose Plan build to make one."</p> }.into_any()
+        }
         Some(Ok(plan)) if plan.content.cleanup.is_some() => {
             let plan = Some(plan);
             view! { <CleanupLoad plan folder refresh /> }.into_any()

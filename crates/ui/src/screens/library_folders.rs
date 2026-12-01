@@ -70,7 +70,7 @@ use crate::screens::recreate::RecreateFolder;
 use crate::selection_model::capitalised;
 use crate::system_model::build::{
     BUILDS_SCOPE, FILES_SCOPE, PART, PERMISSIONS_SCOPE, Part, folder_href, folder_link, kept_href,
-    new_folder_href, old_folder_link, part_href, profile_href,
+    new_folder_href, old_folder_link, part_href, plan_started, profile_href,
 };
 use crate::system_model::{Stage, stage_href};
 
@@ -1075,13 +1075,15 @@ fn FolderView(
     let show = move |part: Part| edit.run(vec![(PART, Some(part.slug().to_string()))]);
     let plan = move |_| {
         planner.start(id, None, PlanChoices::default());
-        show(Part::Plan);
+        edit.run(plan_started());
     };
     let planning = planner.pending(id);
     let plan_open = folder.plan_open;
     // A plan you just asked for elsewhere, as Activity's kept files does for a cleanup, or else the latest.
-    let latest = use_query_map()
-        .with_untracked(|q| shown_plan(q.get(PLAN_KEY).as_deref(), folder.latest_plan));
+    let query = use_query_map();
+    let latest = folder.latest_plan;
+    let shown =
+        Signal::derive(move || query.with(|q| shown_plan(q.get(PLAN_KEY).as_deref(), latest)));
     let select = profile_href(&set, &folder.profile);
     show_part(unfolded);
 
@@ -1168,7 +1170,7 @@ fn FolderView(
             <dd><KeptCount folder=id /></dd>
         </dl>
         <section id=anchor(Part::Plan) class="folder-part" aria-label="Plan">
-            <PlanTab folder=id latest refresh select=select.clone() />
+            <PlanTab folder=id shown latest refresh select=select.clone() />
         </section>
         {last}
         {folder.incomplete.clone().map(|counts| {
@@ -1373,15 +1375,19 @@ fn FolderLifecycle(folder: LibraryFolder, set: String, refresh: RwSignal<u64>) -
     }
 }
 
-/// The folder's latest plan, or the one being made for it.
+/// The folder's plan `shown` (a plan a hand-off named, or else its latest), or the one being made for it. A named plan
+/// of another folder gives way to the folder's `latest`.
 #[component]
 fn PlanTab(
     folder: i64,
+    shown: Signal<Option<i64>>,
     latest: Option<i64>,
     refresh: RwSignal<u64>,
     select: String,
 ) -> impl IntoView {
     let planner = use_planner();
+    let edit = use_query_edit();
+    let select = StoredValue::new(select);
     view! {
         <Pending
             pending=planner.pending(folder)
@@ -1399,7 +1405,8 @@ fn PlanTab(
                                 <button
                                     type="button"
                                     on:click=move |_| {
-                                        planner.start(folder, Some(older.selection), PlanChoices::default())
+                                        planner.start(folder, Some(older.selection), PlanChoices::default());
+                                        edit.run(plan_started());
                                     }
                                 >
                                     {older.label.clone()}
@@ -1408,8 +1415,11 @@ fn PlanTab(
                         }
                     })
             }}
-            {match latest {
-                Some(plan) => view! { <LibraryPlan plan folder refresh select=select.clone() /> }.into_any(),
+            {move || match shown.get() {
+                Some(plan) => view! {
+                    <LibraryPlan plan folder refresh select=select.get_value() otherwise=latest />
+                }
+                .into_any(),
                 None => view! { <p class="note">"No plan yet. Choose Plan build to make one."</p> }.into_any(),
             }}
         </Pending>
@@ -2095,7 +2105,7 @@ fn PlanForm(folder: LibraryFolder) -> impl IntoView {
             return;
         };
         planner.start(id, Some(selection), PlanChoices::default());
-        edit.run(vec![(PART, Some(Part::Plan.slug().to_string()))]);
+        edit.run(plan_started());
     };
     view! {
         <section aria-labelledby="plan-title">
@@ -2633,7 +2643,7 @@ fn RemoveGamesForm(
         Some(Ok(_)) => {
             open.set(false);
             refresh.update(|n| *n += 1);
-            edit.run(vec![(PART, Some(Part::Plan.slug().to_string()))]);
+            edit.run(plan_started());
         }
         Some(Err(message)) => problem.set(Some(message)),
         None => {}

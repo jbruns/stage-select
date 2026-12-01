@@ -437,7 +437,9 @@ toolbar fit, column template) is in `parts::list_model`. `screens/dats.rs` is th
    - `legend: ViewFn`: the strip under the list, usually `Legend { statuses: present(rows), list: id }`.
    - `opens` (a URL key): for a list whose open row the page shows beneath it rather than in a detail pane, as the
      Build stage shows its open library folder under `folder`. The open row is opened, closed and marked under that
-     key, and `detail` shows nowhere.
+     key, and `detail` shows nowhere. Escape leaves it open, since the page always shows a row. `belongs` names the
+     URL keys that go with the open row (the Build stage's `plan` and `part`, `OF_THE_OPEN_FOLDER`), dropped when
+     another row opens, so a plan a hand-off named for one folder never shows under another.
    - `scope` (any string): for a second list on one page, the prefix of its URL keys (`changes-q`, `changes-row`,
      …), so each list keeps its own filter, sort, open row and checks. One list per page goes unscoped. Give each
      list on a page its own `id` too: the `id` prefixes its element ids.

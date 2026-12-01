@@ -31,8 +31,8 @@ use crate::screens::library_folders::{
 };
 use crate::screens::library_plan::provide_staging;
 use crate::system_model::build::{
-    FOLDER, FOLDERS_SCOPE, NEW, Open, PART, Part, SELECTION, empty_line, folder_link, folder_rows,
-    open_folder,
+    FOLDER, FOLDERS_SCOPE, NEW, OF_THE_OPEN_FOLDER, Open, SELECTION, empty_line, folder_link,
+    folder_rows, open_folder, plan_started,
 };
 
 #[component]
@@ -229,10 +229,8 @@ fn Folders(cx: SystemContext, refresh: RwSignal<u64>) -> impl IntoView {
     )];
     let row_actions = Callback::new(move |row: FolderRow| {
         let (id, what) = (row.folder.id, location(&row.folder));
-        let shown = vec![
-            (FOLDER, Some(id.to_string())),
-            (PART, Some(Part::Plan.slug().into())),
-        ];
+        let mut shown = plan_started();
+        shown.push((FOLDER, Some(id.to_string())));
         vec![
             RowAction::run(Glyph::ClipboardList, "Plan build", move || {
                 planner.start(id, None, PlanChoices::default());
@@ -274,6 +272,7 @@ fn Folders(cx: SystemContext, refresh: RwSignal<u64>) -> impl IntoView {
                 placeholder="Filter by folder, profile or status"
                 scope=FOLDERS_SCOPE
                 opens=FOLDER
+                belongs=OF_THE_OPEN_FOLDER
                 checks="library folders"
                 actions=actions.clone()
                 row_actions

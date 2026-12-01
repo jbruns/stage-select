@@ -20,7 +20,9 @@ use super::layout::DetailPane;
 pub use super::list_model::Width;
 use super::list_model::{self as model, Checked, Step};
 use super::overlay::{Drawer, Menu, MenuItem, Tooltip};
-use super::url_state::{ListQuery, edited, query_string, use_list_query_in, use_query_edit};
+use super::url_state::{
+    ListQuery, edited, open_edit, query_string, use_list_query_in, use_query_edit,
+};
 
 /// Every row is this tall, here and in the stylesheet (`--table-row-min-height`).
 pub const ROW_HEIGHT: f64 = 40.0;
@@ -398,9 +400,12 @@ pub fn List<T: ListRow>(
     tally: Option<Callback<Vec<T>, String>>,
     /// For a list whose open row the page shows below it, as the Build stage shows its open library folder: the URL
     /// key that names the open row instead of `row`. Opening, closing and marking the open row go by this key, and
-    /// `detail` shows in no pane or drawer.
+    /// `detail` shows in no pane or drawer. Escape leaves it open: the page always shows a row.
     #[prop(optional)]
     opens: Option<&'static str>,
+    /// With `opens`, the URL keys that go with the open row, dropped when another opens.
+    #[prop(optional)]
+    belongs: &'static [&'static str],
 ) -> impl IntoView {
     let scope = StoredValue::new(scope.get_untracked());
     let (query, set_query) = use_list_query_in(scope.get_value());
@@ -438,7 +443,12 @@ pub fn List<T: ListRow>(
     let edit = use_query_edit();
     // Opens the row `key`, or closes the open row, under the list's own key or the page's.
     let set_open = move |key: Option<String>| match opens {
-        Some(name) => edit.run(vec![(name, key)]),
+        Some(name) => edit.run(open_edit(
+            name,
+            open_key.get_untracked().as_deref(),
+            key,
+            belongs,
+        )),
         None => update(&|q| q.selected = key.clone()),
     };
     let checked = Memo::new(move |_| query.with(|q| q.checked.clone()));
@@ -693,7 +703,7 @@ pub fn List<T: ListRow>(
                     open(at);
                 }
             }
-            "Escape" if open_key.get_untracked().is_some() => set_open(None),
+            "Escape" if opens.is_none() && open_key.get_untracked().is_some() => set_open(None),
             _ => {}
         }
     };

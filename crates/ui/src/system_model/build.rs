@@ -6,7 +6,7 @@ use stage_select_api::build::LibraryFolder;
 
 use super::{LIST_KEYS, Stage, StageBlock, SystemFacts, count, stage_href};
 use crate::kept_model::KeptPlace;
-use crate::library_model::checked_in;
+use crate::library_model::{PLAN_KEY, checked_in};
 use crate::parts::status::{LibraryStatus, StageState, Status, highest};
 use crate::parts::url_state::encode;
 
@@ -50,6 +50,14 @@ pub const PART: &str = "part";
 /// The URL key that opens the form making a Library Folder, and the Selection it builds first when made from one.
 pub const NEW: &str = "new";
 pub const SELECTION: &str = "selection";
+/// The URL keys that go with the open folder: a plan a hand-off named for it (`plan`), and the part a link scrolls to.
+/// Opening another folder drops them, so its plan is never another folder's.
+pub const OF_THE_OPEN_FOLDER: &[&str] = &[PLAN_KEY, PART];
+
+/// The query edit that shows the open folder's plan once you start planning it: the new plan, not one a hand-off named.
+pub fn plan_started() -> Vec<(&'static str, Option<String>)> {
+    vec![(PART, Some(Part::Plan.slug().into())), (PLAN_KEY, None)]
+}
 /// The URL scope of the Library Folders list, so its filter, sort and checks don't meet the open folder's lists'.
 pub const FOLDERS_SCOPE: &str = "folders";
 /// The URL scopes of the open folder's lists. Its plan is the stage's one unscoped list; what it lacks, its checks
@@ -303,6 +311,36 @@ pub(crate) mod tests {
             removed: Vec::new(),
             gone: None,
         }
+    }
+
+    #[test]
+    fn opening_another_folder_drops_the_plan_a_hand_off_named_for_the_one_open() {
+        use crate::parts::url_state::{edited, open_edit};
+        let url = [("folder", "3"), ("plan", "52"), ("files-q", "x")];
+        assert_eq!(
+            edited(
+                url,
+                &open_edit(FOLDER, Some("3"), Some("7".into()), OF_THE_OPEN_FOLDER)
+            ),
+            pairs(&[("files-q", "x"), ("folder", "7")])
+        );
+        assert_eq!(
+            edited(
+                url,
+                &open_edit(FOLDER, Some("3"), Some("3".into()), OF_THE_OPEN_FOLDER)
+            ),
+            pairs(&[("plan", "52"), ("files-q", "x"), ("folder", "3")]),
+            "opening the folder already open keeps its plan"
+        );
+    }
+
+    #[test]
+    fn starting_a_plan_shows_it_and_not_the_plan_a_hand_off_named() {
+        use crate::parts::url_state::edited;
+        assert_eq!(
+            edited([("folder", "3"), ("plan", "52")], &plan_started()),
+            pairs(&[("folder", "3"), ("part", "plan")])
+        );
     }
 
     fn pairs(p: &[(&str, &str)]) -> Vec<(String, String)> {

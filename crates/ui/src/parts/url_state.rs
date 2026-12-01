@@ -301,6 +301,25 @@ pub fn use_query_edit() -> Callback<Vec<(&'static str, Option<String>)>> {
     })
 }
 
+/// The query edit that opens the row `key` under the URL key `name`, or closes the open row with `None`: once the open
+/// row changes from `open`, the URL keys in `belongs` went with the row open before, and are dropped.
+pub fn open_edit(
+    name: &'static str,
+    open: Option<&str>,
+    key: Option<String>,
+    belongs: &[&'static str],
+) -> Vec<(&'static str, Option<String>)> {
+    let other = open != key.as_deref();
+    std::iter::once((name, key))
+        .chain(
+            belongs
+                .iter()
+                .filter(|_| other)
+                .map(|&k| (k, None::<String>)),
+        )
+        .collect()
+}
+
 /// `pairs` with each key of `edit` set to its value, or removed for none.
 pub fn edited<'a>(
     pairs: impl IntoIterator<Item = (&'a str, &'a str)>,

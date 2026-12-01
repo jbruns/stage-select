@@ -686,7 +686,12 @@ pub fn folder_lines(summary: &SourceSetSummary, jobs: &[Job]) -> Vec<FolderLine>
                     PlacedLink {
                         text: format!("holds {n} placed {games}"),
                         href: format!(
-                            "{href}&{}-sort=copies",
+                            "{}&{}-sort=copies",
+                            crate::system_model::build::part_href(
+                                &summary.set.name,
+                                bound.id,
+                                crate::system_model::build::Part::Files
+                            ),
                             crate::system_model::build::FILES_SCOPE
                         ),
                     }
@@ -1439,11 +1444,11 @@ mod tests {
             [
                 Some(PlacedLink {
                     text: "holds 12 placed games".into(),
-                    href: "/systems/GB/build?folder=4&files-sort=copies".into(),
+                    href: "/systems/GB/build?folder=4&part=files&files-sort=copies".into(),
                 }),
                 Some(PlacedLink {
                     text: "holds 1 placed game".into(),
-                    href: "/systems/GB/build?folder=5&files-sort=copies".into(),
+                    href: "/systems/GB/build?folder=5&part=files&files-sort=copies".into(),
                 }),
                 None,
             ]
