@@ -21,7 +21,7 @@ use crate::parts::message::{Live, Message, MessageKind, Said};
 use crate::parts::outcome::{Reports, ShowReports};
 use crate::parts::pending::Pending;
 use crate::parts::plan::{self, ApproveBar, Change, PlanReview, PlanRow};
-use crate::parts::plan_model::Approval;
+use crate::parts::plan_model::{Approval, PlanPart};
 use crate::parts::status::{ItemOutcome, Status, StatusBadge, StatusIcon};
 use crate::permissions_model::{
     LastRestore, approve_label, change, found_line, listed, plan_line, policy_line, restorable,
@@ -75,6 +75,14 @@ enum Col {
 
 impl PlanRow for Row {
     type Kind = PermissionCause;
+
+    fn part(col: Col) -> PlanPart {
+        match col {
+            Col::Kind => PlanPart::Kind,
+            Col::Path | Col::Change => PlanPart::Change,
+            Col::Outcome => PlanPart::Outcome,
+        }
+    }
 
     fn kind(&self) -> PermissionCause {
         self.difference.cause
@@ -360,4 +368,14 @@ fn shown(
         />
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_permissions_plan_reads_kind_change_outcome() {
+        assert!(plan::columns_in_order::<Row>());
+    }
 }

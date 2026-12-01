@@ -35,7 +35,7 @@ use crate::parts::outcome::{JobOutcome, job_href};
 use crate::parts::plan::{
     self, ApproveBar, Change, PlanReview, PlanRow, apply_to_all, set_actions,
 };
-use crate::parts::plan_model::{Approval, Picks, PlanBlocker, offered_by_any};
+use crate::parts::plan_model::{Approval, Picks, PlanBlocker, PlanPart, offered_by_any};
 use crate::parts::status::{BuildKind, CleanupKind, ItemOutcome, Status, StatusIcon};
 use crate::screens::additions::{AdditionFields, new_addition};
 use crate::screens::library_folders::{tab_href, use_planner};
@@ -411,6 +411,14 @@ struct ItemRow {
 }
 
 impl ItemRow {
+    /// Why the plan proposes it, where it says: what a file left in place or set aside is left for.
+    fn reason(&self) -> &str {
+        self.facts
+            .iter()
+            .find(|(label, _)| *label == WHY)
+            .map_or("", |(_, why)| why.as_str())
+    }
+
     /// A row named `key`, which is what it is now, becoming `proposed`. `plan_rows` sets its kinds.
     fn new(key: &str, game: &str, proposed: impl Into<String>) -> Self {
         ItemRow {
@@ -530,9 +538,10 @@ fn with_kinds(content: &PlanContent, rows: impl Iterator<Item = ItemRow>) -> Vec
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ItemCol {
     Kind,
+    Choice,
     Game,
     Change,
-    Choice,
+    Reason,
     Outcome,
 }
 
@@ -540,6 +549,16 @@ impl PlanRow for ItemRow {
     type Kind = BuildKind;
     fn kind(&self) -> BuildKind {
         self.kind
+    }
+
+    fn part(col: ItemCol) -> PlanPart {
+        match col {
+            ItemCol::Kind => PlanPart::Kind,
+            ItemCol::Choice => PlanPart::Choice,
+            ItemCol::Game | ItemCol::Change => PlanPart::Change,
+            ItemCol::Reason => PlanPart::Reason,
+            ItemCol::Outcome => PlanPart::Outcome,
+        }
     }
 
     fn also(&self) -> Option<BuildKind> {
@@ -555,9 +574,10 @@ impl ListRow for ItemRow {
     type Col = ItemCol;
     const COLUMNS: &'static [ItemCol] = &[
         ItemCol::Kind,
+        ItemCol::Choice,
         ItemCol::Game,
         ItemCol::Change,
-        ItemCol::Choice,
+        ItemCol::Reason,
         ItemCol::Outcome,
     ];
 
@@ -566,27 +586,20 @@ impl ListRow for ItemRow {
             ItemCol::Kind => Column::new("kind", "Kind", Width::Fixed(3.5))
                 .sortable()
                 .hint("What the plan does with the file"),
-            ItemCol::Game => Column::new(
-                "game",
-                "Game",
-                Width::Flex {
-                    min: 10.0,
-                    share: 1,
-                },
-            )
-            .sortable(),
+            ItemCol::Choice => plan::choice_column("What you choose to do with a conflict"),
+            ItemCol::Game => {
+                Column::new("game", "Game", Width::Flex { min: 8.0, share: 1 }).sortable()
+            }
             ItemCol::Change => Column::new(
                 "change",
                 "Current → proposed",
                 Width::Flex {
-                    min: 16.0,
+                    min: 14.0,
                     share: 2,
                 },
             )
             .sortable(),
-            ItemCol::Choice => Column::new("choice", "Choice", Width::Fixed(11.0))
-                .sortable()
-                .hint("What you choose to do with a conflict"),
+            ItemCol::Reason => plan::reason_column(7.0),
             ItemCol::Outcome => plan::outcome_column(),
         }
     }
@@ -622,6 +635,7 @@ impl ListRow for ItemRow {
                     .into_any()
             }
             ItemCol::Choice => self.choice(),
+            ItemCol::Reason => view! { <Clip text=self.reason().to_string() /> }.into_any(),
             ItemCol::Outcome => plan::outcome_cell(self.done),
         }
     }
@@ -636,6 +650,7 @@ impl ListRow for ItemRow {
                 .is_empty()
                 .cmp(&other.offers.is_empty())
                 .then(self.chosen.label().cmp(other.chosen.label())),
+            ItemCol::Reason => self.reason().cmp(other.reason()),
             ItemCol::Outcome => plan::compare_outcome(self.done, other.done),
         }
     }
@@ -1095,9 +1110,9 @@ impl CleanupRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CleanupCol {
     Kind,
+    Choice,
     Name,
     Game,
-    Choice,
     Outcome,
 }
 
@@ -1105,6 +1120,15 @@ impl PlanRow for CleanupRow {
     type Kind = CleanupKind;
     fn kind(&self) -> CleanupKind {
         self.item.kind
+    }
+
+    fn part(col: CleanupCol) -> PlanPart {
+        match col {
+            CleanupCol::Kind => PlanPart::Kind,
+            CleanupCol::Choice => PlanPart::Choice,
+            CleanupCol::Name | CleanupCol::Game => PlanPart::Change,
+            CleanupCol::Outcome => PlanPart::Outcome,
+        }
     }
 
     fn outcome(&self) -> Option<ItemOutcome> {
@@ -1116,9 +1140,9 @@ impl ListRow for CleanupRow {
     type Col = CleanupCol;
     const COLUMNS: &'static [CleanupCol] = &[
         CleanupCol::Kind,
+        CleanupCol::Choice,
         CleanupCol::Name,
         CleanupCol::Game,
-        CleanupCol::Choice,
         CleanupCol::Outcome,
     ];
 
@@ -1145,9 +1169,7 @@ impl ListRow for CleanupRow {
                 },
             )
             .sortable(),
-            CleanupCol::Choice => Column::new("choice", "Choice", Width::Fixed(11.0))
-                .sortable()
-                .hint("What you choose to do with it"),
+            CleanupCol::Choice => plan::choice_column("What you choose to do with it"),
             CleanupCol::Outcome => plan::outcome_column(),
         }
     }
@@ -1557,4 +1579,19 @@ fn CleanupView(
         </section>
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_build_plan_reads_kind_choice_change_reason_outcome() {
+        assert!(plan::columns_in_order::<ItemRow>());
+    }
+
+    #[test]
+    fn a_cleanup_plan_reads_kind_choice_change_outcome() {
+        assert!(plan::columns_in_order::<CleanupRow>());
+    }
 }

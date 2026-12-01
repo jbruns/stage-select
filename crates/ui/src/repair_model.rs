@@ -422,6 +422,13 @@ fn does(kind: PlanKind) -> Does {
     }
 }
 
+/// What else `item` counts and filters under besides its kind: set aside, when it is chosen to be set aside though
+/// the plan proposes something else for it, as the summary line counts it ([`plan_line`]).
+pub fn also_kind(item: &RepairItem) -> Option<PlanKind> {
+    (item.chosen == RepairChoice::KeepAside && PlanKind::from(item.kind) != PlanKind::SetAside)
+        .then_some(PlanKind::SetAside)
+}
+
 /// The plan's one-line summary in numbers: what each item is chosen to do, in the order of the kinds, then the
 /// additions it adds, the items it leaves as they are and the games it leaves incomplete.
 pub fn plan_line(plan: &RepairPlan) -> String {
@@ -931,6 +938,37 @@ mod tests {
             item("game:g", &["apply", "leave"], "apply", "apply"),
         ];
         p
+    }
+
+    #[test]
+    fn the_counts_by_kind_agree_with_the_summary_line() {
+        let mut p = bulk_plan();
+        // A rename you chose to set aside instead: the summary says it sets a file aside, so the strip counts it
+        // under set aside too, beside the rename the plan proposes.
+        p.content.items.push(item(
+            "entry:d.zip",
+            &["apply", "leave", "keep_aside"],
+            "apply",
+            "keep_aside",
+        ));
+        // One the plan leaves as it is counts under its kind alone.
+        p.content
+            .items
+            .push(item("entry:e.zip", &["apply", "leave"], "apply", "leave"));
+        let kinds = p
+            .content
+            .items
+            .iter()
+            .flat_map(|i| std::iter::once(PlanKind::from(i.kind)).chain(also_kind(i)));
+        assert_eq!(
+            plan_model::kind_counts(kinds),
+            [(PlanKind::Rename, 3), (PlanKind::SetAside, 4),]
+        );
+        assert!(
+            plan_line(&p).contains("sets aside 4 files"),
+            "{}",
+            plan_line(&p)
+        );
     }
 
     #[test]

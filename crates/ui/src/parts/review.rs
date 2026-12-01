@@ -12,7 +12,7 @@ use leptos::tachys::view::any_view::AnyView;
 
 use super::list::{Clip, Column, ListRow, Width, last_good_rows};
 use super::plan::{self, ApproveBar, PlanReview, PlanRow};
-use super::plan_model::Approval;
+use super::plan_model::{Approval, PlanPart};
 use super::review_model::{DirectError, DirectItem, DirectReview};
 use super::status::{DirectKind, ItemOutcome, Status, StatusBadge, StatusIcon};
 
@@ -32,6 +32,14 @@ pub enum DirectCol {
 
 impl<T: ListRow + Eq> PlanRow for DirectRow<T> {
     type Kind = DirectKind;
+    fn part(col: DirectCol) -> PlanPart {
+        match col {
+            DirectCol::Kind => PlanPart::Kind,
+            DirectCol::Name => PlanPart::Change,
+            DirectCol::Outcome => PlanPart::Outcome,
+        }
+    }
+
     fn kind(&self) -> DirectKind {
         self.item.kind()
     }

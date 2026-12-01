@@ -21,7 +21,7 @@ use crate::parts::list::{Clip, Column, ListRow, Selected, ToolAction, Width};
 use crate::parts::message::{Message, MessageKind, Problem};
 use crate::parts::pending::ActionPending;
 use crate::parts::plan::{self, ApproveBar, PlanReview, PlanRow};
-use crate::parts::plan_model::{Approval, PlanBlocker};
+use crate::parts::plan_model::{Approval, PlanBlocker, PlanPart};
 use crate::parts::status::{ItemOutcome, RecreateKind, Status, StatusBadge, StatusIcon};
 use crate::parts::url_state::use_query_edit;
 use crate::recreate_model::{
@@ -52,6 +52,14 @@ enum Col {
 
 impl PlanRow for Item {
     type Kind = RecreateKind;
+    fn part(col: Col) -> PlanPart {
+        match col {
+            Col::Kind => PlanPart::Kind,
+            Col::Name => PlanPart::Change,
+            Col::Outcome => PlanPart::Outcome,
+        }
+    }
+
     fn kind(&self) -> RecreateKind {
         self.0.kind
     }
@@ -380,5 +388,15 @@ fn Review(
             help
             scope=SCOPE
         />
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recreate_plan_reads_kind_change_outcome() {
+        assert!(plan::columns_in_order::<Item>());
     }
 }
