@@ -596,15 +596,7 @@ impl Store {
         &self,
         sha256: &str,
     ) -> Result<(DatRevisionRecord, Option<std::fs::File>)> {
-        if sha256.len() != 64
-            || !sha256
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            return Err(Error::Refused(
-                "a DAT revision is named by its SHA-256, 64 lowercase hex digits".into(),
-            ));
-        }
+        named_by_sha256(sha256, "a DAT revision")?;
         let (_, record) = self
             .read(|c| revision_by_sha(c, sha256))?
             .ok_or_else(|| Error::NotFound("no such DAT revision".into()))?;
@@ -704,6 +696,22 @@ impl Store {
     }
 }
 
+/// Refuses `sha256`, naming `what` ("a DAT revision"), unless it is a SHA-256 as the store names files by: 64 lowercase
+/// hex digits, so it can never name a path outside the file's own.
+pub(crate) fn named_by_sha256(sha256: &str, what: &str) -> Result<()> {
+    if sha256.len() == 64
+        && sha256
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        Ok(())
+    } else {
+        Err(Error::Refused(format!(
+            "{what} is named by its SHA-256, 64 lowercase hex digits"
+        )))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{OrderKey, version_key};
@@ -790,3 +798,4 @@ mod tests {
         assert_eq!(version_key(&format!("000{huge}")), version_key(&huge));
     }
 }
+

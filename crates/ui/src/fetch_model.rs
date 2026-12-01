@@ -153,7 +153,7 @@ impl Provider {
     }
 }
 
-/// What one row of the Fetching tab fetches.
+/// What one thing a provider fetches is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fetched {
     /// MAME's check for its latest release.
@@ -166,7 +166,8 @@ pub enum Fetched {
     Nothing,
 }
 
-/// A row of the Fetching tab: one thing a provider fetches.
+/// One thing a provider fetches: a DAT on the DATs screen's Revisions list carries it, and the rest are rows of
+/// their own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchRow {
     pub provider: Provider,
@@ -290,7 +291,7 @@ impl FetchRow {
     }
 }
 
-/// The Fetching tab's rows, provider by provider: its release check, each system it fetches for the Source Sets that
+/// What each provider fetches, provider by provider: its release check, each system it fetches for the Source Sets that
 /// follow its DAT, then its support files. A provider with none of them has one row saying it fetches nothing.
 pub fn fetch_rows(status: &FetchStatus) -> Vec<FetchRow> {
     let mut rows = Vec::new();

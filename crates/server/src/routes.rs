@@ -126,6 +126,7 @@ pub fn router(state: AppState, auth: Arc<Auth>, ui: Option<&std::path::Path>) ->
                 .layer(DefaultBodyLimit::max(UPLOAD_LIMIT)),
         )
         .route("/cue-packs/{sha256}", delete(remove_cue_pack))
+        .route("/cue-packs/{sha256}/file", get(cue_pack_file))
         .route(
             "/support-files",
             get(support_files)
@@ -2211,7 +2212,7 @@ async fn dat_file(
 ) -> ApiResult<Response> {
     let Path(sha256) = sha256?;
     let (record, file) = blocking(&state, move |store| store.open_dat_file(&sha256)).await?;
-    let Some(mut file) = file else {
+    let Some(file) = file else {
         let revision = [record.name.as_str(), record.version.as_str()]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -2229,6 +2230,35 @@ async fn dat_file(
     let name = safe_file_name(&record.file)
         .or_else(|| safe_file_name(&format!("{}.dat", record.name.replace(['/', '\\'], "_"))))
         .unwrap_or_else(|| "dat".to_owned());
+    Ok(stored_file(file, &name, "application/octet-stream"))
+}
+
+/// A cue pack's kept file, byte for byte, saved under its recorded filename, or its SHA-256 when nothing safe is left
+/// of that. Only a recorded pack's own file is served: the store refuses anything but a SHA-256 and finds the pack by
+/// it. A file no longer kept is gone: importing the same file again keeps it.
+async fn cue_pack_file(
+    State(state): State<AppState>,
+    sha256: Result<Path<String>, PathRejection>,
+) -> ApiResult<Response> {
+    let Path(sha256) = sha256?;
+    let (record, file) = blocking(&state, move |store| store.open_cue_pack_file(&sha256)).await?;
+    let Some(file) = file else {
+        return Err(ApiError(
+            StatusCode::GONE,
+            format!(
+                "the file of cue pack {} isn't kept any more, so it can't be downloaded; import the same file again \
+                 to keep it",
+                record.file
+            ),
+            None,
+        ));
+    };
+    let name = safe_file_name(&record.file).unwrap_or_else(|| format!("{}.zip", record.sha256));
+    Ok(stored_file(file, &name, "application/zip"))
+}
+
+/// `file` streamed as an attachment saved as `name`, of the media type `content_type`.
+fn stored_file(mut file: std::fs::File, name: &str, content_type: &'static str) -> Response {
     let length = file.metadata().map(|m| m.len()).ok();
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(4);
     tokio::task::spawn_blocking(move || {
@@ -2253,9 +2283,9 @@ async fn dat_file(
         [
             (
                 header::CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
+                HeaderValue::from_static(content_type),
             ),
-            (header::CONTENT_DISPOSITION, attachment(&name)),
+            (header::CONTENT_DISPOSITION, attachment(name)),
         ],
         Body::from_stream(ReceiverStream::new(rx)),
     )
@@ -2265,7 +2295,7 @@ async fn dat_file(
             .headers_mut()
             .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
     }
-    Ok(response)
+    response
 }
 
 /// The approved ingest plans that changed a Source Set: DAT imports that queued an Audit of it, and additions to its

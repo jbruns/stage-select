@@ -26,6 +26,19 @@ impl DirectItem {
     }
 }
 
+/// Why the Service didn't act on a row: it refused, changing nothing (`409`), or it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectError {
+    Refused(String),
+    Failed(String),
+}
+
+impl From<String> for DirectError {
+    fn from(error: String) -> Self {
+        DirectError::Failed(error)
+    }
+}
+
 /// A review of a direct action over the checked rows, in their order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectReview {
@@ -72,8 +85,12 @@ impl DirectReview {
         self.items.iter().filter(|i| i.refused.is_some()).count()
     }
 
-    /// The one line the review leads with, in numbers: what it does, and how many rows it refuses.
+    /// The one line the review leads with, in numbers: what it does, and how many rows it refuses; once every row has
+    /// its outcome, what was done, what failed or wasn't done, and how many were refused.
     pub fn summary(&self) -> String {
+        if self.finished() {
+            return self.outcome_summary();
+        }
         let going = plan_line([(self.does, self.going().len())], "Changes nothing.");
         let going = going.trim_end_matches('.');
         match self.refused() {
@@ -81,6 +98,34 @@ impl DirectReview {
             1 => format!("{going}. 1 is refused and stays as it is."),
             n => format!("{going}. {n} are refused and stay as they are."),
         }
+    }
+
+    fn outcome_summary(&self) -> String {
+        let tried = || self.items.iter().filter(|i| i.refused.is_none());
+        let count = |o: ItemOutcome| tried().filter(|i| i.outcome == Some(o)).count();
+        let total = self.items.len();
+        let noun = if total == 1 {
+            self.does.one
+        } else {
+            self.does.many
+        };
+        let mut line = format!("{} of {total} {noun} done.", count(ItemOutcome::Done));
+        for (outcome, said) in [
+            (ItemOutcome::Failed, "failed"),
+            (ItemOutcome::Uncertain, "uncertain"),
+            (ItemOutcome::NotDone, "not done"),
+        ] {
+            let n = count(outcome);
+            if n > 0 {
+                line.push_str(&format!(" {n} {said}."));
+            }
+        }
+        match self.refused() {
+            0 => {}
+            1 => line.push_str(" 1 was refused and stays as it is."),
+            n => line.push_str(&format!(" {n} were refused and stay as they are.")),
+        }
+        line
     }
 
     /// The approve button's label, counting what it does: "Approve and delete 3 DAT revisions".
@@ -109,9 +154,22 @@ impl DirectReview {
         }
     }
 
-    /// Approving starts: every row going ahead waits on its outcome.
+    /// Approving starts: every row going ahead waits on its outcome, and every refused row is never tried, so it ends
+    /// not done, keeping its reason.
     pub fn approve(&mut self) {
         self.approved = true;
+        for item in self.items.iter_mut().filter(|i| i.refused.is_some()) {
+            item.outcome = Some(ItemOutcome::NotDone);
+        }
+    }
+
+    /// The Service refused the row `key` as it was approved, saying `why`, and changed nothing: it ends refused, not
+    /// done.
+    pub fn refuse(&mut self, key: &str, why: String) {
+        if let Some(item) = self.items.iter_mut().find(|i| i.key == key) {
+            item.refused = Some(why);
+            item.outcome = Some(ItemOutcome::NotDone);
+        }
     }
 
     /// What the Service answered for the row `key`.
@@ -129,17 +187,14 @@ impl DirectReview {
 
     /// The run stopped: a row going ahead that has no answer was not done.
     pub fn stopped(&mut self) {
-        for item in self.items.iter_mut().filter(|i| i.refused.is_none()) {
+        for item in self.items.iter_mut() {
             item.outcome.get_or_insert(ItemOutcome::NotDone);
         }
     }
 
-    /// Whether every row going ahead has its outcome.
+    /// Whether every row has its outcome.
     pub fn finished(&self) -> bool {
-        self.approved
-            && (self.items.iter())
-                .filter(|i| i.refused.is_none())
-                .all(|i| i.outcome.is_some())
+        self.approved && self.items.iter().all(|i| i.outcome.is_some())
     }
 }
 
@@ -217,10 +272,46 @@ mod tests {
             shown,
             [
                 (Some(ItemOutcome::Done), None),
-                (None, None),
+                (Some(ItemOutcome::NotDone), None),
                 (Some(ItemOutcome::Failed), Some("the file is in use")),
             ],
-            "a refused row has no outcome: it was never tried"
+            "a refused row is never tried: it ends not done, keeping its reason"
+        );
+        assert_eq!(r.items[1].refused.as_deref(), Some("a source set uses it"));
+        assert_eq!(
+            r.summary(),
+            "1 of 3 DAT revisions done. 1 failed. 1 was refused and stays as it is."
+        );
+    }
+
+    #[test]
+    fn a_row_the_service_refuses_at_approval_ends_refused_with_its_reason_and_is_counted() {
+        let mut r = review();
+        r.approve();
+        r.record("a", Ok(()));
+        r.refuse("c", "a repair plan refers to it".to_string());
+        assert!(r.finished());
+        assert_eq!(r.items[2].kind(), DirectKind::Refused);
+        assert_eq!(r.items[2].outcome, Some(ItemOutcome::NotDone));
+        assert_eq!(
+            r.items[2].refused.as_deref(),
+            Some("a repair plan refers to it")
+        );
+        assert_eq!(r.items[2].error, None);
+        assert_eq!(
+            r.summary(),
+            "1 of 3 DAT revisions done. 2 were refused and stay as they are."
+        );
+    }
+
+    #[test]
+    fn while_it_runs_the_review_still_says_what_it_does() {
+        let mut r = review();
+        r.approve();
+        r.record("a", Ok(()));
+        assert_eq!(
+            r.summary(),
+            "Deletes 2 DAT revisions. 1 is refused and stays as it is."
         );
     }
 
@@ -233,6 +324,10 @@ mod tests {
         assert!(r.finished());
         assert_eq!(r.items[2].outcome, Some(ItemOutcome::NotDone));
         assert_eq!(r.items[0].outcome, Some(ItemOutcome::Done));
-        assert_eq!(r.items[1].outcome, None);
+        assert_eq!(r.items[1].outcome, Some(ItemOutcome::NotDone));
+        assert_eq!(
+            r.summary(),
+            "1 of 3 DAT revisions done. 1 not done. 1 was refused and stays as it is."
+        );
     }
 }

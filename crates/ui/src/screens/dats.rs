@@ -1,10 +1,18 @@
+//! The DATs screen: one page with two views, kept in the URL's `tab`. Revisions lists each DAT with its revisions,
+//! where fetching it stands and its cue packs, then what each provider fetches that is no DAT you have; Cue packs lists
+//! every cue pack and each DAT that needs one. Both are managed lists: deleting DAT Revisions and removing cue packs
+//! open a review (`parts::review`) of exactly the rows you checked, and only then does the Service act on each.
+
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use leptos::html::Form;
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use leptos_router::components::A;
+use leptos_router::hooks::use_query_map;
+use stage_select_api::fetch::FetchProvider;
 use stage_select_api::support::SupportFileImport;
 use stage_select_api::{
     AuditSummary, CuePackImport, CuePackRecord, Dat, DatRevisionRecord, DeletedDatRevision,
@@ -12,68 +20,32 @@ use stage_select_api::{
     SourceSetRecord,
 };
 
-use std::sync::Arc;
-
-use leptos_router::hooks::use_query_map;
-
+use super::fetching::{Fetching, fetch_actions, fetch_detail};
 use crate::api;
 use crate::app::Loading;
 use crate::dats_model::{
-    self as model, CueRow, DAT, DatsTab, cue_packs_href, needed_sheets, origin_label,
-    removal_consequences, removed_message, sheets,
+    self as model, CueRow, DAT, DatItem, DatRow, DatsTab, Deleting, Doomed, UsedBy,
+    cue_packs_href, deletion, deletion_refused, needed_sheets, origin_label, removal,
+    removal_consequences, removal_refused, sentence, sheets,
 };
 use crate::events::use_live;
-use crate::model::{imported_message, revision_named, when};
+use crate::model::{imported_message, revision_label, revision_named, when};
 use crate::parts::help::Help;
 use crate::parts::icon::Glyph;
-use crate::parts::legend::{Legend, present};
+use crate::parts::legend::{Legend, LegendStrip, present, present_looks};
 use crate::parts::list::{
-    Clip, Column, Keep, List, ListRow, RowAction, ToolAction, Width, last_good_rows,
+    Clip, Column, Keep, List, ListRow, RowAction, Selected, ToolAction, Width, last_good_rows,
 };
 use crate::parts::message::{Message, MessageKind, Problem};
 use crate::parts::overlay::Drawer;
+use crate::parts::pending::ActionPending;
 use crate::parts::plan::{KindCounts, use_status_filter};
 use crate::parts::plan_model::kind_counts;
-use crate::parts::status::{CuePackStatus, DatFileStatus, Status, StatusBadge, StatusIcon};
+use crate::parts::review::direct_review;
+use crate::parts::review_model::DirectError;
+use crate::parts::status::{CuePackStatus, FetchState, Status, StatusBadge, StatusIcon};
 use crate::parts::tabs::{Tab, Tabs, use_tab};
 use crate::parts::url_state::use_query_edit;
-
-/// An Audit that refers to a DAT Revision.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct UsedBy {
-    audit: i64,
-    source_set: String,
-    pruned: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RevisionItem {
-    revision: DatRevisionRecord,
-    used_by: Vec<UsedBy>,
-    /// The cue packs imported for its DAT.
-    cue_packs: Vec<CuePackRecord>,
-    /// The Source Sets bound to its DAT, by name.
-    source_sets: Vec<String>,
-    /// How many revisions its DAT has, this one included.
-    revision_count: usize,
-}
-
-impl RevisionItem {
-    fn file_status(&self) -> DatFileStatus {
-        if self.revision.blob_present {
-            DatFileStatus::Kept
-        } else {
-            DatFileStatus::Deleted
-        }
-    }
-
-    /// The Audits that refer to it, newest first.
-    fn audits_newest_first(&self) -> Vec<&UsedBy> {
-        let mut audits: Vec<&UsedBy> = self.used_by.iter().collect();
-        audits.sort_by_key(|a| std::cmp::Reverse(a.audit));
-        audits
-    }
-}
 
 const NOT_GIVEN: &str = "Not given";
 
@@ -92,122 +64,206 @@ fn given_or(text: Option<&str>) -> &str {
     given(text.unwrap_or_default())
 }
 
-/// The names of the Source Sets, given as `(name, dat)`, bound to `dat`.
-fn using<'a>(dat: &str, sets: impl IntoIterator<Item = (&'a str, &'a str)>) -> Vec<String> {
-    sets.into_iter()
-        .filter(|&(_, d)| d == dat)
-        .map(|(name, _)| name.to_string())
-        .collect()
+/// A revision as its Newest revision cell says it: its version, else its date.
+fn version_or_date(r: &DatRevisionRecord) -> &str {
+    if r.version.is_empty() {
+        given_or(r.date.as_deref())
+    } else {
+        &r.version
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RevisionCol {
-    File,
+pub enum DatCol {
     Name,
     Provider,
-    Version,
-    Date,
+    Newest,
+    Revisions,
     SourceSets,
+    Cue,
+    Fetching,
 }
 
-impl ListRow for RevisionItem {
-    type Col = RevisionCol;
-    const COLUMNS: &'static [RevisionCol] = &[
-        RevisionCol::File,
-        RevisionCol::Name,
-        RevisionCol::Provider,
-        RevisionCol::Version,
-        RevisionCol::Date,
-        RevisionCol::SourceSets,
+impl DatRow {
+    /// Its name: the DAT's, or what a provider fetches.
+    fn name(&self) -> String {
+        match self {
+            DatRow::Dat(item) => item.dat.name.clone(),
+            DatRow::Fetch(f) => f.what().to_string(),
+        }
+    }
+
+    fn provider(&self) -> String {
+        match self {
+            DatRow::Dat(item) => item
+                .newest()
+                .map_or("Unknown", provider_label)
+                .to_string(),
+            DatRow::Fetch(f) => f.provider.name().to_string(),
+        }
+    }
+
+    fn newest_text(&self) -> String {
+        self.item()
+            .and_then(DatItem::newest)
+            .map(|r| version_or_date(r).to_string())
+            .unwrap_or_default()
+    }
+
+    fn revision_count(&self) -> usize {
+        self.item().map_or(0, |i| i.dat.revisions.len())
+    }
+
+    fn set_count(&self) -> usize {
+        match self {
+            DatRow::Dat(item) => item.source_sets.len(),
+            DatRow::Fetch(f) => f.source_sets().len(),
+        }
+    }
+
+    fn cue(&self) -> Option<CuePackStatus> {
+        self.item().and_then(DatItem::cue)
+    }
+
+    fn fetch_state(&self) -> Option<FetchState> {
+        self.fetch().map(|f| f.state())
+    }
+}
+
+impl ListRow for DatRow {
+    type Col = DatCol;
+    const COLUMNS: &'static [DatCol] = &[
+        DatCol::Name,
+        DatCol::Provider,
+        DatCol::Newest,
+        DatCol::Revisions,
+        DatCol::SourceSets,
+        DatCol::Cue,
+        DatCol::Fetching,
     ];
 
-    fn column(col: RevisionCol) -> Column {
+    fn column(col: DatCol) -> Column {
         match col {
-            RevisionCol::File => Column::new("file", "File", Width::Fixed(3.5))
-                .sortable()
-                .hint("Whether the store still keeps its DAT file"),
-            RevisionCol::Name => Column::new(
+            DatCol::Name => Column::new(
                 "name",
                 "DAT",
                 Width::Flex {
-                    min: 12.0,
+                    min: 11.0,
                     share: 3,
                 },
             )
             .sortable()
-            .hint("The name the DAT gives itself"),
-            RevisionCol::Provider => {
-                Column::new("provider", "Provider", Width::Flex { min: 7.0, share: 1 })
+            .hint("The name the DAT gives itself, or what a provider fetches"),
+            DatCol::Provider => {
+                Column::new("provider", "Provider", Width::Flex { min: 5.5, share: 1 })
                     .sortable()
                     .hint("Who publishes the DAT, when its header shows it")
             }
-            RevisionCol::Version => {
-                Column::new("version", "Version", Width::Flex { min: 7.0, share: 1 }).sortable()
-            }
-            RevisionCol::Date => Column::new("date", "Date", Width::Flex { min: 6.5, share: 1 })
-                .sortable()
-                .hint("The date its header gives"),
-            RevisionCol::SourceSets => Column::new("source-sets", "Source sets", Width::Fixed(6.5))
+            DatCol::Newest => Column::new(
+                "newest",
+                "Newest revision",
+                Width::Flex { min: 7.0, share: 1 },
+            )
+            .sortable()
+            .hint("Its newest revision's version, or its date when it has none"),
+            DatCol::Revisions => Column::new("revisions", "Revisions", Width::Fixed(5.5))
                 .sortable()
                 .numeric()
-                .hint("How many source sets use its DAT"),
+                .hint("How many revisions of it the store has"),
+            DatCol::SourceSets => Column::new("source-sets", "Source sets", Width::Fixed(6.0))
+                .sortable()
+                .numeric()
+                .hint("How many source sets use it"),
+            DatCol::Cue => Column::new("cue", "Cue pack", Width::Fixed(4.5))
+                .sortable()
+                .hint("Whether it needs a cue pack, or has one whose file is kept"),
+            DatCol::Fetching => Column::new("fetching", "Fetching", Width::Fixed(4.5))
+                .sortable()
+                .hint("Where fetching it stands"),
         }
     }
 
     fn key(&self) -> String {
-        self.revision.sha256.clone()
+        DatRow::key(self)
     }
 
     fn title(&self) -> String {
-        let r = &self.revision;
-        if r.version.is_empty() {
-            r.name.clone()
-        } else {
-            format!("{} {}", r.name, r.version)
+        match self {
+            DatRow::Dat(item) => item.dat.name.clone(),
+            DatRow::Fetch(f) => format!("{}: {}", f.provider.name(), f.what()),
         }
     }
 
     fn search(&self) -> String {
-        let r = &self.revision;
-        format!("{} {} {} {}", r.name, provider_label(r), r.version, r.file)
-    }
-
-    fn cell(&self, col: RevisionCol) -> AnyView {
-        let r = &self.revision;
-        match col {
-            RevisionCol::File => {
-                view! { <StatusIcon status=self.file_status() tab_stop=false /> }.into_any()
+        match self {
+            DatRow::Dat(item) => {
+                let revisions: Vec<String> = (item.dat.revisions.iter())
+                    .map(|r| format!("{} {}", r.version, r.file))
+                    .collect();
+                format!(
+                    "{} {} {} {}",
+                    item.dat.name,
+                    self.provider(),
+                    revisions.join(" "),
+                    item.source_sets.join(" ")
+                )
             }
-            RevisionCol::Name => view! { <Clip text=r.name.clone() /> }.into_any(),
-            RevisionCol::Provider => {
-                view! { <Clip text=provider_label(r).to_string() /> }.into_any()
-            }
-            RevisionCol::Version => {
-                view! { <Clip text=given(&r.version).to_string() /> }.into_any()
-            }
-            RevisionCol::Date => {
-                view! { <Clip text=given_or(r.date.as_deref()).to_string() /> }.into_any()
-            }
-            RevisionCol::SourceSets => self.source_sets.len().to_string().into_any(),
+            DatRow::Fetch(f) => format!(
+                "{} {} {} {}",
+                f.provider.name(),
+                f.what(),
+                f.fetches(),
+                f.source_sets().join(" ")
+            ),
         }
     }
 
-    fn compare(&self, other: &Self, col: RevisionCol) -> Ordering {
-        let (a, b) = (&self.revision, &other.revision);
+    fn cell(&self, col: DatCol) -> AnyView {
         match col {
-            RevisionCol::File => a.blob_present.cmp(&b.blob_present),
-            RevisionCol::Name => a.name.cmp(&b.name),
-            RevisionCol::Provider => a.provider.cmp(&b.provider),
-            RevisionCol::Version => a.version.cmp(&b.version),
-            RevisionCol::Date => a.date.cmp(&b.date),
-            RevisionCol::SourceSets => self.source_sets.len().cmp(&other.source_sets.len()),
+            DatCol::Name => view! { <Clip text=self.name() /> }.into_any(),
+            DatCol::Provider => view! { <Clip text=self.provider() /> }.into_any(),
+            DatCol::Newest => view! { <Clip text=self.newest_text() /> }.into_any(),
+            DatCol::Revisions => match self {
+                DatRow::Dat(_) => self.revision_count().to_string().into_any(),
+                DatRow::Fetch(_) => ().into_any(),
+            },
+            DatCol::SourceSets => self.set_count().to_string().into_any(),
+            DatCol::Cue => self
+                .cue()
+                .map(|status| view! { <StatusIcon status tab_stop=false /> })
+                .into_any(),
+            DatCol::Fetching => self
+                .fetch_state()
+                .map(|status| view! { <StatusIcon status tab_stop=false /> })
+                .into_any(),
+        }
+    }
+
+    fn compare(&self, other: &Self, col: DatCol) -> Ordering {
+        match col {
+            DatCol::Name => self.name().cmp(&other.name()),
+            DatCol::Provider => self.provider().cmp(&other.provider()),
+            DatCol::Newest => self.newest_text().cmp(&other.newest_text()),
+            DatCol::Revisions => self.revision_count().cmp(&other.revision_count()),
+            DatCol::SourceSets => self.set_count().cmp(&other.set_count()),
+            DatCol::Cue => (self.cue().map(Status::rank)).cmp(&other.cue().map(Status::rank)),
+            DatCol::Fetching => (self.fetch_state().map(Status::rank))
+                .cmp(&other.fetch_state().map(Status::rank)),
         }
     }
 }
 
-/// Every DAT Revision, with the Source Sets bound to its DAT and the Audits of every Source Set's history that refer
-/// to it.
-async fn revisions() -> Result<Vec<RevisionItem>, String> {
+/// What the Revisions list reads besides fetching: every DAT, the Source Sets and their DATs, the cue packs, and the
+/// Audits of every Source Set's history by the revision each used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DatBase {
+    dats: Vec<Dat>,
+    sets: Vec<(String, String)>,
+    packs: Vec<CuePackRecord>,
+    used_by: BTreeMap<String, Vec<UsedBy>>,
+}
+
+async fn dat_base() -> Result<DatBase, String> {
     let dats: Vec<Dat> = api::get("/dats").await?;
     let sets: Vec<SourceSetRecord> = api::get("/source-sets").await?;
     let packs: Vec<CuePackRecord> = api::get("/cue-packs").await?;
@@ -226,69 +282,590 @@ async fn revisions() -> Result<Vec<RevisionItem>, String> {
                 });
         }
     }
-    Ok(dats
-        .into_iter()
-        .flat_map(|dat| {
-            let count = dat.revisions.len();
-            dat.revisions.into_iter().rev().map(move |r| (r, count))
-        })
-        .map(|(revision, revision_count)| RevisionItem {
-            revision_count,
-            used_by: used_by.remove(&revision.sha256).unwrap_or_default(),
-            cue_packs: packs
-                .iter()
-                .filter(|p| p.dat == revision.dat)
-                .cloned()
-                .collect(),
-            source_sets: using(
-                &revision.dat,
-                sets.iter().map(|s| (s.name.as_str(), s.dat.as_str())),
-            ),
-            revision,
-        })
-        .collect())
+    Ok(DatBase {
+        dats,
+        sets: sets.into_iter().map(|s| (s.name, s.dat)).collect(),
+        packs,
+        used_by,
+    })
 }
 
-/// The actions on one DAT Revision: open its newest Audit, download its kept file, open its other Audits, then delete
-/// it, which `ask_delete` asks you to confirm.
-fn revision_actions(item: &RevisionItem, ask_delete: Callback<RevisionItem>) -> Vec<RowAction> {
-    let audits = item.audits_newest_first();
-    let mut actions = Vec::new();
-    if let Some(latest) = audits.first() {
-        actions.push(RowAction::go(
-            Glyph::ClipboardList,
-            format!("Open its latest audit, #{}", latest.audit),
-            format!("/audits/{}", latest.audit),
-        ));
-    }
-    actions.push(download_action(&item.revision));
-    actions.extend(audits.iter().skip(1).map(|u| {
-        RowAction::go(
-            Glyph::ClipboardList,
-            format!("Open audit #{} of {}", u.audit, u.source_set),
-            format!("/audits/{}", u.audit),
-        )
-    }));
-    let target = item.clone();
-    actions.push(RowAction::destructive(
-        Glyph::Trash2,
-        "Delete revision",
-        move || ask_delete.run(target.clone()),
-    ));
-    actions
-}
-
-/// Downloads the DAT Revision's kept file, or says it can't because the file is no longer kept.
-fn download_action(r: &DatRevisionRecord) -> RowAction {
+/// Downloads `r`'s kept file, `what` naming it ("its newest revision, 2"), or says it can't because the file is no
+/// longer kept.
+fn download_action(r: &DatRevisionRecord, what: &str) -> RowAction {
     if r.blob_present {
         RowAction::download(
             Glyph::Download,
-            "Download DAT",
+            format!("Download {what}"),
             api::url(&format!("/dat-revisions/{}/file", r.sha256)),
         )
     } else {
-        RowAction::unavailable(Glyph::Download, "Can't download DAT: its file was deleted")
+        RowAction::unavailable(
+            Glyph::Download,
+            format!("Can't download {what}: its file was deleted"),
+        )
     }
+}
+
+/// A deletion of `deleting` from `row` alone: a destructive action that opens its review, or, when it would delete
+/// nothing, an action that can't be taken and says why.
+fn deletion_action(
+    row: &DatRow,
+    deleting: Deleting,
+    label: &'static str,
+    ask: Callback<(Deleting, Vec<DatRow>)>,
+) -> RowAction {
+    let rows = vec![row.clone()];
+    match deletion_refused(&deleting, &rows) {
+        Some(why) => RowAction::unavailable(
+            Glyph::Trash2,
+            format!("Can't {}: {why}", label.trim_end_matches('…').to_lowercase()),
+        ),
+        None => RowAction::destructive(Glyph::Trash2, label, move || {
+            ask.run((deleting.clone(), rows.clone()))
+        }),
+    }
+}
+
+/// The actions on a Revisions row: download a DAT's newest revision, fetch from its provider now, open its latest
+/// audit, then delete its older revisions or the whole DAT, each opening a review; or, for what a provider fetches
+/// that is no DAT, fetching now.
+fn dat_actions(
+    row: &DatRow,
+    fetch: Action<String, Result<stage_select_api::fetch::FetchStatus, String>>,
+    ask: Callback<(Deleting, Vec<DatRow>)>,
+) -> Vec<RowAction> {
+    let DatRow::Dat(item) = row else {
+        return row.fetch().map(|f| fetch_actions(f, fetch)).unwrap_or_default();
+    };
+    let mut actions = Vec::new();
+    if let Some(newest) = item.newest() {
+        actions.push(download_action(
+            newest,
+            &format!("its newest revision, {}", version_or_date(newest)),
+        ));
+        if let Some(latest) = item.audits_of(&newest.sha256).first() {
+            actions.push(RowAction::go(
+                Glyph::ClipboardList,
+                format!("Open its latest audit, #{}", latest.audit),
+                format!("/audits/{}", latest.audit),
+            ));
+        }
+    }
+    if let Some(f) = &item.fetch {
+        actions.extend(fetch_actions(f, fetch));
+    }
+    actions.push(deletion_action(
+        row,
+        Deleting::Older,
+        "Delete older revisions…",
+        ask,
+    ));
+    actions.push(deletion_action(row, Deleting::Whole, "Delete the DAT…", ask));
+    actions
+}
+
+/// The DATs screen: its two views, Revisions and Cue packs, in the URL's `tab`. Fetching lives with the page, so a
+/// fetch's pending status outlives a change of view, and what a fetch brings reloads both.
+#[component]
+pub fn DatRevisions() -> impl IntoView {
+    let live = use_live();
+    let changed = RwSignal::new(0u32);
+    let cues = LocalResource::new(move || {
+        live.settled.track();
+        changed.track();
+        cue_rows()
+    });
+    let fetching = Fetching::new(changed);
+    let url_tab = use_tab();
+    let open = Memo::new(move |_| DatsTab::parse(url_tab.current().as_deref()));
+    let tabs = Signal::derive(move || {
+        let needed = cues
+            .get()
+            .and_then(Result::ok)
+            .is_some_and(|rows| rows.iter().any(|r| r.status() == CuePackStatus::Needed))
+            .then_some(CuePackStatus::Needed);
+        DatsTab::ALL
+            .into_iter()
+            .map(|t| {
+                let status = (t == DatsTab::CuePacks).then_some(needed).flatten();
+                Tab::new(url_tab.href(t.key()), t.label(), t == open.get()).status(status)
+            })
+            .collect::<Vec<_>>()
+    });
+    view! {
+        <h1>"DATs"</h1>
+        <Tabs label="DATs" tabs />
+        {move || match open.get() {
+            DatsTab::Revisions => view! { <RevisionsView fetching changed /> }.into_any(),
+            DatsTab::CuePacks => view! { <CuePacksView rows=cues changed /> }.into_any(),
+        }}
+    }
+}
+
+/// Every DAT, with its revisions, where fetching it stands and its cue packs, then what each provider fetches that is
+/// no DAT you have, with a strip of counts by fetching state that filters the list. Its rows' and bar's deletions open
+/// a review in the list's place; going back bumps `changed`, which reloads both views.
+#[component]
+fn RevisionsView(fetching: Fetching, changed: RwSignal<u32>) -> impl IntoView {
+    let live = use_live();
+    let Fetching { fetch, status } = fetching;
+    let base = LocalResource::new(move || {
+        live.settled.track();
+        changed.track();
+        dat_base()
+    });
+    let rows = last_good_rows(move || {
+        let fetched = status.get().and_then(Result::ok);
+        base.get().map(|r| {
+            r.map(|b| {
+                model::dat_rows(b.dats, &b.sets, &b.packs, b.used_by, fetched.as_ref())
+            })
+        })
+    });
+    let (only, show_only) = use_status_filter::<FetchState>("state");
+    let counts =
+        Signal::derive(move || rows.with(|r| kind_counts(r.iter().filter_map(DatRow::fetch_state))));
+    let looks = Signal::derive(move || {
+        rows.with(|r| {
+            let mut looks = present_looks(r.iter().filter_map(DatRow::cue));
+            looks.extend(present_looks(r.iter().filter_map(DatRow::fetch_state)));
+            looks
+        })
+    });
+    let keep = Signal::derive(move || -> Keep<DatRow> {
+        only.get().map(|state| {
+            let keep: Arc<dyn Fn(&DatRow) -> bool + Send + Sync> =
+                Arc::new(move |r: &DatRow| r.fetch_state() == Some(state));
+            keep
+        })
+    });
+    let importing = RwSignal::new(false);
+    let importing_support = RwSignal::new(false);
+    let reviewing = RwSignal::new(None::<(Deleting, Vec<DatRow>)>);
+    let ask = Callback::new(move |asked: (Deleting, Vec<DatRow>)| {
+        // Exactly the rows you checked, or the one you acted on: nothing else is reviewed.
+        if !asked.1.is_empty() {
+            reviewing.set(Some(asked));
+        }
+    });
+    let bump = Callback::new(move |_: ()| changed.update(|n| *n += 1));
+    let back = Callback::new(move |()| {
+        reviewing.set(None);
+        changed.update(|n| *n += 1);
+    });
+    let mut actions = vec![
+        ToolAction::page(Glyph::Upload, "Import a DAT", move || importing.set(true)),
+        ToolAction::page(Glyph::Upload, "Import a support file", move || {
+            importing_support.set(true)
+        }),
+    ];
+    actions.extend(FetchProvider::ALL.into_iter().map(|provider| {
+        let why = Signal::derive(move || {
+            if fetch.pending().get() {
+                return Some("a fetch is under way".to_string());
+            }
+            rows.with(|r| {
+                match r
+                    .iter()
+                    .filter_map(DatRow::fetch)
+                    .find(|f| f.provider.provider == provider)
+                {
+                    Some(f) => f.fetch_now().err(),
+                    None => Some("where fetching stands hasn't loaded".to_string()),
+                }
+            })
+        });
+        ToolAction::page(
+            Glyph::RefreshCw,
+            format!("Fetch from {} now", provider.dat_provider()),
+            move || {
+                if why.get_untracked().is_none() {
+                    fetch.dispatch_local(provider.as_str().to_string());
+                }
+            },
+        )
+        .refused_when(move |_| why.get())
+    }));
+    for (deleting, label) in [
+        (Deleting::Older, "Delete older revisions…"),
+        (Deleting::Whole, "Delete the DAT…"),
+    ] {
+        let refusing = deleting.clone();
+        actions.push(
+            ToolAction::checked(Glyph::Trash2, label, move |chosen: Selected<DatRow>| {
+                ask.run((deleting.clone(), chosen.rows))
+            })
+            .refused_when(move |rows| deletion_refused(&refusing, rows)),
+        );
+    }
+    let actions = StoredValue::new(actions);
+
+    let list = move || {
+        view! {
+            <KindCounts counts active=only on_filter=show_only label="DATs by fetching state" />
+            {move || match base.get() {
+                None => view! { <Loading what="the DATs" /> }.into_any(),
+                Some(Err(message)) => view! { <Problem message /> }.into_any(),
+                Some(Ok(_)) => ().into_any(),
+            }}
+            {move || match status.get() {
+                Some(Err(message)) => view! { <Problem message /> }.into_any(),
+                _ => ().into_any(),
+            }}
+            <ActionPending action=fetch status="Fetching…".to_string()>
+                <List
+                    id="dats"
+                    label="DATs"
+                    rows
+                    empty="No DATs yet. Choose Import a DAT to add one."
+                    placeholder="Filter by DAT, provider, version, file or source set"
+                    checks="DATs"
+                    actions=actions.get_value()
+                    row_actions=Callback::new(move |row: DatRow| dat_actions(&row, fetch, ask))
+                    detail=Callback::new(move |row: DatRow| dat_detail(row, fetch, ask))
+                    keep
+                    legend=move || view! { <LegendStrip looks list="dats" /> }
+                />
+            </ActionPending>
+            <Help summary="Each import of a DAT file is a DAT revision. Fetching from Redump and MAME is turned on under Settings, then Operations.">
+                <p>
+                    "Each DAT shows its newest revision; open it to see every revision, newest first, with what its \
+                     header says. When the header doesn't show who publishes the DAT, its provider is unknown."
+                </p>
+                <p>
+                    "Delete older revisions keeps each checked DAT's newest revision; Delete the DAT deletes every \
+                     revision, and the DAT leaves this list. Both show what goes and what is refused, and why, before \
+                     you approve. A source set using a DAT keeps every revision of it, and an audit that isn't pruned \
+                     keeps the revision it used."
+                </p>
+                <p>
+                    "Turn fetching from each provider on or off under "
+                    <A href=super::fetching::FETCHING_SETTING>"Settings, then Operations"</A>
+                    ". Choose what is fetched by following a source set's DAT on its page, under "
+                    <A href=super::fetching::FOLLOWING>"Systems"</A> "."
+                </p>
+                <p>
+                    "For the systems your source sets follow, the service can fetch newer DAT revisions from Redump and from MAME's releases, and Redump's cue and SBI packs. Each provider is off until you turn it on. Each system is fetched at most once a day, even when you fetch by hand. A fetch that fails keeps the last good DAT revision. A newer DAT revision makes the following source sets stale; fetching never starts an audit."
+                </p>
+                <p>
+                    "With MAME on, the service also fetches catver.ini, languages.ini and bestgames.ini from progetto-SNAPS, for selecting arcade machines: when a source set first has a MAME ListXML DAT revision, and whenever a newer one arrives. A fetch that fails keeps the last good files. You can also import them yourself with Import a support file, or drop them into an ingest folder."
+                </p>
+                <p>
+                    "No-Intro DATs are never fetched: download them yourself and drop them into an ingest folder, or import them here."
+                </p>
+            </Help>
+        }
+        .into_any()
+    };
+    view! {
+        {move || match reviewing.get() {
+            Some((deleting, rows)) => deletion_review(deleting, rows, back).into_any(),
+            None => list(),
+        }}
+        <Drawer open=importing title="Import a DAT">
+            <Upload on_done=bump />
+        </Drawer>
+        <Drawer open=importing_support title="Import a MAME support file">
+            <SupportFileUpload />
+        </Drawer>
+    }
+}
+
+/// A row of a deletion's review: a DAT Revision, or a checked row it deletes nothing of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DoomedRow(Doomed);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoomedCol {
+    Name,
+}
+
+impl ListRow for DoomedRow {
+    type Col = DoomedCol;
+    const COLUMNS: &'static [DoomedCol] = &[DoomedCol::Name];
+
+    fn column(_: DoomedCol) -> Column {
+        Column::new(
+            "name",
+            "Name",
+            Width::Flex {
+                min: 12.0,
+                share: 3,
+            },
+        )
+        .sortable()
+    }
+
+    fn key(&self) -> String {
+        self.0.key.clone()
+    }
+
+    fn title(&self) -> String {
+        self.0.title.clone()
+    }
+
+    fn search(&self) -> String {
+        format!("{} {}", self.0.title, self.0.dat)
+    }
+
+    fn cell(&self, _: DoomedCol) -> AnyView {
+        view! { <Clip text=self.0.title.clone() /> }.into_any()
+    }
+
+    fn compare(&self, other: &Self, _: DoomedCol) -> Ordering {
+        self.0.title.cmp(&other.0.title)
+    }
+}
+
+/// What a deletion's review says of one revision, under whether it goes ahead and why not.
+fn doomed_detail(row: DoomedRow) -> AnyView {
+    let Some(r) = row.0.revision else {
+        return ().into_any();
+    };
+    view! {
+        <dl class="facts">
+            <dt>"DAT"</dt>
+            <dd>{r.dat.clone()}</dd>
+            <dt>"File"</dt>
+            <dd>
+                <code class="path">{r.file.clone()}</code>
+            </dd>
+            <dt>"Imported"</dt>
+            <dd>{when(&r.imported_at)}</dd>
+            <dt>"File kept"</dt>
+            <dd>{if r.blob_present { "Kept in the store" } else { "Already deleted from the store" }}</dd>
+        </dl>
+    }
+    .into_any()
+}
+
+/// The review of `deleting` over `rows`: each revision it deletes or refuses to, and why, then on approval
+/// `DELETE /dat-revisions/{sha256}` for each that goes ahead, one after another, each row then showing its outcome.
+fn deletion_review(deleting: Deleting, rows: Vec<DatRow>, back: Callback<()>) -> impl IntoView {
+    let (review, doomed) = deletion(&deleting, &rows);
+    direct_review(
+        "dat-deletion",
+        deleting.title().to_string(),
+        review,
+        doomed.into_iter().map(DoomedRow).collect(),
+        Callback::new(doomed_detail),
+        |row: DoomedRow| async move {
+            match row.0.revision {
+                Some(r) => api::delete_refusable::<DeletedDatRevision>(&format!(
+                    "/dat-revisions/{}",
+                    r.sha256
+                ))
+                .await
+                .map(drop),
+                None => Err(DirectError::Refused(
+                    "There is nothing of it to delete.".to_string(),
+                )),
+            }
+        },
+        Some(
+            "A deleted DAT revision is gone from the store. Importing the same file again adds it back; no game file is touched."
+                .to_string(),
+        ),
+        back,
+        Some(ViewFn::from(|| {
+            view! {
+                <Help summary="Deleting a DAT's last revision takes the DAT off the list.">
+                    <p>
+                        "Each revision is deleted on its own, oldest first, and the store deletes its copy of the DAT \
+                         file. One the service refuses as you approve, because something came to depend on it, stays \
+                         as it is and says why."
+                    </p>
+                </Help>
+            }
+        })),
+    )
+}
+
+/// The open Revisions row: a DAT's facts, where fetching it stands, and each revision, newest first, with what its
+/// header says, the audits that use it, whether you can delete it, and its download and delete; or where a provider's
+/// fetching of something that is no DAT stands.
+fn dat_detail(
+    row: DatRow,
+    fetch: Action<String, Result<stage_select_api::fetch::FetchStatus, String>>,
+    ask: Callback<(Deleting, Vec<DatRow>)>,
+) -> AnyView {
+    let item = match &row {
+        DatRow::Fetch(f) => return fetch_detail(f.clone(), fetch),
+        DatRow::Dat(item) => item.as_ref().clone(),
+    };
+    let fetching = item.fetch.clone().map(|f| {
+        view! {
+            <h3>"Fetching"</h3>
+            {fetch_detail(f, fetch)}
+        }
+    });
+    let kept = item.cue_packs.iter().filter(|p| p.blob_present).count();
+    let cue_text = match (item.cue_packs.len(), kept) {
+        (0, _) => "None for this DAT".to_string(),
+        (n, k) => format!("{n} for this DAT, {k} with its file kept"),
+    };
+    let format = item
+        .newest()
+        .map_or(String::new(), |r| r.format.label().to_string());
+    let revisions = item
+        .newest_first()
+        .map(|r| revision_section(&item, r, &row, ask))
+        .collect_view();
+    view! {
+        <dl class="facts">
+            <dt>"DAT"</dt>
+            <dd>
+                <code class="path">{item.dat.dat.clone()}</code>
+            </dd>
+            <dt>"Provider"</dt>
+            <dd>{row.provider()}</dd>
+            <dt>"Format"</dt>
+            <dd>{format}</dd>
+            <dt>"Source sets"</dt>
+            <dd>{set_links(item.source_sets.clone())}</dd>
+            <dt>"Cue packs"</dt>
+            <dd>
+                {cue_text}
+                " "
+                <A href=cue_packs_href(Some(&item.dat.dat))>"Open its cue packs"</A>
+            </dd>
+        </dl>
+        {fetching}
+        <h3>"Revisions"</h3>
+        {revisions}
+    }
+    .into_any()
+}
+
+/// One revision in its DAT's detail: what its header says, where it came from, the audits that use it, whether you
+/// can delete it, and its download and delete.
+fn revision_section(
+    item: &DatItem,
+    r: &DatRevisionRecord,
+    row: &DatRow,
+    ask: Callback<(Deleting, Vec<DatRow>)>,
+) -> AnyView {
+    let r = r.clone();
+    let title = revision_label(&r);
+    let claim = |text: Option<String>| match text {
+        Some(text) if !text.is_empty() => text.into_any(),
+        _ => NOT_GIVEN.into_any(),
+    };
+    let link = |text: Option<String>| match text {
+        Some(text) if !text.is_empty() => view! { <code class="path">{text}</code> }.into_any(),
+        _ => NOT_GIVEN.into_any(),
+    };
+    let audits = item
+        .audits_of(&r.sha256)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    let audits = if audits.is_empty() {
+        view! { "No audit refers to it" }.into_any()
+    } else {
+        view! {
+            <ul>
+                {audits
+                    .into_iter()
+                    .map(|u| {
+                        view! {
+                            <li>
+                                <A href=format!("/audits/{}", u.audit)>{format!("Audit #{}", u.audit)}</A>
+                                {format!(" of {}{}", u.source_set, if u.pruned { ", pruned" } else { "" })}
+                            </li>
+                        }
+                    })
+                    .collect_view()}
+            </ul>
+        }
+        .into_any()
+    };
+    let blockers = r.blockers.clone();
+    let deletable = blockers.as_ref().is_some_and(Vec::is_empty);
+    let deletion = match blockers {
+        Some(b) if b.is_empty() => view! { "Nothing depends on it, so you can delete it" }.into_any(),
+        Some(b) => view! { <Blockers blockers=b /> }.into_any(),
+        None => "Not known".into_any(),
+    };
+    let download = if r.blob_present {
+        view! {
+            <a class="button small" href=api::url(&format!("/dat-revisions/{}/file", r.sha256)) download="">
+                "Download"
+            </a>
+        }
+        .into_any()
+    } else {
+        ().into_any()
+    };
+    let delete = deletable.then(|| {
+        let one = (Deleting::One(r.sha256.clone()), vec![row.clone()]);
+        view! {
+            <button type="button" class="small" on:click=move |_| ask.run(one.clone())>
+                "Delete…"
+            </button>
+        }
+    });
+    let file_kept = if r.blob_present {
+        "Kept in the store"
+    } else {
+        "Deleted from the store; the DAT revision is still recorded, and importing the same file again restores it"
+    };
+    view! {
+        <section class="revision" aria-label=title.clone()>
+            <h4>{version_or_date(&r).to_string()}</h4>
+            <dl class="facts">
+                <dt>"Version"</dt>
+                <dd>{given(&r.version).to_string()}</dd>
+                <dt>"Date"</dt>
+                <dd>{given_or(r.date.as_deref()).to_string()}</dd>
+                <dt>"Description"</dt>
+                <dd>{claim(r.description.clone())}</dd>
+                <dt>"Author"</dt>
+                <dd>{claim(r.author.clone())}</dd>
+                <dt>"Homepage"</dt>
+                <dd>{claim(r.homepage.clone())}</dd>
+                <dt>"URL in the DAT"</dt>
+                <dd>{link(r.header_url.clone())}</dd>
+                <dt>"Format"</dt>
+                <dd>{r.format.label()}</dd>
+                <dt>"File"</dt>
+                <dd>
+                    <code class="path">{r.file.clone()}</code>
+                </dd>
+                <dt>"Source URL"</dt>
+                <dd>
+                    {match r.source_url.clone() {
+                        Some(url) => view! { <code class="path">{url}</code> }.into_any(),
+                        None => "Not recorded".into_any(),
+                    }}
+                </dd>
+                <dt>"Imported"</dt>
+                <dd>{when(&r.imported_at)}</dd>
+                <dt>"File kept"</dt>
+                <dd>{file_kept}</dd>
+                <dt>"Audits"</dt>
+                <dd>{audits}</dd>
+                <dt>"Deletion"</dt>
+                <dd>{deletion}</dd>
+            </dl>
+            <div class="actions">{download} {delete}</div>
+        </section>
+    }
+    .into_any()
+}
+
+/// Every cue pack, and each DAT that lists cue sheets with no cue pack whose file is kept, as the Cue packs view lists
+/// them.
+async fn cue_rows() -> Result<Vec<CueRow>, String> {
+    let dats: Vec<Dat> = api::get("/dats").await?;
+    let packs: Vec<CuePackRecord> = api::get("/cue-packs").await?;
+    let sets: Vec<SourceSetRecord> = api::get("/source-sets").await?;
+    Ok(model::cue_rows(
+        &dats,
+        &packs,
+        sets.iter().map(|s| (s.name.as_str(), s.dat.as_str())),
+    ))
 }
 
 /// Every DAT and its DAT Revisions, to name a DAT Revision by.
@@ -319,136 +896,6 @@ pub fn RevisionName(
     #[prop(optional, into)] version: Option<String>,
 ) -> impl IntoView {
     revision_text(dats_resource(), sha256, version)
-}
-
-/// The DATs screen: its tabs, the DAT Revisions, the cue packs and fetching, each in the URL's `tab`.
-#[component]
-pub fn DatRevisions() -> impl IntoView {
-    let live = use_live();
-    let changed = RwSignal::new(0u32);
-    let cues = LocalResource::new(move || {
-        live.settled.track();
-        changed.track();
-        cue_rows()
-    });
-    let fetching = super::fetching::Fetching::new(changed);
-    let url_tab = use_tab();
-    let open = Memo::new(move |_| DatsTab::parse(url_tab.current().as_deref()));
-    let tabs = Signal::derive(move || {
-        let needed = cues
-            .get()
-            .and_then(Result::ok)
-            .is_some_and(|rows| rows.iter().any(|r| r.status() == CuePackStatus::Needed))
-            .then_some(CuePackStatus::Needed);
-        DatsTab::ALL
-            .into_iter()
-            .map(|t| {
-                let status = (t == DatsTab::CuePacks).then_some(needed).flatten();
-                Tab::new(url_tab.href(t.key()), t.label(), t == open.get()).status(status)
-            })
-            .collect::<Vec<_>>()
-    });
-    view! {
-        <h1>"DATs"</h1>
-        <Tabs label="DATs" tabs />
-        {move || match open.get() {
-            DatsTab::Revisions => view! { <RevisionsTab changed /> }.into_any(),
-            DatsTab::CuePacks => view! { <CuePacksTab rows=cues changed /> }.into_any(),
-            DatsTab::Fetching => view! { <super::fetching::FetchingTab fetching /> }.into_any(),
-        }}
-    }
-}
-
-/// The DATs and their DAT Revisions, with their provenance, and the forms to import a DAT or a support file. Importing
-/// a DAT or deleting a revision bumps `changed`, as what the Cue packs tab lists follows the DATs' newest revisions.
-#[component]
-fn RevisionsTab(changed: RwSignal<u32>) -> impl IntoView {
-    let live = use_live();
-    let uploaded = RwSignal::new(0u32);
-    let bump = Callback::new(move |_: ()| {
-        uploaded.update(|n| *n += 1);
-        changed.update(|n| *n += 1);
-    });
-    let items = LocalResource::new(move || {
-        live.settled.track();
-        uploaded.track();
-        changed.track();
-        revisions()
-    });
-    let rows = last_good_rows(move || items.get());
-    let statuses =
-        Signal::derive(move || present(rows.get().iter().map(RevisionItem::file_status)));
-    let importing = RwSignal::new(false);
-    let importing_support = RwSignal::new(false);
-    let deleting = RwSignal::new(None::<RevisionItem>);
-    let confirming = RwSignal::new(false);
-    let ask_delete = Callback::new(move |item: RevisionItem| {
-        deleting.set(Some(item));
-        confirming.set(true);
-    });
-    let actions = vec![
-        ToolAction::page(Glyph::Upload, "Import", move || importing.set(true)),
-        ToolAction::page(Glyph::Upload, "Import support file", move || {
-            importing_support.set(true)
-        }),
-    ];
-
-    view! {
-        <p class="lede">"Each import of a DAT file is a DAT revision, newest first within each DAT."</p>
-        {move || match items.get() {
-            None => view! { <Loading what="the DAT revisions" /> }.into_any(),
-            Some(Err(message)) => view! { <Problem message /> }.into_any(),
-            Some(Ok(_)) => ().into_any(),
-        }}
-        <List
-            id="dat-revisions"
-            label="DATs"
-            rows
-            empty="No DAT revisions yet. Choose Import to add a DAT."
-            placeholder="Filter by DAT, provider, version or file"
-            actions
-            row_actions=Callback::new(move |item: RevisionItem| revision_actions(&item, ask_delete))
-            detail=Callback::new(revision_detail)
-            legend=move || view! { <Legend statuses list="dat-revisions" /> }
-        />
-        <Help summary="About DAT revisions">
-            <p>
-                "Each revision is shown as its header describes it. When the header doesn't show who publishes the \
-                 DAT, its provider is unknown."
-            </p>
-            <p>"Cue packs for a disc system's DAT are on the Cue packs tab, and fetching newer revisions is on the Fetching tab."</p>
-        </Help>
-        <Drawer open=importing title="Import a DAT">
-            <Upload on_done=bump />
-        </Drawer>
-        <Drawer open=importing_support title="Import a MAME support file">
-            <SupportFileUpload />
-        </Drawer>
-        <Drawer open=confirming title="Delete revision">
-            {move || {
-                deleting
-                    .get()
-                    .map(|item| {
-                        view! {
-                            <DeleteRevision item on_done=bump />
-                        }
-                    })
-            }}
-        </Drawer>
-    }
-}
-
-/// Every cue pack, and each DAT that lists cue sheets with no cue pack whose file is kept, as the Cue packs tab lists
-/// them.
-async fn cue_rows() -> Result<Vec<CueRow>, String> {
-    let dats: Vec<Dat> = api::get("/dats").await?;
-    let packs: Vec<CuePackRecord> = api::get("/cue-packs").await?;
-    let sets: Vec<SourceSetRecord> = api::get("/source-sets").await?;
-    Ok(model::cue_rows(
-        &dats,
-        &packs,
-        sets.iter().map(|s| (s.name.as_str(), s.dat.as_str())),
-    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -565,12 +1012,12 @@ impl ListRow for CueRow {
     }
 }
 
-/// The actions on a Cue packs row: importing a cue pack for a DAT that needs one, or removing a cue pack, which
-/// `ask_remove` asks you to confirm.
+/// The actions on a Cue packs row: downloading a cue pack's kept file, importing another for its DAT, or removing it
+/// through a review; or importing a cue pack for a DAT that needs one.
 fn cue_actions(
     row: &CueRow,
     ask_import: Callback<Option<String>>,
-    ask_remove: Callback<CueRow>,
+    ask_remove: Callback<Vec<CueRow>>,
 ) -> Vec<RowAction> {
     match row {
         CueRow::Needs { dat, .. } => {
@@ -582,15 +1029,28 @@ fn cue_actions(
             )]
         }
         CueRow::Pack { pack, .. } => {
-            let target = row.clone();
+            let target = vec![row.clone()];
             let dat = pack.dat.clone();
+            let download = if pack.blob_present {
+                RowAction::download(
+                    Glyph::Download,
+                    "Download cue pack",
+                    api::url(&format!("/cue-packs/{}/file", pack.sha256)),
+                )
+            } else {
+                RowAction::unavailable(
+                    Glyph::Download,
+                    "Can't download cue pack: its file was deleted",
+                )
+            };
             vec![
+                download,
                 RowAction::run(
                     Glyph::Upload,
                     format!("Import another cue pack for {dat}"),
                     move || ask_import.run(Some(dat.clone())),
                 ),
-                RowAction::destructive(Glyph::Trash2, "Remove cue pack", move || {
+                RowAction::destructive(Glyph::Trash2, "Remove…", move || {
                     ask_remove.run(target.clone())
                 }),
             ]
@@ -599,9 +1059,10 @@ fn cue_actions(
 }
 
 /// Every cue pack with its DAT, file, cue sheets, origin and whether its file is kept, and the DATs that need one,
-/// with a strip of counts by status that filters the list, and `dat` in the URL narrowing it to one DAT.
+/// with a strip of counts by status that filters the list, and `dat` in the URL narrowing it to one DAT. Removing the
+/// checked cue packs, or one from its row, opens a review in the list's place.
 #[component]
-fn CuePacksTab(
+fn CuePacksView(
     rows: LocalResource<Result<Vec<CueRow>, String>>,
     changed: RwSignal<u32>,
 ) -> impl IntoView {
@@ -632,17 +1093,22 @@ fn CuePacksTab(
         import_for.set(dat);
         importing.set(true);
     });
-    let removing = RwSignal::new(None::<CueRow>);
-    let confirming = RwSignal::new(false);
-    let ask_remove = Callback::new(move |row: CueRow| {
-        removing.set(Some(row));
-        confirming.set(true);
+    let reviewing = RwSignal::new(None::<Vec<CueRow>>);
+    let ask_remove = Callback::new(move |rows: Vec<CueRow>| {
+        // Exactly the rows you checked, or the one you acted on: nothing else is reviewed.
+        if !rows.is_empty() {
+            reviewing.set(Some(rows));
+        }
     });
-    let actions = vec![ToolAction::page(
-        Glyph::Upload,
-        "Import cue pack",
-        move || ask_import.run(only_dat.get_untracked()),
-    )];
+    let actions = StoredValue::new(vec![
+        ToolAction::page(Glyph::Upload, "Import a cue pack", move || {
+            ask_import.run(only_dat.get_untracked())
+        }),
+        ToolAction::checked(Glyph::Trash2, "Remove…", move |chosen: Selected<CueRow>| {
+            ask_remove.run(chosen.rows)
+        })
+        .refused_when(removal_refused),
+    ]);
     let dats = Signal::derive(move || {
         let mut dats: Vec<String> = all.get().iter().map(|r| r.dat().to_string()).collect();
         dats.sort();
@@ -650,43 +1116,57 @@ fn CuePacksTab(
         dats
     });
     let done = Callback::new(move |_| changed.update(|n| *n += 1));
+    let back = Callback::new(move |()| {
+        reviewing.set(None);
+        changed.update(|n| *n += 1);
+    });
 
+    let list = move || {
+        view! {
+            <KindCounts counts active=only on_filter=show_only label="Cue packs by status" />
+            {move || match rows.get() {
+                None => view! { <Loading what="the cue packs" /> }.into_any(),
+                Some(Err(message)) => view! { <Problem message /> }.into_any(),
+                Some(Ok(_)) => ().into_any(),
+            }}
+            <List
+                id="cue-packs"
+                label="Cue packs"
+                rows=shown
+                empty="No cue packs yet, and no DAT you imported lists cue sheets. Choose Import a cue pack to add one."
+                placeholder="Filter by DAT, file or origin"
+                checks="cue packs"
+                actions=actions.get_value()
+                row_actions=Callback::new(move |row: CueRow| cue_actions(&row, ask_import, ask_remove))
+                detail=Callback::new(cue_detail)
+                filters=move || view! { <DatFilter dats /> }
+                keep
+                legend=move || view! { <Legend statuses list="cue-packs" /> }
+            />
+            <Help summary="About cue packs">
+                <p>
+                    "A cue pack is a ZIP of a disc system's cue sheets, such as Redump publishes for each system. With one \
+                     for its DAT, a repair can fill a missing cue sheet, or replace one that doesn't match, from it."
+                </p>
+                <p>
+                    "The store keeps a cue pack's file while it's the newest you imported for its DAT, or, for a fetched \
+                     one, the one the latest fetch brought, and while a repair plan refers to it. It deletes the file of \
+                     any other, and the cue pack stays listed without it; importing the same file again restores it."
+                </p>
+                <p>
+                    "You can remove a cue pack no repair plan refers to and no fetch is bringing. A DAT needs a cue pack \
+                     when its newest revision lists a cue sheet that no cue pack whose file is kept holds, as a repair \
+                     matches each by the DAT's checksums."
+                </p>
+            </Help>
+        }
+        .into_any()
+    };
     view! {
-        <KindCounts counts active=only on_filter=show_only label="Cue packs by status" />
-        {move || match rows.get() {
-            None => view! { <Loading what="the cue packs" /> }.into_any(),
-            Some(Err(message)) => view! { <Problem message /> }.into_any(),
-            Some(Ok(_)) => ().into_any(),
+        {move || match reviewing.get() {
+            Some(rows) => removal_review(rows, back).into_any(),
+            None => list(),
         }}
-        <List
-            id="cue-packs"
-            label="Cue packs"
-            rows=shown
-            empty="No cue packs yet, and no DAT you imported lists cue sheets. Choose Import cue pack to add one."
-            placeholder="Filter by DAT, file or origin"
-            actions
-            row_actions=Callback::new(move |row: CueRow| cue_actions(&row, ask_import, ask_remove))
-            detail=Callback::new(cue_detail)
-            filters=move || view! { <DatFilter dats /> }
-            keep
-            legend=move || view! { <Legend statuses list="cue-packs" /> }
-        />
-        <Help summary="About cue packs">
-            <p>
-                "A cue pack is a ZIP of a disc system's cue sheets, such as Redump publishes for each system. With one \
-                 for its DAT, a repair can fill a missing cue sheet, or replace one that doesn't match, from it."
-            </p>
-            <p>
-                "The store keeps a cue pack's file while it's the newest you imported for its DAT, or, for a fetched \
-                 one, the one the latest fetch brought, and while a repair plan refers to it. It deletes the file of \
-                 any other, and the cue pack stays listed without it; importing the same file again restores it."
-            </p>
-            <p>
-                "You can remove a cue pack no repair plan refers to. A DAT needs a cue pack when its newest revision \
-                 lists a cue sheet that no cue pack whose file is kept holds, as a repair matches each by the DAT's \
-                 checksums."
-            </p>
-        </Help>
         <Drawer open=importing title="Import a cue pack">
             {move || {
                 importing
@@ -694,14 +1174,66 @@ fn CuePacksTab(
                     .then(|| view! { <CuePackUpload dat=import_for.get_untracked() on_done=done /> })
             }}
         </Drawer>
-        <Drawer open=confirming title="Remove cue pack">
-            {move || {
-                removing
-                    .get()
-                    .map(|row| view! { <RemoveCuePack row on_done=done /> })
-            }}
-        </Drawer>
     }
+}
+
+/// The review of removing the cue packs `rows`: each goes ahead, and a DAT that needs one is refused; on approval
+/// `DELETE /cue-packs/{sha256}` for each, one after another. The Service refuses one a repair plan refers to or a fetch
+/// is bringing, and that row then ends refused, saying why.
+fn removal_review(rows: Vec<CueRow>, back: Callback<()>) -> impl IntoView {
+    direct_review(
+        "cue-removal",
+        "Remove cue packs".to_string(),
+        removal(&rows),
+        rows,
+        Callback::new(removal_detail),
+        |row: CueRow| async move {
+            match row {
+                CueRow::Pack { pack, .. } => {
+                    api::delete_refusable::<RemovedCuePack>(&format!("/cue-packs/{}", pack.sha256))
+                        .await
+                        .map(drop)
+                }
+                CueRow::Needs { .. } => Err(DirectError::Refused(
+                    "It's a DAT that needs a cue pack, so there is nothing to remove.".to_string(),
+                )),
+            }
+        },
+        Some(
+            "A removed cue pack is gone from the store. Importing the same file again adds it back; no game file is touched."
+                .to_string(),
+        ),
+        back,
+        Some(ViewFn::from(|| {
+            view! {
+                <Help summary="A cue pack a repair plan refers to, or a fetch is bringing, is refused as you approve.">
+                    <p>
+                        "Only the service knows which repair plans refer to a cue pack and which fetch is bringing \
+                         one, so it says so as you approve: that cue pack stays as it is, and its row says why. The \
+                         rest are removed."
+                    </p>
+                </Help>
+            }
+        })),
+    )
+}
+
+/// What removing a Cue packs row does, under whether it goes ahead and why not: the row's own detail, and for a cue
+/// pack, what a repair then uses and whether it comes back.
+fn removal_detail(row: CueRow) -> AnyView {
+    let consequences = match &row {
+        CueRow::Pack {
+            pack,
+            newest,
+            others_kept,
+        } => Some(removal_consequences(pack, *newest, *others_kept)),
+        CueRow::Needs { .. } => None,
+    };
+    view! {
+        {consequences.map(|text| view! { <p>{text}</p> })}
+        {cue_detail(row)}
+    }
+    .into_any()
 }
 
 /// A select narrowing the Cue packs list to one DAT, kept in the URL's `dat`.
@@ -839,136 +1371,6 @@ fn set_links(names: Vec<String>) -> AnyView {
     .into_any()
 }
 
-/// Removing a cue pack after you confirm, or why the service refused.
-#[component]
-fn RemoveCuePack(row: CueRow, on_done: Callback<()>) -> impl IntoView {
-    let CueRow::Pack {
-        pack,
-        newest,
-        others_kept,
-    } = row
-    else {
-        return ().into_any();
-    };
-    let said = RwSignal::new(None::<String>);
-    let problem = RwSignal::new(None::<String>);
-    let sha = pack.sha256.clone();
-    let remove = Action::new_local(move |_: &()| {
-        let sha = sha.clone();
-        async move { api::delete::<RemovedCuePack>(&format!("/cue-packs/{sha}")).await }
-    });
-    Effect::new(move || match remove.value().get() {
-        Some(Ok(removed)) => {
-            said.set(Some(removed_message(&removed)));
-            on_done.run(());
-        }
-        Some(Err(message)) => problem.set(Some(message)),
-        None => {}
-    });
-    let explain = removal_consequences(&pack, newest, others_kept);
-    view! {
-        <section aria-label="Remove cue pack">
-            <p>{explain}</p>
-            <div class="form">
-                <button
-                    type="button"
-                    class="primary"
-                    disabled=move || {
-                        remove.pending().get() || said.with(Option::is_some)
-                            || problem.with(Option::is_some)
-                    }
-                    on:click=move |_| {
-                        remove.dispatch_local(());
-                    }
-                >
-                    "Remove cue pack"
-                </button>
-            </div>
-            {move || said.get().map(|said| view! { <Message kind=MessageKind::DONE>{said}</Message> })}
-            {move || problem.get().map(|message| view! { <Problem message /> })}
-        </section>
-    }
-    .into_any()
-}
-
-/// What you're told deleting a DAT Revision does, before you confirm.
-fn deletion_consequences(item: &RevisionItem) -> String {
-    let r = &item.revision;
-    let last = if item.revision_count <= 1 {
-        format!(
-            " It's the last revision of {}, so the DAT leaves this list too.",
-            r.dat
-        )
-    } else {
-        String::new()
-    };
-    format!(
-        "Delete {}? It leaves this list and the store deletes its copy of the DAT file. No game file is \
-         touched.{last} Importing the same file again adds it back.",
-        item.title()
-    )
-}
-
-/// Deleting a DAT Revision after you confirm, or why you can't yet.
-#[component]
-fn DeleteRevision(item: RevisionItem, on_done: Callback<()>) -> impl IntoView {
-    let said = RwSignal::new(None::<String>);
-    let problem = RwSignal::new(None::<String>);
-    let sha = item.revision.sha256.clone();
-    let delete = Action::new_local(move |_: &()| {
-        let sha = sha.clone();
-        async move { api::delete::<DeletedDatRevision>(&format!("/dat-revisions/{sha}")).await }
-    });
-    Effect::new(move || match delete.value().get() {
-        Some(Ok(d)) => {
-            let removed = if d.dat_removed {
-                format!(
-                    " {} has no revisions left, so it's gone from this list.",
-                    d.dat
-                )
-            } else {
-                String::new()
-            };
-            said.set(Some(format!("Deleted the revision.{removed}")));
-            on_done.run(());
-        }
-        Some(Err(message)) => problem.set(Some(message)),
-        None => {}
-    });
-    let blockers = item.revision.blockers.clone().unwrap_or_default();
-    let explain = deletion_consequences(&item);
-    view! {
-        <section aria-label="Delete revision">
-            {if blockers.is_empty() {
-                view! {
-                    <p>{explain}</p>
-                    <div class="form">
-                        <button
-                            type="button"
-                            class="primary"
-                            disabled=move || delete.pending().get() || said.with(Option::is_some)
-                            on:click=move |_| {
-                                delete.dispatch_local(());
-                            }
-                        >
-                            "Delete revision"
-                        </button>
-                    </div>
-                }
-                    .into_any()
-            } else {
-                view! {
-                    <p>"You can't delete it yet. Nothing was changed."</p>
-                    <Blockers blockers />
-                }
-                    .into_any()
-            }}
-            {move || said.get().map(|said| view! { <Message kind=MessageKind::DONE>{said}</Message> })}
-            {move || problem.get().map(|message| view! { <Problem message /> })}
-        </section>
-    }
-}
-
 /// What still depends on a DAT Revision, each a line, the source sets using its DAT linked.
 #[component]
 fn Blockers(blockers: Vec<DeletionBlocker>) -> impl IntoView {
@@ -1004,15 +1406,6 @@ fn Blockers(blockers: Vec<DeletionBlocker>) -> impl IntoView {
                 })
                 .collect_view()}
         </ul>
-    }
-}
-
-/// `clause` as a sentence: its first letter capitalized, ending in a full stop.
-fn sentence(clause: &str) -> String {
-    let mut chars = clause.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}.", first.to_uppercase(), chars.as_str()),
-        None => String::new(),
     }
 }
 
@@ -1182,122 +1575,6 @@ fn CuePackUpload(dat: Option<String>, on_done: Callback<()>) -> impl IntoView {
     }
 }
 
-fn revision_detail(item: RevisionItem) -> AnyView {
-    let r = item.revision;
-    let claim = |text: Option<String>| match text {
-        Some(text) if !text.is_empty() => text.into_any(),
-        _ => NOT_GIVEN.into_any(),
-    };
-    let link = |text: Option<String>| match text {
-        Some(text) if !text.is_empty() => view! { <code class="path">{text}</code> }.into_any(),
-        _ => NOT_GIVEN.into_any(),
-    };
-    view! {
-        <dl class="facts">
-            <dt>"DAT"</dt>
-            <dd>{r.name.clone()}</dd>
-            <dt>"Description"</dt>
-            <dd>{claim(r.description.clone())}</dd>
-            <dt>"Provider"</dt>
-            <dd>{provider_label(&r).to_string()}</dd>
-            <dt>"Author"</dt>
-            <dd>{claim(r.author.clone())}</dd>
-            <dt>"Version"</dt>
-            <dd>{given(&r.version).to_string()}</dd>
-            <dt>"Date"</dt>
-            <dd>{given_or(r.date.as_deref()).to_string()}</dd>
-            <dt>"Homepage"</dt>
-            <dd>{claim(r.homepage.clone())}</dd>
-            <dt>"URL in the DAT"</dt>
-            <dd>{link(r.header_url.clone())}</dd>
-            <dt>"Format"</dt>
-            <dd>{r.format.label()}</dd>
-            <dt>"File"</dt>
-            <dd>
-                <code class="path">{r.file.clone()}</code>
-            </dd>
-            <dt>"Source URL"</dt>
-            <dd>
-                {match r.source_url.clone() {
-                    Some(url) => view! { <code class="path">{url}</code> }.into_any(),
-                    None => "Not recorded".into_any(),
-                }}
-            </dd>
-            <dt>"Imported"</dt>
-            <dd>{when(&r.imported_at)}</dd>
-            <dt>"File kept"</dt>
-            <dd>
-                {if r.blob_present {
-                    "Kept in the store"
-                } else {
-                    "Deleted from the store; the DAT revision is still recorded, and importing the same file again restores it"
-                }}
-            </dd>
-            <dt>"Source sets"</dt>
-            <dd>{set_links(item.source_sets)}</dd>
-            <dt>"Audits"</dt>
-            <dd>
-                {if item.used_by.is_empty() {
-                    view! { "No audit refers to it" }.into_any()
-                } else {
-                    view! {
-                        <ul>
-                            {item
-                                .used_by
-                                .into_iter()
-                                .map(|u| {
-                                    view! {
-                                        <li>
-                                            <A href=format!("/audits/{}", u.audit)>{format!("Audit #{}", u.audit)}</A>
-                                            {format!(
-                                                " of {}{}",
-                                                u.source_set,
-                                                if u.pruned { ", pruned" } else { "" },
-                                            )}
-                                        </li>
-                                    }
-                                })
-                                .collect_view()}
-                        </ul>
-                    }
-                        .into_any()
-                }}
-            </dd>
-            {r
-                .blockers
-                .clone()
-                .map(|blockers| {
-                    view! {
-                        <dt>"Deletion"</dt>
-                        <dd>
-                            {if blockers.is_empty() {
-                                view! { "Nothing depends on it, so you can delete it" }.into_any()
-                            } else {
-                                view! { <Blockers blockers /> }.into_any()
-                            }}
-                        </dd>
-                    }
-                })}
-            <dt>"Cue packs"</dt>
-            <dd>
-                {
-                    let kept = item.cue_packs.iter().filter(|p| p.blob_present).count();
-                    let text = match (item.cue_packs.len(), kept) {
-                        (0, _) => "None for this DAT".to_string(),
-                        (n, k) => format!("{n} for this DAT, {k} with its file kept"),
-                    };
-                    view! {
-                        {text}
-                        " "
-                        <A href=cue_packs_href(Some(&r.dat))>"Open its cue packs"</A>
-                    }
-                }
-            </dd>
-        </dl>
-    }
-    .into_any()
-}
-
 /// The form to import a DAT file.
 #[component]
 pub(crate) fn Upload(on_done: Callback<()>) -> impl IntoView {
@@ -1363,55 +1640,69 @@ mod tests {
     use stage_select_api::DatFormat;
 
     use super::*;
+    use crate::parts::list::Act;
 
     fn revision(
         name: &str,
         provider: Option<&str>,
         version: &str,
         date: Option<&str>,
-    ) -> RevisionItem {
-        RevisionItem {
-            revision: DatRevisionRecord {
-                sha256: "254e0123456789abcdef".into(),
-                dat: format!("{}/{name}", provider.unwrap_or("unknown-logiqx")),
-                format: DatFormat::Logiqx,
-                provider: provider.map(Into::into),
-                name: name.into(),
-                description: None,
-                author: Some("Contributor".into()),
-                homepage: None,
-                header_url: None,
-                version: version.into(),
-                date: date.map(Into::into),
-                file: format!("{name} ({version}).dat"),
-                imported_at: "2026-11-01T10:00:00Z".into(),
-                source_url: None,
-                blob_present: true,
-                cue_sheets: None,
-                cue_sheets_uncovered: None,
-                blockers: None,
-            },
-            used_by: Vec::new(),
-            cue_packs: Vec::new(),
-            source_sets: Vec::new(),
-            revision_count: 1,
+    ) -> DatRevisionRecord {
+        DatRevisionRecord {
+            sha256: "254e0123456789abcdef".into(),
+            dat: format!("{}/{name}", provider.unwrap_or("unknown-logiqx")),
+            format: DatFormat::Logiqx,
+            provider: provider.map(Into::into),
+            name: name.into(),
+            description: None,
+            author: Some("Contributor".into()),
+            homepage: None,
+            header_url: None,
+            version: version.into(),
+            date: date.map(Into::into),
+            file: format!("{name} ({version}).dat"),
+            imported_at: "2026-11-01T10:00:00Z".into(),
+            source_url: None,
+            blob_present: true,
+            cue_sheets: None,
+            cue_sheets_uncovered: None,
+            blockers: Some(Vec::new()),
         }
     }
 
+    fn dat_row(revisions: Vec<DatRevisionRecord>, sets: &[&str]) -> DatRow {
+        let r = &revisions[0];
+        let dat = Dat {
+            dat: r.dat.clone(),
+            format: r.format,
+            provider: r.provider.clone(),
+            name: r.name.clone(),
+            revisions,
+        };
+        let sets: Vec<(String, String)> = (sets.iter())
+            .map(|s| (s.to_string(), dat.dat.clone()))
+            .collect();
+        model::dat_rows(vec![dat], &sets, &[], BTreeMap::new(), None).remove(0)
+    }
+
     #[test]
-    fn search_matches_name_provider_version_and_file_but_not_the_sha256() {
-        let item = revision(
-            "Nintendo - Game Boy",
-            Some("No-Intro"),
-            "20261101-101010",
-            None,
+    fn search_matches_name_provider_versions_files_and_source_sets_but_not_the_sha256() {
+        let row = dat_row(
+            vec![revision(
+                "Nintendo - Game Boy",
+                Some("No-Intro"),
+                "20261101-101010",
+                None,
+            )],
+            &["gb"],
         );
-        let text = item.search().to_lowercase();
+        let text = row.search().to_lowercase();
         for word in [
             "game boy",
             "no-intro",
             "20261101-101010",
             "(20261101-101010).dat",
+            "gb",
         ] {
             assert!(text.contains(word), "{word} in {text}");
         }
@@ -1423,129 +1714,148 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_provider_and_missing_date_and_version_say_so() {
-        let item = revision("Homebrew", None, "", None);
-        assert_eq!(provider_label(&item.revision), "Unknown");
-        assert_eq!(given(&item.revision.version), "Not given");
-        assert_eq!(given_or(item.revision.date.as_deref()), "Not given");
-        assert!(item.search().to_lowercase().contains("unknown"));
-        assert_eq!(item.title(), "Homebrew");
+    fn an_unknown_provider_and_missing_version_say_so_and_the_newest_shows_its_date_instead() {
+        let row = dat_row(vec![revision("Homebrew", None, "", None)], &[]);
+        assert_eq!(row.provider(), "Unknown");
+        assert_eq!(row.newest_text(), "Not given");
+        assert!(row.search().to_lowercase().contains("unknown"));
+        assert_eq!(ListRow::title(&row), "Homebrew");
 
-        let dated = revision(
-            "Sony - PlayStation",
-            Some("Redump"),
-            "2026-11-01",
-            Some("2026-11-01"),
+        let dated = dat_row(
+            vec![revision("Sony - PlayStation", Some("Redump"), "", Some("2026-11-01"))],
+            &[],
         );
-        assert_eq!(provider_label(&dated.revision), "Redump");
-        assert_eq!(given_or(dated.revision.date.as_deref()), "2026-11-01");
-        assert_eq!(dated.title(), "Sony - PlayStation 2026-11-01");
+        assert_eq!(dated.newest_text(), "2026-11-01");
     }
 
     #[test]
-    fn columns_sort_by_name_provider_date_and_source_sets() {
-        let a = revision("A", Some("Redump"), "1", Some("2026-01-01"));
-        let mut b = revision("B", None, "2", None);
-        b.source_sets = vec!["gb".into(), "gbc".into()];
-        assert_eq!(a.compare(&b, RevisionCol::Name), Ordering::Less);
-        assert_eq!(a.compare(&b, RevisionCol::Provider), Ordering::Greater);
-        assert_eq!(a.compare(&b, RevisionCol::Date), Ordering::Greater);
-        assert_eq!(a.compare(&b, RevisionCol::SourceSets), Ordering::Less);
+    fn columns_sort_by_name_provider_revisions_and_source_sets() {
+        let a = dat_row(vec![revision("A", Some("Redump"), "1", None)], &[]);
+        let b = dat_row(
+            vec![revision("B", None, "1", None), revision("B", None, "2", None)],
+            &["gb", "gbc"],
+        );
+        assert_eq!(a.compare(&b, DatCol::Name), Ordering::Less);
+        assert_eq!(a.compare(&b, DatCol::Provider), Ordering::Less);
+        assert_eq!(a.compare(&b, DatCol::Revisions), Ordering::Less);
+        assert_eq!(a.compare(&b, DatCol::SourceSets), Ordering::Less);
+        assert_eq!(b.newest_text(), "2", "the newest is the last the catalogue lists");
     }
 
     #[test]
     fn the_columns_fit_the_list_budget() {
-        let widths: Vec<Width> = RevisionItem::COLUMNS
-            .iter()
-            .map(|&c| RevisionItem::column(c).width)
-            .collect();
-        let (_, min) = crate::parts::list_model::template(2.5, &widths, 2.25);
-        assert!(min <= 50.0, "{min}rem");
+        for widths in [
+            DatRow::COLUMNS
+                .iter()
+                .map(|&c| DatRow::column(c).width)
+                .collect::<Vec<Width>>(),
+            CueRow::COLUMNS
+                .iter()
+                .map(|&c| CueRow::column(c).width)
+                .collect(),
+        ] {
+            let (_, min) = crate::parts::list_model::template(2.5, &widths, 2.25);
+            assert!(min <= 50.0, "{min}rem");
+        }
     }
 
     #[test]
-    fn the_cue_pack_columns_fit_the_list_budget() {
-        let widths: Vec<Width> = CueRow::COLUMNS
-            .iter()
-            .map(|&c| CueRow::column(c).width)
-            .collect();
-        let (_, min) = crate::parts::list_model::template(2.5, &widths, 2.25);
-        assert!(min <= 50.0, "{min}rem");
-    }
+    fn a_dat_downloads_its_newest_revision_opens_its_latest_audit_and_offers_its_deletions() {
+        let older = revision("Nintendo - Game Boy", Some("No-Intro"), "1", None);
+        let mut newest = revision("Nintendo - Game Boy", Some("No-Intro"), "2", None);
+        newest.sha256 = "9".repeat(64);
+        let mut row = dat_row(vec![older, newest], &[]);
+        if let DatRow::Dat(item) = &mut row {
+            item.used_by.insert(
+                "9".repeat(64),
+                vec![
+                    UsedBy {
+                        audit: 3,
+                        source_set: "gb".into(),
+                        pruned: false,
+                    },
+                    UsedBy {
+                        audit: 7,
+                        source_set: "gb".into(),
+                        pruned: false,
+                    },
+                ],
+            );
+        }
+        let owner = Owner::new();
+        owner.set();
+        let fetch = Action::new_local(|_: &String| async { Err::<_, String>(String::new()) });
+        let ask = Callback::new(|_| {});
 
-    #[test]
-    fn confirming_a_deletion_says_when_the_dat_leaves_with_its_last_revision() {
-        let mut item = revision("Homebrew", Some("Mine"), "2", None);
-        let last = deletion_consequences(&item);
-        assert!(last.starts_with("Delete Homebrew 2?"), "{last}");
-        assert!(last.contains("last revision of Mine/Homebrew"), "{last}");
-        assert!(last.contains("No game file is touched"), "{last}");
-        item.revision_count = 2;
-        assert!(!deletion_consequences(&item).contains("last revision"));
-    }
+        let actions = dat_actions(&row, fetch, ask);
 
-    #[test]
-    fn a_blocker_reads_as_a_sentence() {
-        assert_eq!(sentence("1 job is queued"), "1 job is queued.");
-        assert_eq!(
-            sentence("its DAT has an additions set"),
-            "Its DAT has an additions set."
-        );
-    }
-
-    #[test]
-    fn the_source_sets_using_a_dat_are_those_bound_to_it() {
-        let sets = [
-            ("gb", "No-Intro/Nintendo - Game Boy"),
-            ("psx", "Redump/Sony - PlayStation"),
-            ("gb2", "No-Intro/Nintendo - Game Boy"),
-        ];
-        assert_eq!(
-            using(
-                "No-Intro/Nintendo - Game Boy",
-                sets.iter().map(|&(n, d)| (n, d))
-            ),
-            vec!["gb".to_string(), "gb2".to_string()]
-        );
-    }
-
-    #[test]
-    fn a_kept_file_downloads_from_the_api_after_the_latest_audit_and_a_deleted_one_says_why_not() {
-        let mut item = revision("Nintendo - Game Boy", Some("No-Intro"), "1", None);
-        item.used_by = vec![
-            UsedBy {
-                audit: 3,
-                source_set: "gb".into(),
-                pruned: false,
-            },
-            UsedBy {
-                audit: 7,
-                source_set: "gb".into(),
-                pruned: false,
-            },
-        ];
-        let actions = revision_actions(&item, Callback::new(|_| {}));
         let labels: Vec<&str> = actions.iter().map(|a| a.label.as_str()).collect();
         assert_eq!(
             labels,
             [
+                "Download its newest revision, 2",
                 "Open its latest audit, #7",
-                "Download DAT",
-                "Open audit #3 of gb",
-                "Delete revision"
+                "Delete older revisions…",
+                "Delete the DAT…",
             ]
         );
-        assert!(
-            matches!(&actions[1].act, crate::parts::list::Act::Download(url)
-                if url == "/api/v1/dat-revisions/254e0123456789abcdef/file"),
-        );
+        assert!(matches!(&actions[0].act, Act::Download(url)
+            if *url == format!("/api/v1/dat-revisions/{}/file", "9".repeat(64))));
+        assert!(actions[2].destructive && actions[3].destructive);
 
-        item.revision.blob_present = false;
-        let actions = revision_actions(&item, Callback::new(|_| {}));
-        assert_eq!(actions[1].label, "Can't download DAT: its file was deleted");
-        assert!(matches!(
-            actions[1].act,
-            crate::parts::list::Act::Unavailable
-        ));
+        let lone = dat_row(
+            vec![revision("Homebrew", Some("Mine"), "1", None)],
+            &[],
+        );
+        let actions = dat_actions(&lone, fetch, ask);
+        assert_eq!(
+            actions[1].label,
+            "Can't delete older revisions: It has only its newest revision, which this keeps."
+        );
+        assert!(matches!(actions[1].act, Act::Unavailable));
+    }
+
+    #[test]
+    fn a_dat_whose_newest_file_was_deleted_says_why_it_cant_be_downloaded() {
+        let mut r = revision("Homebrew", Some("Mine"), "1", None);
+        r.blob_present = false;
+        let action = download_action(&r, "its newest revision, 1");
+        assert_eq!(
+            action.label,
+            "Can't download its newest revision, 1: its file was deleted"
+        );
+        assert!(matches!(action.act, Act::Unavailable));
+    }
+
+    #[test]
+    fn a_kept_cue_pack_downloads_from_its_own_route_and_one_whose_file_was_deleted_says_why_not() {
+        let pack = |kept| CueRow::Pack {
+            pack: CuePackRecord {
+                sha256: "c".repeat(64),
+                dat: "Redump/Sony - PlayStation".into(),
+                file: "cues.zip".into(),
+                source_url: None,
+                origin: stage_select_api::CuePackOrigin::Import,
+                cues: 2,
+                imported_at: "2026-11-02T10:00:00Z".into(),
+                blob_present: kept,
+            },
+            newest: true,
+            others_kept: 0,
+        };
+        let owner = Owner::new();
+        owner.set();
+        let (import, remove) = (Callback::new(|_| {}), Callback::new(|_| {}));
+
+        let actions = cue_actions(&pack(true), import, remove);
+        assert!(matches!(&actions[0].act, Act::Download(url)
+            if *url == format!("/api/v1/cue-packs/{}/file", "c".repeat(64))));
+        assert!(actions.last().is_some_and(|a| a.destructive && a.label == "Remove…"));
+
+        let actions = cue_actions(&pack(false), import, remove);
+        assert_eq!(
+            actions[0].label,
+            "Can't download cue pack: its file was deleted"
+        );
     }
 }

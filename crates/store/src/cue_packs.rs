@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::blobs::{remove_blob, write_blob};
-use super::dats::split_dat;
+use super::dats::{named_by_sha256, split_dat};
 use super::fetch::{NOT_HELD, hold_pack};
 use super::repairs::planning::CueSheet;
 use super::{Error, Result, Store, io_error, now};
@@ -338,6 +338,26 @@ impl Store {
             let rows = stmt.query_map([], record_from_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
+    }
+
+    /// The cue pack whose SHA-256 is `sha256`, and its kept file opened for reading, or `None` when its file was
+    /// deleted. Only a recorded pack's own file opens: a `sha256` that is not 64 lowercase hex digits is refused before
+    /// any file is touched, and one no pack is recorded for is not found, whatever its directory holds. The file is
+    /// opened before anything reads it, so retention deleting it meanwhile can't cut the read short.
+    pub fn open_cue_pack_file(&self, sha256: &str) -> Result<(CuePackRecord, Option<File>)> {
+        named_by_sha256(sha256, "a cue pack")?;
+        let record = self
+            .read(|c| pack_by_sha(c, sha256))?
+            .ok_or_else(|| Error::NotFound(format!("no cue pack {sha256}")))?;
+        if !record.blob_present {
+            return Ok((record, None));
+        }
+        let path = self.cue_pack_path(sha256);
+        match File::open(&path) {
+            Ok(file) => Ok((record, Some(file))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((record, None)),
+            Err(e) => Err(io_error(&path, e)),
+        }
     }
 
     /// Where the cue pack `sha256` is kept in the store.

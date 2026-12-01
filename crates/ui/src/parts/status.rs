@@ -1406,35 +1406,7 @@ impl Status for GroupStatus {
     }
 }
 
-/// Whether the store still keeps a DAT Revision's file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DatFileStatus {
-    Kept,
-    Deleted,
-}
-
-impl Status for DatFileStatus {
-    const ALL: &'static [Self] = &[DatFileStatus::Kept, DatFileStatus::Deleted];
-
-    fn look(self) -> Look {
-        match self {
-            DatFileStatus::Kept => look(
-                Glyph::FileCheck,
-                Tone::Good,
-                "File kept",
-                "Its DAT file is kept in the store.",
-            ),
-            DatFileStatus::Deleted => look(
-                Glyph::FileX,
-                Tone::Neutral,
-                "File deleted",
-                "Its DAT file was deleted from the store; import it again to restore it.",
-            ),
-        }
-    }
-}
-
-/// A row of the Cue packs tab: a DAT that lists cue sheets and has no cue pack whose file is kept, or a cue pack,
+/// A row of the DATs screen's Cue packs view, and a DAT's Cue pack cell: a DAT that lists cue sheets and has no cue pack whose file is kept, or a cue pack,
 /// whose file is kept or was deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CuePackStatus {
@@ -2569,7 +2541,6 @@ pub(crate) mod tests {
             ("RomM scans", vocabulary::<RommScanOutcome>()),
             ("RomM additions", vocabulary::<RommAdditionsOutcome>()),
             ("RomM comparisons", vocabulary::<RommFlag>()),
-            ("DAT files", vocabulary::<DatFileStatus>()),
             ("cue packs", vocabulary::<CuePackStatus>()),
             ("fetching", vocabulary::<FetchState>()),
             ("root kinds", vocabulary::<RootKind>()),

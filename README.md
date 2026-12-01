@@ -513,7 +513,7 @@ first use. Only one Stage Select process may have a store open at a time: it hol
 - A DAT revision's file is kept while a retained or running audit refers to it or while it is the newest revision
   of its DAT. Otherwise the file is deleted after the next import or audit; the DAT revision's row stays, so
   history still names it. Importing the same file again restores it and keeps it until an audit using it finishes or a
-  newer revision of its DAT is imported. Only `dat delete` (or **Delete revision**) removes a DAT revision from the
+  newer revision of its DAT is imported. Only `dat delete` (or deleting it on the DATs screen) removes a DAT revision from the
   list, and only while nothing depends on it; history that still names it keeps its row, hidden.
 - A cue pack's file is kept while it is the newest imported for its DAT or while a repair plan refers to it. A
   fetched cue pack is kept instead while it is the one the latest successful fetch of its system brought.
@@ -2250,6 +2250,7 @@ What these versions promise you:
 | `GET /api/v1/cue-packs`                            | every cue pack: `{"sha256", "dat", "file", "source_url", "origin", "cues", "imported_at", "blob_present"}` |
 | `POST /api/v1/cue-packs`                           | import a cue pack: multipart `dat`, `source_url`?, `file`; 201 when it's new |
 | `DELETE /api/v1/cue-packs/{sha256}`                | remove a cue pack: `{"pack", "kept"}`, `kept` being how many cue packs for its DAT still keep their files; `409`, changing nothing, while a repair plan refers to it, naming the plans, or a fetch is bringing it; `404` for none |
+| `GET /api/v1/cue-packs/{sha256}/file`              | the cue pack's kept file, byte for byte, as an attachment under its recorded filename; `410` once its file is no longer kept; `404` for a SHA-256 no cue pack has; `400` for anything that isn't a SHA-256 |
 | `GET /api/v1/support-files`                        | every MAME support file: `{"sha256", "kind", "file", "mame_version", "commit", "origin", "source_url", "imported_at"}`, `kind` one of `catver`, `languages` or `bestgames` |
 | `POST /api/v1/support-files`                       | import a MAME support file: multipart `source_url`?, `file`; 201 when it's new, 400 when its header names no support file or MAME version |
 | `GET /api/v1/fetch`                                | each provider fetching knows (`redump`, `mame`): `enabled`, `running`, its latest `release` check, and each system a source set follows with its `dat`, `source_sets` and `artifacts` (`dat`, `cues`, `sbi`), each with its `last_attempt`, `last_success` and `next_at`; for `mame`, `support` too, while a source set is bound to a ListXML DAT: its `source_sets`, the `listxml` revision they are fetched for, `fetched_for_listxml`, `artifacts` (`support_commit`, `catver`, `languages`, `bestgames`), and `next_at`, when they are next fetched if they are owed but must wait |
@@ -2804,33 +2805,38 @@ Its screens:
   - **Build** lists the library folders built from it, with their status, and offers **New library folder**.
 
   An empty or blocked stage says what comes next and offers it.
-- **DATs** (`/dats`) has three tabs. **Revisions** lists every DAT revision, newest first within each DAT, with its name, provider ("Unknown" when
-  its header doesn't show one), version, date, whether its file is kept and how many source sets use its DAT. Its
-  detail adds what the header says (description, author, homepage, URL, format), where the file came from (file,
-  source URL, import time), the source sets and audits that use it, and how many cue packs its DAT has, linking to
-  them. A field
-  the DAT doesn't give shows as "Not given". Here and on every other screen, a DAT revision is named by its DAT and
-  version (or its date, when it has no version), never by its SHA-256. **Download DAT**, among each row's actions and in its
-  detail, saves the exact file kept for that DAT revision under the filename it was imported with; once its file is
-  deleted, the action is disabled and says so, and importing the same file again restores it. It uploads a DAT
-  file as a new DAT revision, saying the name, provider and version it read from the DAT.
-  **Delete revision**, in a revision's ⋯ menu and its detail, deletes a DAT revision nothing depends on after you
-  confirm; while something does, its detail says what, linking the source sets that use its DAT.
+- **DATs** (`/dats`) has two views, **Revisions** and **Cue packs**. Both are managed lists: check rows, and the bar
+  above the list names what the checked rows can do, or why it can't.
+  **Revisions** lists each DAT with its name, provider ("Unknown" when its header doesn't show one), newest revision
+  (its version, or its date), how many revisions the store has, how many source sets use it, whether it needs a cue
+  pack, and where fetching it stands; then a row for each other thing a provider fetches: MAME's release check and
+  support files, a DAT you follow but haven't imported yet, or one row saying a provider fetches nothing. A strip of
+  counts by fetching state filters the list. A DAT's detail adds its source sets and cue packs, linking to them, where
+  fetching it stands (why a fetch failed, whether its provider is off and where to turn it on, when it was last fetched
+  and may be next), and each revision, newest first: what its header says (description, author, homepage, URL,
+  format), where the file came from (file, source URL, import time), whether its file is kept, the audits that use it,
+  and what stops you deleting it, linking the source sets that use its DAT. A field the DAT doesn't give shows as "Not
+  given". Here and on every other screen, a DAT revision is named by its DAT and version (or its date, when it has no
+  version), never by its SHA-256. **Download** saves the exact file kept for a DAT revision under the filename it was
+  imported with; once its file is deleted it says so, and importing the same file again restores it. **Import a DAT**
+  uploads a DAT file as a new DAT revision, saying the name, provider and version it read from the DAT; **Import a
+  support file** imports catver.ini, languages.ini or bestgames.ini. **Fetch from Redump now** and **Fetch from MAME
+  now**, in the toolbar and on each row a provider fetches, fetch what is due.
+  **Delete older revisions…** keeps each checked DAT's newest revision and deletes the rest; **Delete the DAT…**
+  deletes every revision, and the DAT leaves the list; **Delete…** on one revision in a DAT's detail deletes that one.
+  Each opens a review first: the revisions that go, the ones refused and why, then, once you approve, each revision's
+  outcome. A source set using a DAT refuses every revision of it, naming the source set, and an audit that isn't pruned
+  refuses the revision it used; the bar refuses the action before any review opens when it would delete nothing.
   **Cue packs** (`/dats?tab=cue-packs`, and `&dat=<provider>/<name>` for one DAT's) lists every cue pack with its DAT,
   file, cue sheets, origin (imported or fetched) and import time, and whether its file is kept, and, first, each DAT
   whose newest revision lists cue sheets that no kept cue pack holds, matched by the DAT's checksums, with the source
   sets that use it.
-  A strip of counts by status filters the list, and the tab shows a mark while a DAT needs a cue pack. **Import cue
-  pack** imports one for the DAT you choose; a DAT that needs one offers it already chosen. **Remove cue pack**, in a
-  pack's ⋯ menu, removes it after you confirm, saying what a repair then uses; it's refused, naming the plan, while a
-  repair plan refers to it.
-  **Fetching** (`/dats?tab=fetching`) lists a row for each thing a provider fetches: MAME's release check, each
-  system you follow, and MAME's support files, or one row saying a provider fetches nothing. Each row shows where its
-  last fetch stands, when it was last fetched and when it may be fetched next; a strip of counts by state filters the
-  list. Its detail says why a fetch failed, whether its provider is off and where to turn it on, the latest release
-  found, the source sets it is fetched for, and, for the support files, whether they have been fetched for your newest
-  ListXML DAT revisions. **Fetch from Redump now** and **Fetch from MAME now**, in the toolbar and among each row's
-  actions, fetch what is due.
+  A strip of counts by status filters the list, and the view shows a mark while a DAT needs a cue pack. **Import a cue
+  pack** imports one for the DAT you choose; a DAT that needs one offers it already chosen. **Download cue pack** saves
+  a cue pack's kept file. **Remove…**, on the checked cue packs or one pack's row, opens a review saying what a repair
+  then uses; the service refuses one a repair plan refers to, naming the plan, or a fetch is bringing, and that row
+  says why while the rest are removed.
+  An old link to the Fetching tab (`/dats?tab=fetching`) opens Revisions.
 - **Audit** shows the audit's source set, DAT revision, times and evidence, the DAT's header rule and how many games
   may not play without their header, exports its JSON report and re-audits. Its summary
   counts each finding and game status, and two derived states: an entry is verified when it is matched with payload

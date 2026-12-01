@@ -1,34 +1,22 @@
-//! The DATs screen's Fetching tab: where fetching newer DAT revisions from Redump and MAME stands, one row per thing
-//! each provider fetches, with a way to fetch now.
-
-use std::cmp::Ordering;
-use std::sync::Arc;
+//! Fetching newer DAT revisions from Redump and MAME, as the DATs screen's Revisions list shows it: fetching now, where
+//! it stands, and the detail of one thing a provider fetches.
 
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use leptos_router::components::A;
 use leptos_router::hooks::use_location;
 use leptos_use::use_media_query;
-use stage_select_api::fetch::{FetchProvider, FetchStatus};
+use stage_select_api::fetch::FetchStatus;
 
 use crate::api;
-use crate::app::Loading;
 use crate::events::use_live;
-use crate::fetch_model::{
-    FetchRow, Fetched, NextFetch, artifact_name, fetch_rows, refresh_after, succeeded,
-};
+use crate::fetch_model::{FetchRow, Fetched, NextFetch, artifact_name, refresh_after, succeeded};
 use crate::model::when;
-use crate::parts::help::Help;
 use crate::parts::icon::Glyph;
-use crate::parts::legend::{Legend, present};
-use crate::parts::list::{
-    Clip, Column, Keep, List, ListRow, NARROW, RowAction, ToolAction, Width, last_good_rows,
-};
+use crate::parts::list::{NARROW, RowAction};
 use crate::parts::message::{Live, Message, MessageKind, Problem};
-use crate::parts::pending::{ActionPending, PendingStatus, action_problem};
-use crate::parts::plan::{KindCounts, use_status_filter};
-use crate::parts::plan_model::kind_counts;
-use crate::parts::status::{FetchState, StatusBadge, StatusIcon};
+use crate::parts::pending::{PendingStatus, action_problem};
+use crate::parts::status::StatusBadge;
 
 /// Where you turn fetching from each provider on or off.
 pub(crate) const FETCHING_SETTING: &str = "/settings/operations#fetching";
@@ -52,17 +40,6 @@ pub(crate) fn scroll_when_named(id: &'static str, drawn: impl Fn() -> bool + 'st
     });
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FetchCol {
-    State,
-    Provider,
-    What,
-    Fetches,
-    SourceSets,
-    Last,
-    Next,
-}
-
 /// When a row is next fetched, as its cell says it.
 fn next_text(row: &FetchRow) -> String {
     match row.next() {
@@ -77,116 +54,9 @@ fn last_text(row: &FetchRow) -> String {
         .map_or_else(|| "Never".to_string(), |t| when(&t))
 }
 
-impl ListRow for FetchRow {
-    type Col = FetchCol;
-    const COLUMNS: &'static [FetchCol] = &[
-        FetchCol::State,
-        FetchCol::Provider,
-        FetchCol::What,
-        FetchCol::Fetches,
-        FetchCol::SourceSets,
-        FetchCol::Last,
-        FetchCol::Next,
-    ];
-
-    fn column(col: FetchCol) -> Column {
-        match col {
-            FetchCol::State => Column::new("state", "State", Width::Fixed(3.5))
-                .sortable()
-                .hint("Where its last fetch stands"),
-            FetchCol::Provider => Column::new("provider", "Provider", Width::Fixed(5.5))
-                .sortable()
-                .hint("Who it is fetched from"),
-            FetchCol::What => Column::new(
-                "dat",
-                "DAT",
-                Width::Flex {
-                    min: 10.5,
-                    share: 3,
-                },
-            )
-            .sortable()
-            .hint("The DAT fetched, or what else the provider fetches"),
-            FetchCol::Fetches => {
-                Column::new("fetches", "Fetches", Width::Flex { min: 7.0, share: 2 })
-                    .hint("What each fetch asks for")
-            }
-            FetchCol::SourceSets => Column::new("source-sets", "Source sets", Width::Fixed(6.5))
-                .sortable()
-                .numeric()
-                .hint("How many source sets it is fetched for"),
-            FetchCol::Last => {
-                Column::new("last", "Last fetched", Width::Flex { min: 6.0, share: 1 }).sortable()
-            }
-            FetchCol::Next => Column::new("next", "Next", Width::Flex { min: 5.5, share: 1 })
-                .sortable()
-                .hint("When it may be fetched next"),
-        }
-    }
-
-    fn key(&self) -> String {
-        FetchRow::key(self)
-    }
-
-    fn title(&self) -> String {
-        format!("{}: {}", self.provider.name(), self.what())
-    }
-
-    fn search(&self) -> String {
-        format!(
-            "{} {} {} {}",
-            self.provider.name(),
-            self.what(),
-            self.fetches(),
-            self.source_sets().join(" ")
-        )
-    }
-
-    fn cell(&self, col: FetchCol) -> AnyView {
-        match col {
-            FetchCol::State => {
-                view! { <StatusIcon status=self.state() tab_stop=false /> }.into_any()
-            }
-            FetchCol::Provider => self.provider.name().into_any(),
-            FetchCol::What => view! { <Clip text=self.what().to_string() /> }.into_any(),
-            FetchCol::Fetches => view! { <Clip text=self.fetches() /> }.into_any(),
-            FetchCol::SourceSets => match self.fetched {
-                Fetched::System(_) | Fetched::Support(_) => {
-                    self.source_sets().len().to_string().into_any()
-                }
-                Fetched::Release(_) | Fetched::Nothing => ().into_any(),
-            },
-            FetchCol::Last => view! { <Clip text=last_text(self) /> }.into_any(),
-            FetchCol::Next => view! { <Clip text=next_text(self) /> }.into_any(),
-        }
-    }
-
-    fn compare(&self, other: &Self, col: FetchCol) -> Ordering {
-        use crate::parts::status::Status;
-        match col {
-            FetchCol::State => self.state().rank().cmp(&other.state().rank()),
-            FetchCol::Provider => self.provider.name().cmp(other.provider.name()),
-            FetchCol::What => self.what().cmp(other.what()),
-            FetchCol::Fetches => self.fetches().cmp(&other.fetches()),
-            FetchCol::SourceSets => self.source_sets().len().cmp(&other.source_sets().len()),
-            FetchCol::Last => self.last_fetched().cmp(&other.last_fetched()),
-            FetchCol::Next => next_order(self).cmp(&next_order(other)),
-        }
-    }
-}
-
-/// Orders "now" first, then the times, then rows that aren't due.
-fn next_order(row: &FetchRow) -> (u8, Option<String>) {
-    match row.next() {
-        Some(NextFetch::Now) => (0, None),
-        Some(NextFetch::At(t)) => (1, Some(t)),
-        None => (2, None),
-    }
-}
-
 /// The row's one action: fetching from its provider now, or why you can't. It reads whether a fetch is pending, so
 /// the detail's button is held while one is.
-fn fetch_actions(
+pub(crate) fn fetch_actions(
     row: &FetchRow,
     fetch: Action<String, Result<FetchStatus, String>>,
 ) -> Vec<RowAction> {
@@ -210,8 +80,8 @@ fn fetch_actions(
 }
 
 /// Fetching from a provider now, by its key, and where fetching stands. It lives with the DATs page, so a fetch's
-/// pending status and problem outlive a change of tab, and a fetch that brings anything bumps `changed`, the DATs
-/// page's count of changes to what its other tabs list, whichever tab is open.
+/// pending status and problem outlive a change of view, and a fetch that brings anything bumps `changed`, the DATs
+/// page's count of changes to what its views list, whichever is open.
 #[derive(Clone, Copy)]
 pub struct Fetching {
     pub fetch: Action<String, Result<FetchStatus, String>>,
@@ -269,89 +139,9 @@ impl Fetching {
     }
 }
 
-/// The Fetching tab: a row for each thing each provider fetches, with a strip of counts by state that filters the
-/// list, and a way to fetch from each provider now.
-#[component]
-pub fn FetchingTab(fetching: Fetching) -> impl IntoView {
-    let Fetching { fetch, status } = fetching;
-    let rows = last_good_rows(move || status.get().map(|s| s.map(|s| fetch_rows(&s))));
-    let (only, show_only) = use_status_filter::<FetchState>("state");
-    let counts = Signal::derive(move || rows.with(|r| kind_counts(r.iter().map(FetchRow::state))));
-    let statuses = Signal::derive(move || present(rows.get().iter().map(FetchRow::state)));
-    let keep = Signal::derive(move || -> Keep<FetchRow> {
-        only.get().map(|state| {
-            let keep: Arc<dyn Fn(&FetchRow) -> bool + Send + Sync> =
-                Arc::new(move |r: &FetchRow| r.state() == state);
-            keep
-        })
-    });
-    let actions = FetchProvider::ALL
-        .into_iter()
-        .map(|provider| {
-            // Held until the provider is loaded, on and idle.
-            let held = Signal::derive(move || {
-                fetch.pending().get()
-                    || !rows.with(|r| {
-                        r.iter()
-                            .find(|r| r.provider.provider == provider)
-                            .is_some_and(|r| r.fetch_now().is_ok())
-                    })
-            });
-            ToolAction::page(
-                Glyph::RefreshCw,
-                format!("Fetch from {} now", provider.dat_provider()),
-                move || {
-                    fetch.dispatch_local(provider.as_str().to_string());
-                },
-            )
-            .held_while(held)
-        })
-        .collect::<Vec<_>>();
-
-    view! {
-        <KindCounts counts active=only on_filter=show_only label="Fetching by state" />
-        {move || match status.get() {
-            None => view! { <Loading what="fetching" /> }.into_any(),
-            Some(Err(message)) => view! { <Problem message /> }.into_any(),
-            Some(Ok(_)) => ().into_any(),
-        }}
-        <ActionPending action=fetch status="Fetching…".to_string()>
-            <List
-                id="fetching"
-                label="Fetching"
-                rows
-                empty="Nothing to show yet."
-                placeholder="Filter by provider, DAT or source set"
-                actions=actions.clone()
-                row_actions=Callback::new(move |row: FetchRow| fetch_actions(&row, fetch))
-                detail=Callback::new(move |row| fetch_detail(row, fetch))
-                keep
-                legend=move || view! { <Legend statuses list="fetching" /> }
-            />
-        </ActionPending>
-        <Help summary="You turn fetching on under Settings, then Operations, and it fetches the DATs your source sets follow.">
-            <p>
-                "Turn fetching from each provider on or off under "
-                <A href=FETCHING_SETTING>"Settings, then Operations"</A>
-                ". Choose what is fetched by following a source set's DAT on its page, under "
-                <A href=FOLLOWING>"Systems"</A> "."
-            </p>
-            <p>
-                "For the systems your source sets follow, the service can fetch newer DAT revisions from Redump and from MAME's releases, and Redump's cue and SBI packs. Each provider is off until you turn it on. Each system is fetched at most once a day, even when you fetch by hand. A fetch that fails keeps the last good DAT revision. A newer DAT revision makes the following source sets stale; fetching never starts an audit."
-            </p>
-            <p>
-                "With MAME on, the service also fetches catver.ini, languages.ini and bestgames.ini from progetto-SNAPS, for selecting arcade machines: when a source set first has a MAME ListXML DAT revision, and whenever a newer one arrives. A fetch that fails keeps the last good files. You can also import them yourself on the Revisions tab, or drop them into an ingest folder."
-            </p>
-            <p>
-                "No-Intro DATs are never fetched: download them yourself and drop them into an ingest folder, or import them on the Revisions tab."
-            </p>
-        </Help>
-    }
-}
-
 /// The open row: where it stands and why, what it fetches and for which source sets, when it was last fetched and
 /// is next, and each failed request's error.
-fn fetch_detail(row: FetchRow, fetch: Action<String, Result<FetchStatus, String>>) -> AnyView {
+pub(crate) fn fetch_detail(row: FetchRow, fetch: Action<String, Result<FetchStatus, String>>) -> AnyView {
     // Below the list's width for a detail pane, the detail is a drawer over the page, which hides the page's status
     // of the fetch: the drawer shows it beside its button.
     let narrow = use_media_query(NARROW);
@@ -452,20 +242,4 @@ fn fetch_detail(row: FetchRow, fetch: Action<String, Result<FetchStatus, String>
         </dl>
     }
     .into_any()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::parts::list::Width;
-
-    #[test]
-    fn the_columns_fit_the_list_budget() {
-        let widths: Vec<Width> = FetchRow::COLUMNS
-            .iter()
-            .map(|&c| FetchRow::column(c).width)
-            .collect();
-        let (_, min) = crate::parts::list_model::template(2.5, &widths, 2.25);
-        assert!(min <= 50.0, "{min}rem");
-    }
 }
