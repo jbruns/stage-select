@@ -525,8 +525,13 @@ Each stage is a seam of two halves: `system_model::<stage>::block(&SystemFacts) 
 two facts, whether it waits on you, whether it is off) and `screens::system::<stage>::Pane(cx: SystemContext)`. The
 page names each stage once, in `system_model::blocks` and in the pane's `match`; to replace a stage, rewrite its two
 files and leave the page alone. A stage that is empty or blocked shows `NextAction`: what comes next, and the action
-that takes it. `settings::Column` is the slot beside the stage for the settings column; until it is filled, the
-settings sit at the foot of the Source stage (`settings::Foot`).
+that takes it. `settings::Column` is the settings column beside the stage: every setting of the system, never folded,
+in groups (this source set, exports of what is missing, storage, library folders, rarely needed). Its Storage rows
+edit the System's Storage Policy override through `storage_model` (which settings apply, the effective default, "Your
+default" or "Differs from your default" with a reset), whose pieces Settings can reuse; its other pure logic is
+`system_model::settings`. It saves a storage change onto the policy as the Service has it at that moment, so a change
+made elsewhere stays. Change DAT, set aside and unregister sit last in it, each reviewed before it happens. Below
+1100px, or when the system is narrower than 44rem, the column moves under the stage.
 
 The pipeline's five tabs stay mounted; each reads its block and whether it is open, so opening a stage keeps the
 focus on its tab. Enter and Space open a tab. The Source stage's History and Permissions lists are scoped

@@ -2905,11 +2905,179 @@ body:has(.shell) .footer {
   outline-offset: var(--space-2);
 }
 
+/* The open stage beside the settings column (DESIGN.md, "Work area"): 348px, 300px at 1280px and below; below 1100px,
+   or when the system's own width leaves the stage too little room beside the panel, the column moves under the
+   stage. */
 .system-work {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-6);
+  grid-template-columns: minmax(0, 1fr) 21.75rem;
+  gap: var(--space-4);
   align-items: start;
+}
+
+@media (max-width: 80rem) {
+  .system-work {
+    grid-template-columns: minmax(0, 1fr) 18.75rem;
+  }
+}
+
+@container system (max-width: 44rem) {
+  .system-work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .system-work > .settings-column {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+@media (max-width: 68.75rem) {
+  .system-work {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .system-work > .settings-column {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+/* The settings column (DESIGN.md, "Settings column"): a surface, never folded, its title in view while its rows
+   scroll. Each setting is a row: its label at left and its control at right, a line above, and a note beneath. */
+.settings-column {
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 3rem - var(--space-4));
+  overflow-y: auto;
+  min-width: 0;
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-divider);
+  overflow-wrap: anywhere;
+}
+
+/* A link to a setting lands below the column's sticky title. */
+.settings-column .set[id] {
+  scroll-margin-top: 3rem;
+}
+
+.settings-column > h2 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  padding: .625rem var(--space-3);
+  background: var(--color-surface);
+  border-bottom: var(--border-width) solid var(--color-divider);
+  font-size: 1.0625rem;
+  line-height: 1.5rem;
+}
+
+.settings-column h3,
+.settings-column h4 {
+  margin: 0;
+  padding: .625rem var(--space-3) var(--space-1);
+  font: 600 var(--type-meta) / var(--line-meta) var(--font-ui);
+  color: var(--color-text-secondary);
+}
+
+.settings-column h4 {
+  padding-top: var(--space-2);
+  color: var(--color-text);
+}
+
+.settings-column .set {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px var(--space-3);
+  min-height: 2.75rem;
+  padding: 7px var(--space-3);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.settings-column h3 + .set,
+.settings-column h4 + .set {
+  border-top: 0;
+}
+
+.settings-column .set:last-child {
+  border-bottom: 0;
+}
+
+.settings-column .set > small,
+.settings-column .set > .help,
+.settings-column .set > .choice-option,
+.settings-column .set > .message,
+.settings-column .set > section,
+.settings-column .set > .set-span,
+.settings-column .set > h4 {
+  grid-column: 1 / -1;
+}
+
+.settings-column .set > small,
+.settings-column .set-span > small,
+.settings-column .set-note {
+  font-size: var(--type-meta);
+  line-height: var(--line-meta);
+  color: var(--color-text-secondary);
+}
+
+.settings-column .set-note {
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2);
+}
+
+.settings-column .set > h4 {
+  padding: var(--space-2) 0 0;
+}
+
+.settings-column .val {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+}
+
+.settings-column select {
+  max-width: 11.875rem;
+  min-height: 1.75rem;
+}
+
+.settings-column button.small,
+.settings-column .button.small {
+  min-height: 1.75rem;
+  padding: 0 var(--space-2);
+  font-size: var(--type-meta);
+}
+
+.settings-column .set > .message {
+  margin: 0;
+}
+
+.settings-column > .message {
+  margin: var(--space-2) var(--space-3);
+}
+
+.settings-column .rare section {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+.settings-column .rare section button {
+  min-height: 1.75rem;
+  padding: 0 var(--space-2);
+  font-size: var(--type-meta);
+}
+
+.settings-column .rare p,
+.settings-column .rare ul {
+  margin: 0;
 }
 
 .stage-pane {

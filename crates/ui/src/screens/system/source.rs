@@ -1,6 +1,7 @@
 //! The Source stage: the Source Set itself. Where it is, its DAT, its Evidence and when it was registered; its kept
-//! files and its DAT's additions, each a count and a link (kept files to Activity's list, filtered to this set); its permissions and its history; and, until
-//! #449, its settings at the foot. An unusable folder shows what is wrong and how to recover first.
+//! files and its DAT's additions, each a count and a link (kept files to Activity's list, filtered to this set); what
+//! its latest audit read it against; its permissions and its history. Its settings are in the column beside the
+//! stage. An unusable folder shows what is wrong and how to recover first.
 
 use std::cmp::Ordering;
 
@@ -14,7 +15,7 @@ use stage_select_api::ingest::IngestPlan;
 use stage_select_api::repair::{RepairPlan, SourceKeptFile};
 use stage_select_api::{AuditSummary, FollowedRevision, StatWalk};
 
-use super::{SystemContext, settings};
+use super::SystemContext;
 use crate::api;
 use crate::app::Loading;
 use crate::build_model::build_state_label;
@@ -165,6 +166,25 @@ fn Main(cx: SystemContext) -> impl IntoView {
                 <dd>{evidence(latest.as_ref())}</dd>
                 <dt>"Registered"</dt>
                 <dd>{when(&set.added_at)}</dd>
+                {latest.clone().map(|a| view! {
+                    <dt>"Against"</dt>
+                    <dd>
+                        <crate::screens::dats::RevisionName
+                            sha256=a.dat_revision_sha256.clone()
+                            version=a.dat_revision_version.clone()
+                        />
+                    </dd>
+                    {crate::model::warning_counts(&a).map(|said| view! {
+                        <dt>"Warnings"</dt>
+                        <dd>{said}</dd>
+                    })}
+                })}
+                <dt>"Last verified against"</dt>
+                <dd>
+                    {set.last_verified_against.clone().map_or("Never".to_string(), |last| {
+                        format!("{} ({})", last.version, when(&last.finished_at))
+                    })}
+                </dd>
                 <dt>"Kept files"</dt>
                 <dd>
                     {move || match counts.get() {
@@ -196,7 +216,6 @@ fn Main(cx: SystemContext) -> impl IntoView {
         <PermissionsTab place=Place::SourceSet(name.get_value()) scope=PERMISSIONS_SCOPE />
         <h2 class="stage-sub">"History"</h2>
         <History name=name.get_value() />
-        <settings::Foot cx />
     }
 }
 

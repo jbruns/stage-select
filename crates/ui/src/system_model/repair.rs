@@ -88,11 +88,14 @@ pub fn why_none(audit: i64) -> String {
     )
 }
 
-/// Where the setting "Stage Select may change this source set" of the system `name` is.
-// #449 moves the system's settings into the column beside every stage; this then points there.
+/// Where the setting "Stage Select may change this source set" of the system `name` is: its control in the settings
+/// column, beside the Repair stage.
 pub fn may_change_href(name: &str) -> String {
-    stage_href(name, Stage::Source)
+    format!("{}#{}", stage_href(name, Stage::Repair), MAY_CHANGE_ID)
 }
+
+/// The id of the settings column's "Stage Select may change this source set" setting.
+pub const MAY_CHANGE_ID: &str = "may-change";
 
 /// Waits on you while a repair plan is open and not yet approved. Off until there is an audit to repair from.
 pub fn block(facts: &SystemFacts) -> StageBlock {
@@ -236,6 +239,6 @@ mod tests {
         assert_eq!(could.len(), 2, "it still says what a repair could change");
         assert!(MAY_NOT_CHANGE.contains("may not change this source set"));
         assert!(turn_on().contains(MAY_CHANGE));
-        assert_eq!(may_change_href("NES"), "/systems/NES/source");
+        assert_eq!(may_change_href("NES"), "/systems/NES/repair#may-change");
     }
 }
