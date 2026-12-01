@@ -22,9 +22,10 @@ use crate::parts::help::Help;
 use crate::parts::list::{Clip, Column, List, ListRow, Width, last_good_rows};
 use crate::parts::message::{Message, MessageKind, Problem};
 use crate::parts::status::StatusBadge;
+use crate::settings_page_model::UNREGISTERED_SCOPE;
 
 /// Where the unregistered history is.
-pub const UNREGISTERED: &str = "/settings/unregistered";
+pub const UNREGISTERED: &str = "/settings/roots?setting=unregistered";
 
 /// What a registration is unregistering: where to ask what holds it, and where to unregister it.
 #[derive(Clone)]
@@ -216,7 +217,8 @@ fn kept_paths(record: &UnregisteredRecord) -> Option<(String, &'static str)> {
     }
 }
 
-/// Everything you unregistered, whose history stays readable until you forget it.
+/// Everything you unregistered, whose history stays readable until you forget it: Settings › Roots' second list, its
+/// URL keys scoped.
 #[component]
 pub fn Unregistered() -> impl IntoView {
     let live = use_live();
@@ -232,8 +234,6 @@ pub fn Unregistered() -> impl IntoView {
     });
     let rows = last_good_rows(move || records.get());
     view! {
-        <h1>"Unregistered"</h1>
-        <p class="lede">"What you unregistered, whose history you can read until you forget it."</p>
         {move || match records.get() {
             None => view! { <Loading what="what you unregistered" /> }.into_any(),
             Some(Err(message)) => view! { <Problem message /> }.into_any(),
@@ -241,9 +241,10 @@ pub fn Unregistered() -> impl IntoView {
         }}
         <List
             id="unregistered"
-            label="Unregistered"
+            label="Unregistered folders"
+            scope=UNREGISTERED_SCOPE
             rows
-            empty="Nothing is unregistered."
+            empty="Nothing is unregistered. Unregistering a source set, a library folder or an ingest folder from its page lists it here."
             placeholder="Filter by kind, name or path"
             detail=Callback::new(move |row: Row| detail(row, refresh))
         />

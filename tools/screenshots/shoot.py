@@ -127,7 +127,17 @@ selection profile with a link to the Select stage with that profile chosen, an o
 and its `part` dropped, a system with no library folder says so and offers New library folder, `/libraries` lands on
 the systems and `/libraries/new` on the Build stage's New library folder drawer. On every screen it measures, yellow
 appears only on the open system's marker and the emblem: no other visible element or pseudo-element draws in it, and
-the only image is the emblem. Later slices add theirs to LAYOUT_SCREENS and `layout`.
+the only image is the emblem.
+On the Settings page (settings, settings-source-sets, settings-jobs, settings-fetching, settings-ingest, settings-romm,
+settings-notifications, settings-permissions, settings-override, and the old paths storage, operations,
+operations-calibration, operations-fetching, unregistered, about and roots): each lands on the group and setting
+SETTINGS_LANDS_ON names, its group current in the nav (an old path redirects there), with three columns at 1440, the
+groups 240px and the setting pane 340px, stacked at 1000; every group's glance has loaded and the pane says what
+changing the setting does. settings-romm and settings-notifications assert the token, webhook URL and secret fields
+are empty, and settings-romm's pane shows the connection and RomM's platforms. settings-override gives the Game Boy's
+DAT its own source set format in the page's own reading of /storage-policy (the store is untouched), asserts the pane
+lists it with its source set, resets it, asserts "1 unsaved change" and discards. Later slices add
+theirs to LAYOUT_SCREENS and `layout`.
 """
 
 import argparse
@@ -232,10 +242,20 @@ SCREENS = {
     "kept-restore-across": "/activity/kept",
     "activity-running": "/activity",
     "welcome": "/welcome",
+    "settings": "/settings",
     "roots": "/settings/roots",
     "storage": "/settings/storage",
+    "settings-source-sets": "/settings/source-sets",
+    "settings-jobs": "/settings/jobs?setting=ceilings",
+    "settings-fetching": "/settings/fetching-dats",
+    "settings-ingest": "/settings/ingest-folders",
+    "settings-romm": "/settings/romm?setting=romm-token",
+    "settings-notifications": "/settings/notifications?setting=webhook-url",
+    "settings-permissions": "/settings/roots?setting=permission-policy",
+    "settings-override": "/settings/storage?setting=source-set-format",
     "operations": "/settings/operations",
     "operations-calibration": "/settings/operations?tab=calibration",
+    "operations-fetching": "/settings/operations#fetching",
     "unregistered": "/settings/unregistered",
     "about": "/settings/about",
     "row-states": "/dats",
@@ -330,7 +350,58 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "dats", "dats-cue-packs", "dats-fetching", "dats-delete-refused", "dats-deletion", "cue-removal",
                   "dats-revision-link", "system-build-empty", "libraries", "library-new",
                   "library", "library-plan", "library-no-source", "library-pending-plan", "library-drift",
-                  "library-cleanup", "library-removed", "library-removal-plan", "library-folder-deletion"}
+                  "library-cleanup", "library-removed", "library-removal-plan", "library-folder-deletion",
+                  "settings", "roots", "storage", "settings-source-sets", "settings-jobs", "settings-fetching",
+                  "settings-ingest", "settings-romm", "settings-notifications", "settings-permissions",
+                  "settings-override", "operations", "operations-calibration", "operations-fetching", "unregistered",
+                  "about"}
+
+# Where each Settings screen lands, as (path, the setting in hand): `/settings` alone on Storage, and each old tab on
+# the group that holds its settings.
+SETTINGS_LANDS_ON = {
+    "settings": ("/settings/storage", "source-set-format"),
+    "roots": ("/settings/roots", "roots"),
+    "storage": ("/settings/storage", "source-set-format"),
+    "settings-source-sets": ("/settings/source-sets", "check-every"),
+    "settings-jobs": ("/settings/jobs", "ceilings"),
+    "settings-fetching": ("/settings/fetching-dats", "fetch-redump"),
+    "settings-ingest": ("/settings/ingest-folders", "ingest-settle"),
+    "settings-romm": ("/settings/romm", "romm-token"),
+    "settings-notifications": ("/settings/notifications", "webhook-url"),
+    "settings-permissions": ("/settings/roots", "permission-policy"),
+    "settings-override": ("/settings/storage", "source-set-format"),
+    "operations": ("/settings/jobs", "pace"),
+    "operations-calibration": ("/settings/jobs", "calibration"),
+    "operations-fetching": ("/settings/fetching-dats", "fetch-redump"),
+    "unregistered": ("/settings/roots", "unregistered"),
+    "about": ("/settings/about", "about"),
+}
+
+# Where the Settings page's three parts are, which group and setting are open, and what the pane and the write-only
+# fields show.
+SETTINGS_MEASURE = """
+() => {
+  const box = (sel) => {
+    const e = document.querySelector(sel);
+    if (!e) return null;
+    const r = e.getBoundingClientRect();
+    return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width};
+  };
+  const pane = document.querySelector('.settings-page .setting-pane');
+  const current = document.querySelector('.settings-page .set.current');
+  return {
+    groups: box('.settings-page .settings-groups'), group: box('.settings-page .settings-group'),
+    pane: box('.settings-page .setting-pane'),
+    openGroup: document.querySelector('.settings-groups a[aria-current=page]')?.getAttribute('href') ?? null,
+    current: current?.id ?? null,
+    paneText: pane?.textContent ?? '',
+    glances: [...document.querySelectorAll('.settings-groups a small')].map((s) => s.textContent),
+    secrets: [...document.querySelectorAll('.settings-group input[type=password], #set-webhook-url')]
+      .map((i) => ({id: i.id, value: i.value, type: i.type})),
+    unsaved: document.querySelector('.settings-head .actions .dim')?.textContent ?? '',
+  };
+}
+"""
 
 
 # The stage each system screen opens, by the path it lands on: an old `?tab=` link redirects to its stage, and a bare
@@ -748,6 +819,58 @@ def layout(page, name, width):
     if name in FOLDER_OPENS or name in ("libraries", "library-new", "system-build-empty"):
         results.extend(build_layout(page, name, width))
     results.extend(yellow_once(page, name, width))
+    if name in SETTINGS_LANDS_ON:
+        results.extend(settings_layout(page, name, width))
+    return results
+
+
+def settings_layout(page, name, width):
+    """The Settings page's assertions: the screen lands on its group and setting, the URL says both, and the group
+    list marks the group; the groups, the group's settings and the pane side by side at 1440, 240px and 340px at
+    the sides, and stacked below 1100px; each group says how it stands; the pane says what changing the setting does;
+    and a write-only field shows nothing saved."""
+    m = page.evaluate(SETTINGS_MEASURE)
+    path, setting = SETTINGS_LANDS_ON[name]
+    here = urllib.parse.urlsplit(page.url)
+    results = [(
+        here.path == path and m["openGroup"] == path and m["current"] == f"setting-{setting}",
+        f"{name} at {width}: lands on {path} with {setting!r} in hand ({here.path}?{here.query}, group "
+        f"{m['openGroup']!r}, row {m['current']!r})",
+    )]
+    groups, group, pane = m["groups"], m["group"], m["pane"]
+    if not (groups and group and pane):
+        return results + [(False, f"{name} at {width}: the groups, the settings and the pane all show ({m})")]
+    if width >= 1100:
+        results.append((
+            abs(groups["width"] - 240) <= 1 and abs(pane["width"] - 340) <= 1
+            and groups["right"] <= group["left"] and group["right"] <= pane["left"]
+            and abs(groups["top"] - group["top"]) <= 1 and abs(group["top"] - pane["top"]) <= 1,
+            f"{name} at {width}: three columns side by side, the groups {groups['width']:.0f}px and the pane "
+            f"{pane['width']:.0f}px wide",
+        ))
+    else:
+        results.append((
+            groups["bottom"] <= group["top"] and group["bottom"] <= pane["top"],
+            f"{name} at {width}: the groups, the settings and the pane stacked in one column",
+        ))
+    results.append((
+        len(m["glances"]) == 9 and all(g and g != "Loading…" for g in m["glances"]),
+        f"{name} at {width}: each of the nine groups says how it stands ({m['glances']})",
+    ))
+    results.append((
+        "What changing it does" in m["paneText"],
+        f"{name} at {width}: the pane says what changing the setting does",
+    ))
+    if name in ("settings-romm", "settings-notifications"):
+        results.append((
+            bool(m["secrets"]) and all(s["value"] == "" for s in m["secrets"]),
+            f"{name} at {width}: the write-only fields show nothing saved ({m['secrets']})",
+        ))
+    if name == "settings-romm":
+        results.append((
+            "Library folders and their platforms" in m["paneText"] and "Connection" in m["paneText"],
+            f"{name} at {width}: the pane shows RomM's connection and each library folder's platform",
+        ))
     return results
 
 
@@ -1060,6 +1183,41 @@ def system_settings(page):
     return Column(page)
 
 
+def settings_override(page):
+    """Settings › Storage with the Game Boy's DAT setting its own source set format, in what the page reads only:
+    the pane lists that system with its source set, and resetting it from the pane waits for Save."""
+    sets = page.evaluate("fetch('/api/v1/source-sets').then((r) => r.json())")
+    dat = next((s["dat"] for s in sets if s["name"] == GAME_BOY), None)
+
+    def own(route):
+        response = route.fetch()
+        policy = response.json()
+        if dat:
+            systems = policy.setdefault("source_sets", {}).setdefault("systems", {})
+            systems[dat] = dict(systems.get(dat, {}), format="loose")
+        route.fulfill(response=response, json=policy)
+
+    page.route(re.compile(r".*/api/v1/storage-policy$"), own)
+    page.reload(wait_until="load")
+    pane = page.locator(".setting-pane")
+    pane.get_by_text("1 system sets its own.").wait_for()
+    listed = pane.locator("table.overrides").text_content() or ""
+    DRIVEN_CHECKS.append((
+        bool(dat) and dat in listed and GAME_BOY in listed,
+        f"settings-override: the pane lists the system that sets its own, with its source set ({listed!r})",
+    ))
+    pane.get_by_role("button", name=f"Reset {dat} to your default").click()
+    pane.get_by_text("Reset when you save").wait_for()
+    unsaved = page.locator(".settings-head .actions .dim").text_content()
+    DRIVEN_CHECKS.append((
+        unsaved == "1 unsaved change",
+        f"settings-override: resetting it from the pane waits for Save ({unsaved!r})",
+    ))
+    page.locator(".settings-head").get_by_role("button", name="Discard changes").click()
+    page.unroute(re.compile(r".*/api/v1/storage-policy$"))
+    return None
+
+
 class Column:
     """The settings column whole: the window grows to hold it, then shrinks back."""
 
@@ -1294,6 +1452,7 @@ def cue_removal(page):
 
 
 DRIVEN = {
+    "settings-override": settings_override,
     "kept-across": kept_across,
     "kept-restore-across": kept_restore_across,
     "dats-delete-refused": dats_delete_refused,

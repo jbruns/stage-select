@@ -4,7 +4,6 @@
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use leptos_router::components::A;
-use leptos_router::hooks::use_location;
 use leptos_use::use_media_query;
 use stage_select_api::fetch::FetchStatus;
 
@@ -19,26 +18,9 @@ use crate::parts::pending::{PendingStatus, action_problem};
 use crate::parts::status::StatusBadge;
 
 /// Where you turn fetching from each provider on or off.
-pub(crate) const FETCHING_SETTING: &str = "/settings/operations#fetching";
+pub(crate) const FETCHING_SETTING: &str = "/settings/fetching-dats";
 /// Where you choose what is fetched: each source set's "Follow its DAT".
 pub(crate) const FOLLOWING: &str = "/systems";
-
-/// Scrolls to the element `id` once `drawn`, when the link that opened the page named it (`#id`). The browser can't
-/// do it itself: the link arrives before the element exists.
-pub(crate) fn scroll_when_named(id: &'static str, drawn: impl Fn() -> bool + 'static) {
-    let hash = use_location().hash;
-    let scrolled = StoredValue::new(false);
-    Effect::new(move || {
-        if drawn() && !scrolled.get_value() && hash.get_untracked() == format!("#{id}") {
-            scrolled.set_value(true);
-            request_animation_frame(move || {
-                if let Some(element) = document().get_element_by_id(id) {
-                    element.scroll_into_view();
-                }
-            });
-        }
-    });
-}
 
 /// When a row is next fetched, as its cell says it.
 fn next_text(row: &FetchRow) -> String {
@@ -167,7 +149,7 @@ pub(crate) fn fetch_detail(
         view! {
             <Message kind=MessageKind::NOTICE live=Live::Off>
                 {format!("Fetching from {name} is off. To turn it on, go to ")}
-                <A href=FETCHING_SETTING>"Settings, then Operations"</A>
+                <A href=FETCHING_SETTING>"Settings, then Fetching DATs"</A>
                 "."
             </Message>
         }

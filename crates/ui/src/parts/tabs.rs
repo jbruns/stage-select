@@ -39,7 +39,7 @@ const TAB_STATE: [&str; 17] = [
 
 /// A scoped list's own keys, such as `changes-q`, which a second list on a page uses, and the kind its review filters
 /// by and the deletion or restore it shows: they go with the tab too.
-const LIST_KEYS: [&str; 9] = [
+pub(crate) const LIST_KEYS: [&str; 9] = [
     "q", "sort", "row", "sel", "all", "kind", "outcome", "deletion", "restore",
 ];
 

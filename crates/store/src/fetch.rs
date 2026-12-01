@@ -656,7 +656,7 @@ impl Store {
         let name = provider.dat_provider();
         if !self.settings()?.fetch.enabled(provider) {
             return Err(Error::Refused(format!(
-                "fetching from {name} is off; to turn it on, go to Settings, then Operations, and turn on fetching from {name}"
+                "fetching from {name} is off; to turn it on, go to Settings, then Fetching DATs, and turn on fetching from {name}"
             )));
         }
         let _running = fetcher.begin(provider)?;

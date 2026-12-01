@@ -3218,3 +3218,212 @@ body:has(.shell) .footer {
     border-width: var(--focus-width);
   }
 }
+
+/* Settings (DESIGN.md, "Layout" and the Settings Do): the groups, the open group's settings and the pane for the
+   setting in hand, in three columns of 240px, the rest and 340px, as Profiles. The groups and the pane stay in view
+   beside the settings; below 1100px the three stack. */
+.settings-head {
+  flex-wrap: wrap;
+}
+
+.settings-head .actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings-head .lede {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.settings-page {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr) 21.25rem;
+  gap: var(--space-4);
+  align-items: start;
+  margin-top: var(--space-4);
+}
+
+.settings-page > .pane {
+  min-width: 0;
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-divider);
+}
+
+.settings-groups .group-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings-group .pane-head {
+  padding: 10px 12px;
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.settings-group .pane-head h2 {
+  margin: 0;
+  font-size: 1.0625rem;
+  line-height: 1.5rem;
+}
+
+.settings-group .pane-head .sum {
+  margin: 2px 0 0;
+  color: var(--color-text-secondary);
+  font-size: var(--type-meta);
+}
+
+/* A setting: its label, its control at right, its line of help beneath, and anything it shows in full under that.
+   The setting in hand takes the checked fill and the open edge, as the open row of a list does. */
+.settings-group .set {
+  display: grid;
+  gap: 2px;
+  min-height: 2.75rem;
+  padding: 7px 12px;
+  border-top: var(--border-width) solid var(--color-divider);
+  scroll-margin-top: var(--space-4);
+}
+
+.settings-group .set:first-child {
+  border-top: 0;
+}
+
+.settings-group .set.current {
+  background: var(--color-checked);
+  box-shadow: inset var(--open-edge-width, 3px) 0 0 var(--color-open-edge);
+}
+
+.settings-group .set-line,
+.setting-pane .set-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.settings-group .set-label {
+  font-weight: 600;
+}
+
+.settings-group .val,
+.setting-pane .val {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.settings-group .set-help {
+  font-size: var(--type-meta);
+  line-height: var(--line-meta);
+  color: var(--color-text-secondary);
+}
+
+.settings-group .set-below {
+  min-width: 0;
+  margin-top: var(--space-2);
+}
+
+.settings-group .set-below:empty {
+  display: none;
+}
+
+.settings-group select {
+  max-width: 17.5rem;
+}
+
+.settings-group .unit {
+  color: var(--color-text-secondary);
+  font-size: var(--type-meta);
+}
+
+.settings-group .per-folder,
+.settings-group .secret,
+.policy-field {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+.settings-group .checks {
+  margin: 0;
+}
+
+.setting-pane p.text,
+.setting-pane .checks.text {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+}
+
+.setting-pane .side-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+}
+
+.setting-pane table.overrides {
+  width: calc(100% - 2 * var(--space-3));
+  margin: var(--space-1) var(--space-3) var(--space-2);
+  border-collapse: collapse;
+  font-size: var(--type-meta);
+}
+
+.setting-pane table.overrides th,
+.setting-pane table.overrides td {
+  padding: var(--space-1) var(--space-2) var(--space-1) 0;
+  border-top: var(--border-width) solid var(--color-divider);
+  text-align: left;
+  vertical-align: top;
+}
+
+.setting-pane table.overrides td.numeric {
+  text-align: right;
+}
+
+/* A Root that sets its own, in the pane: its name and reset, then its values. */
+.setting-pane .pane-row {
+  display: grid;
+  gap: var(--space-1);
+  padding: 7px var(--space-3);
+  border-top: var(--border-width) solid var(--color-divider);
+}
+
+.setting-pane .pane-row-name {
+  font-weight: 600;
+}
+
+/* Controls inside a setting's row are 28px, as in the settings column. */
+.settings-group .set-line select,
+.settings-group .set-line input:not([type=checkbox]),
+.settings-group .set-line button,
+.settings-group .set-below input:not([type=checkbox]),
+.setting-pane .pane-row input,
+.setting-pane button.small {
+  min-height: 1.75rem;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+.settings-group .set-below .table-scroll {
+  max-height: none;
+}
+
+@media (max-width: 68.75rem) {
+  .settings-page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .settings-page > .plist,
+  .settings-page > .setting-pane {
+    position: static;
+    max-height: none;
+    overflow: visible;
+  }
+}

@@ -253,7 +253,7 @@ fn FetchNote(fetching: Fetching) -> impl IntoView {
         .into_any(),
         Fetching::Off => view! {
             <p class="note">
-                "Fetching is off. " <A href=FETCHING_SETTING>"Turn it on under Settings, then Operations"</A>
+                "Fetching is off. " <A href=FETCHING_SETTING>"Turn it on under Settings, then Fetching DATs"</A>
                 " to get newer revisions of the DATs your source sets follow."
             </p>
         }

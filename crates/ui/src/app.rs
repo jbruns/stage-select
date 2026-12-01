@@ -13,15 +13,14 @@ use crate::events::{Stream, provide_live, use_live};
 use crate::parts::icon::{Glyph, Svg};
 use crate::parts::overlay::Tooltip;
 use crate::parts::status::StatusIcon;
-use crate::parts::tabs::RouteTabs;
 use crate::parts::theme::ThemeToggle;
 #[cfg(feature = "bench")]
 use crate::screens::Bench;
 use crate::screens::{
-    About, Activity, Additions, AuditScreen, BuildScreen, DatRevisions, Home, IngestFolderScreen,
+    Activity, Additions, AuditScreen, BuildScreen, DatRevisions, Home, IngestFolderScreen,
     IngestFolders, Jobs, KeptFiles, NewProfile, NewSelection, OldLibraryLink, OldNewLibraryLink,
-    OldSourceSetLink, Operations, ProfileScreen, Profiles, Roots, SelectionScreen, SourceSets,
-    StoragePolicyScreen, SystemPage, SystemsShell, Unregistered, Welcome, provide_planner,
+    OldSourceSetLink, ProfileScreen, Profiles, SelectionScreen, SettingsPage, SourceSets,
+    SystemPage, SystemsShell, Welcome, provide_planner, provide_settings_drafts,
 };
 use crate::shell::{SeenJobs, needing_attention, waiting_on_decision};
 
@@ -36,6 +35,7 @@ pub fn App() -> impl IntoView {
     provide_seen_jobs();
     provide_context(IngestChanged(RwSignal::new(0)));
     provide_planner();
+    provide_settings_drafts();
     view! {
         <Router>
             <a class="skip" href="#main">"Skip to content"</a>
@@ -80,14 +80,8 @@ pub fn App() -> impl IntoView {
                         <Route path=path!("") view=Jobs />
                         <Route path=path!("kept") view=|| view! { <KeptFiles /> } />
                     </ParentRoute>
-                    <ParentRoute path=path!("/settings") view=Settings>
-                        <Route path=path!("") view=|| view! { <Redirect path="/settings/storage" options=replace() /> } />
-                        <Route path=path!("storage") view=StoragePolicyScreen />
-                        <Route path=path!("operations") view=Operations />
-                        <Route path=path!("roots") view=Roots />
-                        <Route path=path!("unregistered") view=Unregistered />
-                        <Route path=path!("about") view=About />
-                    </ParentRoute>
+                    // One page, the group in the path; old paths land on the group that holds their settings.
+                    <Route path=path!("/settings/:group?") view=SettingsPage />
                     <Route path=path!("/bench") view=Bench />
                 </Routes>
             </main>
@@ -199,23 +193,6 @@ fn NavLink(
     }
 }
 
-/// The Settings pages, as tabs.
-#[component]
-fn Settings() -> impl IntoView {
-    view! {
-        <RouteTabs
-            label="Settings"
-            tabs=vec![
-                ("/settings/storage", "Storage policy"),
-                ("/settings/operations", "Operations"),
-                ("/settings/roots", "Roots"),
-                ("/settings/unregistered", "Unregistered"),
-                ("/settings/about", "About"),
-            ]
-        />
-    }
-}
-
 /// Default pages redirect in place, so that Back doesn't return to the bare path only to be sent forward again.
 fn replace() -> NavigateOptions {
     NavigateOptions {
@@ -302,7 +279,7 @@ fn PaceMark() -> impl IntoView {
         (pace.get() == Some(Ok(Pace::Unthrottled))).then(|| {
             view! {
                 <Tooltip label="Jobs run unthrottled, at every ceiling in full. Open the setting.".to_string()>
-                    <A href="/settings/operations" attr:class="pace-mark tone-review">
+                    <A href="/settings/jobs?setting=pace" attr:class="pace-mark tone-review">
                         <Svg glyph=Glyph::Gauge />
                         <span class="pace-mark-text">"Unthrottled"</span>
                     </A>
