@@ -273,13 +273,19 @@ def layout(page, name, width):
             m["pageScrollHeight"] <= m["pageClientHeight"],
             f"{name} at {width}x{HEIGHT}: no vertical page scroll ({m['pageScrollHeight']} <= {m['pageClientHeight']})",
         ))
-    if name in PROFILE_SCOPES:
+    if name in PROFILE_SCREENS:
         results.extend(profile_layout(page, name, width))
     return results
 
 
-# The Profiles screens, each with the scope its editor opens on: "" for the profile's defaults.
-PROFILE_SCOPES = {"profile": "", "profile-system": GAME_BOY, "new-profile": ""}
+# The Profiles screens. profile-system opens the editor on the Game Boy's system (its DAT's name, GAME_BOY), the
+# others on the profile's defaults.
+PROFILE_SCREENS = {"profile", "profile-system", "new-profile"}
+
+
+def profile_scope(name):
+    """The scope the Profiles screen `name` opens its editor on: "" for the profile's defaults."""
+    return GAME_BOY if name == "profile-system" else ""
 
 
 def profile_layout(page, name, width):
@@ -304,8 +310,8 @@ def profile_layout(page, name, width):
             f"{name} at {width}: the profiles, the editor and the preview stacked in one column",
         ))
     results.append((
-        m["scope"] == PROFILE_SCOPES[name],
-        f"{name} at {width}: the editor opens on {PROFILE_SCOPES[name] or 'your defaults'!r} ({m['scope']!r})",
+        m["scope"] == profile_scope(name),
+        f"{name} at {width}: the editor opens on {profile_scope(name) or 'your defaults'!r} ({m['scope']!r})",
     ))
     return results
 
