@@ -24,27 +24,8 @@ use crate::screens::source_sets::new_library_href;
 
 #[component]
 pub fn Pane(cx: SystemContext) -> impl IntoView {
-    let audited = Memo::new(move |_| cx.facts.with(|f| f.as_ref().is_some_and(|f| f.audited())));
-    let auditing = Memo::new(move |_| {
-        cx.facts
-            .with(|f| f.as_ref().is_some_and(|f| f.auditing.is_some()))
-    });
-    move || {
-        if audited.get() {
-            view! { <Libraries name=cx.name() /> }.into_any()
-        } else {
-            view! {
-                <NextAction line="A library folder is built from the games your latest audit found, so audit it \
-                    first."
-                    .to_string()>
-                    <button type="button" class="primary" disabled=auditing on:click=move |_| cx.audit()>
-                        "Audit"
-                    </button>
-                </NextAction>
-            }
-            .into_any()
-        }
-    }
+    // Its library folders, and making one, need no audit; building one does, and the folder's page says so.
+    view! { <Libraries name=cx.name() /> }
 }
 
 #[derive(Clone, PartialEq)]

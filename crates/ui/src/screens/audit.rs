@@ -549,6 +549,11 @@ impl EntryItem {
         EntryItem { entries, flags, i }
     }
 
+    /// The entry's row in the audit.
+    pub(crate) fn row(&self) -> &stage_select_api::EntryRow {
+        &self.entries.rows[self.i as usize]
+    }
+
     fn entry(&self) -> &Entry {
         &self.entries.rows[self.i as usize].entry
     }
@@ -1013,6 +1018,11 @@ impl GameItem {
     /// The game's index among the audit's games.
     pub(crate) fn index(&self) -> usize {
         self.i as usize
+    }
+
+    /// The game's row in the audit.
+    pub(crate) fn row(&self) -> &stage_select_api::GameRow {
+        &self.games.rows[self.i as usize]
     }
 
     pub(crate) fn game(&self) -> &Game {

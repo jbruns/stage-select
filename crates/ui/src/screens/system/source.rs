@@ -30,7 +30,9 @@ use crate::screens::additions::{AdditionsList, SetView};
 use crate::screens::kept::KeptFiles;
 use crate::screens::permissions::{PermissionsTab, Place};
 use crate::source_set_model::{self as model, Happened, Moment};
-use crate::system_model::{Stage, VIEW, VIEW_ADDITIONS, VIEW_KEPT, count, stage_href};
+use crate::system_model::{
+    HISTORY_SCOPE, PERMISSIONS_SCOPE, Stage, VIEW, VIEW_ADDITIONS, VIEW_KEPT, count, stage_href,
+};
 
 #[component]
 pub fn Pane(cx: SystemContext) -> impl IntoView {
@@ -110,14 +112,17 @@ fn Additions(cx: SystemContext) -> impl IntoView {
 fn Main(cx: SystemContext) -> impl IntoView {
     let live = use_live();
     let name = StoredValue::new(cx.name());
-    // How many kept files and additions, each read as the stage opens and again as jobs settle.
+    // Its DAT, so a change of DAT reads the additions of the new one.
+    let dat = Memo::new(move |_| {
+        cx.facts
+            .with(|f| f.as_ref().map(|f| f.summary.set.dat.clone()))
+    });
+    // How many kept files and additions, each read as the stage opens, again as jobs settle, and as its DAT changes.
     let counts = LocalResource::new(move || {
         live.settled.track();
         cx.refresh.track();
         let name = name.get_value();
-        let system = cx
-            .facts
-            .with_untracked(|f| f.as_ref().map(|f| f.summary.set.dat.clone()));
+        let system = dat.get();
         async move {
             let kept: Vec<SourceKeptFile> =
                 api::get(&model::api_path(&name, Some("kept-files"))).await?;
@@ -184,7 +189,7 @@ fn Main(cx: SystemContext) -> impl IntoView {
         {move || shown.get().and_then(|(_, _, problem)| problem).map(|line| view! { <Unusable cx line /> })}
         {facts}
         <h2 class="stage-sub">"Permissions"</h2>
-        <PermissionsTab place=Place::SourceSet(name.get_value()) />
+        <PermissionsTab place=Place::SourceSet(name.get_value()) scope=PERMISSIONS_SCOPE />
         <h2 class="stage-sub">"History"</h2>
         <History name=name.get_value() />
         <settings::Foot cx />
@@ -452,6 +457,7 @@ fn History(name: String) -> impl IntoView {
         }}
         <List
             id="set-history"
+            scope=HISTORY_SCOPE
             label="History"
             rows
             empty="Nothing has happened to this source set yet."

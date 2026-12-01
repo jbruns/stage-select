@@ -180,7 +180,12 @@ fn detail(row: Row) -> AnyView {
 
 /// The Permissions tab of `place`.
 #[component]
-pub fn PermissionsTab(place: Place) -> impl IntoView {
+pub fn PermissionsTab(
+    place: Place,
+    /// For a page with another list: the prefix of its review's URL keys.
+    #[prop(optional, into)]
+    scope: MaybeProp<String>,
+) -> impl IntoView {
     let place = StoredValue::new(place);
     let live = use_live();
     let refresh = RwSignal::new(0u64);
@@ -234,7 +239,7 @@ pub fn PermissionsTab(place: Place) -> impl IntoView {
                 found
                     .get()
                     .and_then(Result::ok)
-                    .map(|found| shown(found, last.get(), restore, busy))
+                    .map(|found| shown(found, last.get(), restore, busy, scope.get_untracked()))
             }}
         </Pending>
     }
@@ -247,6 +252,7 @@ fn shown(
     last: Option<LastRestore>,
     restore: Callback<(String, Vec<PermissionDifference>)>,
     busy: RwSignal<bool>,
+    scope: Option<String>,
 ) -> AnyView {
     let Some(policy) = found.policy else {
         return view! {
@@ -335,6 +341,7 @@ fn shown(
             empty="Nothing differs from your permission policy."
             summary=Signal::stored(summary)
             placeholder="Filter by path or kind"
+            scope
             detail=Callback::new(detail)
             approve=approve
             help=move || view! {

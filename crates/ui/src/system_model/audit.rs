@@ -11,6 +11,7 @@ use crate::model::{
     COVERED, COVERED_YES, Derived, FINDING, NO_GAME, STATE, STATUS, derive, entry_name, when,
 };
 use crate::parts::status::{FindingStatus, GameCount, SourceSetStatus, Status};
+use crate::system_model::{OLD_ENTRY, OLD_GAME};
 
 /// Waits on you when never audited, after a failed audit, when stale, on claims or needing review.
 pub fn block(facts: &SystemFacts) -> StageBlock {
@@ -257,12 +258,67 @@ impl GamesFilter {
         self.count == Some(GameCount::NoGame)
     }
 
+    /// Whether an Entry of no Game passes: its Finding and derived state, as the games list's Finding and State filters
+    /// narrow the games to those with such an Entry.
+    pub fn keeps_no_game(&self, row: &EntryRow) -> bool {
+        self.finding.is_none_or(|f| row.entry.finding == f)
+            && self.state.is_none_or(|s| derive(&row.entry) == Some(s))
+    }
+
+    /// Whether the Entries of no Game that pass show beside the games: while a Finding or state narrows the games, so
+    /// a Finding counted only among the Entries of no Game (an unmatched file, say) still shows them, and not in the
+    /// view of the Entries of no Game itself.
+    pub fn no_game_beside(&self) -> bool {
+        !self.no_game() && (self.finding.is_some() || self.state.is_some())
+    }
+
     /// Whether a Game of `status` with the Entries `entries` has passes, its coverage aside.
     pub fn keeps(&self, status: GameStatus, game: usize, entries: &GameEntries) -> bool {
         self.count.is_none_or(|c| c.status() == Some(status))
             && self.finding.is_none_or(|f| entries.has(game, f))
             && self.state.is_none_or(|s| entries.has_state(game, s))
     }
+}
+
+/// How the games list keys a Game: by its name, which another Audit of the same DAT keeps, so a checked or open Game
+/// stays that Game, and one gone leaves the list's checks.
+pub fn game_key(row: &GameRow) -> String {
+    row.game.name.clone()
+}
+
+/// The URL changes that open an old link's row, once the Audit loads: `entry`, an Entry by its number, opens its first
+/// Game, or itself among the Entries of no Game; `game`, a Game by its number, opens it by its name. A number the Audit
+/// doesn't have opens nothing rather than another row. Both keys go; nothing changes when neither is given.
+pub fn old_row(
+    entry: Option<&str>,
+    game: Option<&str>,
+    games: &[GameRow],
+    entries: &[EntryRow],
+    index: &GameEntries,
+) -> Vec<(&'static str, Option<String>)> {
+    if entry.is_none() && game.is_none() {
+        return Vec::new();
+    }
+    let mut edit = vec![(OLD_ENTRY, None), (OLD_GAME, None)];
+    let by_seq = |seq: Option<&str>| seq.and_then(|s| s.parse::<u64>().ok());
+    if let Some(seq) = by_seq(entry) {
+        let found = entries.iter().position(|r| r.seq == seq);
+        let owner =
+            found.and_then(|e| (0..games.len()).find(|&g| index.of(g).contains(&(e as u32))));
+        match (found, owner) {
+            (Some(_), Some(g)) => edit.push(("row", Some(game_key(&games[g])))),
+            (Some(_), None) => {
+                edit.push((STATUS, Some(NO_GAME.to_string())));
+                edit.push(("row", Some(seq.to_string())));
+            }
+            (None, _) => edit.push(("row", None)),
+        }
+    } else if let Some(seq) = by_seq(game) {
+        edit.push(("row", games.iter().find(|g| g.seq == seq).map(game_key)));
+    } else {
+        edit.push(("row", None));
+    }
+    edit
 }
 
 /// The URL changes picking `count` makes: it narrows to it, or shows every game for none, clearing the open row and
@@ -481,6 +537,65 @@ mod tests {
         assert!(q("needs-review").keeps(GameStatus::Complete, 1, &index));
         assert!(q("verified").keeps(GameStatus::Complete, 0, &index));
         assert!(q("verified").keeps(GameStatus::Complete, 1, &index));
+    }
+
+    #[test]
+    fn a_finding_or_state_filter_shows_the_entries_of_no_game_that_match_it_too() {
+        let q = |pairs: &'static [(&'static str, &'static str)]| {
+            GamesFilter::from_query(move |k| {
+                pairs.iter().find(|(key, _)| *key == k).map(|(_, v)| *v)
+            })
+        };
+        let unknown = entry("readme.txt", Finding::Unmatched, &[], true);
+        assert!(q(&[("finding", "unmatched")]).keeps_no_game(&unknown));
+        assert!(!q(&[("finding", "misnamed")]).keeps_no_game(&unknown));
+        assert!(q(&[("state", "needs-review")]).keeps_no_game(&unknown));
+        assert!(!q(&[("state", "verified")]).keeps_no_game(&unknown));
+        assert!(q(&[]).keeps_no_game(&unknown));
+        // Beside the games: only while a finding or state narrows them, and not in the no game view itself.
+        assert!(q(&[("finding", "unmatched")]).no_game_beside());
+        assert!(q(&[("state", "needs-review")]).no_game_beside());
+        assert!(!q(&[]).no_game_beside());
+        assert!(!q(&[("status", "none"), ("finding", "unmatched")]).no_game_beside());
+    }
+
+    #[test]
+    fn an_old_links_row_opens_its_game_or_its_entry_of_no_game_or_nothing() {
+        let mut pong = game("Pong", GameStatus::Complete);
+        pong.seq = 10;
+        let mut tank = game("Tank", GameStatus::Missing);
+        tank.seq = 11;
+        let games = [pong, tank];
+        let mut a = entry("Pong.zip", Finding::Matched, &["Pong"], true);
+        a.seq = 20;
+        let mut b = entry("readme.txt", Finding::Unmatched, &[], true);
+        b.seq = 21;
+        let entries = [a, b];
+        let index = GameEntries::new(&games, &entries);
+        let row = |entry: Option<&str>, game: Option<&str>| {
+            old_row(entry, game, &games, &entries, &index)
+        };
+        let has = |edit: &[(&str, Option<String>)], k: &str, v: Option<&str>| {
+            edit.contains(&(k, v.map(str::to_string)))
+        };
+        // An entry of a game opens that game.
+        let edit = row(Some("20"), None);
+        assert!(has(&edit, "row", Some("Pong")) && has(&edit, OLD_ENTRY, None));
+        // An entry of no game opens it among the entries of no game.
+        let edit = row(Some("21"), None);
+        assert!(has(&edit, "row", Some("21")) && has(&edit, STATUS, Some("none")));
+        // A game by its number opens it by its name.
+        let edit = row(None, Some("11"));
+        assert!(has(&edit, "row", Some("Tank")) && has(&edit, OLD_GAME, None));
+        // One the audit doesn't have opens nothing, rather than another row.
+        let edit = row(Some("99"), None);
+        assert!(has(&edit, "row", None) && has(&edit, OLD_ENTRY, None));
+        assert!(row(None, None).is_empty());
+    }
+
+    #[test]
+    fn a_games_row_is_keyed_by_its_name_so_a_check_survives_another_audit() {
+        assert_eq!(game_key(&game("Pong", GameStatus::Complete)), "Pong");
     }
 
     #[test]

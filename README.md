@@ -2750,7 +2750,7 @@ Its screens:
   a more actions menu (**Check for changes**, **Preview a selection**, **New library folder**, **Change DAT…**). Under
   the head, a pipeline of five stages, **Source**, **Audit**, **Repair**, **Select** and **Build**, each a block with
   its state and one figure; a stage waiting on you says so in its first line, and a failed one is drawn in the failed
-  tone. Open one by clicking it, or move between them with the arrow keys. `/systems/<name>` opens the first stage
+  tone. Open one by clicking it, or move between them with the arrow keys and open one with Enter or Space. `/systems/<name>` opens the first stage
   that waits on you (Source when its folder can't be used; Audit when it was never audited, its latest audit failed,
   or it is stale, on claims or needs review; Repair while a repair plan is open; Select while a game group waits on
   your choice; Build while a library folder has a plan open, drift, or is incomplete or stale), else Audit. A list's
@@ -2785,9 +2785,11 @@ Its screens:
     you keep and none of which counts as missing. When the clone lists aren't there, it says your coverage couldn't be
     applied and the counts are the whole DAT's. **No game** counts the entries that belong to no game of the DAT and
     lists them, one row each. The entries by finding each show the games with such an entry, as the **Finding** filter
-    does; the **State** filter shows the games with an entry verified, or one that needs review. Each game's **Finding** is the worst finding among its entries and how many it has; open a game to see its
+    does; the **State** filter shows the games with an entry verified, or one that needs review. While either narrows the
+    games, the entries of no game it matches list under them, and **No game** applies both too. Each game's **Finding** is the worst finding among its entries and how many it has; open a game to see its
     status, placement and ROMs, then each of its entries with its finding, reason, evidence, algorithms and header.
-    Check games to export them: **Export as a fixdat** and **Export as CSV** download a fixdat or have/miss CSV of
+    Check games to export them (a checked game stays checked across audits, by its name): **Export as a fixdat** and
+    **Export as CSV**, on the list's selection bar, download a fixdat or have/miss CSV of
     only the games you checked. When the latest audit found games incomplete that no repair can fill, because nothing
     in your source set, your ingest folders or, for a `.cue` sheet, the cue packs you imported for its DAT holds what
     they lack, a **Repairs** strip counts them as **No repair can fill**, and a list of them follows: open one to see

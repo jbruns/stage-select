@@ -505,6 +505,13 @@ files and leave the page alone. A stage that is empty or blocked shows `NextActi
 that takes it. `settings::Column` is the slot beside the stage for the settings column; until it is filled, the
 settings sit at the foot of the Source stage (`settings::Foot`).
 
+The pipeline's five tabs stay mounted; each reads its block and whether it is open, so opening a stage keeps the
+focus on its tab. Enter and Space open a tab. The Source stage's History and Permissions lists are scoped
+(`history-…`, `permissions-…`). The Audit stage keys a game by its name (`system_model::audit::game_key`), so a check
+or an open row means the same game after another audit. `landing` carries an old link's open row as `entry` or
+`game` (by its number), which the Audit stage turns into the game's name, or the entry among the entries of no game,
+once the audit loads (`old_row`), and moves History's and Permissions' list keys into their scopes.
+
 A failed audit is `SourceSetStatus::AuditFailed`, derived in the workbench (`system_model::failed_audit`) from
 `/failed-jobs`: the latest final audit job of the source set failed, and no audit has finished since.
 

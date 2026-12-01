@@ -183,7 +183,7 @@ fn Page(set: SourceSetRecord) -> impl IntoView {
         let summary = loaded.summary;
         let failed = failed_audit(
             loaded.failed.iter().chain(jobs.iter()),
-            &name,
+            &summary.set,
             summary.latest.as_ref(),
         )
         .cloned();
@@ -264,7 +264,10 @@ fn Page(set: SourceSetRecord) -> impl IntoView {
                 _ if good.with(Option::is_none) => view! { <Loading what="its status" /> }.into_any(),
                 _ => ().into_any(),
             }}
-            {move || stage.get().map(|open| view! { <Pipeline cx open /> })}
+            // Mounted once its facts are here and kept, so opening a stage moves the selection, not the focus.
+            <Show when=move || facts.with(Option::is_some)>
+                <Pipeline cx stage />
+            </Show>
             <div class="system-work">
                 <section
                     class="stage-pane"
@@ -431,7 +434,7 @@ fn Head(
 /// The five stages in a row, each with its state, one figure and two facts, as a tab list: the open stage is the one
 /// tab stop, and the arrow keys, Home and End move between them.
 #[component]
-fn Pipeline(cx: SystemContext, open: Stage) -> impl IntoView {
+fn Pipeline(cx: SystemContext, stage: Memo<Option<Stage>>) -> impl IntoView {
     let row = NodeRef::<html::Div>::new();
     let focus = move |at: usize| {
         let link = row
@@ -444,23 +447,35 @@ fn Pipeline(cx: SystemContext, open: Stage) -> impl IntoView {
         }
     };
     let blocks = Memo::new(move |_| cx.facts.with(|f| f.as_ref().map(blocks)));
+    // The five tabs stay mounted: each reads its own block and whether it is open, so neither a reload of the facts
+    // nor opening a stage replaces the element that has the focus.
+    let tabs = Stage::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(at, tab)| {
+            let block = Memo::new(move |_| blocks.with(|b| b.as_ref().map(|b| b[at].1.clone())));
+            let open = Signal::derive(move || stage.get() == Some(tab));
+            let on_keydown = move |ev: web_sys::KeyboardEvent| {
+                if let Some(to) = step(at, Stage::ALL.len(), &ev.key()) {
+                    ev.prevent_default();
+                    focus(to);
+                } else if ev.key() == " " {
+                    // A tab opens on Space as on Enter; a link alone would scroll the page.
+                    ev.prevent_default();
+                    if let Some(link) = ev
+                        .current_target()
+                        .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
+                    {
+                        link.click();
+                    }
+                }
+            };
+            view! { <StageLink cx stage=tab block open on_keydown /> }
+        })
+        .collect_view();
     view! {
         <div class="pipeline" role="tablist" aria-label="Stages of this system" node_ref=row>
-            {move || blocks.get().map(|blocks| {
-                blocks
-                    .into_iter()
-                    .enumerate()
-                    .map(|(at, (stage, block))| {
-                        let on_keydown = move |ev: web_sys::KeyboardEvent| {
-                            if let Some(to) = step(at, Stage::ALL.len(), &ev.key()) {
-                                ev.prevent_default();
-                                focus(to);
-                            }
-                        };
-                        view! { <StageLink cx stage block open=stage == open on_keydown /> }
-                    })
-                    .collect_view()
-            })}
+            {tabs}
         </div>
     }
 }
@@ -469,54 +484,71 @@ fn Pipeline(cx: SystemContext, open: Stage) -> impl IntoView {
 fn StageLink(
     cx: SystemContext,
     stage: Stage,
-    block: StageBlock,
-    open: bool,
+    block: Memo<Option<StageBlock>>,
+    open: Signal<bool>,
     on_keydown: impl FnMut(web_sys::KeyboardEvent) + 'static,
 ) -> impl IntoView {
-    let look = block.state;
-    let long = block.figure.chars().count() > 9;
-    let class = format!(
-        "stage{}{}{}",
-        if block.waits { " waits" } else { "" },
-        if block.off { " off" } else { "" },
-        if look.tone == crate::parts::status::Tone::Failed {
-            " fails"
-        } else {
-            ""
-        },
-    );
-    let label = format!(
-        "{} {}: {}. {}. {}. {}.",
-        stage.number(),
-        stage.label(),
-        look.label,
-        block.figure,
-        block.first,
-        block.second
-    );
+    let read = move |f: fn(&StageBlock) -> String| {
+        move || block.with(|b| b.as_ref().map(f).unwrap_or_default())
+    };
+    let class = move || {
+        block.with(|b| {
+            b.as_ref().map_or("stage".to_string(), |b| {
+                format!(
+                    "stage{}{}{}",
+                    if b.waits { " waits" } else { "" },
+                    if b.off { " off" } else { "" },
+                    if b.state.tone == crate::parts::status::Tone::Failed {
+                        " fails"
+                    } else {
+                        ""
+                    },
+                )
+            })
+        })
+    };
+    let label = move || {
+        block.with(|b| {
+            b.as_ref().map(|b| {
+                format!(
+                    "{} {}: {}. {}. {}. {}.",
+                    stage.number(),
+                    stage.label(),
+                    b.state.label,
+                    b.figure,
+                    b.first,
+                    b.second
+                )
+            })
+        })
+    };
+    let look = move || block.with(|b| b.as_ref().map(|b| b.state));
+    let long = move || block.with(|b| b.as_ref().is_some_and(|b| b.figure.chars().count() > 9));
     view! {
         <a
             href=stage_href(&cx.name(), stage)
             class=class
             id=format!("stage-{}", stage.slug())
             role="tab"
-            aria-selected=open.to_string()
+            aria-selected=move || open.get().to_string()
             aria-controls="stage-pane"
             aria-label=label
-            tabindex=if open { "0" } else { "-1" }
+            tabindex=move || if open.get() { "0" } else { "-1" }
             on:keydown=on_keydown
         >
             <span class="top" aria-hidden="true">
                 <span class="n">{stage.number()}</span>
                 <span class="nm">{stage.label()}</span>
-                <span class=format!("state {}", look.tone.class())>
-                    <Icon glyph=look.glyph label=look.label tab_stop=false />
-                    <span class="word">{look.label}</span>
-                </span>
+                {move || look().map(|look| view! {
+                    <span class=format!("state {}", look.tone.class())>
+                        <Icon glyph=look.glyph label=look.label tab_stop=false />
+                        <span class="word">{look.label}</span>
+                    </span>
+                })}
             </span>
-            <span class="fig" class:long=long aria-hidden="true">{block.figure}</span>
-            <span class="f1" aria-hidden="true">{block.first}</span>
-            <span class="f2" aria-hidden="true">{block.second}</span>
+            <span class="fig" class:long=long aria-hidden="true">{read(|b| b.figure.clone())}</span>
+            <span class="f1" aria-hidden="true">{read(|b| b.first.clone())}</span>
+            <span class="f2" aria-hidden="true">{read(|b| b.second.clone())}</span>
         </a>
     }
 }

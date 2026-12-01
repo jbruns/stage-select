@@ -34,28 +34,13 @@ pub fn Pane(cx: SystemContext) -> impl IntoView {
             })
         })
     });
-    let audited = Memo::new(move |_| cx.facts.with(|f| f.as_ref().is_some_and(|f| f.audited())));
-    let auditing = Memo::new(move |_| {
-        cx.facts
-            .with(|f| f.as_ref().is_some_and(|f| f.auditing.is_some()))
-    });
     view! {
         {move || match selections.get() {
             None => view! { <Loading what="its selections" /> }.into_any(),
             Some(Err(message)) => view! { <Problem message /> }.into_any(),
-            Some(Ok(records)) if records.is_empty() && !audited.get() => view! {
-                <NextAction line="No selection made yet. A selection keeps the releases its profile prefers of the \
-                    games your latest audit found, so audit it first."
-                    .to_string()>
-                    <button type="button" class="primary" disabled=auditing on:click=move |_| cx.audit()>
-                        "Audit"
-                    </button>
-                </NextAction>
-            }
-            .into_any(),
             Some(Ok(records)) if records.is_empty() => view! {
                 <NextAction line="No selection made yet. Preview one to see which release of each game group a \
-                    selection profile keeps."
+                    selection profile keeps; a preview needs no audit."
                     .to_string()>
                     <A href=preview_href(&name.get_value()) attr:class="button primary">
                         "Preview a selection"

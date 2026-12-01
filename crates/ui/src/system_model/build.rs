@@ -8,14 +8,8 @@ pub fn block(facts: &SystemFacts) -> StageBlock {
     let n = facts.folders.len();
     let Some(worst) = highest(facts.folders.iter().copied()) else {
         return StageBlock::new(StageState::NoFolder, "0")
-            .facts(
-                "No library folder",
-                if facts.audited() {
-                    "Make one to build into"
-                } else {
-                    "Audit first"
-                },
-            )
+            // Making one needs no audit, only building it does.
+            .facts("No library folder", "Make one to build into")
             .off(!facts.audited());
     };
     let waits = facts.folders.iter().any(|s| {
@@ -40,6 +34,13 @@ pub fn block(facts: &SystemFacts) -> StageBlock {
 mod tests {
     use super::super::tests::{facts, verified};
     use super::*;
+
+    #[test]
+    fn before_the_first_audit_the_build_stage_still_offers_making_a_library_folder() {
+        let b = block(&facts());
+        assert!(b.off, "dashed: nothing is built yet");
+        assert_eq!(b.second, "Make one to build into");
+    }
 
     #[test]
     fn the_build_stage_waits_on_an_open_plan_drift_incomplete_or_stale() {

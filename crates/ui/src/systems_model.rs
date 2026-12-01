@@ -223,7 +223,7 @@ pub fn systems(summaries: &[SourceSetSummary], jobs: &[Job], failed: &[Job]) -> 
             let mut facts = source_set_model::facts(summary, running.contains(&summary.set.name));
             facts.audit_failed = crate::system_model::failed_audit(
                 failed.iter().chain(jobs),
-                &summary.set.name,
+                &summary.set,
                 summary.latest.as_ref(),
             )
             .is_some();

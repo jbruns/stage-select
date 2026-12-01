@@ -87,7 +87,9 @@ every kept file of a place is refused until one place is chosen; kept-deletion-o
 library folder's own deletion review lands on that review in Activity. On the system page (the system-* screens and
 the old source-set ones), the pipeline shows five stages with the path's stage the one selected and no `tab` left in
 the query, each lands on the stage LANDS_ON names (an old `?tab=` link redirects to its stage), system-audit-failed
-says what failed and offers "Audit again", and system-audit-no-game lists the entries of no game. Later slices add
+says what failed and offers "Audit again", system-audit-no-game lists the entries of no game, and
+system-audit-unmatched (the Unmatched finding filter) lists the unmatched entries of no game beside the games;
+system-keys opens stages by Enter and Space from the pipeline and asserts the focus stays on the stage opened. Later slices add
 theirs to LAYOUT_SCREENS and `layout`.
 """
 
@@ -140,6 +142,8 @@ SCREENS = {
     "system-source": "/systems/{findings_set}/source",
     "system-audit": "/systems/{findings_set}/audit",
     "system-audit-no-game": "/systems/{findings_set}/audit?status=none",
+    "system-audit-unmatched": "/systems/{findings_set}/audit?finding=unmatched",
+    "system-keys": "/systems/{findings_set}/audit",
     "system-audit-failed": "/systems/{failed_set}/audit",
     "system-repair": "/systems/{findings_set}/repair",
     "system-select": "/systems/{selected_set}/select",
@@ -269,7 +273,8 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "activity-kept", "activity-kept-place", "kept-across", "kept-deletion", "library-kept",
                   "kept-deletion-old-link",
                   "source-set-repair", "source-set-kept", "system-source", "system-audit", "system-audit-no-game",
-                  "system-audit-failed", "system-repair", "system-select", "system-build"}
+                  "system-audit-failed", "system-repair", "system-select", "system-build",
+                  "system-audit-unmatched", "system-keys"}
 
 # The stage each system screen opens, by the path it lands on: an old `?tab=` link redirects to its stage, and a bare
 # `/systems/<name>` to the first stage waiting on you, else Audit.
@@ -280,6 +285,7 @@ LANDS_ON = {
     "system-source": "source",
     "system-audit": "audit",
     "system-audit-no-game": "audit",
+    "system-audit-unmatched": "audit",
     "system-audit-failed": "audit",
     "system-repair": "repair",
     "system-select": "select",
@@ -297,8 +303,8 @@ PIPELINE = """
     tab: new URLSearchParams(location.search).get('tab'),
     failed: document.querySelector('.stage-pane .message, .stage-pane [role=alert], .stage-pane .stage-empty')
       ?.textContent ?? '',
-    noGameRows: document.querySelector('.stage-pane [role=grid][aria-label="Entries of no game"]')
-      ?.querySelectorAll('.list-row').length ?? 0,
+    noGameRows: [...document.querySelectorAll('.stage-pane [role=grid][aria-label="Entries of no game"]')]
+      .reduce((n, g) => n + g.querySelectorAll('.list-row').length, 0),
   };
 }
 """
@@ -352,7 +358,7 @@ def layout(page, name, width):
                 "failed" in p["failed"] and "Audit again" in p["failed"],
                 f"{name} at {width}: the audit stage says what failed and offers Audit again ({p['failed'][:80]!r})",
             ))
-        if name == "system-audit-no-game":
+        if name in ("system-audit-no-game", "system-audit-unmatched"):
             results.append((
                 p["noGameRows"] > 0,
                 f"{name} at {width}: the entries of no game are listed ({p['noGameRows']} rows)",
@@ -442,6 +448,28 @@ def rail_end(page):
         m["shows"],
         f"systems-rail-end: the open system's mark shows in the rail after collapsing "
         f"({m['top']}..{m['bottom']} within {m['viewTop']}..{m['viewBottom']})",
+    ))
+    return page
+
+
+def stage_keys(page):
+    """The pipeline by keyboard: Right moves the focus to the next stage, Enter opens it and Space the one after, and
+    the focus stays on the stage opened, since opening one keeps the tabs mounted."""
+    page.locator("#stage-audit").focus()
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("Enter")
+    page.wait_for_url("**/repair")
+    page.wait_for_timeout(300)
+    after_enter = page.evaluate("() => document.activeElement?.id")
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press(" ")
+    page.wait_for_url("**/select")
+    page.wait_for_timeout(300)
+    after_space = page.evaluate("() => document.activeElement?.id")
+    DRIVEN_CHECKS.append((
+        after_enter == "stage-repair" and after_space == "stage-select",
+        f"system-keys: Enter and Space open a stage and its tab keeps the focus "
+        f"(after Enter {after_enter!r}, after Space {after_space!r})",
     ))
     return page
 
@@ -669,6 +697,7 @@ DRIVEN = {
     "root-register": root_register,
     "root-edit": root_edit,
     "source-set-register": source_set_register,
+    "system-keys": stage_keys,
     "folder-picker": folder_picker,
     "source-set-about": source_set_about,
 }

@@ -11,7 +11,9 @@ pub mod repair;
 pub mod select;
 pub mod source;
 
-use stage_select_api::{AuditSummary, Job, JobKind, JobState, SelectionRecord, SourceSetSummary};
+use stage_select_api::{
+    AuditSummary, Job, JobKind, JobState, SelectionRecord, SourceSetRecord, SourceSetSummary,
+};
 
 use crate::parts::status::{LibraryStatus, Look, PlanState, SourceSetStatus, Status};
 use crate::parts::url_state::encode;
@@ -95,8 +97,39 @@ pub fn old_tab(tab: &str) -> Option<(Stage, Option<&'static str>)> {
     })
 }
 
-/// Where `/systems/<name>` lands, given its query's `pairs`: the stage its old `tab` names, its other keys kept and the
-/// tab dropped, or else `open`, the stage the page opens on.
+/// The URL key of an old link's open entry, which the Audit stage translates into its game (or the entries of no
+/// game) once the audit loads.
+pub const OLD_ENTRY: &str = "entry";
+/// The URL key of an old link's open game, by its number in the audit, which the Audit stage translates into its name.
+pub const OLD_GAME: &str = "game";
+/// The URL scopes of the Source stage's two lists, so each keeps its own filter, sort, open row and checks.
+pub const HISTORY_SCOPE: &str = "history";
+pub const PERMISSIONS_SCOPE: &str = "permissions";
+
+/// The list keys a scoped list prefixes with its scope.
+const LIST_KEYS: [&str; 5] = ["q", "sort", "row", "sel", "all"];
+
+/// An old tab's query key as the stage it lands on reads it: renamed, or `None` to drop it. The Entries tab's open
+/// row names an entry and its checked rows entries, and the Games tab's its games by number, none of which the games
+/// list keys by; its sorts the games list has stay. History's and Permissions' list keys move into their scopes.
+fn old_key(tab: &str, key: &str, value: &str) -> Option<String> {
+    let descending = value.strip_prefix('-').unwrap_or(value);
+    match (tab, key) {
+        ("entries", "row") => Some(OLD_ENTRY.into()),
+        ("games", "row") => Some(OLD_GAME.into()),
+        ("entries" | "games", "sel" | "all") => None,
+        ("entries", "algorithm") => None,
+        ("entries", "sort") => matches!(descending, "finding" | "status").then(|| key.into()),
+        ("history", k) if LIST_KEYS.contains(&k) => Some(format!("{HISTORY_SCOPE}-{k}")),
+        ("permissions", k) if LIST_KEYS.contains(&k) || matches!(k, "kind" | "outcome") => {
+            Some(format!("{PERMISSIONS_SCOPE}-{k}"))
+        }
+        _ => Some(key.into()),
+    }
+}
+
+/// Where `/systems/<name>` lands, given its query's `pairs`: the stage its old `tab` names, its other keys kept as
+/// that stage reads them (`old_key`) and the tab dropped, or else `open`, the stage the page opens on.
 pub fn landing(name: &str, pairs: &[(String, String)], open: Stage) -> String {
     let tab = pairs
         .iter()
@@ -106,7 +139,10 @@ pub fn landing(name: &str, pairs: &[(String, String)], open: Stage) -> String {
     let mut kept: Vec<(String, String)> = pairs
         .iter()
         .filter(|(k, _)| k != "tab" && k != VIEW)
-        .cloned()
+        .filter_map(|(k, v)| match tab {
+            Some(tab) => old_key(tab, k, v).map(|k| (k, v.clone())),
+            None => Some((k.clone(), v.clone())),
+        })
         .collect();
     if let Some(view) = view {
         kept.push((VIEW.to_string(), view.to_string()));
@@ -124,17 +160,23 @@ pub fn landing(name: &str, pairs: &[(String, String)], open: Stage) -> String {
     }
 }
 
-/// The Audit Job that failed for the Source Set `name` and leaves it failed: the newest of its Audit Jobs among `jobs`
-/// that has ended, when that one failed and no Audit has finished since, `latest` being its latest finished Audit.
+/// The Audit Job that failed for the Source Set `set` and leaves it failed: the newest of its Audit Jobs among `jobs`
+/// since it was registered that has ended, when that one failed and no Audit has finished since, `latest` being its latest finished Audit.
 /// `jobs` are `/failed-jobs` and the live book together, so one may appear twice.
 pub fn failed_audit<'a>(
     jobs: impl IntoIterator<Item = &'a Job>,
-    name: &str,
+    set: &SourceSetRecord,
     latest: Option<&AuditSummary>,
 ) -> Option<&'a Job> {
+    // A job made before this registration was of a source set unregistered since, under the same name.
     let job = jobs
         .into_iter()
-        .filter(|j| j.kind == JobKind::Audit && j.source_set == name && j.state.is_final())
+        .filter(|j| {
+            j.kind == JobKind::Audit
+                && j.source_set == set.name
+                && j.state.is_final()
+                && !stage_select_api::earlier(&j.created_at, &set.added_at)
+        })
         .max_by_key(|j| j.id)?;
     let ended = job.finished_at.as_deref().unwrap_or(&job.created_at);
     (job.state == JobState::Failed
@@ -482,18 +524,97 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_old_entries_or_games_link_names_its_row_for_the_audit_stage_to_translate() {
+        let pairs = |p: &[(&str, &str)]| -> Vec<(String, String)> {
+            p.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        // An entry's row is an entry, not a game: the stage finds its game once the audit loads.
+        assert_eq!(
+            landing(
+                "NES",
+                &pairs(&[
+                    ("tab", "entries"),
+                    ("row", "7"),
+                    ("sel", "1,2"),
+                    ("finding", "unmatched")
+                ]),
+                Stage::Audit
+            ),
+            "/systems/NES/audit?entry=7&finding=unmatched"
+        );
+        // An entries-only sort or filter goes; one the games list has stays.
+        assert_eq!(
+            landing(
+                "NES",
+                &pairs(&[
+                    ("tab", "entries"),
+                    ("sort", "-name"),
+                    ("algorithm", "crc32")
+                ]),
+                Stage::Audit
+            ),
+            "/systems/NES/audit"
+        );
+        assert_eq!(
+            landing(
+                "NES",
+                &pairs(&[("tab", "entries"), ("sort", "-finding")]),
+                Stage::Audit
+            ),
+            "/systems/NES/audit?sort=-finding"
+        );
+        // A game's row was its number in the audit; the games list keys a game by its name.
+        assert_eq!(
+            landing(
+                "NES",
+                &pairs(&[("tab", "games"), ("row", "3"), ("sort", "name")]),
+                Stage::Audit
+            ),
+            "/systems/NES/audit?game=3&sort=name"
+        );
+    }
+
+    #[test]
+    fn an_old_history_or_permissions_link_keeps_its_list_state_in_that_lists_own_keys() {
+        let pairs = |p: &[(&str, &str)]| -> Vec<(String, String)> {
+            p.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            landing(
+                "NES",
+                &pairs(&[("tab", "history"), ("q", "build"), ("row", "audit-4")]),
+                Stage::Audit
+            ),
+            "/systems/NES/source?history-q=build&history-row=audit-4"
+        );
+        assert_eq!(
+            landing(
+                "NES",
+                &pairs(&[("tab", "permissions"), ("sort", "-path")]),
+                Stage::Audit
+            ),
+            "/systems/NES/source?permissions-sort=-path"
+        );
+    }
+
+    #[test]
     fn a_failed_audit_job_fails_the_system_until_an_audit_finishes_after_it() {
+        let nes = set();
         let latest = audit(4, "2026-11-30T03:45:00Z");
         let failed = job(9, JobKind::Audit, JobState::Failed, "2026-11-30T03:58:00Z");
         assert_eq!(
-            failed_audit([&failed], "NES", Some(&latest)).map(|j| j.id),
+            failed_audit([&failed], &nes, Some(&latest)).map(|j| j.id),
             Some(9)
         );
         // Never audited: its first audit failed.
-        assert_eq!(failed_audit([&failed], "NES", None).map(|j| j.id), Some(9));
+        assert_eq!(failed_audit([&failed], &nes, None).map(|j| j.id), Some(9));
         // An audit finished since.
         let later = audit(5, "2026-11-30T04:10:00.5Z");
-        assert_eq!(failed_audit([&failed], "NES", Some(&later)), None);
+        assert_eq!(failed_audit([&failed], &nes, Some(&later)), None);
         // A newer audit job ended otherwise, such as interrupted.
         let cancelled = job(
             10,
@@ -502,7 +623,7 @@ pub(crate) mod tests {
             "2026-11-30T04:00:00Z",
         );
         assert_eq!(
-            failed_audit([&failed, &cancelled], "NES", Some(&latest)),
+            failed_audit([&failed, &cancelled], &nes, Some(&latest)),
             None
         );
         // One still running doesn't end the failure: no audit has finished since.
@@ -513,13 +634,32 @@ pub(crate) mod tests {
             "2026-11-30T04:05:00Z",
         );
         assert_eq!(
-            failed_audit([&failed, &running], "NES", Some(&latest)).map(|j| j.id),
+            failed_audit([&failed, &running], &nes, Some(&latest)).map(|j| j.id),
             Some(9)
         );
         // Only audits of this source set count.
         let build = job(12, JobKind::Build, JobState::Failed, "2026-11-30T04:06:00Z");
-        assert_eq!(failed_audit([&build], "NES", Some(&latest)), None);
-        assert_eq!(failed_audit([&failed], "SNES", Some(&latest)), None);
+        assert_eq!(failed_audit([&build], &nes, Some(&latest)), None);
+        let snes = SourceSetRecord {
+            name: "SNES".into(),
+            ..set()
+        };
+        assert_eq!(failed_audit([&failed], &snes, Some(&latest)), None);
+    }
+
+    #[test]
+    fn a_source_set_registered_again_under_the_same_name_inherits_no_failed_audit() {
+        let failed = job(9, JobKind::Audit, JobState::Failed, "2026-11-30T03:58:00Z");
+        let again = SourceSetRecord {
+            added_at: "2026-11-30T05:00:00Z".into(),
+            ..set()
+        };
+        assert_eq!(failed_audit([&failed], &again, None), None);
+        let since = job(10, JobKind::Audit, JobState::Failed, "2026-11-30T05:01:00Z");
+        assert_eq!(
+            failed_audit([&failed, &since], &again, None).map(|j| j.id),
+            Some(10)
+        );
     }
 
     #[test]

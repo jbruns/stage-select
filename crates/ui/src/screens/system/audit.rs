@@ -39,8 +39,9 @@ use crate::screens::source_sets::stale_lines;
 use crate::source_set_model as set_model;
 use crate::summary_model;
 use crate::system_model::audit::{
-    GameEntries, GamesFilter, attachment_name, counts, from_line, pick_count,
+    GameEntries, GamesFilter, attachment_name, counts, from_line, game_key, old_row, pick_count,
 };
+use crate::system_model::{OLD_ENTRY, OLD_GAME};
 use crate::system_model::{Stage, stage_href};
 
 #[component]
@@ -318,7 +319,7 @@ impl ListRow for GameLine {
     }
 
     fn key(&self) -> String {
-        self.game.key()
+        game_key(self.game.row())
     }
 
     fn title(&self) -> String {
@@ -385,17 +386,62 @@ fn GamesList(cx: SystemContext, indexed: Indexed, rule: Option<HeaderRule>) -> i
     let query = use_query_map();
     let filter = Memo::new(move |_| query.with(|q| GamesFilter::from_query(|k| q.get_str(k))));
     let no_game = Memo::new(move |_| filter.with(GamesFilter::no_game));
+    let beside = Memo::new(move |_| filter.with(GamesFilter::no_game_beside));
+    // An old link's open entry or game, by its number, opens its game by name once the audit is here.
+    let edit = use_query_edit();
+    let old = {
+        let indexed = indexed.clone();
+        move || {
+            let (entry, game) = query.with_untracked(|q| (q.get(OLD_ENTRY), q.get(OLD_GAME)));
+            let Indexed { loaded, entries } = &indexed;
+            old_row(
+                entry.as_deref(),
+                game.as_deref(),
+                &loaded.games.rows,
+                &loaded.entries.rows,
+                entries,
+            )
+        }
+    };
+    Effect::new(move || {
+        let change = old();
+        if !change.is_empty() {
+            edit.run(change);
+        }
+    });
     let indexed = StoredValue::new(indexed);
     view! {
         {flags_notice(flags)}
         {move || {
             let indexed = indexed.get_value();
             if no_game.get() {
-                view! { <NoGameList indexed flags /> }.into_any()
+                view! { <NoGameList indexed flags filter /> }.into_any()
             } else {
-                view! { <GameRows cx indexed flags folders filter rule /> }.into_any()
+                view! {
+                    <GameRows cx indexed=indexed.clone() flags folders filter rule />
+                    {move || beside.get().then(|| view! { <NoGameBeside indexed=indexed.clone() flags filter /> })}
+                }
+                .into_any()
             }
         }}
+    }
+}
+
+/// The finding and state filters of the games list, and of the entries of no game, in the URL.
+fn finding_and_state() -> impl IntoView {
+    view! {
+        {crate::screens::audit::url_select(
+            "Finding",
+            FINDING,
+            Finding::ALL.iter().map(|f| (f.as_str(), crate::model::finding_label(*f))).collect(),
+            false,
+        )}
+        {crate::screens::audit::url_select(
+            "State",
+            STATE,
+            [Derived::Verified, Derived::NeedsReview].map(|d| (d.slug(), d.label())).to_vec(),
+            false,
+        )}
     }
 }
 
@@ -516,20 +562,8 @@ fn GameRows(
             placeholder="Filter by game, file or absent ROM"
             keep
             actions
-            filters=move || view! {
-                {crate::screens::audit::url_select(
-                    "Finding",
-                    FINDING,
-                    Finding::ALL.iter().map(|f| (f.as_str(), crate::model::finding_label(*f))).collect(),
-                    false,
-                )}
-                {crate::screens::audit::url_select(
-                    "State",
-                    STATE,
-                    [Derived::Verified, Derived::NeedsReview].map(|d| (d.slug(), d.label())).to_vec(),
-                    false,
-                )}
-            }
+            checks="games"
+            filters=finding_and_state
             legend=move || view! { <LegendStrip looks list="games" /> }
             detail=Callback::new(move |row: GameLine| game_line_detail(&row, rule, folders, flags))
         />
@@ -579,12 +613,11 @@ fn game_line_detail(
     .into_any()
 }
 
-/// The entries that belong to no game, one row each.
-#[component]
-fn NoGameList(indexed: Indexed, flags: Memo<FlagsNow>) -> impl IntoView {
+/// The entries that belong to no game, as rows.
+fn no_game_rows(indexed: Indexed, flags: Memo<FlagsNow>) -> Memo<Arc<Vec<EntryItem>>> {
     let Indexed { loaded, entries } = indexed;
     let all = loaded.entries.clone();
-    let rows = Memo::new_with_compare(
+    Memo::new_with_compare(
         move |_| {
             let flags = flags.get();
             Arc::new(
@@ -596,7 +629,24 @@ fn NoGameList(indexed: Indexed, flags: Memo<FlagsNow>) -> impl IntoView {
             )
         },
         |_, _| true,
-    );
+    )
+}
+
+/// What a finding and state filter keep of the entries of no game.
+fn no_game_keep(filter: Memo<GamesFilter>) -> Signal<Keep<EntryItem>> {
+    Signal::derive(move || {
+        let filter = filter.get();
+        (filter.finding.is_some() || filter.state.is_some()).then(|| {
+            Arc::new(move |row: &EntryItem| filter.keeps_no_game(row.row()))
+                as Arc<dyn Fn(&EntryItem) -> bool + Send + Sync>
+        })
+    })
+}
+
+/// The entries that belong to no game, one row each, narrowed by the finding and state filters too.
+#[component]
+fn NoGameList(indexed: Indexed, flags: Memo<FlagsNow>, filter: Memo<GamesFilter>) -> impl IntoView {
+    let rows = no_game_rows(indexed, flags);
     let looks =
         Memo::new(move |_| rows.with(|r| present_looks(r.iter().map(EntryItem::finding_status))));
     view! {
@@ -606,9 +656,54 @@ fn NoGameList(indexed: Indexed, flags: Memo<FlagsNow>) -> impl IntoView {
             rows
             empty="Every entry belongs to a game."
             placeholder="Filter by entry name"
+            keep=no_game_keep(filter)
+            filters=finding_and_state
             legend=move || view! { <LegendStrip looks list="no-game" /> }
             detail=Callback::new(|row: EntryItem| entry_detail(&row))
         />
+    }
+}
+
+/// Under the games while a finding or state narrows them: the entries of no game it matches, in a list of their own
+/// URL keys, so a finding counted only among them (an unmatched file, say) shows where it is. Nothing shows while none
+/// matches.
+#[component]
+fn NoGameBeside(
+    indexed: Indexed,
+    flags: Memo<FlagsNow>,
+    filter: Memo<GamesFilter>,
+) -> impl IntoView {
+    let rows = no_game_rows(indexed, flags);
+    let matching = Memo::new(move |_| {
+        let filter = filter.get();
+        rows.with(|r| r.iter().filter(|e| filter.keeps_no_game(e.row())).count())
+    });
+    let looks =
+        Memo::new(move |_| rows.with(|r| present_looks(r.iter().map(EntryItem::finding_status))));
+    move || {
+        (matching.get() > 0).then(|| {
+            view! {
+                <h3 class="stage-sub">"Entries of no game"</h3>
+                <p class="note">
+                    {crate::system_model::count(
+                        matching.get(),
+                        "entry that belongs to no game matches the filter.",
+                        "entries that belong to no game match the filter.",
+                    )}
+                </p>
+                <List
+                    id="no-game-beside"
+                    label="Entries of no game"
+                    scope="no-game"
+                    rows
+                    empty="No entry of no game matches."
+                    placeholder="Filter by entry name"
+                    keep=no_game_keep(filter)
+                    legend=move || view! { <LegendStrip looks list="no-game-beside" /> }
+                    detail=Callback::new(|row: EntryItem| entry_detail(&row))
+                />
+            }
+        })
     }
 }
 
