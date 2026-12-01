@@ -1020,7 +1020,7 @@ impl Status for KeptRestoreKind {
                 Glyph::CircleCheck,
                 Tone::Good,
                 "Restored",
-                "Back where it was, for your next audit to read.",
+                "Back where it was, for your next audit or scan to read.",
             ),
         }
     }

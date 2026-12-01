@@ -1,7 +1,7 @@
 //! The one kept-files view, wherever kept files are shown: a Library Folder's, an Ingest Folder's, a Source Set's and
 //! an Additions Set's, each with deleting the ones you check through a deletion you approve, and every folder's at once
-//! on Activity, which links each file to its folder. A Source Set's kept files can also be restored, each back where it
-//! was, through a restore you approve. The pure logic is in `kept_model`.
+//! on Activity, which links each file to its folder. A Source Set's and an Ingest Folder's kept files can also be
+//! restored, each back where it was, through a restore you approve. The pure logic is in `kept_model`.
 
 use std::cmp::Ordering;
 
@@ -414,7 +414,7 @@ async fn approve_deletion(
     })
 }
 
-/// Plans restoring `body`'s kept files of `place`, which only a source set offers.
+/// Plans restoring `body`'s kept files of `place`, which only a source set and an ingest folder offer.
 async fn plan_restore(place: KeptPlace, body: PlanKeptRestore) -> Result<Restore, String> {
     let path = place
         .restore_plan_path()
@@ -430,7 +430,8 @@ async fn load_restore(place: KeptPlace, id: i64) -> Result<Restore, String> {
         .into())
 }
 
-/// Approves restore `id` as the kept files of `owner`, the source set you reviewed it under, by its id.
+/// Approves restore `id` as the kept files of `owner`, the source set or ingest folder you reviewed it under, by its
+/// id.
 async fn approve_restore(
     place: KeptPlace,
     id: i64,
@@ -443,6 +444,22 @@ async fn approve_restore(
             .await?
             .into(),
     )
+}
+
+/// What restoring `place`'s kept files does, for its list's help: none where kept files aren't restored.
+fn restore_help(place: &KeptPlace) -> Option<&'static str> {
+    match place {
+        KeptPlace::SourceSet(_) => Some(
+            "To undo a repair, check the files to restore and plan restoring them. Each goes back where it was, \
+             beside what the repair wrote, but only while that name is free. The source set is then stale until \
+             your next audit reads what came back.",
+        ),
+        KeptPlace::IngestFolder(_) => Some(
+            "To put kept items back into the ingest folder, check them and plan restoring them. Each goes back \
+             where it was, but only while that name is free. Your next scan then assesses it again.",
+        ),
+        KeptPlace::LibraryFolder { .. } | KeptPlace::AdditionsSet(_) => None,
+    }
 }
 
 /// The kept-files view. With a `place`, that folder's kept files, and deleting the ones you check, or every one,
@@ -642,13 +659,7 @@ fn FolderKept(
                     "Check the files to delete and plan deleting them, or plan deleting every kept file. You \
                     review the plan, then approve it."
                 </p>
-                {restorable.then(|| view! {
-                    <p>
-                        "To undo a repair, check the files to restore and plan restoring them. Each goes back where \
-                        it was, beside what the repair wrote, but only while that name is free. The source set is \
-                        then stale until your next audit reads what came back."
-                    </p>
-                })}
+                {place.with_value(restore_help).map(|help| view! { <p>{help}</p> })}
             </Help>
             {move || match files.get() {
                 None => view! { <Loading what="the kept files" /> }.into_any(),
@@ -1129,14 +1140,17 @@ fn RestoreReview(
     let approve = move || {
         latest.get().map(|r| {
             let here = place.with_value(|p| r.belongs_to(p));
-            let owner = r.owner_href();
+            let owner = place.with_value(|p| r.owner_href(p));
+            let what = place.with_value(KeptPlace::what);
             let elsewhere = (!here).then(|| {
                 view! {
                     <Message kind=MessageKind::PROBLEM>
-                        "This plan restores kept files of another source set, so you can't approve it here. "
+                        {format!(
+                            "This plan restores kept files of another {what}, so you can't approve it here. "
+                        )}
                         {match owner {
                             Some(href) => view! { <A href>"Review it with its own kept files"</A> "." }.into_any(),
-                            None => "That source set is unregistered.".into_any(),
+                            None => format!("That {what} is unregistered.").into_any(),
                         }}
                     </Message>
                 }
@@ -1171,8 +1185,8 @@ fn RestoreReview(
                         short_sha(&r.digest),
                     )}
                     "A file goes back only while the name it goes back to is free and it is unchanged since you \
-                    planned this. One that isn't is left kept, and its row says why. Once any file is back, the \
-                    source set is stale until your next audit reads it."
+                    planned this. One that isn't is left kept, and its row says why. "
+                    {place.with_value(KeptPlace::restored_then)}
                 </p>
                 <p>
                     "Digest " <code class="hash">{r.digest.clone()}</code>

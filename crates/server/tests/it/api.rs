@@ -1880,6 +1880,84 @@ fn the_api_scans_an_ingest_folder_discards_an_item_and_deletes_it_only_through_a
     );
 }
 
+/// A kept item of an Ingest Folder goes back into it only through an approved restore, and is then listed no longer.
+#[test]
+fn the_api_restores_an_ingest_folders_kept_item_only_through_an_approved_restore() {
+    use stage_select_api::ingest::{IngestItem, IngestKeptFile, IngestPlan};
+    use stage_select_api::repair::SourceKeptRestore;
+    let env = Env::new();
+    let (service, drop) = ingest_service(&env, 0);
+    let client = Client::new(&service);
+    write_file(&drop.join("mystery.bin"), b"nobody knows");
+    for _ in 0..2 {
+        let mut response = client
+            .post("/ingest-folders/drop/scans")
+            .send_empty()
+            .unwrap();
+        assert_eq!(response.status(), 202);
+        let job: Job = response.body_mut().read_json().unwrap();
+        assert_eq!(client.follow(job.id).1.state, JobState::Succeeded);
+    }
+    let items: Vec<IngestItem> = client.json("/ingest-folders/drop/items");
+    let mut response = client
+        .post("/ingest-folders/drop/plans")
+        .send_json(serde_json::json!({"action": "discard", "items": [items[0].id]}))
+        .unwrap();
+    let plan: IngestPlan = response.body_mut().read_json().unwrap();
+    let response = client
+        .post(&format!("/ingest-plans/{}/approval", plan.id))
+        .send_json(serde_json::json!({"digest": plan.digest}))
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let kept: Vec<IngestKeptFile> = client.json("/ingest-folders/drop/kept-files");
+
+    let mut response = client
+        .post("/ingest-folders/drop/kept-restores")
+        .send_json(serde_json::json!({"ids": [kept[0].id]}))
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    let restore: SourceKeptRestore = response.body_mut().read_json().unwrap();
+    assert_eq!(restore.owner.as_deref(), Some("drop"));
+    assert!(!drop.join("mystery.bin").exists(), "planning moves nothing");
+    let fetched: SourceKeptRestore = client.json(&format!("/ingest-kept-restores/{}", restore.id));
+    assert_eq!(fetched, restore);
+    assert_eq!(
+        status_of(
+            client
+                .get(&format!("/source-kept-restores/{}", restore.id))
+                .call()
+        ),
+        404,
+        "a restore of an ingest folder is not one of a source set"
+    );
+    let approval = format!("/ingest-kept-restores/{}/approval", restore.id);
+    let owner = restore.content.source_set;
+    let elsewhere = client
+        .post(&approval)
+        .send_json(serde_json::json!({"digest": restore.digest, "owner": owner + 1}));
+    assert_eq!(status_of(elsewhere), 409);
+    let mut response = client
+        .post(&approval)
+        .send_json(serde_json::json!({"digest": restore.digest, "owner": owner}))
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let restored: SourceKeptRestore = response.body_mut().read_json().unwrap();
+    assert!(restored.outcomes.iter().all(|o| o.restored), "{restored:?}");
+    assert_eq!(
+        std::fs::read(drop.join("mystery.bin")).unwrap(),
+        b"nobody knows"
+    );
+    assert!(
+        client
+            .json::<Vec<IngestKeptFile>>("/ingest-folders/drop/kept-files")
+            .is_empty()
+    );
+    let again = client
+        .post("/ingest-folders/drop/kept-restores")
+        .send_json(serde_json::json!({"ids": [kept[0].id]}));
+    assert_eq!(status_of(again), 400, "no longer kept");
+}
+
 /// Starts a Service with the ingest root `drop` settling after `settle_secs`, registered, and returns its folder.
 fn ingest_service(env: &Env, settle_secs: u64) -> (Handle, std::path::PathBuf) {
     let drop = env.tmp.path().join("drop");

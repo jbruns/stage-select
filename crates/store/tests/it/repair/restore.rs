@@ -188,7 +188,7 @@ fn a_restore_waits_for_the_audit_its_repair_owes_and_holds_off_audits_until_it_e
         .audit_source_set("Alpha", None, AuditEvidence::Incremental);
     assert!(matches!(audit, Err(Error::Conflict(_))), "{audit:?}");
 
-    assert!(env.store.recover_source_kept_restores().unwrap().is_empty());
+    assert!(env.store.recover_kept_restores().unwrap().is_empty());
 
     let done = env.store.source_kept_restore(restore.id).unwrap();
     assert!(done.finished_at.is_some(), "{done:#?}");
@@ -423,7 +423,7 @@ fn a_restore_stopped_and_then_blocked_is_settled_on_restart_without_stopping_the
     .unwrap();
     block_extras(&env);
 
-    let left = env.store.recover_source_kept_restores().unwrap();
+    let left = env.store.recover_kept_restores().unwrap();
 
     assert!(left.is_empty(), "{left:?}");
     let done = env.store.source_kept_restore(restore.id).unwrap();

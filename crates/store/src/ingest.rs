@@ -153,8 +153,34 @@ pub(crate) fn ingest_busy(c: &Connection, folder: i64) -> Result<Option<String>>
     }))
 }
 
-/// Why no plan of Ingest Folder `folder` can be approved now: a deletion of its kept files is unfinished.
-fn kept_deletion_unfinished(c: &Connection, folder: i64) -> Result<Option<String>> {
+/// Why nothing else changes Ingest Folder `folder` now: a restore of its kept files is unfinished. `None` when none
+/// is.
+pub(crate) fn kept_restore_unfinished(c: &Connection, folder: i64) -> Result<Option<String>> {
+    let found: Option<(i64, Option<String>)> = c
+        .query_row(
+            "SELECT id, recovery_error FROM ingest_kept_restores
+             WHERE folder_id = ?1 AND approved_at IS NOT NULL AND finished_at IS NULL",
+            [folder],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(found.map(|(id, error)| match error {
+        None => format!(
+            "restore {id} of kept files of the ingest folder is not finished; the service finishes it when it next \
+             starts"
+        ),
+        Some(error) => format!(
+            "restore {id} of kept files of the ingest folder is not finished: {error}. The service finishes it when \
+             it next starts"
+        ),
+    }))
+}
+
+/// Why no plan of Ingest Folder `folder` can be approved now: a deletion or restore of its kept files is unfinished.
+fn kept_change_unfinished(c: &Connection, folder: i64) -> Result<Option<String>> {
+    if let Some(why) = kept_restore_unfinished(c, folder)? {
+        return Ok(Some(why));
+    }
     let id: Option<i64> = c
         .query_row(
             "SELECT id FROM ingest_kept_deletions
@@ -2277,7 +2303,7 @@ impl Store {
                 stage_select_api::lifecycle::RegistrationKind::IngestFolder,
                 row.id,
             )?;
-            if let Some(why) = kept_deletion_unfinished(tx, row.id)? {
+            if let Some(why) = kept_change_unfinished(tx, row.id)? {
                 return Err(Error::Conflict(why));
             }
             let advanced = tx.execute(
