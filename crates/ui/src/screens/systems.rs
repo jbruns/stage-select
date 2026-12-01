@@ -19,14 +19,16 @@ use wasm_bindgen::JsCast;
 use crate::api;
 use crate::events::use_live;
 use crate::parts::icon::{Glyph, Svg};
+use crate::parts::layers::modal_open;
 use crate::parts::list::last_good_rows;
 use crate::parts::meter::{Fill, game_parts, segments};
 use crate::parts::overlay::Tooltip;
 use crate::parts::status::{Look, Tone};
 use crate::screens::library_folders::live_jobs;
 use crate::systems_model::{
-    Group, Move, PanelView, System, group_counts, neighbour, open_system, redirect, step,
-    system_href, systems, tone_rank, visible,
+    Group, KeyPress, Move, PanelView, Row, Shortcut, System, group_counts, neighbour, open_system,
+    redirect, rows, scroll_to_show, shortcut, step, system_href, systems, tab_stop, tone_rank,
+    visible,
 };
 
 /// The local storage keys holding the panel's view and whether it is collapsed; `tools/screenshots/shoot.py` sets them.
@@ -62,8 +64,9 @@ pub fn OldSourceSetLink() -> impl IntoView {
     view! { <Redirect path=to options /> }
 }
 
-/// Whether a key event comes from somewhere you type, where `[` is a character and not a command.
-fn typing(ev: &web_sys::KeyboardEvent) -> bool {
+/// Whether a key event comes from a form control, which keeps its own keys: `[` is a character there, and Alt with
+/// Down opens a dropdown.
+fn in_control(ev: &web_sys::KeyboardEvent) -> bool {
     let Some(el) = ev
         .target()
         .and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok())
@@ -130,20 +133,32 @@ fn SystemsPanel() -> impl IntoView {
 
     let navigate = use_navigate();
     let keys = window_event_listener(ev::keydown, move |ev| {
-        if ev.key() == "[" && !ev.alt_key() && !ev.ctrl_key() && !ev.meta_key() && !typing(&ev) {
-            ev.prevent_default();
-            toggle();
-        } else if ev.alt_key() && (ev.key() == "ArrowDown" || ev.key() == "ArrowUp") {
-            let to = shown.with_untracked(|s| {
-                let order: Vec<&str> = s.iter().map(|s| s.name.as_str()).collect();
-                open.with_untracked(|o| {
-                    neighbour(&order, o.as_deref(), ev.key() == "ArrowDown").map(system_href)
-                })
-            });
-            if let Some(to) = to {
+        let key = ev.key();
+        let press = KeyPress {
+            key: &key,
+            alt: ev.alt_key(),
+            ctrl: ev.ctrl_key(),
+            meta: ev.meta_key(),
+            in_control: in_control(&ev),
+            modal_open: modal_open(),
+            handled: ev.default_prevented(),
+        };
+        match shortcut(&press) {
+            Some(Shortcut::Collapse) => {
                 ev.prevent_default();
-                navigate(&to, Default::default());
+                toggle();
             }
+            Some(Shortcut::Step { down }) => {
+                let to = shown.with_untracked(|s| {
+                    let order: Vec<&str> = s.iter().map(|s| s.name.as_str()).collect();
+                    open.with_untracked(|o| neighbour(&order, o.as_deref(), down).map(system_href))
+                });
+                if let Some(to) = to {
+                    ev.prevent_default();
+                    navigate(&to, Default::default());
+                }
+            }
+            None => {}
         }
     });
     on_cleanup(move || keys.remove());
@@ -186,17 +201,35 @@ fn SystemsPanel() -> impl IntoView {
     };
 
     // The bracket cursor: one element, moved onto the open system whenever the view, the rows or the layout change.
+    // Opening another system, changing the view, or hiding or showing the panel also scrolls it into view.
     let cursor = NodeRef::<html::I>::new();
     let UseElementSizeReturn { width, height } = use_element_size(body);
     let placed = RwSignal::new(false);
-    Effect::new(move || {
-        open.track();
-        view.track();
-        collapsed.track();
+    let reveal = StoredValue::new(false);
+    Effect::new(move |was: Option<(Option<String>, PanelView, bool)>| {
+        let now = (open.get(), view.get(), collapsed.get());
         shown.track();
         width.track();
         height.track();
-        request_animation_frame(move || place_cursor(body, cursor, placed));
+        if was.as_ref() != Some(&now) {
+            reveal.set_value(true);
+        }
+        request_animation_frame(move || place_cursor(body, cursor, placed, reveal));
+        now
+    });
+
+    // Each system keeps its element, by name, through reordering, so the focus stays on the system it was on.
+    let grouped = Memo::new(move |_| !collapsed.get() && view.get() == PanelView::List);
+    let row_list = Memo::new(move |_| shown.with(|s| rows(s, grouped.get())));
+    let stop = Memo::new(move |_| {
+        shown.with(|s| open.with(|o| tab_stop(s, o.as_deref()).map(str::to_string)))
+    });
+    let segments = Signal::derive(move || {
+        if collapsed.get() {
+            0
+        } else {
+            view.get().segments()
+        }
     });
 
     let count = move || {
@@ -307,68 +340,47 @@ fn SystemsPanel() -> impl IntoView {
             <div class="panel-body" id="systems-body" node_ref=body on:keydown=on_keydown>
                 <i class="cursor" aria-hidden="true" node_ref=cursor></i>
                 {move || {
-                    let rows = shown.get();
                     let total = all.with(|a| a.len());
-                    if rows.is_empty() {
-                        return if total == 0 {
-                            view! { <p class="panel-empty">"No systems yet. Register a source set to add one."</p> }
-                                .into_any()
-                        } else {
-                            view! {
-                                <p class="panel-empty">
-                                    {format!("No system matches. Clear the filter to see all {total}.")}
-                                </p>
-                                <button
-                                    type="button"
-                                    class="small shell-button"
-                                    on:click=move |_| {
-                                        query.set(String::new());
-                                        only.set(None);
-                                    }
-                                >
-                                    "Clear the filter"
-                                </button>
-                            }
-                                .into_any()
-                        };
+                    if !shown.with(Vec::is_empty) {
+                        return None;
                     }
-                    let opened = open.get();
-                    // One tab stop: the open system, or the first shown when the filter hides it.
-                    let stop = rows
-                        .iter()
-                        .position(|s| Some(&s.name) == opened.as_ref())
-                        .unwrap_or(0);
-                    let segments = if collapsed.get() { 0 } else { view.get().segments() };
-                    let item = move |(i, s): (usize, System)| {
-                        let current = Some(&s.name) == opened.as_ref();
-                        view! { <SystemItem system=s current tab_stop=i == stop segments /> }
-                    };
-                    if !collapsed.get() && view.get() == PanelView::List {
-                                Group::ALL
-                            .into_iter()
-                            .filter_map(|g| {
-                                let of: Vec<(usize, System)> = rows
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, s)| s.status.group() == g)
-                                    .map(|(i, s)| (i, s.clone()))
-                                    .collect();
-                                (!of.is_empty())
-                                    .then(|| {
-                                        view! {
-                                            <h3 class="panel-group">
-                                                {g.label()} " " <span class="data">{of.len()}</span>
-                                            </h3>
-                                            {of.into_iter().map(&item).collect_view()}
-                                        }
-                                    })
-                            })
-                            .collect_view()
+                    Some(if total == 0 {
+                        view! { <p class="panel-empty">"No systems yet. Register a source set to add one."</p> }
                             .into_any()
                     } else {
-                        rows.into_iter().enumerate().map(item).collect_view().into_any()
-                    }
+                        view! {
+                            <p class="panel-empty">
+                                {format!("No system matches. Clear the filter to see all {total}.")}
+                            </p>
+                            <button
+                                type="button"
+                                class="small shell-button"
+                                on:click=move |_| {
+                                    query.set(String::new());
+                                    only.set(None);
+                                }
+                            >
+                                "Clear the filter"
+                            </button>
+                        }
+                            .into_any()
+                    })
                 }}
+                <For
+                    each=move || row_list.get()
+                    key=Row::key
+                    children=move |row| match row {
+                        Row::Head(g, n) => {
+                            view! {
+                                <h3 class="panel-group">{g.label()} " " <span class="data">{n}</span></h3>
+                            }
+                                .into_any()
+                        }
+                        Row::System(name) => {
+                            view! { <SystemItem name shown open stop segments /> }.into_any()
+                        }
+                    }
+                />
             </div>
             <details class="panel-foot">
                 <summary>
@@ -404,8 +416,14 @@ fn SystemsPanel() -> impl IntoView {
 }
 
 /// Moves the bracket cursor onto the open system in `body`, or hides it when none is shown. The first placement
-/// jumps; later ones move, which reduced motion turns off.
-fn place_cursor(body: NodeRef<html::Div>, cursor: NodeRef<html::I>, placed: RwSignal<bool>) {
+/// jumps; later ones move, which reduced motion turns off. While `reveal` is set, it also scrolls the panel, by the
+/// least move, until the open system shows.
+fn place_cursor(
+    body: NodeRef<html::Div>,
+    cursor: NodeRef<html::I>,
+    placed: RwSignal<bool>,
+    reveal: StoredValue<bool>,
+) {
     let (Some(body), Some(cursor)) = (body.get_untracked(), cursor.get_untracked()) else {
         return;
     };
@@ -442,11 +460,21 @@ fn place_cursor(body: NodeRef<html::Div>, cursor: NodeRef<html::I>, placed: RwSi
     );
     let _ = style.set_property("width", &format!("{}px", t.width() + 2.0 * pad));
     let _ = style.set_property("height", &format!("{}px", t.height() + 2.0 * pad));
-    if !placed.get_untracked() {
-        placed.set(true);
-        let options = web_sys::ScrollIntoViewOptions::new();
-        options.set_block(web_sys::ScrollLogicalPosition::Nearest);
-        target.scroll_into_view_with_scroll_into_view_options(&options);
+    placed.set(true);
+    if reveal.get_value() {
+        reveal.set_value(false);
+        // Only the panel's own scroller moves; below the shell's breakpoint the page scrolls instead, and stays put.
+        if body.scroll_height() > body.client_height()
+            && let Some(to) = scroll_to_show(
+                y,
+                t.height(),
+                f64::from(body.scroll_top()),
+                f64::from(body.client_height()),
+                pad,
+            )
+        {
+            body.set_scroll_top(to.round() as i32);
+        }
     }
 }
 
@@ -490,37 +518,73 @@ fn key_looks(all: &[System]) -> Vec<Look> {
 }
 
 /// One system: a link to its page, drawn by the panel's view from the same content. Its name carries its status and
-/// counts in words, so no view loses what another shows.
+/// counts in words, so no view loses what another shows. The link stays while its content follows `shown`, so the
+/// focus stays on it when systems move.
 #[component]
-fn SystemItem(system: System, current: bool, tab_stop: bool, segments: usize) -> impl IntoView {
-    let look = system.status.look();
-    let label = system.label();
-    let (maker, name) = system.maker_and_name();
-    let (maker, name) = (maker.to_string(), name.to_string());
-    let meter = (segments > 0).then(|| meter_view(&system, segments));
+fn SystemItem(
+    name: String,
+    shown: Memo<Vec<System>>,
+    open: Memo<Option<String>>,
+    stop: Memo<Option<String>>,
+    segments: Signal<usize>,
+) -> impl IntoView {
+    let system = Memo::new({
+        let name = name.clone();
+        move |_| shown.with(|s| s.iter().find(|x| x.name == name).cloned())
+    });
+    let label =
+        Signal::derive(move || system.with(|s| s.as_ref().map(System::label).unwrap_or_default()));
+    let current = {
+        let name = name.clone();
+        move || {
+            open.with(|o| o.as_deref() == Some(name.as_str()))
+                .to_string()
+        }
+    };
+    let tab_index = {
+        let name = name.clone();
+        move || {
+            if stop.with(|s| s.as_deref() == Some(name.as_str())) {
+                "0"
+            } else {
+                "-1"
+            }
+        }
+    };
     view! {
-        <Tooltip label=label.clone()>
+        <Tooltip label>
             <a
                 class="sys"
-                href=system_href(&system.name)
+                href=system_href(&name)
                 aria-label=label
-                aria-current=current.to_string()
-                tabindex=if tab_stop { "0" } else { "-1" }
+                aria-current=current
+                tabindex=tab_index
             >
-                <i class="chosen" aria-hidden="true"></i>
-                <span class="sys-status">
-                    <span class=look.tone.class()><Svg glyph=look.glyph /></span>
-                    <span class="sys-status-label">{look.label}</span>
-                </span>
-                <span class="sys-title">
-                    <span class="sys-maker">{maker}</span>
-                    <span class="sys-name">{name}</span>
-                </span>
-                <span class="sys-code data">{system.code.unwrap_or_default()}</span>
-                {meter}
-                <span class="sys-counts data">{system.counts_text()}</span>
+                {move || system.get().map(|s| item_content(&s, segments.get()))}
             </a>
         </Tooltip>
+    }
+}
+
+/// What a system's link holds: its status, maker and name, short code, meter and counts.
+fn item_content(system: &System, segments: usize) -> impl IntoView + use<> {
+    let look = system.status.look();
+    let (maker, name) = system.maker_and_name();
+    let (maker, name) = (maker.to_string(), name.to_string());
+    let meter = (segments > 0).then(|| meter_view(system, segments));
+    view! {
+        <i class="chosen" aria-hidden="true"></i>
+        <span class="sys-status">
+            <span class=look.tone.class()><Svg glyph=look.glyph /></span>
+            <span class="sys-status-label">{look.label}</span>
+        </span>
+        <span class="sys-title">
+            <span class="sys-maker">{maker}</span>
+            <span class="sys-name">{name}</span>
+        </span>
+        <span class="sys-code data">{system.code.unwrap_or_default()}</span>
+        {meter}
+        <span class="sys-counts data">{system.counts_text()}</span>
     }
 }
 

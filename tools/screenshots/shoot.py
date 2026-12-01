@@ -57,7 +57,7 @@ stream, and the Service never sees it. A step the Service
 refuses (as an older ref may) is reported and skipped, and so is any screen whose route needs what it would have
 made.
 
-Nine screens aren't a route alone. library-remove checks two of play/atari-2600-removed's built files and opens
+Eleven screens aren't a route alone. library-remove checks two of play/atari-2600-removed's built files and opens
 the drawer that removes their games, with Delete chosen. library-delete opens play/atari-2600-old's lifecycle fold
 and asks to delete the folder. root-register and source-set-register open the Register drawer of Roots and of
 Source sets, the latter with "Only some regions" chosen, and capture the drawer whole; root-edit opens the root
@@ -66,7 +66,9 @@ only. row-states checks the DATs list's fourth row, then
 opens, checks, puts the keyboard cursor on and hovers its second row, and captures the list and its detail. It fails
 the run if its cursor row's brackets (their computed background-image) are missing while the grid has keyboard
 focus. systems-filtered presses the systems panel's
-"Waiting on you" chip. systems-cells, systems-list and systems-rail set the panel's view, or collapse it, in local
+"Waiting on you" chip. systems-rail-end opens the panel's last system and collapses it, and asserts the open
+system's mark shows in the rail; systems-keys-in-dialog opens Change DAT, presses Alt+Down and [ in its dropdown, and
+asserts the system stays open and the panel shown. systems-cells, systems-list and systems-rail set the panel's view, or collapse it, in local
 storage before capturing; every other screen clears those keys, so the panel picks tiles for 40 systems. messages sets every Repack item of the repair plan to Leave, a draft that changes nothing in the store, and
 captures the page down to that notice. folder-picker opens the source set form's folder picker in the root `sets`.
 
@@ -116,6 +118,8 @@ SCREENS = {
     "systems-list": "/systems/{findings_set}",
     "systems-rail": "/systems/{findings_set}",
     "systems-filtered": "/systems/{findings_set}",
+    "systems-rail-end": "/systems/{findings_set}",
+    "systems-keys-in-dialog": "/systems/{findings_set}",
     "source-sets": "/systems",
     "old-source-set-link": "/source-sets/{findings_set}?tab=repair",
     "source-set": "/systems/{findings_set}",
@@ -217,7 +221,7 @@ MEASURE = """
 
 # The screens the layout assertions measure. Later slices add theirs.
 LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "systems-filtered", "source-sets",
-                  "source-set", "old-source-set-link"}
+                  "source-set", "old-source-set-link", "systems-rail-end", "systems-keys-in-dialog"}
 # At least this many systems fit the tiles view at 1440 x 900 without scrolling.
 TILES_FIT = 40
 
@@ -245,6 +249,60 @@ def layout(page, name, width):
             f"{name} at {width}x{HEIGHT}: no vertical page scroll ({m['pageScrollHeight']} <= {m['pageClientHeight']})",
         ))
     return results
+
+
+# What the driven screens found, as (passed, line); `capture` takes them with the layout assertions.
+DRIVEN_CHECKS = []
+
+# Whether the open system's mark shows inside the panel's scroller, and where.
+CURRENT_SHOWS = """
+() => {
+  const body = document.querySelector('.systems-panel .panel-body');
+  const mark = body?.querySelector("a.sys[aria-current='true']");
+  if (!mark) return {shows: false, top: null, bottom: null, viewTop: null, viewBottom: null};
+  const b = body.getBoundingClientRect(), m = mark.getBoundingClientRect();
+  return {shows: m.top >= b.top && m.bottom <= b.bottom, top: Math.round(m.top), bottom: Math.round(m.bottom),
+          viewTop: Math.round(b.top), viewBottom: Math.round(b.bottom)};
+}
+"""
+
+
+def rail_end(page):
+    """The panel collapsed to its rail after opening its last system: the open system's mark scrolls into view."""
+    page.locator(".systems-panel a.sys").last.click()
+    page.wait_for_timeout(500)
+    page.locator(".systems-panel .collapse").click()
+    page.wait_for_timeout(500)
+    m = page.evaluate(CURRENT_SHOWS)
+    DRIVEN_CHECKS.append((
+        m["shows"],
+        f"systems-rail-end: the open system's mark shows in the rail after collapsing "
+        f"({m['top']}..{m['bottom']} within {m['viewTop']}..{m['viewBottom']})",
+    ))
+    return page
+
+
+def keys_in_dialog(page):
+    """The Change DAT drawer, its dropdown focused: Alt with Down and `[` stay with the dropdown, so the panel
+    neither opens another system nor collapses."""
+    before = page.url
+    page.get_by_role("button", name="More actions").click()
+    page.get_by_role("menuitem", name="Change DAT…").click()
+    select = page.locator(".drawer select").first
+    select.wait_for()
+    select.focus()
+    page.keyboard.press("Alt+ArrowDown")
+    page.keyboard.press("[")
+    page.wait_for_timeout(500)
+    stayed = page.url == before
+    expanded = page.locator(".systems-panel .collapse").get_attribute("aria-expanded")
+    open_drawer = page.locator(".drawer").count() > 0
+    DRIVEN_CHECKS.append((
+        stayed and expanded == "true" and open_drawer,
+        f"systems-keys-in-dialog: Alt+Down and [ in the Change DAT dropdown leave the system open and the panel shown "
+        f"(url {'kept' if stayed else 'changed'}, panel expanded {expanded}, drawer {'open' if open_drawer else 'gone'})",
+    ))
+    return Drawer(page) if open_drawer else page
 
 
 def filtered(page):
@@ -397,6 +455,8 @@ def library_delete(page):
 
 DRIVEN = {
     "systems-filtered": filtered,
+    "systems-rail-end": rail_end,
+    "systems-keys-in-dialog": keys_in_dialog,
     "library-remove": library_remove,
     "library-delete": library_delete,
     "row-states": row_states,
@@ -1092,8 +1152,9 @@ def capture(url, screens, label, work):
                         shot = None
                     if name in LAYOUT_SCREENS:
                         page.wait_for_timeout(300)
-                        for passed, line in layout(page, name, width):
+                        for passed, line in layout(page, name, width) + DRIVEN_CHECKS:
                             checks.append((passed, f"{theme}: {line}"))
+                    DRIVEN_CHECKS.clear()
                     if shot is not None:
                         shot.screenshot(path=str(path))
                     else:

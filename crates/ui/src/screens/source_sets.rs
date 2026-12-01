@@ -68,7 +68,7 @@ pub fn repair_plan_href(name: &str, id: i64) -> String {
 pub async fn propose_repair(name: &str, making: MakingPlan) -> Result<RepairPlan, String> {
     let id = making
         .make(
-            &format!("{}/repair-plannings", set_href(name)),
+            &model::api_path(name, Some("repair-plannings")),
             &PlanRepair::default(),
         )
         .await?;
@@ -190,7 +190,7 @@ pub async fn queue_audit(name: &str) -> Result<Job, String> {
 /// Queues a check of `name` for files changed since its latest audit, and reports the job or its refusal.
 pub fn start_check(name: String, reports: Reports) {
     leptos::task::spawn_local(async move {
-        let path = format!("{}/stat-walks", set_href(&name));
+        let path = model::api_path(&name, Some("stat-walks"));
         let started = api::post::<_, Job>(&path, &()).await;
         reports.started(started, &format!("Couldn't check {name} for changes"));
     });

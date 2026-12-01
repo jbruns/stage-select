@@ -469,7 +469,14 @@ its pure logic is `systems_model`. Old `/source-sets` links land on `/systems` t
 query. The panel's view and whether it is collapsed persist in local storage (`stage-select.systems.view`,
 `stage-select.systems.collapsed`); the URL carries only the open system. Each system is one link drawn four ways by
 CSS (cells, tiles, list, rail) whose name carries its status and counts. One bracket element per region is moved onto
-the open system (`place_cursor`), never drawn per item. A short code comes from `paths::short_code`, never from a name.
+the open system (`place_cursor`), never drawn per item; opening another system, changing the view, or hiding or
+showing the panel scrolls the panel's own scroller until the open system shows (`scroll_to_show`). A short code comes
+from `paths::short_code`, never from a name. Page links use `/systems/…`, but the API keeps `/source-sets/…`: build an
+API path with `source_set_model::api_path`, never from `set_href`.
+
+The panel's rows are a keyed `For` (`systems_model::rows`, keyed by the source set's name), so a system that moves
+keeps its link and the focus on it. Its window shortcuts (`[`, Alt+Up/Down) go through `systems_model::shortcut`: none
+fires while a modal is open (`layers::modal_open`), from a form control, or after another handler took the key.
 
 Each system is a link named by its status and counts in words, so it is one tab stop: its status glyph, the chips'
 glyphs and the key's are drawn with `Svg` in a `tone-*` span, as "Inside a link or button, draw the glyph with `Svg`"

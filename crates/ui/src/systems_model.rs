@@ -399,6 +399,103 @@ pub fn neighbour<'a>(order: &[&'a str], open: Option<&str>, down: bool) -> Optio
     (Some(order[to]) != open).then_some(order[to])
 }
 
+/// A key pressed anywhere on the page, as the panel's shortcuts see it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct KeyPress<'a> {
+    pub key: &'a str,
+    pub alt: bool,
+    pub ctrl: bool,
+    pub meta: bool,
+    /// Pressed in a form control (input, select, textarea, or editable text), which keeps its own keys.
+    pub in_control: bool,
+    /// A modal overlay is open, so the page beneath it takes no keys.
+    pub modal_open: bool,
+    /// Something nearer the focus already handled it.
+    pub handled: bool,
+}
+
+/// What a panel shortcut does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    /// `[`: hide or show the panel.
+    Collapse,
+    /// Alt with Up or Down: open the next or previous system.
+    Step { down: bool },
+}
+
+/// The panel shortcut `press` asks for, if any. None fires while a modal is open, from inside a form control, or
+/// once something else has handled the key, so a drawer's dropdown keeps Alt with Down and its draft.
+pub fn shortcut(press: &KeyPress) -> Option<Shortcut> {
+    if press.modal_open || press.in_control || press.handled || press.ctrl || press.meta {
+        return None;
+    }
+    match (press.key, press.alt) {
+        ("[", false) => Some(Shortcut::Collapse),
+        ("ArrowDown", true) => Some(Shortcut::Step { down: true }),
+        ("ArrowUp", true) => Some(Shortcut::Step { down: false }),
+        _ => None,
+    }
+}
+
+/// One row of the panel's body: a group's heading in the list view, or a system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Row {
+    Head(Group, usize),
+    System(String),
+}
+
+impl Row {
+    /// What keeps a row's element across updates: a system by its Source Set's name, so a system that moves keeps
+    /// its link, and the focus on it.
+    pub fn key(&self) -> String {
+        match self {
+            Row::Head(group, n) => format!("head:{}:{n}", group.label()),
+            Row::System(name) => format!("system:{name}"),
+        }
+    }
+}
+
+/// The rows showing `shown`, in order; `grouped` heads each group, in group order, as the list view does.
+pub fn rows(shown: &[System], grouped: bool) -> Vec<Row> {
+    if !grouped {
+        return shown.iter().map(|s| Row::System(s.name.clone())).collect();
+    }
+    Group::ALL
+        .into_iter()
+        .flat_map(|g| {
+            let names: Vec<Row> = shown
+                .iter()
+                .filter(|s| s.status.group() == g)
+                .map(|s| Row::System(s.name.clone()))
+                .collect();
+            let head = (!names.is_empty()).then_some(Row::Head(g, names.len()));
+            head.into_iter().chain(names)
+        })
+        .collect()
+}
+
+/// The panel's one tab stop: the open system, or the first shown when the filter hides it.
+pub fn tab_stop<'a>(shown: &'a [System], open: Option<&str>) -> Option<&'a str> {
+    shown
+        .iter()
+        .find(|s| Some(s.name.as_str()) == open)
+        .or(shown.first())
+        .map(|s| s.name.as_str())
+}
+
+/// Where a scroller `view` tall, scrolled to `scroll`, scrolls so the item at `top`, `height` tall, shows with `pad`
+/// around it: the least move, or `None` when it already shows. An item taller than the view shows from its top.
+pub fn scroll_to_show(top: f64, height: f64, scroll: f64, view: f64, pad: f64) -> Option<f64> {
+    let (from, to) = (top - pad, top + height + pad);
+    if from < scroll || to - from > view {
+        Some(from.max(0.0)).filter(|&s| s != scroll)
+    } else if to > scroll + view {
+        Some(to - view)
+    } else {
+        None
+    }
+}
+
 /// A system's page.
 pub fn system_href(name: &str) -> String {
     format!("/systems/{}", crate::parts::url_state::encode(name))
@@ -793,6 +890,104 @@ mod tests {
         assert_eq!(open_system("/source-sets/GB"), None);
         let name = "Sega - Mega Drive - Genesis (Ünïcode)";
         assert_eq!(open_system(&system_href(name)), Some(name.into()));
+    }
+
+    #[test]
+    fn panel_shortcuts_leave_form_controls_dialogs_and_handled_keys_alone() {
+        let key = |key| KeyPress {
+            key,
+            ..Default::default()
+        };
+        let alt = |key| KeyPress {
+            key,
+            alt: true,
+            ..Default::default()
+        };
+        assert_eq!(shortcut(&key("[")), Some(Shortcut::Collapse));
+        assert_eq!(
+            shortcut(&alt("ArrowDown")),
+            Some(Shortcut::Step { down: true })
+        );
+        assert_eq!(
+            shortcut(&alt("ArrowUp")),
+            Some(Shortcut::Step { down: false })
+        );
+        assert_eq!(shortcut(&key("ArrowDown")), None);
+        assert_eq!(shortcut(&alt("[")), None);
+        for press in [key("["), alt("ArrowDown"), alt("ArrowUp")] {
+            let in_control = KeyPress {
+                in_control: true,
+                ..press
+            };
+            let modal_open = KeyPress {
+                modal_open: true,
+                ..press
+            };
+            let handled = KeyPress {
+                handled: true,
+                ..press
+            };
+            let ctrl = KeyPress {
+                ctrl: true,
+                ..press
+            };
+            let meta = KeyPress {
+                meta: true,
+                ..press
+            };
+            for quiet in [in_control, modal_open, handled, ctrl, meta] {
+                assert_eq!(shortcut(&quiet), None, "{quiet:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_systems_row_is_keyed_by_its_name_so_a_reorder_keeps_its_link() {
+        let a = system(
+            "Atari - 2600",
+            SystemStatus::SourceSet(SourceSetStatus::Verified),
+        );
+        let b = system(
+            "Nintendo - Game Boy",
+            SystemStatus::SourceSet(SourceSetStatus::RepairOpen),
+        );
+        let keys = |shown: &[System]| rows(shown, false).iter().map(Row::key).collect::<Vec<_>>();
+        assert_eq!(
+            keys(&[a.clone(), b.clone()]),
+            ["system:Atari - 2600", "system:Nintendo - Game Boy"]
+        );
+        assert_eq!(
+            keys(&[b.clone(), a.clone()]),
+            ["system:Nintendo - Game Boy", "system:Atari - 2600"]
+        );
+        assert_eq!(
+            rows(&[b.clone(), a.clone()], true),
+            [
+                Row::Head(Group::Waiting, 1),
+                Row::System(b.name.clone()),
+                Row::Head(Group::Verified, 1),
+                Row::System(a.name.clone()),
+            ]
+        );
+        assert_eq!(
+            tab_stop(&[b.clone(), a.clone()], Some("Atari - 2600")),
+            Some("Atari - 2600")
+        );
+        assert_eq!(
+            tab_stop(&[b.clone(), a.clone()], Some("Gone")),
+            Some("Nintendo - Game Boy")
+        );
+        assert_eq!(tab_stop(&[], Some("Gone")), None);
+    }
+
+    #[test]
+    fn the_open_system_scrolls_into_the_panel_by_the_least_move() {
+        // A 400px view scrolled to 0: an item at 100 shows; one at 900 scrolls up from below; one above comes down.
+        assert_eq!(scroll_to_show(100.0, 38.0, 0.0, 400.0, 6.0), None);
+        assert_eq!(scroll_to_show(900.0, 38.0, 0.0, 400.0, 6.0), Some(544.0));
+        assert_eq!(scroll_to_show(100.0, 38.0, 300.0, 400.0, 6.0), Some(94.0));
+        assert_eq!(scroll_to_show(2.0, 38.0, 0.0, 400.0, 6.0), None);
+        assert_eq!(scroll_to_show(100.0, 500.0, 0.0, 400.0, 6.0), Some(94.0));
     }
 
     #[test]

@@ -17,7 +17,18 @@ use crate::parts::status::{
     LibraryStatus, PlanState, SourceSetFacts, SourceSetStatus, StaleCause, by_attention,
 };
 use crate::parts::tabs::tab_link;
+use crate::parts::url_state::encode;
 use crate::roots_model::voided_lines;
+
+/// The API path of the Source Set `name`, or of `what` under it. Its page is a system's, at `/systems/…`
+/// (ADR 0034), but the API keeps `/source-sets/…`: never build one from the other.
+pub fn api_path(name: &str, what: Option<&str>) -> String {
+    let base = format!("/source-sets/{}", encode(name));
+    match what {
+        Some(what) => format!("{base}/{what}"),
+        None => base,
+    }
+}
 
 /// The switch that lets Stage Select change a Source Set's folder, as registering and its overview label it.
 pub const MAY_CHANGE: &str = "Stage Select may change this source set";
@@ -711,6 +722,23 @@ mod tests {
 
     use super::*;
     use crate::parts::status::needing_a_look;
+
+    #[test]
+    fn a_source_sets_api_paths_stay_under_source_sets_while_its_page_moves_to_systems() {
+        assert_eq!(api_path("Atari 2600", None), "/source-sets/Atari%202600");
+        assert_eq!(
+            api_path("Atari 2600", Some("repair-plannings")),
+            "/source-sets/Atari%202600/repair-plannings"
+        );
+        assert_eq!(
+            api_path("Atari 2600", Some("stat-walks")),
+            "/source-sets/Atari%202600/stat-walks"
+        );
+        assert_eq!(
+            crate::screens::source_sets::set_href("Atari 2600"),
+            "/systems/Atari%202600"
+        );
+    }
 
     #[test]
     fn switching_whether_stage_select_may_change_a_source_set_says_which_plans_it_voided() {

@@ -1183,7 +1183,7 @@ mod tests {
         assert_eq!(restore.owner_id, 4);
         assert_eq!(
             restore.owner_href().as_deref(),
-            Some("/source-sets/Atari%202600?tab=kept")
+            Some("/systems/Atari%202600?tab=kept")
         );
         let mut forgotten = source_restore(false, vec![]);
         forgotten.owner = None;
