@@ -308,3 +308,22 @@ fn a_kept_file_from_a_folder_goes_back_into_it_made_again() {
         b"hello"
     );
 }
+
+#[test]
+fn every_restore_since_the_latest_audit_counts_toward_why_the_source_set_is_stale() {
+    let env = Env::new();
+    env.put("Yars (USA).a26", b"yars");
+    env.put("readme.txt", b"hello");
+    env.audit(AuditEvidence::Full);
+    let done = env.approve(&env.plan());
+    env.run_queued_audit(&done);
+
+    for name in ["Yars (USA).a26", "readme.txt"] {
+        let done = approve(&env, &plan(&env, vec![kept_id(&env, name)]).unwrap()).unwrap();
+        assert!(done.outcomes.iter().all(|o| o.restored), "{done:#?}");
+    }
+
+    assert_eq!(restored_stale(&env), Some(2));
+    env.audit(AuditEvidence::Incremental);
+    assert_eq!(restored_stale(&env), None);
+}

@@ -238,7 +238,7 @@ fn deletion_by_id(c: &Connection, owner: Owner, id: i64) -> Result<SourceKeptDel
 }
 
 /// Whether each of `files` is among `kept`, as it was recorded.
-fn all_still_kept(kept: &[SourceKeptFile], files: &[SourceKeptFile]) -> bool {
+pub(super) fn all_still_kept(kept: &[SourceKeptFile], files: &[SourceKeptFile]) -> bool {
     let by_id: HashMap<i64, &SourceKeptFile> = kept.iter().map(|k| (k.id, k)).collect();
     files.iter().all(|f| by_id.get(&f.id) == Some(&f))
 }

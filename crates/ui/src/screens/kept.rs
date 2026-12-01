@@ -657,7 +657,7 @@ fn FolderKept(
             }}
             {move || waiting.get().then(|| view! {
                 <Message kind=MessageKind::NOTICE>
-                    "The folder is busy with a job. Plan again once it finishes."
+                    "The folder is busy with a job. Plan it once the job finishes."
                 </Message>
             })}
             <ActionPending action=planning_restore status="Planning the restore…">

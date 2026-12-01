@@ -653,21 +653,28 @@ pub(crate) fn repair_active(c: &Connection, set: i64) -> Result<Option<String>> 
              one queued when the service next starts"
         )));
     }
-    let deletion: Option<i64> = c
-        .query_row(
-            "SELECT id FROM source_kept_deletions
-             WHERE source_set_id = ?1 AND approved_at IS NOT NULL AND finished_at IS NULL",
-            [set],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if let Some(id) = deletion {
-        return Ok(Some(format!(
-            "deletion {id} of kept files of the source set is not finished; the service finishes it when it next \
-             starts"
-        )));
+    for (table, what) in [
+        ("source_kept_deletions", "deletion"),
+        ("source_kept_restores", "restore"),
+    ] {
+        let unfinished: Option<i64> = c
+            .query_row(
+                &format!(
+                    "SELECT id FROM {table}
+                     WHERE source_set_id = ?1 AND approved_at IS NOT NULL AND finished_at IS NULL"
+                ),
+                [set],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = unfinished {
+            return Ok(Some(format!(
+                "{what} {id} of kept files of the source set is not finished; the service finishes it when it \
+                 next starts"
+            )));
+        }
     }
-    restore::restore_active(c, set)
+    Ok(None)
 }
 
 /// Refuses to start reading Source Set `set_name` (`set`) while a repair reserves it: a Repair Job Queued or

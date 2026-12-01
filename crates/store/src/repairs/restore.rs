@@ -13,7 +13,7 @@ use stage_select_api::repair::{
     KeptFileReviewed, SourceKeptFile, SourceKeptRestore, SourceKeptRestoreContent,
 };
 
-use super::deletion::kept_of_source;
+use super::deletion::{all_still_kept, kept_of_source};
 use super::{MarkerRule, open_repairable, reserved};
 use crate::additions::source_kept_reservations;
 use crate::folder_dir::{FolderDir, Identity, ctime_ns, file_stat};
@@ -21,6 +21,7 @@ use crate::kept::{Generations, Scope, review_kept};
 use crate::plans::{json, to_json};
 use crate::sets::set_by_name;
 use crate::{Error, Result, Store, now};
+use stage_select_api::lifecycle::RegistrationKind;
 
 const RESTORE_QUERY: &str = "SELECT id, digest, created_at, content, approved_digest, approved_by, approved_at, \
      finished_at, outcomes, recovery_error, source_set_id FROM source_kept_restores";
@@ -69,32 +70,9 @@ fn restore_by_id(c: &Connection, id: i64) -> Result<SourceKeptRestore> {
     Ok(restore)
 }
 
-/// Why nothing else is done to Source Set `set` now, when an approved restore of its kept files is unfinished.
-pub(crate) fn restore_active(c: &Connection, set: i64) -> Result<Option<String>> {
-    let restore: Option<i64> = c
-        .query_row(
-            "SELECT id FROM source_kept_restores
-             WHERE source_set_id = ?1 AND approved_at IS NOT NULL AND finished_at IS NULL",
-            [set],
-            |r| r.get(0),
-        )
-        .optional()?;
-    Ok(restore.map(|id| {
-        format!(
-            "restore {id} of kept files of the source set is not finished; the service finishes it when it next starts"
-        )
-    }))
-}
-
 fn digest(content: &SourceKeptRestoreContent) -> String {
     let bytes = serde_json::to_vec(content).expect("a restore always serializes");
     stage_select_engine::sha256_hex(&bytes)
-}
-
-/// Whether each of `files` is among `kept`, as it was recorded.
-fn all_still_kept(kept: &[SourceKeptFile], files: &[SourceKeptFile]) -> bool {
-    let by_id: HashMap<i64, &SourceKeptFile> = kept.iter().map(|k| (k.id, k)).collect();
-    files.iter().all(|f| by_id.get(&f.id) == Some(&f))
 }
 
 fn outcome(file: &SourceKeptFile, restored: bool, detail: Option<String>) -> KeptRestoreOutcome {
@@ -277,6 +255,7 @@ impl Store {
         open_repairable(self, &roots, set, MarkerRule::Required)?.map_err(Error::Refused)?;
         let lifecycle = self.lock_roots_unchanged(&roots)?;
         self.write(|tx| {
+            crate::lifecycle::check_live(tx, RegistrationKind::SourceSet, set)?;
             if let Some(busy) = reserved(tx, set)? {
                 return Err(Error::Conflict(busy));
             }
@@ -361,10 +340,14 @@ impl Store {
                 return Ok(Err(why));
             }
         };
-        let states: HashMap<i64, (String, Option<String>)> = self.read(|c| {
-            let mut stmt =
-                c.prepare("SELECT id, state, restored_at FROM source_kept WHERE restore_id = ?1")?;
-            let rows = stmt.query_map([id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+        // Each file's state, when it was restored, and why it was left kept, once that was decided.
+        type Row = (String, Option<String>, Option<String>);
+        let states: HashMap<i64, Row> = self.read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id, state, restored_at, error FROM source_kept WHERE restore_id = ?1",
+            )?;
+            let rows =
+                stmt.query_map([id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?;
             Ok(rows.collect::<rusqlite::Result<_>>()?)
         })?;
         let reviewed: HashMap<i64, &KeptFileReviewed> =
@@ -373,8 +356,11 @@ impl Store {
         let mut outcomes = Vec::new();
         for file in &plan.content.files {
             let done = match states.get(&file.id) {
-                Some((_, Some(_))) => outcome(file, true, None),
-                Some((state, None)) if state == "kept" => self.restore_kept(
+                Some((_, Some(_), _)) => outcome(file, true, None),
+                Some((state, None, Some(why))) if state == "kept" => {
+                    outcome(file, false, Some(why.clone()))
+                }
+                Some((state, None, None)) if state == "kept" => self.restore_kept(
                     &dir,
                     &mut generations,
                     file,
@@ -403,7 +389,7 @@ impl Store {
     fn left_kept(&self, file: &SourceKeptFile, why: String) -> Result<KeptRestoreOutcome> {
         self.write(|tx| {
             tx.execute(
-                "UPDATE source_kept SET restore_id = NULL, error = ?2 WHERE id = ?1 AND state = 'kept'",
+                "UPDATE source_kept SET error = ?2 WHERE id = ?1 AND state = 'kept'",
                 params![file.id, why],
             )?;
             Ok(())
@@ -458,6 +444,18 @@ impl Store {
             return self.back_in_place(file);
         }
         if let Some(why) = taken(dir, &file.name) {
+            // Moved out of the kept files but not proven back, as a stop while returning what wasn't the file leaves
+            // it: said as it is, never recorded restored.
+            if generation.stat(&file.kept_name).map_err(io)?.is_none() {
+                return self.left_kept(
+                    file,
+                    format!(
+                        "{} is gone from the kept files, and {} holds something that isn't the file that was kept; \
+                         check what is there",
+                        file.kept_name, file.name
+                    ),
+                );
+            }
             return self.left_kept(
                 file,
                 format!("{why}: something was put there since you reviewed the restore, so it was left kept"),

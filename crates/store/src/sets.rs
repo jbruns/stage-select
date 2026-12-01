@@ -46,11 +46,11 @@ const SET_QUERY: &str =
                                            WHERE dat_id = s.dat_id AND deleted_at IS NULL
                                            ORDER BY header_order DESC LIMIT 1)
                                AND n.header_order > r.header_order
-     LEFT JOIN source_kept_restores k ON k.id = (SELECT id FROM source_kept_restores
-                                                WHERE source_set_id = s.id AND finished_at IS NOT NULL
-                                                  AND restored > 0
-                                                ORDER BY id DESC LIMIT 1)
-                                     AND k.audit_id IS a.id";
+     LEFT JOIN (SELECT source_set_id, audit_id, max(id) AS id, max(finished_at) AS finished_at,
+                       sum(restored) AS restored
+                FROM source_kept_restores WHERE finished_at IS NOT NULL AND restored > 0
+                GROUP BY source_set_id, audit_id) k
+            ON k.source_set_id = s.id AND k.audit_id IS a.id";
 
 /// Each registered Source Set that is Stale, by name, with why.
 pub(crate) fn stale_sets(c: &Connection) -> Result<Vec<(String, Vec<SourceSetStale>)>> {
