@@ -223,7 +223,7 @@ fn opened(tab: Option<&'static str>, key: &'static str, value: &str) -> Edit {
 }
 
 /// The finding an entry of `status` has; a verified entry's is matched.
-fn finding_of(status: FindingStatus) -> Finding {
+pub(crate) fn finding_of(status: FindingStatus) -> Finding {
     match status {
         FindingStatus::Verified | FindingStatus::Matched => Finding::Matched,
         FindingStatus::Misnamed => Finding::Misnamed,

@@ -173,7 +173,9 @@ Roots, by kind), `SupportFileStatus` (an arcade selection's support files), `Ste
 verified, `of(status, claimed)`), `ChoiceStatus`, `SelectionFlag` (a group's flags), `Derived` (an audit entry),
 `AdditionState`, `CheckFlag` (a folder check older than the build), `FileOutcome` (a folder check's file), build
 `ItemState`, `ItemOutcome` (what became of a plan's item once applied), `CleanupKind` (a cleanup's candidates),
-`Stream` (the live connection) and `PlanState` (where a page's plan stands, on its Plan or Repair tab).
+`Stream` (the live connection), `PlanState` (where a page's plan stands, on its Plan or Repair tab), `StageState`
+(a system page stage's state where no other vocabulary fits) and `GameCount` (the Audit stage's counts: a game status,
+or the entries of no game).
 
 - Never colour a status in CSS of its own: every coloured state renders through `StatusIcon`, `StatusBadge` or
   `StatusCount`. `.tag` is for neutral labels that are not a status ("Not in the DAT"). An error's text is a
@@ -487,6 +489,29 @@ you there. Two forms:
 
 A page below a list starts with `Crumbs`: the list, any page between, then this page's name. A page head with no
 trail above it takes the class `top`, and a link that is the page's primary action takes `button primary`.
+
+### System page
+
+`screens::system` is one open system, at `/systems/:name/:stage?`; its pure logic is `system_model`. `SystemPage`
+redirects a path without a valid stage, or with an old `?tab=`, through `system_model::landing` (`old_tab` maps each
+tab to its stage and, for kept files and additions, a `view`), so old links keep working. The head, the pipeline (a
+`role="tablist"` of five links, the arrow keys moving focus) and the open stage share one `SystemContext`: the
+name, the loaded `SystemFacts`, the DAT's revisions, the `RepairDesk`, and the page's reports and messages.
+
+Each stage is a seam of two halves: `system_model::<stage>::block(&SystemFacts) -> StageBlock` (state, one figure,
+two facts, whether it waits on you, whether it is off) and `screens::system::<stage>::Pane(cx: SystemContext)`. The
+page names each stage once, in `system_model::blocks` and in the pane's `match`; to replace a stage, rewrite its two
+files and leave the page alone. A stage that is empty or blocked shows `NextAction`: what comes next, and the action
+that takes it. `settings::Column` is the slot beside the stage for the settings column; until it is filled, the
+settings sit at the foot of the Source stage (`settings::Foot`).
+
+A failed audit is `SourceSetStatus::AuditFailed`, derived in the workbench (`system_model::failed_audit`) from
+`/failed-jobs`: the latest final audit job of the source set failed, and no audit has finished since.
+
+A stage block draws its state through `Icon` with its tone, like any status. Its accents are the one exception to
+"never colour a status in CSS of its own", taken from the prototype: a stage that waits on you has its first fact in
+`--color-review`, and a failed one (`.stage.fails`, set when its state's tone is `Failed`) its border and
+first fact in `--color-failed`. Both repeat the state the icon already names, so neither is the only mark.
 
 ### Theme and colour
 

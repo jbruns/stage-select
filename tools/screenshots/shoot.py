@@ -62,7 +62,7 @@ Twelve screens aren't a route alone. library-remove checks two of play/atari-260
 the drawer that removes their games, with Delete chosen. library-delete opens play/atari-2600-old's lifecycle fold
 and asks to delete the folder. root-register and source-set-register open the Register drawer of Roots and of
 Source sets, the latter with "Only some regions" chosen, and capture the drawer whole; root-edit opens the root
-sets' row and its Edit drawer, and source-set-about opens the "About it" fold of a source set's overview. Three are captured at 1440px
+sets' row and its Edit drawer, and source-set-about opens the "About it" fold at the foot of a system's Source stage. Three are captured at 1440px
 only. row-states checks the DATs list's fourth row, then
 opens, checks, puts the keyboard cursor on and hovers its second row, and captures the list and its detail. It fails
 the run if its cursor row's brackets (their computed background-image) are missing while the grid has keyboard
@@ -84,8 +84,11 @@ new-profile): the profiles, the editor and the preview side by side at 1440, the
 wide, and stacked below 1100px; and the editor's scope the one the URL names. On Activity's kept files (activity-kept,
 activity-kept-place) they assert the selection bar sits above the rows saying what checking allows, and that deleting
 every kept file of a place is refused until one place is chosen; kept-deletion-old-link asserts a saved link to a
-library folder's own deletion review lands on that review in Activity. Later slices add theirs to LAYOUT_SCREENS and
-`layout`.
+library folder's own deletion review lands on that review in Activity. On the system page (the system-* screens and
+the old source-set ones), the pipeline shows five stages with the path's stage the one selected and no `tab` left in
+the query, each lands on the stage LANDS_ON names (an old `?tab=` link redirects to its stage), system-audit-failed
+says what failed and offers "Audit again", and system-audit-no-game lists the entries of no game. Later slices add
+theirs to LAYOUT_SCREENS and `layout`.
 """
 
 import argparse
@@ -134,6 +137,13 @@ SCREENS = {
     "old-source-set-link": "/source-sets/{findings_set}?tab=repair",
     "source-set": "/systems/{findings_set}",
     "source-set-repair": "/systems/{findings_set}?tab=repair",
+    "system-source": "/systems/{findings_set}/source",
+    "system-audit": "/systems/{findings_set}/audit",
+    "system-audit-no-game": "/systems/{findings_set}/audit?status=none",
+    "system-audit-failed": "/systems/{failed_set}/audit",
+    "system-repair": "/systems/{findings_set}/repair",
+    "system-select": "/systems/{selected_set}/select",
+    "system-build": "/systems/{selected_set}/build",
     "dats": "/dats",
     "audit": "/audits/{audit}",
     "profiles": "/profiles",
@@ -187,7 +197,7 @@ SCREENS = {
     "root-edit": "/settings/roots?row=sets",
     "source-set-register": "/systems",
     "folder-picker": "/systems",
-    "source-set-about": "/systems/{findings_set}",
+    "source-set-about": "/systems/{findings_set}/source",
 }
 
 # Screens that need the systems panel in a view other than the one it picks: local storage keys the screen sets before
@@ -257,7 +267,41 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "source-set", "old-source-set-link", "systems-rail-end", "systems-keys-in-dialog",
                   "profile", "profile-system", "new-profile",
                   "activity-kept", "activity-kept-place", "kept-across", "kept-deletion", "library-kept",
-                  "kept-deletion-old-link"}
+                  "kept-deletion-old-link",
+                  "source-set-repair", "source-set-kept", "system-source", "system-audit", "system-audit-no-game",
+                  "system-audit-failed", "system-repair", "system-select", "system-build"}
+
+# The stage each system screen opens, by the path it lands on: an old `?tab=` link redirects to its stage, and a bare
+# `/systems/<name>` to the first stage waiting on you, else Audit.
+LANDS_ON = {
+    "old-source-set-link": "repair",
+    "source-set-repair": "repair",
+    "source-set-kept": "source",
+    "system-source": "source",
+    "system-audit": "audit",
+    "system-audit-no-game": "audit",
+    "system-audit-failed": "audit",
+    "system-repair": "repair",
+    "system-select": "select",
+    "system-build": "build",
+}
+
+# The system page's pipeline: its stages, the one selected, and the path's stage.
+PIPELINE = """
+() => {
+  const tabs = [...document.querySelectorAll('.pipeline [role=tab]')];
+  const open = tabs.filter((t) => t.getAttribute('aria-selected') === 'true').map((t) => t.id);
+  const parts = location.pathname.split('/').filter(Boolean);
+  return {
+    stages: tabs.length, open, pathStage: parts[0] === 'systems' && parts.length > 2 ? parts[2] : null,
+    tab: new URLSearchParams(location.search).get('tab'),
+    failed: document.querySelector('.stage-pane .message, .stage-pane [role=alert], .stage-pane .stage-empty')
+      ?.textContent ?? '',
+    noGameRows: document.querySelector('.stage-pane [role=grid][aria-label="Entries of no game"]')
+      ?.querySelectorAll('.list-row').length ?? 0,
+  };
+}
+"""
 # At least this many systems fit the tiles view at 1440 x 900 without scrolling.
 TILES_FIT = 40
 
@@ -291,6 +335,28 @@ def layout(page, name, width):
             f"{name} at {width}: a saved link to a library folder's deletion reopens it in Activity "
             f"({here.path}?{here.query})",
         ))
+    if name in LANDS_ON or name == "source-set":
+        p = page.evaluate(PIPELINE)
+        results.append((
+            p["stages"] == 5 and len(p["open"]) == 1 and p["open"][0] == f"stage-{p['pathStage']}" and not p["tab"],
+            f"{name} at {width}: five stages, the path's stage {p['pathStage']!r} the one selected ({p['open']}), "
+            f"no tab left in the query ({p['tab']!r})",
+        ))
+        if name in LANDS_ON:
+            results.append((
+                p["pathStage"] == LANDS_ON[name],
+                f"{name} at {width}: lands on {LANDS_ON[name]!r} ({p['pathStage']!r})",
+            ))
+        if name == "system-audit-failed":
+            results.append((
+                "failed" in p["failed"] and "Audit again" in p["failed"],
+                f"{name} at {width}: the audit stage says what failed and offers Audit again ({p['failed'][:80]!r})",
+            ))
+        if name == "system-audit-no-game":
+            results.append((
+                p["noGameRows"] > 0,
+                f"{name} at {width}: the entries of no game are listed ({p['noGameRows']} rows)",
+            ))
     if name == "systems" and width == 1440:
         results.append((
             "view-tiles" in (m["panelClass"] or ""),
@@ -384,7 +450,7 @@ def keys_in_dialog(page):
     """The Change DAT drawer, its dropdown focused: Alt with Down and `[` stay with the dropdown, so the panel
     neither opens another system nor collapses."""
     before = page.url
-    page.get_by_role("button", name="More actions").click()
+    page.locator(".system-actions").get_by_role("button", name="More actions").click()
     page.get_by_role("menuitem", name="Change DAT…").click()
     select = page.locator(".drawer select").first
     select.wait_for()
@@ -950,6 +1016,7 @@ def seed(api, data):
     selections = step("selection profile Everyday and its selections", profile) or {}
     if ATARI in selections:
         made["selection"] = selections[ATARI]
+        made["selected_set"] = urllib.parse.quote(ATARI)
 
     def library(system, path, approve):
         folder = api.post("/libraries", {"root": "play", "path": path, "source_set": system, "profile": "Everyday"})
@@ -1039,8 +1106,10 @@ def seed(api, data):
         job = api.follow(api.post("/audits", {"source_set": PC_ENGINE}))
         if job["state"] != "failed":
             raise RuntimeError(f"the audit {job['state']}")
+        return job
 
-    step("a failed audit", failed_audit)
+    if step("a failed audit", failed_audit):
+        made["failed_set"] = urllib.parse.quote(PC_ENGINE)
 
     def kept_library():
         # Built, then two strays put in it and the folder checked; a cleanup sets them aside as kept files.

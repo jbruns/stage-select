@@ -167,6 +167,7 @@ pub fn facts(summary: &SourceSetSummary, running: bool) -> SourceSetFacts {
         claims,
         audited: latest.is_some(),
         folder_problem: summary.folder_problem.is_some(),
+        audit_failed: false,
     }
 }
 

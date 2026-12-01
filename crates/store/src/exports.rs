@@ -12,7 +12,7 @@ use super::sets::set_by_name;
 use super::{Error, Result, Store};
 
 /// What a Fixdat lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FixdatScope {
     /// Every Game of the DAT.
     Dat,
@@ -20,6 +20,8 @@ pub enum FixdatScope {
     Coverage,
     /// The kept releases of the Selection with this id.
     Selection(i64),
+    /// The Games named, each a Game of the latest Audit's DAT Revision: those the Operator checked in a games list.
+    Games(Vec<String>),
 }
 
 /// An exported file: the name to save it as, and its content.
@@ -44,6 +46,14 @@ impl Store {
     pub fn have_miss(&self, name: &str, selection: Option<i64>) -> Result<Export> {
         let scope = Some(selection.map_or(FixdatScope::Dat, FixdatScope::Selection));
         self.lacking(name, scope, |lacking| Export {
+            file_name: lacking.have_miss_file_name(),
+            content: lacking.have_miss(),
+        })
+    }
+
+    /// The have/miss CSV of Source Set `name` from its latest Audit, of the Games named in `games` alone.
+    pub fn have_miss_of(&self, name: &str, games: Vec<String>) -> Result<Export> {
+        self.lacking(name, Some(FixdatScope::Games(games)), |lacking| Export {
             file_name: lacking.have_miss_file_name(),
             content: lacking.have_miss(),
         })
@@ -77,9 +87,10 @@ impl Store {
         let report = self.report(audit.id)?;
         let dat = Dat::read(&self.blob_path(&report.dat_revision.sha256))
             .map_err(|e| Error::Io(e.to_string()))?;
-        let games = match scope {
+        let games = match &scope {
             FixdatScope::Dat => HashSet::new(),
-            FixdatScope::Selection(id) => self.kept_titles(name, set.id, &audit, id)?,
+            FixdatScope::Selection(id) => self.kept_titles(name, set.id, &audit, *id)?,
+            FixdatScope::Games(chosen) => chosen_games(&dat, chosen)?,
             FixdatScope::Coverage => {
                 let covering = self.covering(&set.record)?;
                 dat.games
@@ -95,6 +106,7 @@ impl Store {
                 selection,
                 games: &games,
             }),
+            FixdatScope::Games(_) => Some(Scope::Chosen { games: &games }),
             FixdatScope::Coverage => Some(Scope::Coverage {
                 regions: set.record.coverage.as_deref().expect("refused without one"),
                 games: &games,
@@ -150,4 +162,29 @@ impl Store {
             .map(|row| row.title)
             .collect())
     }
+}
+
+/// The Games `chosen` names, refused when it names none or any that isn't a Game of `dat`, as after an Audit against
+/// another DAT Revision than the one the list was read from.
+fn chosen_games(dat: &Dat, chosen: &[String]) -> Result<HashSet<String>> {
+    if chosen.is_empty() {
+        return Err(Error::Refused(
+            "choose at least one game to export".to_string(),
+        ));
+    }
+    let known: HashSet<&str> = dat.games.iter().map(String::as_str).collect();
+    let unknown: Vec<&str> = chosen
+        .iter()
+        .map(String::as_str)
+        .filter(|game| !known.contains(game))
+        .collect();
+    if let Some(first) = unknown.first() {
+        return Err(Error::Refused(format!(
+            "{} of the games chosen {} not in the DAT revision of the latest audit, such as {first}; audit it again \
+             and choose from its games",
+            unknown.len(),
+            if unknown.len() == 1 { "is" } else { "are" },
+        )));
+    }
+    Ok(chosen.iter().cloned().collect())
 }

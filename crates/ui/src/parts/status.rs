@@ -352,6 +352,9 @@ pub enum SourceSetStatus {
     Running,
     /// Its folder can't be used, so its Audits are refused: a part of its path is a symlink, or it is gone.
     FolderUnusable,
+    /// Its latest Audit Job failed, and no Audit has finished since. The workbench derives it from `/failed-jobs`;
+    /// the Service has no such status.
+    AuditFailed,
     RepairOpen,
     NeedsReview,
     Stale,
@@ -376,6 +379,8 @@ pub struct SourceSetFacts {
     pub audited: bool,
     /// Its folder can't be used now: a part of its path is a symlink, or it is gone.
     pub folder_problem: bool,
+    /// Its latest Audit Job failed, and no Audit has finished since.
+    pub audit_failed: bool,
 }
 
 impl SourceSetStatus {
@@ -383,6 +388,7 @@ impl SourceSetStatus {
         let applying = [
             (facts.running, SourceSetStatus::Running),
             (facts.folder_problem, SourceSetStatus::FolderUnusable),
+            (facts.audit_failed, SourceSetStatus::AuditFailed),
             (facts.repair_open, SourceSetStatus::RepairOpen),
             (
                 facts.audited && facts.needs_review,
@@ -402,6 +408,7 @@ impl Status for SourceSetStatus {
     const ALL: &'static [Self] = &[
         SourceSetStatus::Running,
         SourceSetStatus::FolderUnusable,
+        SourceSetStatus::AuditFailed,
         SourceSetStatus::RepairOpen,
         SourceSetStatus::NeedsReview,
         SourceSetStatus::Stale,
@@ -423,6 +430,12 @@ impl Status for SourceSetStatus {
                 Tone::Failed,
                 "Folder unusable",
                 "Its folder is gone, or a part of its path is a symlink, so its audits are refused.",
+            ),
+            SourceSetStatus::AuditFailed => look(
+                Glyph::CircleX,
+                Tone::Failed,
+                "Audit failed",
+                "Its latest audit failed, and none has finished since. Its counts are from the audit before.",
             ),
             SourceSetStatus::RepairOpen => look(
                 Glyph::Wrench,
@@ -460,6 +473,126 @@ impl Status for SourceSetStatus {
                 Tone::Neutral,
                 "Never audited",
                 "It hasn't been audited yet.",
+            ),
+        }
+    }
+}
+
+/// The state of a system page's stage, where no other vocabulary names it: a Source Set whose folder can be read, and
+/// a stage with nothing in it yet. The other stage states are a Source Set's, a plan's or a Library Folder's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StageState {
+    /// The latest Selection leaves Game Groups for you to resolve.
+    Unresolved,
+    Registered,
+    Selected,
+    NoRepair,
+    NoSelection,
+    NoFolder,
+}
+
+impl Status for StageState {
+    const ALL: &'static [Self] = &[
+        StageState::Unresolved,
+        StageState::Registered,
+        StageState::Selected,
+        StageState::NoRepair,
+        StageState::NoSelection,
+        StageState::NoFolder,
+    ];
+
+    fn look(self) -> Look {
+        match self {
+            StageState::Unresolved => look(
+                Glyph::CircleQuestionMark,
+                Tone::Review,
+                "Unresolved",
+                "Its latest selection leaves game groups for you to resolve.",
+            ),
+            StageState::Registered => look(
+                Glyph::FolderCheck,
+                Tone::Good,
+                "Registered",
+                "Its folder can be read.",
+            ),
+            StageState::Selected => look(
+                Glyph::CircleCheck,
+                Tone::Good,
+                "Selected",
+                "Its latest selection has no game group left to resolve.",
+            ),
+            StageState::NoRepair => look(
+                Glyph::CircleMinus,
+                Tone::Neutral,
+                "No repair open",
+                "No repair is planned or under way.",
+            ),
+            StageState::NoSelection => look(
+                Glyph::CircleDashed,
+                Tone::Neutral,
+                "No selection",
+                "Nothing has been selected from it yet.",
+            ),
+            StageState::NoFolder => look(
+                Glyph::CircleOff,
+                Tone::Neutral,
+                "No library folder",
+                "No library folder is built from it yet.",
+            ),
+        }
+    }
+}
+
+/// A count of a system's games list: the games of a Game Status, or the Entries that belong to no Game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GameCount {
+    Complete,
+    Incomplete,
+    Missing,
+    NothingToCheck,
+    NoGame,
+}
+
+impl GameCount {
+    /// The count of games of `status`.
+    pub fn of(status: GameStatus) -> Self {
+        match status {
+            GameStatus::Complete => GameCount::Complete,
+            GameStatus::Incomplete => GameCount::Incomplete,
+            GameStatus::Missing => GameCount::Missing,
+            GameStatus::NothingToCheck => GameCount::NothingToCheck,
+        }
+    }
+
+    /// The Game Status it counts; none for the Entries of no Game.
+    pub fn status(self) -> Option<GameStatus> {
+        match self {
+            GameCount::Complete => Some(GameStatus::Complete),
+            GameCount::Incomplete => Some(GameStatus::Incomplete),
+            GameCount::Missing => Some(GameStatus::Missing),
+            GameCount::NothingToCheck => Some(GameStatus::NothingToCheck),
+            GameCount::NoGame => None,
+        }
+    }
+}
+
+impl Status for GameCount {
+    const ALL: &'static [Self] = &[
+        GameCount::Complete,
+        GameCount::Incomplete,
+        GameCount::Missing,
+        GameCount::NothingToCheck,
+        GameCount::NoGame,
+    ];
+
+    fn look(self) -> Look {
+        match self.status() {
+            Some(status) => status.look(),
+            None => look(
+                Glyph::FileQuestionMark,
+                Tone::Neutral,
+                "No game",
+                "Files the audit matched to no game of the DAT, one row each.",
             ),
         }
     }
@@ -2391,6 +2524,8 @@ pub(crate) mod tests {
             ("placements", vocabulary::<Placement>()),
             ("game flags", vocabulary::<GameFlag>()),
             ("source set rows", vocabulary::<SourceSetStatus>()),
+            ("stage states", vocabulary::<StageState>()),
+            ("game counts", vocabulary::<GameCount>()),
             ("audits", vocabulary::<AuditState>()),
             ("stale causes", vocabulary::<StaleCause>()),
             ("library folder rows", vocabulary::<LibraryStatus>()),
@@ -2545,9 +2680,23 @@ pub(crate) mod tests {
             ..review
         };
         assert_eq!(SourceSetStatus::of(repair), SourceSetStatus::RepairOpen);
+        let failed = SourceSetFacts {
+            audit_failed: true,
+            ..repair
+        };
+        assert_eq!(SourceSetStatus::of(failed), SourceSetStatus::AuditFailed);
+        // Its first audit failed: never audited, but failed.
+        let failed_first = SourceSetFacts {
+            audit_failed: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            SourceSetStatus::of(failed_first),
+            SourceSetStatus::AuditFailed
+        );
         let unusable = SourceSetFacts {
             folder_problem: true,
-            ..repair
+            ..failed
         };
         assert_eq!(
             SourceSetStatus::of(unusable),

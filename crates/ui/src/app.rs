@@ -21,7 +21,7 @@ use crate::screens::{
     About, Activity, Additions, AuditScreen, BuildScreen, DatRevisions, Home, IngestFolderScreen,
     IngestFolders, Jobs, KeptFiles, Libraries, LibrariesPages, LibraryFolderScreen,
     NewLibraryFolder, NewProfile, NewSelection, OldSourceSetLink, Operations, ProfileScreen,
-    Profiles, Roots, SelectionScreen, SourceSet, SourceSets, StoragePolicyScreen, SystemsShell,
+    Profiles, Roots, SelectionScreen, SourceSets, StoragePolicyScreen, SystemPage, SystemsShell,
     Unregistered, Welcome, provide_planner,
 };
 use crate::shell::{SeenJobs, needing_attention, waiting_on_decision};
@@ -56,7 +56,7 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/welcome") view=Welcome />
                     <ParentRoute path=path!("/systems") view=SystemsShell>
                         <Route path=path!("") view=SourceSets />
-                        <Route path=path!(":name") view=SourceSet />
+                        <Route path=path!(":name/:stage?") view=SystemPage />
                     </ParentRoute>
                     // Old links land on the system, their query kept.
                     <Route path=path!("/source-sets") view=OldSourceSetLink />

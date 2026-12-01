@@ -1222,6 +1222,71 @@ fn the_api_exports_a_fixdat_and_a_have_miss_csv_of_what_the_latest_audit_found_m
 }
 
 #[test]
+fn the_api_exports_a_fixdat_and_a_have_miss_csv_of_the_games_you_post() {
+    let env = Env::new();
+    let service = env.start();
+    let client = Client::new(&service);
+    let base = "/source-sets/Test%20-%20System";
+    client.upload("Test - System.dat", &env.dat());
+    client.add_set();
+    let job: Job = client.start_audit().body_mut().read_json().unwrap();
+    assert_eq!(client.follow(job.id).1.state, JobState::Succeeded);
+    let chosen = serde_json::json!({ "games": ["Breakout (USA)", "Pong (USA)"] });
+
+    let mut response = client
+        .post(&format!("{base}/fixdat"))
+        .send_json(&chosen)
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["Content-Type"], "application/xml");
+    assert!(
+        response.headers()["Content-Disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment; filename=\"fixdat_Test - System ("),
+    );
+    let xml = response.body_mut().read_to_string().unwrap();
+    assert!(xml.contains("limited to the 2 games you chose"), "{xml}");
+
+    let mut response = client
+        .post(&format!("{base}/have-miss.csv"))
+        .send_json(&chosen)
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()["Content-Type"],
+        "text/csv; charset=utf-8"
+    );
+    assert_eq!(
+        response
+            .body_mut()
+            .read_to_string()
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "game,status,present_roms,missing_roms,available_elsewhere_roms",
+            "Pong (USA),complete,Pong (USA).a26,,",
+            "Breakout (USA),missing,,Breakout (USA).a26,",
+        ]
+    );
+
+    for (body, status) in [
+        (serde_json::json!({ "games": [] }), 400),
+        (serde_json::json!({ "games": ["Nope (USA)"] }), 400),
+        (serde_json::json!({}), 422),
+    ] {
+        for file in ["fixdat", "have-miss.csv"] {
+            assert_eq!(
+                status_of(client.post(&format!("{base}/{file}")).send_json(&body)),
+                status,
+                "{file} {body}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_api_exports_a_fixdat_of_the_coverage_by_default_and_of_the_whole_dat_when_asked() {
     let env = Env::new();
     let service = env.start();
