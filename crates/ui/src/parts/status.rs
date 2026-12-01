@@ -305,6 +305,7 @@ pub enum StaleCause {
     FilesChanged,
     NewerRevision,
     DatChanged,
+    KeptFilesRestored,
 }
 
 impl Status for StaleCause {
@@ -312,6 +313,7 @@ impl Status for StaleCause {
         StaleCause::FilesChanged,
         StaleCause::NewerRevision,
         StaleCause::DatChanged,
+        StaleCause::KeptFilesRestored,
     ];
 
     fn look(self) -> Look {
@@ -333,6 +335,12 @@ impl Status for StaleCause {
                 Tone::Review,
                 "DAT changed",
                 "You bound it to another DAT since its latest audit, which was against its old one.",
+            ),
+            StaleCause::KeptFilesRestored => look(
+                Glyph::Undo2,
+                Tone::Review,
+                "Kept files restored",
+                "You restored kept files to it since its latest audit, which hasn't read them.",
             ),
         }
     }
@@ -974,6 +982,45 @@ impl Status for KeptDeletionKind {
                 Tone::Good,
                 "Deleted",
                 "Deleted from the folder's kept files.",
+            ),
+        }
+    }
+}
+
+/// What restoring kept files does with each: puts it back where it was, or did, or left it kept, which leads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum KeptRestoreKind {
+    Left,
+    Restore,
+    Restored,
+}
+
+impl Status for KeptRestoreKind {
+    const ALL: &'static [Self] = &[
+        KeptRestoreKind::Left,
+        KeptRestoreKind::Restore,
+        KeptRestoreKind::Restored,
+    ];
+
+    fn look(self) -> Look {
+        match self {
+            KeptRestoreKind::Left => look(
+                Glyph::TriangleAlert,
+                Tone::Failed,
+                "Left kept",
+                "Not restored: it stays in the kept files, and the row says why.",
+            ),
+            KeptRestoreKind::Restore => look(
+                Glyph::Undo2,
+                Tone::Review,
+                "Restore",
+                "Puts it back where it was once you approve, if that name is still free and it is unchanged.",
+            ),
+            KeptRestoreKind::Restored => look(
+                Glyph::CircleCheck,
+                Tone::Good,
+                "Restored",
+                "Back where it was. Your next audit reads it.",
             ),
         }
     }
@@ -2315,6 +2362,7 @@ pub(crate) mod tests {
             ("ingest items", vocabulary::<IngestStatus>()),
             ("ingest plan kinds", vocabulary::<IngestPlanKind>()),
             ("kept file deletions", vocabulary::<KeptDeletionKind>()),
+            ("kept file restores", vocabulary::<KeptRestoreKind>()),
             ("recreate plan kinds", vocabulary::<RecreateKind>()),
             ("jobs", vocabulary::<JobState>()),
             ("RomM scans", vocabulary::<RommScanOutcome>()),

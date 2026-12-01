@@ -328,6 +328,12 @@ fn observed_payload(observed: Observed, workbench: Option<&str>) -> Payload {
                     SourceSetStale::DatChanged { from, .. } => {
                         format!("its DAT changed since its latest audit, which was against {from}")
                     }
+                    SourceSetStale::KeptFilesRestored { files: 1, .. } => {
+                        "you restored a kept file to it since its latest audit".into()
+                    }
+                    SourceSetStale::KeptFilesRestored { files, .. } => {
+                        format!("you restored {files} kept files to it since its latest audit")
+                    }
                 })
                 .collect();
             (

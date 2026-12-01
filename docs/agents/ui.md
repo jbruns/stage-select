@@ -51,7 +51,7 @@ the shape; a departure not named here is a defect.
 
 ## Plan shape
 
-Every plan (repair, build, cleanup, ingest, deleting kept files, setting aside) is a `PlanReview` in this order:
+Every plan (repair, build, cleanup, ingest, deleting or restoring kept files, setting aside) is a `PlanReview` in this order:
 
 1. **One line saying what the plan will do**, in numbers ("Renames 12 entries, fills 3 games, sets aside 2 files"),
    from `plan_model::plan_line`.
@@ -74,7 +74,8 @@ Approve is never below the list, and no paragraph sits above it.
   on a source set's, a library folder's and an ingest folder's Kept tab, under each additions set, and (without
   `place`) on Activity. Its pure parts (rows, the count and size, the "set aside by" link, the deletion's summary)
   are in `kept_model`. Deleting is planned from the folder's list and reviewed in place (the plan's id in the URL's
-  `kept-deletion`, or `{scope}-deletion`).
+  `kept-deletion`, or `{scope}-deletion`); so is restoring a source set's kept files (`kept-restore`, or
+  `{scope}-restore`).
 - **One tab mechanism.** The current tab is always in the URL, so a reload and a shared link keep it. Never hold a
   tab in a signal alone.
 - **Drawer or page.** Creating or confirming something from a list opens a `Drawer`. Only the profile editor and
@@ -152,7 +153,8 @@ nothing is fetched at runtime. The licence ships at `/licences/lucide.txt` and i
 `parts::status` maps every status to a `Look { glyph, tone, label, hint }`. Colour and shape both differ, so no state
 is told apart by colour alone. Vocabularies: `FindingStatus`, `GameStatus`, `SourceSetStatus`, `LibraryStatus`,
 `PlanKind` (repair plans, `From<RepairKind>`), `BuildKind` (build plans, builds and cleanups, `From<ItemKind>`),
-`IngestStatus`, `KeptDeletionKind` (a kept file in a deletion plan), `JobState`, `DatFileStatus`, `CuePackStatus` (a
+`IngestStatus`, `KeptDeletionKind` (a kept file in a deletion plan), `KeptRestoreKind` (a kept file in a restore
+plan), `JobState`, `DatFileStatus`, `CuePackStatus` (a
 row of the DATs screen's Cue packs tab), `FetchState` (a row of its Fetching tab), `RootKind` (a row of Settings ›
 Roots, by kind), `SupportFileStatus` (an arcade selection's support files), `StepStatus`
 (a first-run step), `Outcome` (a game's selection outcome), `AvailabilityStatus` (what you have of a game, on claims or
@@ -303,7 +305,8 @@ when there is none. Its pure logic (`start`, `crumbs`, `up`, `chosen`, `display`
 
 Every plan is reviewed with `parts::plan::PlanReview`, a `List` with a strip of counts by kind above it. Its rows
 implement `PlanRow` (a `ListRow` with `type Kind: Status`): `PlanKind` for repairs, `BuildKind` for builds,
-`CleanupKind` for cleanups, `IngestPlanKind` for ingests, `KeptDeletionKind` for deleting kept files. A row that also
+`CleanupKind` for cleanups, `IngestPlanKind` for ingests, `KeptDeletionKind` for deleting kept files,
+`KeptRestoreKind` for restoring them. A row that also
 does something counted on its own, such as a replacement setting the old file aside, returns that kind from `also`, so
 the strip agrees with the plan's summary. Each kind's count is a filter (`kind` in the URL; add `kind` to the screen's
 list state so leaving the list clears it). Pass the summary line in `summary`, Approve in `approve`, what blocks it in

@@ -180,6 +180,11 @@ fn kept_of(c: &Connection, owner: Owner, set: i64, state: &str) -> Result<Vec<So
         .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// The kept files of Source Set `set`, newest generation first.
+pub(super) fn kept_of_source(c: &Connection, set: i64) -> Result<Vec<SourceKeptFile>> {
+    kept_of(c, Owner::Source, set, "kept")
+}
+
 /// The kept files of Additions Set `set`, newest generation first.
 pub(crate) fn additions_kept_of(c: &Connection, set: i64) -> Result<Vec<SourceKeptFile>> {
     kept_of(c, Owner::Additions, set, "kept")

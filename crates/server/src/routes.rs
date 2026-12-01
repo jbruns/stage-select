@@ -18,9 +18,9 @@ use stage_select_api::additions::{
     Addition, AdditionsCheck, AdditionsSet, EditAddition, SystemQuery,
 };
 use stage_select_api::build::{
-    AddLibraryFolder, ApproveKeptDeletion, ApprovePlan, BuildDetail, BuildSummary, BuiltFile,
-    ChangeLibraryFolder, FolderCheck, Incomplete, KeptDeletion, KeptFile, LibraryFolder,
-    PlacedFile, Plan, PlanBuild, PlanCleanup, PlanKeptDeletion,
+    AddLibraryFolder, ApproveKeptDeletion, ApproveKeptRestore, ApprovePlan, BuildDetail,
+    BuildSummary, BuiltFile, ChangeLibraryFolder, FolderCheck, Incomplete, KeptDeletion, KeptFile,
+    LibraryFolder, PlacedFile, Plan, PlanBuild, PlanCleanup, PlanKeptDeletion, PlanKeptRestore,
 };
 use stage_select_api::calibration::Calibration;
 use stage_select_api::fetch::{FetchProvider, FetchStatus, FetchTrigger};
@@ -29,7 +29,9 @@ use stage_select_api::ingest::{
     RegisterIngestFolder,
 };
 use stage_select_api::permissions::{PermissionsApproval, PermissionsRestored, PermissionsView};
-use stage_select_api::repair::{PlanRepair, RepairPlan, SourceKeptDeletion, SourceKeptFile};
+use stage_select_api::repair::{
+    PlanRepair, RepairPlan, SourceKeptDeletion, SourceKeptFile, SourceKeptRestore,
+};
 use stage_select_api::romm::{
     RommCheck, RommFolderPlatform, RommReconciliation, RommRescan, RommRescanRequest,
     RommTestRequest,
@@ -266,6 +268,15 @@ pub fn router(state: AppState, auth: Arc<Auth>, ui: Option<&std::path::Path>) ->
         .route(
             "/source-kept-deletions/{id}/approval",
             post(approve_source_kept_deletion),
+        )
+        .route(
+            "/source-sets/{name}/kept-restores",
+            post(plan_source_kept_restore),
+        )
+        .route("/source-kept-restores/{id}", get(source_kept_restore))
+        .route(
+            "/source-kept-restores/{id}/approval",
+            post(approve_source_kept_restore),
         )
         .route("/additions-sets", get(additions_sets))
         .route("/additions-set", get(additions_set))
@@ -1615,6 +1626,48 @@ async fn approve_source_kept_deletion(
     Ok(Json(
         blocking(&state, move |store| {
             store.approve_source_kept_deletion(id, approve.owner, &approve.digest, &actor)
+        })
+        .await?,
+    ))
+}
+
+/// Plans restoring kept files of the Source Set, each back to where it was; nothing moves until the plan is approved.
+async fn plan_source_kept_restore(
+    State(state): State<AppState>,
+    name: Result<Path<String>, PathRejection>,
+    body: Result<Json<PlanKeptRestore>, JsonRejection>,
+) -> ApiResult<(StatusCode, Json<SourceKeptRestore>)> {
+    let Path(name) = name?;
+    let Json(request) = body?;
+    let plan = blocking(&state, move |store| {
+        store.plan_source_kept_restore(&name, &request)
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(plan)))
+}
+
+async fn source_kept_restore(
+    State(state): State<AppState>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<Json<SourceKeptRestore>> {
+    let Path(id) = id?;
+    Ok(Json(
+        blocking(&state, move |store| store.source_kept_restore(id)).await?,
+    ))
+}
+
+/// Approves restoring kept files of a Source Set with the digest you reviewed, and restores them before it answers.
+async fn approve_source_kept_restore(
+    State(state): State<AppState>,
+    Extension(Actor(actor)): Extension<Actor>,
+    id: Result<Path<i64>, PathRejection>,
+    body: Result<Json<ApproveKeptRestore>, JsonRejection>,
+) -> ApiResult<Json<SourceKeptRestore>> {
+    let Path(id) = id?;
+    let Json(approve) = body?;
+    Ok(Json(
+        blocking(&state, move |store| {
+            store.approve_source_kept_restore(id, approve.owner, &approve.digest, &actor)
         })
         .await?,
     ))

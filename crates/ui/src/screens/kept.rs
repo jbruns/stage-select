@@ -1,6 +1,7 @@
 //! The one kept-files view, wherever kept files are shown: a Library Folder's, an Ingest Folder's, a Source Set's and
 //! an Additions Set's, each with deleting the ones you check through a deletion you approve, and every folder's at once
-//! on Activity, which links each file to its folder. The pure logic is in `kept_model`.
+//! on Activity, which links each file to its folder. A Source Set's kept files can also be restored, each back where it
+//! was, through a restore you approve. The pure logic is in `kept_model`.
 
 use std::cmp::Ordering;
 
@@ -11,18 +12,19 @@ use leptos_router::hooks::use_query_map;
 use stage_select_api::SourceSetRecord;
 use stage_select_api::additions::AdditionsSet;
 use stage_select_api::build::{
-    ApproveKeptDeletion, KeptDeletion, KeptFile, LibraryFolder, PlanKeptDeletion,
+    ApproveKeptDeletion, ApproveKeptRestore, KeptDeletion, KeptFile, LibraryFolder,
+    PlanKeptDeletion, PlanKeptRestore,
 };
 use stage_select_api::ingest::{IngestFolder, IngestKeptFile};
-use stage_select_api::repair::{SourceKeptDeletion, SourceKeptFile};
+use stage_select_api::repair::{SourceKeptDeletion, SourceKeptFile, SourceKeptRestore};
 
 use crate::api;
 use crate::app::Loading;
 use crate::events::use_live;
 use crate::ingest_model::size;
 use crate::kept_model::{
-    Deletion, DeletionRow, KeptPlace, KeptRow, SetAsideBy, deleting, deleting_all, newest_first,
-    summary,
+    Deletion, DeletionRow, KeptPlace, KeptRow, Restore, RestoreRow, SetAsideBy, deleting,
+    deleting_all, newest_first, restoring, summary,
 };
 use crate::model::{short_sha, when};
 use crate::parts::help::Help;
@@ -34,7 +36,9 @@ use crate::parts::message::{Message, MessageKind, Problem};
 use crate::parts::pending::ActionPending;
 use crate::parts::plan::{self, ApproveBar, PlanReview, PlanRow};
 use crate::parts::plan_model::Approval;
-use crate::parts::status::{ItemOutcome, KeptDeletionKind, Status, StatusBadge, StatusIcon};
+use crate::parts::status::{
+    ItemOutcome, KeptDeletionKind, KeptRestoreKind, Status, StatusBadge, StatusIcon,
+};
 use crate::parts::url_state::{intern, scoped, use_query_edit};
 
 /// What one place's kept files say about themselves, under the count.
@@ -410,6 +414,37 @@ async fn approve_deletion(
     })
 }
 
+/// Plans restoring `body`'s kept files of `place`, which only a source set offers.
+async fn plan_restore(place: KeptPlace, body: PlanKeptRestore) -> Result<Restore, String> {
+    let path = place
+        .restore_plan_path()
+        .ok_or("these kept files can't be restored here")?;
+    Ok(api::post::<_, SourceKeptRestore>(&path, &body)
+        .await?
+        .into())
+}
+
+async fn load_restore(place: KeptPlace, id: i64) -> Result<Restore, String> {
+    Ok(api::get::<SourceKeptRestore>(&place.restore_path(id))
+        .await?
+        .into())
+}
+
+/// Approves restore `id` as the kept files of `owner`, the source set you reviewed it under, by its id.
+async fn approve_restore(
+    place: KeptPlace,
+    id: i64,
+    owner: i64,
+    digest: String,
+) -> Result<Restore, String> {
+    let body = ApproveKeptRestore { digest, owner };
+    Ok(
+        api::post::<_, SourceKeptRestore>(&place.restore_approval_path(id), &body)
+            .await?
+            .into(),
+    )
+}
+
 /// The kept-files view. With a `place`, that folder's kept files, and deleting the ones you check, or every one,
 /// through a deletion you review and approve, shown in the list's place while the URL's `kept-deletion` (or
 /// `{scope}-deletion`) names it. Without one, every folder's kept files, each linking to its folder, where you delete
@@ -493,18 +528,31 @@ fn FolderKept(
     let list_keys = ["row", "sel", "all"].map(|k| scoped(Some(&scope), k));
     let review_keys =
         ["q", "sort", "row", "sel", "all", "kind"].map(|k| scoped(Some(&review_scope), k));
+    let restore_scope = format!("{scope}-restore");
+    let restore_id = intern(restore_scope.clone());
+    let restore_key = scoped(Some(&scope), "restore");
+    let restore_keys =
+        ["q", "sort", "row", "sel", "all", "kind"].map(|k| scoped(Some(&restore_scope), k));
+    let restorable = place.with_value(|p| p.restore_plan_path().is_some());
 
     let query = use_query_map();
     let shown =
         Memo::new(move |_| query.with(|q| q.get(shown_key).and_then(|v| v.parse::<i64>().ok())));
+    let shown_restore =
+        Memo::new(move |_| query.with(|q| q.get(restore_key).and_then(|v| v.parse::<i64>().ok())));
     let edit = use_query_edit();
-    let show = move |deletion: Option<i64>| {
-        let mut changes: Vec<(&'static str, Option<String>)> =
-            vec![(shown_key, deletion.map(|d| d.to_string()))];
+    // One review at a time: showing a deletion or a restore, or neither, clears the other's keys and the list's.
+    let show_plan = move |deletion: Option<i64>, restore: Option<i64>| {
+        let mut changes: Vec<(&'static str, Option<String>)> = vec![
+            (shown_key, deletion.map(|d| d.to_string())),
+            (restore_key, restore.map(|r| r.to_string())),
+        ];
         changes.extend(list_keys.iter().map(|k| (*k, None)));
         changes.extend(review_keys.iter().map(|k| (*k, None)));
+        changes.extend(restore_keys.iter().map(|k| (*k, None)));
         edit.run(changes);
     };
+    let show = move |deletion: Option<i64>| show_plan(deletion, None);
 
     let files = LocalResource::new(move || {
         live.settled.track();
@@ -529,6 +577,16 @@ fn FolderKept(
             planned
         }
     });
+    let planning_restore = Action::new_local(move |body: &PlanKeptRestore| {
+        let body = body.clone();
+        async move {
+            let planned = plan_restore(place.get_value(), body).await;
+            if let Ok(r) = &planned {
+                show_plan(None, Some(r.id));
+            }
+            planned
+        }
+    });
     let waiting = RwSignal::new(false);
     let plan = move |body: PlanKeptDeletion| {
         if busy.get_untracked() {
@@ -538,6 +596,24 @@ fn FolderKept(
             planning.dispatch_local(body);
         }
     };
+    let plan_restoring = move |body: PlanKeptRestore| {
+        if busy.get_untracked() {
+            waiting.set(true);
+        } else {
+            waiting.set(false);
+            planning_restore.dispatch_local(body);
+        }
+    };
+    let restore_action = restorable.then(|| {
+        ToolAction::checked(
+            Glyph::Undo2,
+            "Plan restoring",
+            move |chosen: Selected<Kept>| {
+                let rows: Vec<KeptRow> = chosen.rows.into_iter().map(|k| k.0).collect();
+                plan_restoring(restoring(&rows));
+            },
+        )
+    });
     let actions = vec![
         ToolAction::checked(
             Glyph::Trash2,
@@ -550,7 +626,10 @@ fn FolderKept(
         ToolAction::page(Glyph::Trash2, "Plan deleting every kept file", move || {
             plan(deleting_all())
         }),
-    ];
+    ]
+    .into_iter()
+    .chain(restore_action)
+    .collect::<Vec<_>>();
     let about = place.with_value(about);
     let actions = StoredValue::new(actions);
     let scope = StoredValue::new(scope);
@@ -563,6 +642,13 @@ fn FolderKept(
                     "Check the files to delete and plan deleting them, or plan deleting every kept file. You \
                     review the plan, then approve it."
                 </p>
+                {restorable.then(|| view! {
+                    <p>
+                        "To undo a repair, check the files to restore and plan restoring them. Each goes back where \
+                        it was, beside what the repair wrote, but only while that name is free. The source set is \
+                        then stale until your next audit reads what came back."
+                    </p>
+                })}
             </Help>
             {move || match files.get() {
                 None => view! { <Loading what="the kept files" /> }.into_any(),
@@ -571,9 +657,10 @@ fn FolderKept(
             }}
             {move || waiting.get().then(|| view! {
                 <Message kind=MessageKind::NOTICE>
-                    "The folder is busy with a job. Plan deleting once it finishes."
+                    "The folder is busy with a job. Plan again once it finishes."
                 </Message>
             })}
+            <ActionPending action=planning_restore status="Planning the restore…">
             <ActionPending action=planning status="Planning the deletion…">
                 <List
                     id=list_id
@@ -587,6 +674,7 @@ fn FolderKept(
                     scope=scope.get_value()
                 />
             </ActionPending>
+            </ActionPending>
         }
         .into_any()
     });
@@ -598,9 +686,22 @@ fn FolderKept(
     });
     let back = Callback::new(move |()| show(None));
     let review_scope = StoredValue::new(review_scope);
+    let restore_scope = StoredValue::new(restore_scope);
     view! {
-        {move || match shown.get() {
-            Some(id) => view! {
+        {move || match (shown.get(), shown_restore.get()) {
+            (None, Some(id)) => view! {
+                <RestoreReview
+                    place=place.get_value()
+                    id
+                    list_id=restore_id
+                    scope=restore_scope.get_value()
+                    busy
+                    after
+                    back
+                />
+            }
+            .into_any(),
+            (Some(id), _) => view! {
                 <DeletionReview
                     place=place.get_value()
                     id
@@ -612,7 +713,7 @@ fn FolderKept(
                 />
             }
             .into_any(),
-            None => list.run(()),
+            (None, None) => list.run(()),
         }}
     }
 }
@@ -856,6 +957,253 @@ fn DeletionReview(
             summary
             approve=move || view! {
                 <ActionPending action=approving status="Deleting the kept files…">
+                    {approve}
+                </ActionPending>
+            }
+            help=help
+            scope
+        />
+    }
+}
+
+/// A kept file a restore covers, in its review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RestoreItem(RestoreRow);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestoreCol {
+    Kind,
+    Name,
+    Size,
+    Outcome,
+}
+
+impl PlanRow for RestoreItem {
+    type Kind = KeptRestoreKind;
+    fn kind(&self) -> KeptRestoreKind {
+        self.0.kind
+    }
+    fn outcome(&self) -> Option<ItemOutcome> {
+        self.0.outcome()
+    }
+}
+
+impl ListRow for RestoreItem {
+    type Col = RestoreCol;
+    const COLUMNS: &'static [RestoreCol] = &[
+        RestoreCol::Kind,
+        RestoreCol::Name,
+        RestoreCol::Size,
+        RestoreCol::Outcome,
+    ];
+
+    fn column(col: RestoreCol) -> Column {
+        match col {
+            RestoreCol::Kind => Column::new("kind", "Kind", Width::Fixed(3.5))
+                .sortable()
+                .hint("What the restore does with the file, or did"),
+            RestoreCol::Name => Column::new(
+                "name",
+                "Goes back to",
+                Width::Flex {
+                    min: 12.0,
+                    share: 3,
+                },
+            )
+            .sortable(),
+            RestoreCol::Size => Column::new("size", "Size", Width::Fixed(7.0))
+                .sortable()
+                .numeric(),
+            RestoreCol::Outcome => plan::outcome_column(),
+        }
+    }
+
+    fn key(&self) -> String {
+        self.0.id.to_string()
+    }
+
+    fn title(&self) -> String {
+        self.0.name.clone()
+    }
+
+    fn search(&self) -> String {
+        format!(
+            "{} {} {}",
+            self.0.name,
+            self.0.kind.look().label,
+            self.0.detail.as_deref().unwrap_or_default()
+        )
+    }
+
+    fn cell(&self, col: RestoreCol) -> AnyView {
+        match col {
+            RestoreCol::Kind => {
+                view! { <StatusIcon status=self.0.kind tab_stop=false /> }.into_any()
+            }
+            RestoreCol::Name => view! { <Clip text=self.0.name.clone() /> }.into_any(),
+            RestoreCol::Size => size(self.0.size).into_any(),
+            RestoreCol::Outcome => plan::outcome_cell(self.outcome()),
+        }
+    }
+
+    fn compare(&self, other: &Self, col: RestoreCol) -> Ordering {
+        match col {
+            RestoreCol::Kind => self.0.kind.rank().cmp(&other.0.kind.rank()),
+            RestoreCol::Name => self.0.name.cmp(&other.0.name),
+            RestoreCol::Size => self.0.size.cmp(&other.0.size),
+            RestoreCol::Outcome => plan::compare_outcome(self.outcome(), other.outcome()),
+        }
+    }
+}
+
+fn restore_detail(row: RestoreItem) -> AnyView {
+    let row = row.0;
+    view! {
+        <dl class="facts">
+            <dt>"Does"</dt>
+            <dd>
+                <StatusBadge status=row.kind />
+            </dd>
+            {row.detail.clone().map(|d| view! {
+                <dt>"Why"</dt>
+                <dd>{d}</dd>
+            })}
+            <dt>"Goes back to"</dt>
+            <dd>
+                <code class="path">{row.name.clone()}</code>
+            </dd>
+            <dt>"Kept as"</dt>
+            <dd>
+                <code class="path">{row.kept_path()}</code>
+            </dd>
+            <dt>"Size"</dt>
+            <dd class="data">{size(row.size)}</dd>
+        </dl>
+    }
+    .into_any()
+}
+
+/// A restore of a source set's kept files, in the plan shape: what it puts back, approving it above its files, and,
+/// once carried out, what it did, a file left kept first.
+#[component]
+fn RestoreReview(
+    place: KeptPlace,
+    id: i64,
+    list_id: &'static str,
+    scope: String,
+    busy: Signal<bool>,
+    after: Callback<()>,
+    back: Callback<()>,
+) -> impl IntoView {
+    let live = use_live();
+    let reloaded = RwSignal::new(0u64);
+    let place = StoredValue::new(place);
+    let loaded = LocalResource::new(move || {
+        live.settled.track();
+        reloaded.track();
+        load_restore(place.get_value(), id)
+    });
+    let latest = Memo::new(move |prev: Option<&Option<Restore>>| match loaded.get() {
+        Some(Ok(r)) => Some(r),
+        _ => prev.cloned().flatten(),
+    });
+    let approving = Action::new_local(move |r: &Restore| {
+        let (id, owner, digest) = (r.id, r.owner_id, r.digest.clone());
+        async move {
+            let done = approve_restore(place.get_value(), id, owner, digest).await;
+            if done.is_ok() {
+                reloaded.update(|n| *n += 1);
+                after.run(());
+            }
+            done
+        }
+    });
+    let rows = last_good_rows(move || {
+        loaded
+            .get()
+            .map(|r| r.map(|r| r.rows.into_iter().map(RestoreItem).collect()))
+    });
+    let summary = Signal::derive(move || {
+        latest.with(|r| r.as_ref().map(Restore::summary).unwrap_or_default())
+    });
+    let approve = move || {
+        latest.get().map(|r| {
+            let here = place.with_value(|p| r.belongs_to(p));
+            let owner = r.owner_href();
+            let elsewhere = (!here).then(|| {
+                view! {
+                    <Message kind=MessageKind::PROBLEM>
+                        "This plan restores kept files of another source set, so you can't approve it here. "
+                        {match owner {
+                            Some(href) => view! { <A href>"Review it with its own kept files"</A> "." }.into_any(),
+                            None => "That source set is unregistered.".into_any(),
+                        }}
+                    </Message>
+                }
+            });
+            let approve = (!r.approved && here).then(|| {
+                let shown = StoredValue::new(r.clone());
+                view! {
+                    <ApproveBar
+                        label=r.approve_label()
+                        approval=Approval::default()
+                        on_approve=Callback::new(move |()| {
+                            approving.dispatch_local(shown.get_value());
+                        })
+                        busy=Signal::derive(move || busy.get() || approving.pending().get())
+                    />
+                }
+            });
+            let recovery = r.recovery_error.clone().map(|message| view! { <Problem message /> });
+            view! {
+                {elsewhere}
+                {recovery}
+                {approve}
+            }
+        })
+    };
+    let help = move || {
+        latest.get().map(|r| {
+            view! {
+                <p>
+                    {format!(
+                        "Digest {}: approving binds these files as they are now. ",
+                        short_sha(&r.digest),
+                    )}
+                    "A file goes back only while the name it goes back to is free and it is unchanged since you \
+                    planned this. One that isn't is left kept, and its row says why. Once any file is back, the \
+                    source set is stale until your next audit reads it."
+                </p>
+                <p>
+                    "Digest " <code class="hash">{r.digest.clone()}</code>
+                </p>
+            }
+        })
+    };
+    view! {
+        <h3>{format!("Restoring kept files, plan #{id}")}</h3>
+        <div class="form">
+            <button type="button" on:click=move |_| back.run(())>
+                "Back to the kept files"
+            </button>
+        </div>
+        {move || match loaded.get() {
+            None if latest.with(Option::is_none) => {
+                view! { <Loading what="the restore" /> }.into_any()
+            }
+            Some(Err(message)) => view! { <Problem message /> }.into_any(),
+            _ => ().into_any(),
+        }}
+        <PlanReview
+            id=list_id
+            label=format!("Restoring kept files, plan #{id}")
+            rows
+            empty="The restore covers no files."
+            placeholder="Filter by file or outcome"
+            detail=Callback::new(restore_detail)
+            summary
+            approve=move || view! {
+                <ActionPending action=approving status="Restoring the kept files…">
                     {approve}
                 </ActionPending>
             }

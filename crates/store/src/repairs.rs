@@ -11,6 +11,7 @@
 
 pub(crate) mod deletion;
 pub(crate) mod planning;
+pub(crate) mod restore;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
@@ -635,7 +636,8 @@ pub(crate) fn source_folder(c: &Connection, set: i64) -> Result<(u64, bool)> {
     .unwrap_or((0, false)))
 }
 
-/// Why nothing else is done to Source Set `set` now, when a repair or a deletion of its kept files is unfinished.
+/// Why nothing else is done to Source Set `set` now, when a repair, or a deletion or restore of its kept files, is
+/// unfinished.
 pub(crate) fn repair_active(c: &Connection, set: i64) -> Result<Option<String>> {
     let repair: Option<i64> = c
         .query_row(
@@ -659,17 +661,18 @@ pub(crate) fn repair_active(c: &Connection, set: i64) -> Result<Option<String>> 
             |r| r.get(0),
         )
         .optional()?;
-    Ok(deletion.map(|id| {
-        format!(
+    if let Some(id) = deletion {
+        return Ok(Some(format!(
             "deletion {id} of kept files of the source set is not finished; the service finishes it when it next \
              starts"
-        )
-    }))
+        )));
+    }
+    restore::restore_active(c, set)
 }
 
 /// Refuses to start reading Source Set `set_name` (`set`) while a repair reserves it: a Repair Job Queued or
-/// Running, or a repair or deletion of its kept files not finished. An Audit or a Build reading the Source Set calls
-/// this in the transaction that starts or queues it.
+/// Running, or a repair, or a deletion or restore of its kept files, not finished. An Audit or a Build reading the
+/// Source Set calls this in the transaction that starts or queues it.
 pub(crate) fn check_no_repair(c: &Connection, set: i64, set_name: &str) -> Result<()> {
     let job: Option<i64> = c
         .query_row(
@@ -691,9 +694,10 @@ pub(crate) fn check_no_repair(c: &Connection, set: i64, set_name: &str) -> Resul
     }
 }
 
-/// Why a repair of Source Set `set` cannot be approved now: an Audit, Build or repair of it Queued or Running, an
-/// Audit of it running outside a Job, or a repair or deletion of its kept files not finished.
-fn reserved(c: &Connection, set: i64) -> Result<Option<String>> {
+/// Why a repair of Source Set `set`, or a restore of its kept files, cannot be approved now: an Audit, Build or repair
+/// of it Queued or Running, an Audit of it running outside a Job, the Audit a repair owes not yet queued, or a repair,
+/// or a deletion or restore of its kept files, not finished.
+pub(crate) fn reserved(c: &Connection, set: i64) -> Result<Option<String>> {
     if let Some(why) = repair_active(c, set)? {
         return Ok(Some(why));
     }

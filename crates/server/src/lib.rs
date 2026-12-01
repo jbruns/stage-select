@@ -210,6 +210,12 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
              It is finished when the service next starts"
         );
     }
+    for (restore, reason) in store.recover_source_kept_restores()? {
+        eprintln!(
+            "stage-select: restore {restore} of kept files of a source set stopped and was not finished: {reason}. \
+             It is finished when the service next starts"
+        );
+    }
     for job in store.recover_additions()? {
         eprintln!(
             "stage-select: the additions of {} were not all settled; job {} was queued to settle them",

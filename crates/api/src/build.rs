@@ -1915,6 +1915,33 @@ pub struct PlanKeptDeletion {
     pub all: bool,
 }
 
+/// The request to plan restoring kept files: each kept file to put back where it was, by id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanKeptRestore {
+    pub ids: Vec<i64>,
+}
+
+/// What restoring one kept file did: whether it went back to `name`, where it was, and why not, when it didn't.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeptRestoreOutcome {
+    pub id: i64,
+    pub name: String,
+    pub kept_name: String,
+    pub generation: u64,
+    pub restored: bool,
+    /// Why it was left kept, when it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// The request to approve a restore of kept files: the digest you reviewed, and the id of the Source Set you reviewed
+/// it as restoring kept files of. A restore of another's kept files is refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproveKeptRestore {
+    pub digest: String,
+    pub owner: i64,
+}
+
 /// What deleting kept files covers, in the order its digest is computed over: each file as the store recorded it, and
 /// as it was read, ctime and SHA-256, when the deletion was planned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

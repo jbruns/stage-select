@@ -2089,6 +2089,14 @@ and you plan it again. Something that would stop a resumed repair the same way e
 saying what was left where: for example, if a file it put in place was replaced before its ingest original was dealt
 with, the fill fails and both are left as they are. Audits never read `.stage-select/`. You delete a source set's kept files by picking them and approving the deletion.
 
+To undo a repair, such as a conversion you don't want, you restore its kept files the same way: pick them, review the
+plan and approve it. Each goes back to where it was, beside what the repair wrote, by a rename that never replaces
+anything, and only while that name is free: a plan that picks a file whose name is taken is refused and says which,
+and a name taken after you planned leaves that file kept, its outcome saying why. Neither planning nor approving reads
+the files: a file that changed since you planned stays kept. A restore is refused when Stage Select may not change the
+source set, and, like a repair, while an audit, build or repair of it is queued or running, or a repair's audit is
+still owed. Once it puts any file back, the source set is stale until your next audit reads what came back.
+
 ### Additions
 
 An addition is a file no DAT knows that you chose to keep, such as a ROM hack or a translation. It is known
@@ -2231,7 +2239,7 @@ What these versions promise you:
 | `POST /api/v1/support-files`                       | import a MAME support file: multipart `source_url`?, `file`; 201 when it's new, 400 when its header names no support file or MAME version |
 | `GET /api/v1/fetch`                                | each provider fetching knows (`redump`, `mame`): `enabled`, `running`, its latest `release` check, and each system a source set follows with its `dat`, `source_sets` and `artifacts` (`dat`, `cues`, `sbi`), each with its `last_attempt`, `last_success` and `next_at`; for `mame`, `support` too, while a source set is bound to a ListXML DAT: its `source_sets`, the `listxml` revision they are fetched for, `fetched_for_listxml`, `artifacts` (`support_commit`, `catver`, `languages`, `bestgames`), and `next_at`, when they are next fetched if they are owed but must wait |
 | `POST /api/v1/fetch/{provider}`                    | fetch what is due now from `redump` or `mame`: the status above, `200` when the fetch ended within 2 seconds and `202` while it runs on; `400` when it is off, follows nothing or nothing is due, `409` while it is already fetching |
-| `GET /api/v1/source-sets`                          | the source sets, with the DAT revision last verified against, `follow`, and `stale`: why each is stale, each `{"kind": "files_changed", "walk", "found_at", "changed", "added", "removed"}` or `{"kind": "newer_revision", "sha256", "version", "imported_at"}` or `{"kind": "dat_changed", "from", "changed_at"}`, `coverage`: the regions it covers, absent when it covers every game, `repairs_may_change`: whether Stage Select may change it (repairs, and single copy placing its games), as its root's `writable_paths` list its path, and `folder_created`: `{"by", "at"}`, when Stage Select created its folder |
+| `GET /api/v1/source-sets`                          | the source sets, with the DAT revision last verified against, `follow`, and `stale`: why each is stale, each `{"kind": "files_changed", "walk", "found_at", "changed", "added", "removed"}` or `{"kind": "newer_revision", "sha256", "version", "imported_at"}` or `{"kind": "dat_changed", "from", "changed_at"}` or `{"kind": "kept_files_restored", "restore", "restored_at", "files"}`, `coverage`: the regions it covers, absent when it covers every game, `repairs_may_change`: whether Stage Select may change it (repairs, and single copy placing its games), as its root's `writable_paths` list its path, and `folder_created`: `{"by", "at"}`, when Stage Select created its folder |
 | `GET /api/v1/path-templates`                       | the default path templates: `{"source_set", "library_folder"}` |
 | `POST /api/v1/source-sets`                         | register one: `{"root", "path"?, "template"?, "dat", "coverage"?, "repairs_may_change"?}`; with no `path`, the path `template`, else the default, proposes; `coverage` is a list of region names, by default every game; `repairs_may_change`, by default `true`, adds its path to its root's `writable_paths` in the same transaction; `"create": true` creates its folder, and the missing folders above it in the root, when it is missing, refused unless `repairs_may_change` is `true` and the folder resolves inside the root |
 | `GET /api/v1/source-set-summaries`                 | each source set with its latest audit (with `claimed`, its entries on claim evidence) and its open repair, if any: what the list of source sets shows. With a coverage, the latest audit's `games` counts only the games it covers, `outside_coverage` (`{"games", "unknown_region"}`) counts the rest by game status and how many of them have the region `Unknown`, and `covered_entries` (`{"findings", "claimed"}`) counts the entries its status ranks on, those of covered games and of no game, while `latest.findings` and `latest.claimed` still count every entry; `coverage_unavailable` is `true` when the coverage couldn't be applied, and its counts are then whole; `library_folders` lists each registered library folder bound to it, by root and path, as `{"id", "root", "path", "profile", "status", "placed"?}`: `status` is the folder's status as the library folders list shows it, one of `running`, `folder_unusable`, `plan_open`, `drift`, `incomplete`, `stale`, `current` and `never_built`, and `placed` how many of the source set's games are placed there under single copy, absent when none |
@@ -2335,6 +2343,9 @@ What these versions promise you:
 | `POST /api/v1/source-sets/{name}/kept-deletions`   | plan deleting kept files: `{"ids"?: [id], "all"?}`; `201`     |
 | `GET /api/v1/source-kept-deletions/{id}`           | a plan to delete a source set's kept files                   |
 | `POST /api/v1/source-kept-deletions/{id}/approval` | approve it: `{"digest", "owner"}`, `owner` the source set's id; deletes them and answers with each outcome, `409` when they belong to another source set |
+| `POST /api/v1/source-sets/{name}/kept-restores`    | plan restoring kept files, each back where it was: `{"ids": [id]}`; `201`, `400` when a name is taken or Stage Select may not change the source set |
+| `GET /api/v1/source-kept-restores/{id}`            | a plan to restore a source set's kept files                  |
+| `POST /api/v1/source-kept-restores/{id}/approval`  | approve it: `{"digest", "owner"}`, `owner` the source set's id; restores them and answers with each outcome, `409` when they belong to another source set or anything reads the source set |
 | `GET /api/v1/plans/{id}`                           | a plan, with its digest, summary and changes                 |
 | `POST /api/v1/plans/{id}/approval`                 | approve it: `{"digest"}`; `202` with the build job, `409` when the plan changed |
 | `GET /api/v1/builds/{id}`                          | a build and each file it wrote                               |
@@ -2735,7 +2746,7 @@ Its screens:
   library folders with their status. **Additions** shows
   its DAT's additions set. **History** is one timeline of its audits, repairs, ingests into it, builds from it and
   what made it stale (checks that found changes and newer revisions of the DAT it follows), newest first; **Change DAT…**, under its more actions menu, binds it to another DAT of the same DAT format, showing what that changes first; a past audit opens read-only. **Permissions** lists what its latest check for changes found differs from your permission policy, as a library folder's does; **Kept files** lists what its repairs set aside, where you pick some
-  and approve deleting them. **Repair** shows while a repair is under way, or when a link names a plan.
+  and approve deleting them, or restoring them where they were. **Repair** shows while a repair is under way, or when a link names a plan.
 - **DATs** (`/dats`) has three tabs. **Revisions** lists every DAT revision, newest first within each DAT, with its name, provider ("Unknown" when
   its header doesn't show one), version, date, whether its file is kept and how many source sets use its DAT. Its
   detail adds what the header says (description, author, homepage, URL, format), where the file came from (file,
