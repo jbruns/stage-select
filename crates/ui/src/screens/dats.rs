@@ -24,7 +24,7 @@ use super::fetching::{Fetching, fetch_actions, fetch_detail};
 use crate::api;
 use crate::app::Loading;
 use crate::dats_model::{
-    self as model, CueRow, DAT, DatItem, DatRow, DatsTab, Deleting, DeletionItem, UsedBy,
+    self as model, CueRow, DAT, DatItem, DatRow, DatsTab, Deleting, DeletionItem, REVISION, UsedBy,
     cue_packs_href, deletion, deletion_refused, needed_sheets, origin_label, removal,
     removal_consequences, removal_refused, sentence, sheets,
 };
@@ -156,13 +156,9 @@ impl ListRow for DatRow {
                     .sortable()
                     .hint("Who publishes the DAT, when its header shows it")
             }
-            DatCol::Newest => Column::new(
-                "newest",
-                "Newest revision",
-                Width::Flex { min: 7.0, share: 1 },
-            )
-            .sortable()
-            .hint("Its newest revision's version, or its date when it has none"),
+            DatCol::Newest => Column::new("newest", "Newest", Width::Flex { min: 7.0, share: 1 })
+                .sortable()
+                .hint("Its newest revision's version, or its date when it has none"),
             DatCol::Revisions => Column::new("revisions", "Revisions", Width::Fixed(5.5))
                 .sortable()
                 .numeric()
@@ -315,13 +311,7 @@ fn deletion_action(
     let label = deleting.label();
     let rows = vec![row.clone()];
     match deletion_refused(&deleting, &rows) {
-        Some(why) => RowAction::unavailable(
-            Glyph::Trash2,
-            format!(
-                "Can't {}. {why}",
-                label.trim_end_matches('…').to_lowercase()
-            ),
-        ),
+        Some(why) => RowAction::unavailable(Glyph::Trash2, deleting.refused(&why)),
         None => RowAction::destructive(Glyph::Trash2, label, move || {
             ask.run((deleting.clone(), rows.clone()))
         }),
@@ -368,10 +358,12 @@ fn dat_actions(
 /// own), cleared as a review opens or closes, so the review shows every row it covers and the list starts afresh.
 fn fresh_list(edit: Callback<Vec<(&'static str, Option<String>)>>, filter: &'static str) {
     edit.run(
-        ["q", "sort", "row", "sel", "all", "kind", "outcome", filter]
-            .into_iter()
-            .map(|k| (k, None))
-            .collect(),
+        [
+            "q", "sort", "row", "sel", "all", "kind", "outcome", REVISION, filter,
+        ]
+        .into_iter()
+        .map(|k| (k, None))
+        .collect(),
     );
 }
 
@@ -460,6 +452,17 @@ fn RevisionsView(fetching: Fetching, changed: RwSignal<u32>) -> impl IntoView {
             reviewing.set(Some(asked));
         }
     });
+    // A link to a DAT revision names it by its SHA-256 (`?row=<sha256>`): open its DAT's row, showing that revision.
+    let query = use_query_map();
+    Effect::new(move |_| {
+        let Some(key) = query.with(|q| q.get("row")) else {
+            return;
+        };
+        if let Some((dat, sha256)) = rows.with(|r| model::resolve_row(r, &key)) {
+            edit.run(vec![("row", Some(dat)), (REVISION, Some(sha256))]);
+        }
+    });
+    let shown = Signal::derive(move || query.with(|q| q.get(REVISION)));
     let bump = Callback::new(move |_: ()| changed.update(|n| *n += 1));
     let back = Callback::new(move |()| {
         fresh_list(edit, "state");
@@ -534,7 +537,7 @@ fn RevisionsView(fetching: Fetching, changed: RwSignal<u32>) -> impl IntoView {
                     checks="DATs"
                     actions=actions.get_value()
                     row_actions=Callback::new(move |row: DatRow| dat_actions(&row, fetch, ask))
-                    detail=Callback::new(move |row: DatRow| dat_detail(row, fetch, ask))
+                    detail=Callback::new(move |row: DatRow| dat_detail(row, shown.get_untracked(), fetch, ask))
                     keep
                     legend=move || view! { <LegendStrip looks list="dats" /> }
                 />
@@ -697,6 +700,7 @@ fn deletion_review(deleting: Deleting, rows: Vec<DatRow>, back: Callback<()>) ->
 /// fetching of something that is no DAT stands.
 fn dat_detail(
     row: DatRow,
+    shown: Option<String>,
     fetch: Action<String, Result<stage_select_api::fetch::FetchStatus, String>>,
     ask: Callback<(Deleting, Vec<DatRow>)>,
 ) -> AnyView {
@@ -720,8 +724,16 @@ fn dat_detail(
         .map_or(String::new(), |r| r.format.label().to_string());
     let revisions = item
         .newest_first()
-        .map(|r| revision_section(&item, r, &row, ask))
+        .map(|r| revision_section(&item, r, shown.as_deref() == Some(&r.sha256), &row, ask))
         .collect_view();
+    // The revision a link named may be far down a DAT of many: bring it into view once it is drawn.
+    if let Some(sha256) = shown.filter(|s| item.dat.revisions.iter().any(|r| &r.sha256 == s)) {
+        request_animation_frame(move || {
+            if let Some(element) = document().get_element_by_id(&revision_id(&sha256)) {
+                element.scroll_into_view();
+            }
+        });
+    }
     view! {
         <dl class="facts">
             <dt>"DAT"</dt>
@@ -748,11 +760,17 @@ fn dat_detail(
     .into_any()
 }
 
+/// The element id of a revision's section in its DAT's detail.
+fn revision_id(sha256: &str) -> String {
+    format!("revision-{sha256}")
+}
+
 /// One revision in its DAT's detail: what its header says, where it came from, the audits that use it, whether you
 /// can delete it, and its download and delete.
 fn revision_section(
     item: &DatItem,
     r: &DatRevisionRecord,
+    shown: bool,
     row: &DatRow,
     ask: Callback<(Deleting, Vec<DatRow>)>,
 ) -> AnyView {
@@ -824,8 +842,15 @@ fn revision_section(
         "Deleted from the store; the DAT revision is still recorded, and importing the same file again restores it"
     };
     view! {
-        <section class="revision" aria-label=title.clone()>
+        <section
+            class="revision"
+            class:named=shown
+            id=revision_id(&r.sha256)
+            aria-label=title.clone()
+            aria-current=shown.then_some("true")
+        >
             <h4>{version_or_date(&r).to_string()}</h4>
+            {shown.then(|| view! { <p class="note">"The revision your link opened."</p> })}
             <dl class="facts">
                 <dt>"Version"</dt>
                 <dd>{given(&r.version).to_string()}</dd>

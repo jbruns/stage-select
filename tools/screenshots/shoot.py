@@ -103,7 +103,8 @@ opens the Revisions list; dats-delete-refused checks the Game Boy DAT and assert
 naming its source set; dats-deletion checks Test - CD Player, chooses Delete older revisions… and asserts Approve
 sits above the revisions saying it deletes 1 DAT revision and what can't be undone; cue-removal downloads the kept cue
 pack from its route, checks every Cue packs row, chooses Remove… and asserts the review removes the pack and refuses
-the DAT that needs one. None of them approves. Later slices add theirs to LAYOUT_SCREENS and `layout`.
+the DAT that needs one; dats-revision-link opens a revision by its SHA-256 and asserts its DAT's row opens showing it.
+None of them approves. Later slices add theirs to LAYOUT_SCREENS and `layout`.
 """
 
 import argparse
@@ -214,6 +215,7 @@ SCREENS = {
     "dats-delete-refused": "/dats",
     "dats-deletion": "/dats",
     "cue-removal": "/dats?tab=cue-packs",
+    "dats-revision-link": "/dats",
     "messages": "/systems/{findings_set}?tab=repair",
     "root-register": "/settings/roots",
     "root-edit": "/settings/roots?row=sets",
@@ -294,7 +296,8 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "source-set-repair", "source-set-kept", "system-source", "system-audit", "system-audit-no-game",
                   "system-audit-failed", "system-repair", "system-select", "system-build",
                   "system-audit-unmatched", "system-keys",
-                  "dats", "dats-cue-packs", "dats-fetching", "dats-delete-refused", "dats-deletion", "cue-removal"}
+                  "dats", "dats-cue-packs", "dats-fetching", "dats-delete-refused", "dats-deletion", "cue-removal",
+                  "dats-revision-link"}
 
 
 # The stage each system screen opens, by the path it lands on: an old `?tab=` link redirects to its stage, and a bare
@@ -824,6 +827,27 @@ def dats_deletion(page):
     return page
 
 
+def dats_revision_link(page):
+    """A link to the CD Player DAT's older revision, as an ingest folder's "Open the DAT revision" names it, by its
+    SHA-256: it opens that DAT's row, showing the revision."""
+    dats = page.evaluate("async () => (await fetch('/api/v1/dats')).json()")
+    player = next((d for d in dats if d["name"] == CD_PLAYER), None)
+    if not player or len(player["revisions"]) < 2:
+        DRIVEN_CHECKS.append((False, "dats-revision-link: the seed has no CD Player DAT of two revisions"))
+        return page
+    older = player["revisions"][0]["sha256"]
+    page.goto(f"{urllib.parse.urlsplit(page.url)._replace(query='').geturl()}?row={older}")
+    page.locator(".revision.named").first.wait_for(timeout=15000)
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(page.url).query)
+    shown = page.locator(".revision[aria-current=true]")
+    DRIVEN_CHECKS.append((
+        query.get("row") == [player["dat"]] and query.get("revision") == [older] and shown.count() == 1,
+        f"dats-revision-link: a link to a revision by its SHA-256 opens its DAT's row ({query.get('row')}) showing "
+        f"that revision ({shown.count()} shown)",
+    ))
+    return page
+
+
 def cue_removal(page):
     """The Disc Console's cue pack downloads from its own route; then every Cue packs row checked and Remove… chosen:
     the pack goes ahead and the DAT that needs one is refused, saying why, before you approve."""
@@ -859,6 +883,7 @@ DRIVEN = {
     "dats-delete-refused": dats_delete_refused,
     "dats-deletion": dats_deletion,
     "cue-removal": cue_removal,
+    "dats-revision-link": dats_revision_link,
     "systems-filtered": filtered,
     "systems-rail-end": rail_end,
     "systems-keys-in-dialog": keys_in_dialog,
@@ -882,7 +907,7 @@ RUNNING = {"activity-running"}
 # Screens that show only what the seed made, besides any whose route names `{…}`: a job to run, DAT rows to drive, a
 # profile or an ingest folder by its seeded name. `--empty` leaves them out.
 SEEDED = {"activity-running", "row-states", "profile", "ingest-folder", "folder-picker", "dats-delete-refused",
-          "dats-deletion", "cue-removal"}
+          "dats-deletion", "cue-removal", "dats-revision-link"}
 
 
 def needs_seed(name, route):

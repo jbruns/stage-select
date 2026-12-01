@@ -306,6 +306,10 @@ main:focus {
   padding-top: var(--space-3);
 }
 
+.revision.named {
+  border-top-color: var(--color-open-edge);
+}
+
 .revision h4 {
   margin: 0 0 var(--space-2);
   font-family: var(--font-data);

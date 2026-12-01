@@ -68,6 +68,35 @@ pub fn fetching_href() -> String {
     "/dats".to_string()
 }
 
+/// The URL key naming the revision a DAT's open row shows, once a link to that revision has opened its DAT's row.
+pub const REVISION: &str = "revision";
+
+/// The Revisions view with DAT `dat`'s row open: its revisions, and where fetching it stands.
+pub fn dat_href(dat: &str) -> String {
+    tab_link("/dats", None, &[("row", dat)])
+}
+
+/// The Revisions view open on one DAT revision, by its SHA-256: [`resolve_row`] opens its DAT's row, showing it.
+pub fn revision_href(sha256: &str) -> String {
+    tab_link("/dats", None, &[("row", sha256)])
+}
+
+/// What a link's open row `key` opens when it names no row but a DAT revision, by its SHA-256: that revision's DAT's
+/// row, and the revision. `None` when `key` is a row's own key, or no revision of the rows.
+pub fn resolve_row(rows: &[DatRow], key: &str) -> Option<(String, String)> {
+    if rows.iter().any(|r| r.key() == key) {
+        return None;
+    }
+    rows.iter().find_map(|r| {
+        let item = r.item()?;
+        item.dat
+            .revisions
+            .iter()
+            .any(|rev| rev.sha256 == key)
+            .then(|| (r.key(), key.to_string()))
+    })
+}
+
 /// A row of the Cue packs view: a cue pack, or a DAT whose newest revision lists cue sheets that no cue pack whose
 /// file is kept holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,6 +457,16 @@ impl Deleting {
         }
     }
 
+    /// Why you can't take the action, as its disabled button says it: "Can't delete the DAT. …".
+    pub fn refused(&self, why: &str) -> String {
+        let action = match self {
+            Deleting::Older => "delete older revisions",
+            Deleting::Whole => "delete the DAT",
+            Deleting::One(_) => "delete this revision",
+        };
+        format!("Can't {action}. {why}")
+    }
+
     /// What the review is titled.
     pub fn title(&self) -> &'static str {
         match self {
@@ -786,6 +825,70 @@ mod tests {
         assert_eq!(DatsTab::ALL, [DatsTab::Revisions, DatsTab::CuePacks]);
         assert_eq!(DatsTab::parse(Some("fetching")), DatsTab::Revisions);
         assert_eq!(fetching_href(), "/dats");
+    }
+
+    #[test]
+    fn a_refused_deletion_says_which_and_keeps_dat_in_capitals() {
+        assert_eq!(
+            Deleting::Whole.refused("Unregister it first."),
+            "Can't delete the DAT. Unregister it first."
+        );
+        assert_eq!(
+            Deleting::Older.refused("Why."),
+            "Can't delete older revisions. Why."
+        );
+        assert_eq!(
+            Deleting::One("a".into()).refused("Why."),
+            "Can't delete this revision. Why."
+        );
+    }
+
+    #[test]
+    fn a_link_opens_a_dats_row_or_one_revision_in_it() {
+        assert_eq!(dat_href(PSX), "/dats?row=Redump%2FSony%20-%20PlayStation");
+        assert_eq!(
+            revision_href(&"a".repeat(64)),
+            format!("/dats?row={}", "a".repeat(64))
+        );
+    }
+
+    #[test]
+    fn a_revisions_sha256_in_the_row_opens_its_dats_row_showing_that_revision() {
+        let rows = vec![
+            row(dat_of(
+                PSX,
+                &[
+                    revision(PSX, "a", "1", vec![]),
+                    revision(PSX, "b", "2", vec![]),
+                ],
+            )),
+            row(dat_of(GB, &[revision(GB, "c", "1", vec![])])),
+        ];
+
+        assert_eq!(
+            resolve_row(&rows, &"a".repeat(64)),
+            Some((PSX.to_string(), "a".repeat(64))),
+            "an older revision opens its DAT's row"
+        );
+        assert_eq!(
+            resolve_row(&rows, &"c".repeat(64)),
+            Some((GB.to_string(), "c".repeat(64)))
+        );
+        assert_eq!(
+            resolve_row(&rows, PSX),
+            None,
+            "a DAT's own key is left as it is"
+        );
+        assert_eq!(
+            resolve_row(&rows, &"d".repeat(64)),
+            None,
+            "no revision of any DAT"
+        );
+        assert_eq!(
+            resolve_row(&[], &"a".repeat(64)),
+            None,
+            "nothing loaded yet"
+        );
     }
 
     #[test]

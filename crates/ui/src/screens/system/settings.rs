@@ -14,7 +14,7 @@ use stage_select_api::{
 use super::SystemContext;
 use crate::api;
 use crate::coverage_model::{label, regions_line};
-use crate::dats_model::fetching_href;
+use crate::dats_model::dat_href;
 use crate::events::use_live;
 use crate::model::when;
 use crate::parts::choice::Choice;
@@ -117,12 +117,13 @@ pub fn Foot(cx: SystemContext) -> impl IntoView {
                     s.latest.clone(),
                     s.set.last_verified_against.clone(),
                     crate::placement_model::present_games(s),
+                    s.set.dat.clone(),
                 )
             })
         })
     });
     move || {
-        let (coverage, unavailable, latest, verified, present) = shown.get()?;
+        let (coverage, unavailable, latest, verified, present, dat) = shown.get()?;
         let refused = cx
             .revisions
             .with(|r| no_coverage(r.iter().map(|r| r.format)));
@@ -174,7 +175,7 @@ pub fn Foot(cx: SystemContext) -> impl IntoView {
                 <dl class="facts">
                     <dt>"Fetching its DAT"</dt>
                     <dd>
-                        <A href=fetching_href()>"Where it stands"</A>
+                        <A href=dat_href(&dat)>"Where it stands"</A>
                         " · "
                         <A href=FETCHING_SETTING>"Turn it on or off"</A>
                     </dd>
