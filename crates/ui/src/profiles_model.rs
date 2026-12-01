@@ -9,8 +9,9 @@ use stage_select_api::{
     ProfileRecord, ProfileVersionRef, SaveProfile, SavedProfile, StartSelectionFor,
 };
 
+use crate::arcade_model::reset_arcade;
 use crate::parts::url_state::{encode, query_string};
-use crate::selection_model::{on_newest, system_tabs};
+use crate::selection_model::{on_newest, reset_global, reset_system, system_tabs};
 
 /// The query key that holds the System the editor is scoped to. Absent, the editor shows the Profile's defaults.
 pub const SCOPE_KEY: &str = "system";
@@ -37,10 +38,7 @@ impl Scope {
                 _ => {}
             }
         }
-        match system.or(old).map(str::trim) {
-            Some(s) if !s.is_empty() => Scope::System(s.to_string()),
-            _ => Scope::Defaults,
-        }
+        system.or(old).map_or(Scope::Defaults, Scope::from_choice)
     }
 
     /// The System it is scoped to, if any.
@@ -53,7 +51,10 @@ impl Scope {
 
     /// The scope a value of the scope select stands for: empty for the defaults.
     pub fn from_choice(value: &str) -> Scope {
-        Scope::from_query([(SCOPE_KEY, value)])
+        match value.trim() {
+            "" => Scope::Defaults,
+            system => Scope::System(system.to_string()),
+        }
     }
 
     /// The scope select's value for it: empty for the defaults.
@@ -101,6 +102,17 @@ pub fn scope_systems<'a>(
         .collect();
     systems.extend(scope.system().map(str::to_owned));
     systems.into_iter().collect()
+}
+
+/// "Reset to defaults" for the scope open: the profile's defaults, keeping each System's own settings and the
+/// choices; or one System's settings, its arcade settings when `arcade` (its DATs are Arcade DATs), keeping its
+/// choices.
+pub fn reset_scope(profile: &mut SelectionProfile, scope: &Scope, arcade: bool) {
+    match scope.system() {
+        None => reset_global(profile),
+        Some(system) if arcade => reset_arcade(profile, system),
+        Some(system) => reset_system(profile, system),
+    }
 }
 
 /// How many settings and choices `draft` changes from `saved`: each default setting, each setting of a System, and
@@ -216,28 +228,34 @@ pub fn profile_line(record: &ProfileRecord) -> String {
         Some(v) => format!("Version {}", v.version),
         None => "Not saved yet".to_string(),
     };
-    let folders = match record.library_folders.len() {
-        1 => "1 library folder".to_string(),
-        n => format!("{n} library folders"),
-    };
-    format!("{version} · {folders}")
+    format!("{version} · {}", folders(record.library_folders.len()))
 }
 
 /// What uses the profile, for the editor's foot: its library folders, and how many are built with its newest version.
 pub fn uses_line(record: &ProfileRecord) -> String {
     match record.library_folders.len() {
         0 => "No library folder uses it".to_string(),
-        n => {
-            let folders = if n == 1 {
-                "1 library folder".to_string()
-            } else {
-                format!("{n} library folders")
-            };
-            format!(
-                "Used by {folders}, {} built with the newest version",
-                on_newest(record)
-            )
-        }
+        n => format!(
+            "Used by {}, {} built with the newest version",
+            folders(n),
+            on_newest(record)
+        ),
+    }
+}
+
+/// The editor's foot's count of saved versions: as many as the newest version's number, since none is deleted.
+pub fn versions_line(record: &ProfileRecord) -> String {
+    match record.latest.as_ref().map_or(0, |v| v.version) {
+        1 => "1 version saved".to_string(),
+        n => format!("{n} versions saved"),
+    }
+}
+
+fn folders(n: usize) -> String {
+    if n == 1 {
+        "1 library folder".to_string()
+    } else {
+        format!("{n} library folders")
     }
 }
 
@@ -373,6 +391,61 @@ mod tests {
     }
 
     #[test]
+    fn reset_to_defaults_resets_the_scope_open_and_an_arcade_systems_arcade_settings() {
+        let mut profile = SelectionProfile {
+            region_order: vec!["Japan".into()],
+            ..SelectionProfile::default()
+        };
+        profile.systems.insert(
+            "MAME".into(),
+            SystemSettings {
+                arcade: Some(Default::default()),
+                ..SystemSettings::default()
+            },
+        );
+        profile.systems.insert(
+            "Nintendo - Game Boy".into(),
+            SystemSettings {
+                region_order: Some(vec!["Europe".into()]),
+                ..SystemSettings::default()
+            },
+        );
+
+        let mut arcade = profile.clone();
+        reset_scope(&mut arcade, &Scope::System("MAME".into()), true);
+        let mame = &arcade.systems["MAME"];
+        assert!(
+            mame.arcade.is_some(),
+            "its arcade settings stay arcade settings"
+        );
+        assert_eq!(
+            mame.region_order, None,
+            "it gains no settings an Arcade DAT never reads"
+        );
+        assert_eq!(arcade.region_order, ["Japan"], "your defaults stay");
+
+        let mut system = profile.clone();
+        reset_scope(
+            &mut system,
+            &Scope::System("Nintendo - Game Boy".into()),
+            false,
+        );
+        assert_eq!(
+            system.systems["Nintendo - Game Boy"].region_order,
+            Some(Vec::new())
+        );
+        assert_eq!(system.region_order, ["Japan"], "your defaults stay");
+
+        let mut defaults = profile.clone();
+        reset_scope(&mut defaults, &Scope::Defaults, false);
+        assert!(defaults.region_order.is_empty());
+        assert_eq!(
+            defaults.systems, profile.systems,
+            "each system's own settings stay"
+        );
+    }
+
+    #[test]
     fn each_changed_default_system_setting_and_choice_counts_once() {
         let saved = SelectionProfile::default();
         assert_eq!(unsaved_changes(&saved, &saved), 0);
@@ -487,6 +560,7 @@ mod tests {
         };
         assert_eq!(profile_line(&record), "Not saved yet · 0 library folders");
         assert_eq!(uses_line(&record), "No library folder uses it");
+        assert_eq!(versions_line(&record), "0 versions saved");
         record.latest = Some(version(2));
         record.library_folders = vec![folder(1, Some(2)), folder(2, Some(1))];
         assert_eq!(profile_line(&record), "Version 2 · 2 library folders");
@@ -494,8 +568,11 @@ mod tests {
             uses_line(&record),
             "Used by 2 library folders, 1 built with the newest version"
         );
+        assert_eq!(versions_line(&record), "2 versions saved");
+        record.latest = Some(version(1));
+        assert_eq!(versions_line(&record), "1 version saved");
         record.library_folders.pop();
-        assert_eq!(profile_line(&record), "Version 2 · 1 library folder");
+        assert_eq!(profile_line(&record), "Version 1 · 1 library folder");
     }
 
     #[test]

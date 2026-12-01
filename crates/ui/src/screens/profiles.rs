@@ -31,14 +31,15 @@ use crate::parts::status::{GroupStatus, StatusCount};
 use crate::parts::tabs::{Tab, Tabs, use_tab_keyed};
 use crate::parts::url_state::use_query_edit;
 use crate::profiles_model::{
-    DEFAULTS_LABEL, SCOPE_KEY, Scope, comparison_line, profile_href, profile_line, save_label,
-    save_request, saved_line, scope_systems, unsaved_changes, unsaved_line, uses_line,
+    DEFAULTS_LABEL, SCOPE_KEY, Scope, comparison_line, profile_href, profile_line, reset_scope,
+    save_label, save_request, saved_line, scope_systems, unsaved_changes, unsaved_line, uses_line,
+    versions_line,
 };
 use crate::screens::arcade_settings::ArcadeSettingsForm;
 use crate::screens::selection::{ChangesTable, ReleasesPanel, SelectionForm};
 use crate::selection_model::{
     SelectionIndex, Setting, Source, add_item, group_counts, lines, move_item, preview_set,
-    reset_global, reset_system, use_global_settings,
+    use_global_settings,
 };
 
 /// How long the editor waits after an edit before checking it and previewing it.
@@ -1033,10 +1034,10 @@ fn Editor(
     };
     let reset = move |_| {
         let scope = scope.get_untracked();
-        profile.update(|p| match scope.system() {
-            None => reset_global(p),
-            Some(system) => reset_system(p, system),
-        });
+        let is_arcade = scope
+            .system()
+            .is_some_and(|s| arcade.with_untracked(|a| a.iter().any(|x| x == s)));
+        profile.update(|p| reset_scope(p, &scope, is_arcade));
     };
 
     let head_actions = ViewFn::from(move || {
@@ -1204,16 +1205,12 @@ fn Editor(
                 {record
                     .get_value()
                     .map(|record| {
-                        let versions = record.latest.as_ref().map_or(0, |v| v.version);
                         let uses = use_tab_keyed("uses");
                         view! {
                             <p class="pane-foot">
                                 <a href=format!("{}#uses", uses.href(None))>{uses_line(&record)}</a>
                                 <a href=format!("{}#uses", uses.href(Some("versions")))>
-                                    {match versions {
-                                        1 => "1 version saved".to_string(),
-                                        n => format!("{n} versions saved"),
-                                    }}
+                                    {versions_line(&record)}
                                 </a>
                                 <span>{format!("Created {}", when(&record.created_at))}</span>
                                 {on_retire

@@ -11,8 +11,8 @@ use stage_select_api::arcade::{
 use stage_select_api::selection::SelectionProfile;
 
 use crate::arcade_model::{
-    ArcadeSource, category_label, driver_status_label, reset_arcade, update_arcade,
-    use_global_arcade, variant_label,
+    ArcadeSource, category_label, driver_status_label, update_arcade, use_global_arcade,
+    variant_label,
 };
 use crate::screens::profiles::{AdditionsCheck, LineEditor, OrderedList};
 
@@ -52,9 +52,6 @@ pub fn ArcadeSettingsForm(profile: RwSignal<SelectionProfile>, system: String) -
                     on:click=move |_| profile.update(|p| use_global_arcade(p, &s.get_value()))
                 >
                     "Use your defaults for this system"
-                </button>
-                <button type="button" on:click=move |_| profile.update(|p| reset_arcade(p, &s.get_value()))>
-                    "Reset to defaults for this system"
                 </button>
                 <button
                     type="button"

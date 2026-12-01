@@ -279,7 +279,7 @@ def layout(page, name, width):
 
 
 # The Profiles screens, each with the scope its editor opens on: "" for the profile's defaults.
-PROFILE_SCOPES = {"profile": "", "profile-system": "Nintendo - Game Boy", "new-profile": ""}
+PROFILE_SCOPES = {"profile": "", "profile-system": GAME_BOY, "new-profile": ""}
 
 
 def profile_layout(page, name, width):
