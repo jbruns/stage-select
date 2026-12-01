@@ -177,7 +177,13 @@ fn NavLink(
 ) -> impl IntoView {
     let count = move || badge.map_or(0, |b| b.get());
     let words = move |n: u64| badge_label.map(|f| f(n)).unwrap_or_default();
+    // The tooltip names the count in words; the link is its one tab stop, so the keyboard reaches it too.
+    let tip = Signal::derive(move || match count() {
+        0 => label.to_string(),
+        n => format!("{label}: {}", words(n)),
+    });
     view! {
+        <Tooltip label=tip>
         <A href=href>
             <span class="nav-label">{label}</span>
             {move || {
@@ -185,14 +191,13 @@ fn NavLink(
                 (n > 0)
                     .then(|| {
                         view! {
-                            <Tooltip label=words(n)>
-                                <span class="nav-badge data" aria-hidden="true">{n}</span>
-                            </Tooltip>
+                            <span class="nav-badge data" aria-hidden="true">{n}</span>
                             <span class="visually-hidden">{format!(", {}", words(n))}</span>
                         }
                     })
             }}
         </A>
+        </Tooltip>
     }
 }
 

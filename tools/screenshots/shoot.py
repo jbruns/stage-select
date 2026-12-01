@@ -72,7 +72,7 @@ captures the page down to that notice. folder-picker opens the source set form's
 
 Layout assertions run on the systems screens (LAYOUT_SCREENS) in each theme and width, and the run prints each as PASS
 or FAIL and exits non-zero if any fails: no horizontal page scroll at 1440 and 1000 wide, and, at 1440 x 900, the
-panel opening in tiles with at least 40 systems and no vertical scroll. Later slices add theirs to LAYOUT_SCREENS and
+panel opening in tiles with at least 40 systems, neither it nor the page scrolling vertically. Later slices add theirs to LAYOUT_SCREENS and
 `layout`.
 """
 
@@ -205,7 +205,12 @@ MEASURE = """
     pageScrollWidth: doc.scrollWidth, pageClientWidth: doc.clientWidth,
     panelClass: panel?.className ?? null,
     systems: body ? body.querySelectorAll('a.sys').length : 0,
+    pageScrollHeight: doc.scrollHeight, pageClientHeight: doc.clientHeight,
     bodyScrollHeight: body?.scrollHeight ?? 0, bodyClientHeight: body?.clientHeight ?? 0,
+    // How far down the body its last system ends, with its bottom padding: what it needs, however tall it is.
+    bodyNeeds: body ? Math.ceil(Math.max(0, ...[...body.querySelectorAll('a.sys')].map(
+      (a) => a.getBoundingClientRect().bottom)) - body.getBoundingClientRect().top + body.scrollTop
+      + parseFloat(getComputedStyle(body).paddingBottom)) : 0,
   };
 }
 """
@@ -230,9 +235,14 @@ def layout(page, name, width):
             f"{name} at {width}: the panel opens in tiles with {m['systems']} systems ({m['panelClass']})",
         ))
         results.append((
-            m["systems"] >= TILES_FIT and m["bodyScrollHeight"] <= m["bodyClientHeight"],
+            m["systems"] >= TILES_FIT and m["bodyScrollHeight"] <= m["bodyClientHeight"]
+            and m["bodyNeeds"] <= m["bodyClientHeight"],
             f"{name} at {width}x{HEIGHT}: {m['systems']} tiles (at least {TILES_FIT}) without vertical scroll "
-            f"({m['bodyScrollHeight']} <= {m['bodyClientHeight']})",
+            f"(they need {m['bodyNeeds']}px of the panel's {m['bodyClientHeight']}px)",
+        ))
+        results.append((
+            m["pageScrollHeight"] <= m["pageClientHeight"],
+            f"{name} at {width}x{HEIGHT}: no vertical page scroll ({m['pageScrollHeight']} <= {m['pageClientHeight']})",
         ))
     return results
 

@@ -2268,16 +2268,16 @@ body:has(.shell) .footer {
   border: var(--border-width) solid var(--shell-cobalt);
 }
 
-.sys-meter i.c {
+.sys-meter i.complete {
   background: var(--shell-cobalt);
 }
 
-.sys-meter i.p {
+.sys-meter i.incomplete {
   background: repeating-linear-gradient(135deg, var(--shell-review) 0 2px, transparent 2px 4px);
   border-color: var(--shell-review);
 }
 
-.sys-meter i.m {
+.sys-meter i.missing {
   border-color: var(--shell-dim);
 }
 

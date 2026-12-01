@@ -119,20 +119,6 @@ impl Group {
             Group::Verified => "Verified",
         }
     }
-
-    /// Its value in the panel's `only` query parameter.
-    pub fn slug(self) -> &'static str {
-        match self {
-            Group::Waiting => "waiting",
-            Group::Running => "running",
-            Group::NotStarted => "not-started",
-            Group::Verified => "verified",
-        }
-    }
-
-    pub fn from_slug(slug: &str) -> Option<Group> {
-        Group::ALL.into_iter().find(|g| g.slug() == slug)
-    }
 }
 
 /// How many of a system's Games its latest Audit found complete, incomplete and missing.
@@ -305,6 +291,15 @@ impl PanelView {
             PanelView::Cells => "Cells",
             PanelView::Tiles => "Tiles",
             PanelView::List => "List",
+        }
+    }
+
+    /// Segments in a system's meter in the view.
+    pub fn segments(self) -> usize {
+        match self {
+            PanelView::Cells => 10,
+            PanelView::Tiles => 8,
+            PanelView::List => 6,
         }
     }
 
@@ -699,9 +694,6 @@ mod tests {
             group_counts(&all),
             BTreeMap::from([(Group::Waiting, 1), (Group::Verified, 1)])
         );
-        for g in Group::ALL {
-            assert_eq!(Group::from_slug(g.slug()), Some(g));
-        }
     }
 
     #[test]

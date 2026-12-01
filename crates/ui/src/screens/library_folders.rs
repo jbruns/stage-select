@@ -135,7 +135,7 @@ pub fn tab_href(id: i64, tab: FolderTab) -> String {
 }
 
 fn set_href(name: &str) -> String {
-    format!("/source-sets/{}", api::segment(name))
+    format!("/systems/{}", api::segment(name))
 }
 
 /// Why the folder has its status, beyond its status alone: one line each. `full` adds what it lacks, by reason, and

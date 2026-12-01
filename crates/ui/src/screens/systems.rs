@@ -29,14 +29,9 @@ use crate::systems_model::{
     system_href, systems, tone_rank, visible,
 };
 
-/// The local storage keys holding the panel's view and whether it is collapsed.
-pub const VIEW_KEY: &str = "stage-select.systems.view";
-pub const COLLAPSED_KEY: &str = "stage-select.systems.collapsed";
-
-/// Segments in a system's meter, in each view.
-const CELL_SEGMENTS: usize = 10;
-const TILE_SEGMENTS: usize = 8;
-const LIST_SEGMENTS: usize = 6;
+/// The local storage keys holding the panel's view and whether it is collapsed; `tools/screenshots/shoot.py` sets them.
+const VIEW_KEY: &str = "stage-select.systems.view";
+const COLLAPSED_KEY: &str = "stage-select.systems.collapsed";
 
 /// The Systems page: the panel, and the open system or the Source sets list beside it.
 #[component]
@@ -343,15 +338,7 @@ fn SystemsPanel() -> impl IntoView {
                         .iter()
                         .position(|s| Some(&s.name) == opened.as_ref())
                         .unwrap_or(0);
-                    let segments = if collapsed.get() {
-                        0
-                    } else {
-                        match view.get() {
-                            PanelView::Cells => CELL_SEGMENTS,
-                            PanelView::Tiles => TILE_SEGMENTS,
-                            PanelView::List => LIST_SEGMENTS,
-                        }
-                    };
+                    let segments = if collapsed.get() { 0 } else { view.get().segments() };
                     let item = move |(i, s): (usize, System)| {
                         let current = Some(&s.name) == opened.as_ref();
                         view! { <SystemItem system=s current tab_stop=i == stop segments /> }
@@ -391,7 +378,7 @@ fn SystemsPanel() -> impl IntoView {
                 </summary>
                 <ul class="panel-key">
                     {move || {
-                        all.with(|a| present_looks(a))
+                        all.with(|a| key_looks(a))
                             .into_iter()
                             .map(|look| {
                                 view! {
@@ -407,9 +394,9 @@ fn SystemsPanel() -> impl IntoView {
                 <p class="shell-dim">"Corner brackets mark the open system."</p>
                 <p class="shell-dim">
                     "The meter, left to right: "
-                    <span class="sys-meter key" aria-hidden="true"><i class="c"></i></span>" complete, "
-                    <span class="sys-meter key" aria-hidden="true"><i class="p"></i></span>" incomplete, "
-                    <span class="sys-meter key" aria-hidden="true"><i class="m"></i></span>" missing."
+                    <span class="sys-meter key" aria-hidden="true"><i class="complete"></i></span>" complete, "
+                    <span class="sys-meter key" aria-hidden="true"><i class="incomplete"></i></span>" incomplete, "
+                    <span class="sys-meter key" aria-hidden="true"><i class="missing"></i></span>" missing."
                 </p>
             </details>
         </aside>
@@ -489,7 +476,7 @@ fn group_look(group: Group) -> Look {
 
 /// The statuses the systems show, once each by label, in order: a Source Set's and a Library Folder's status of one
 /// name look the same.
-fn present_looks(all: &[System]) -> Vec<Look> {
+fn key_looks(all: &[System]) -> Vec<Look> {
     let mut statuses: Vec<_> = all.iter().map(|s| s.status).collect();
     statuses.sort_by_key(|s| (tone_rank(s.tone()), s.look().label));
     let mut looks: Vec<Look> = Vec::new();
@@ -551,9 +538,9 @@ fn meter_view(system: &System, n: usize) -> impl IntoView + use<> {
             segments(&game_parts(&g.as_map()), n)
                 .into_iter()
                 .map(|s| match s.fill {
-                    Fill::Solid => "c",
-                    Fill::Hatched => "p",
-                    Fill::Outline => "m",
+                    Fill::Solid => "complete",
+                    Fill::Hatched => "incomplete",
+                    Fill::Outline => "missing",
                 })
                 .collect(),
         ),

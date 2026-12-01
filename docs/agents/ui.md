@@ -191,7 +191,7 @@ verified, `of(status, claimed)`), `ChoiceStatus`, `SelectionFlag` (a group's fla
 ### Segmented meter
 
 `parts::meter` draws "how much of a whole" as a row of equal segments, and
-only three things get one: a running job's progress (`ProgressMeter`, done filled in the active tone, the rest
+in the work area only three things get one (the systems panel's shell meter is described under "Systems panel"): a running job's progress (`ProgressMeter`, done filled in the active tone, the rest
 outlined), a plan being made (`PercentMeter`, the same, of 100) and a source set's games by game status
 (`GamesMeter`, complete filled in the good tone, incomplete hatched in the review tone, missing outlined; nothing to
 check isn't drawn). It always sits beside the exact counts, which stay as text, and is one `role="img"` whose label
@@ -458,7 +458,7 @@ hover and checked rows, each surface on its own; the state marks (cursor, open a
 control border) at least 3:1 on the same surfaces; and the primary button's label on its fill and hover fill.
 
 The shell (the top bar and the systems panel) is navy in both themes, from the `--shell-*` tokens. On it a status
-takes its light-on-dark `--shell-*` tone, which `.bar .tone-*` and `.panel .tone-*` apply to the same `tone-*`
+takes its light-on-dark `--shell-*` tone, which `.bar .tone-*` and `.systems-panel .tone-*` apply to the same `tone-*`
 classes, and the focus ring, brackets and pressed underline are `--shell-cursor`. The shell's contrast tests check its
 text, secondary text and tones at 4.5:1, and its cursor at 3:1, on the night, a system at rest and one hovered.
 
@@ -470,6 +470,15 @@ query. The panel's view and whether it is collapsed persist in local storage (`s
 `stage-select.systems.collapsed`); the URL carries only the open system. Each system is one link drawn four ways by
 CSS (cells, tiles, list, rail) whose name carries its status and counts. One bracket element per region is moved onto
 the open system (`place_cursor`), never drawn per item. A short code comes from `paths::short_code`, never from a name.
+
+Each system is a link named by its status and counts in words, so it is one tab stop: its status glyph, the chips'
+glyphs and the key's are drawn with `Svg` in a `tone-*` span, as "Inside a link or button, draw the glyph with `Svg`"
+says, not with `StatusIcon`, whose own tooltip would be a second stop. A system's status is not a `Status`
+vocabulary: it is a source set's or a library folder's, and the key lists each label once.
+
+The panel's games meter is the shell's own, not `GamesMeter`: complete filled cobalt, incomplete hatched in the shell's
+review tone, missing hollow, and dashed before any counts (DESIGN.md, "Segmented meter"). It shares `meter::segments`
+and is hidden from assistive technology, since the system's name carries the counts.
 
 Each interaction state has its own look, so a row can be hovered,
 checked, under the cursor and open at once and show all four:
