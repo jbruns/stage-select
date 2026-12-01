@@ -1961,21 +1961,6 @@ a.icon-button {
   }
 }
 
-/* A source set's game counts in its list row */
-
-.game-counts {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-}
-
-.game-count {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-family: var(--font-data);
-}
-
 /* The one summary of an audit, on the Audit stage and the audit's page: a strip of game counts with their
    meter, and a strip of findings */
 
@@ -2270,7 +2255,8 @@ body:has(.shell) .footer {
   color: var(--shell-on-fill);
 }
 
-.systems-panel .collapse {
+.systems-panel .collapse,
+.systems-panel .register {
   color: var(--shell-dim);
   width: 32px;
   min-height: 0;
@@ -2634,7 +2620,7 @@ body:has(.shell) .footer {
   padding: var(--space-3) 0 var(--space-2);
 }
 
-.systems-panel.collapsed .panel-head > :not(.tip-anchor:has(.collapse)),
+.systems-panel.collapsed .panel-head > :not(.tip-anchor:has(.collapse, .register)),
 .systems-panel.collapsed .panel-tools,
 .systems-panel.collapsed .panel-foot {
   display: none;

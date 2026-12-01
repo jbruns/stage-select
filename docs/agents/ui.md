@@ -216,9 +216,9 @@ or the entries of no game).
 - A row with several facts takes the highest-ranked status: build `SourceSetFacts` / `LibraryFacts` and call `of()`,
   or call `highest(iter)` for any vocabulary.
 - A status needs a look when its tone is `Review` or `Failed`. An open plan waits on you, so
-  `SourceSetStatus::RepairOpen` and `LibraryStatus::PlanOpen` take the review tone, not the active one. The Source
-  sets list and the Build stage's library folders open in that order, by rank then name (`by_attention`, through
-  `source_set_model::checked_in` and `library_model::checked_in`). A sort in the URL still wins. Lists fetch again on
+  `SourceSetStatus::RepairOpen` and `LibraryStatus::PlanOpen` take the review tone, not the active one. The Build
+  stage's library folders open in that order, by rank then name (`by_attention`, through `library_model::checked_in`).
+  A sort in the URL still wins. Lists fetch again on
   settled Jobs and on `api::writes()`, which every accepted write bumps, since some writes change a status without a
   Job.
 - A system's status (`systems_model::SystemStatus`) is the most urgent of its source set's status and its library
@@ -244,8 +244,7 @@ check isn't drawn). It always sits beside the exact counts, which stay as text, 
 carries the numbers: no tab stop, no tooltip. Only a plan being made shows a percentage, as its steps count
 different things.
 `segments` shares the segments in proportion and gives every count above zero at least one; keep that rule there,
-host-tested. Each segment takes its colour from its `Tone` class through `currentColor`, and nothing in it moves. The
-source sets list's games cell keeps its icons and counts without a meter.
+host-tested. Each segment takes its colour from its `Tone` class through `currentColor`, and nothing in it moves.
 
 ### Messages
 
@@ -295,9 +294,8 @@ subtree that reloads when jobs settle, or the outcome is lost, or made again wit
   job end; one that had already failed shows with `Live::Off`.
 - Interrupted or cancelled: a notice, how far it got, and the job's link.
 
-Where one action starts several jobs or makes something without a job (a proposed repair), keep a `Reports` and show
-it with `ShowReports`: `reports.started(result, doing)` adds a job's outcome or its refusal, `Report::Made` adds what
-a request made with its link, and refusals lead. The pure parts (`shown`, `tally`, `Outcome::href`) are host-tested
+Where one action starts several jobs, keep a `Reports` and show it with `ShowReports`: `reports.started(result,
+doing)` adds a job's outcome or its refusal, and refusals lead. The pure parts (`shown`, `tally`, `Outcome::href`) are host-tested
 in `outcome.rs`; add a job kind's wording and link there, never on a screen.
 
 ### Pending and problems
@@ -700,8 +698,12 @@ lens's own filter). Its pure logic is `ingest_model` and `additions_model`.
 ### Systems panel
 
 `screens::systems` holds the Systems page: the panel beside the open system, under `/systems` (a `ParentRoute`), and
-its pure logic is `systems_model`. Old `/source-sets` links land on `/systems` through `OldSourceSetLink`, keeping the
-query. The panel's view and whether it is collapsed persist in local storage (`stage-select.systems.view`,
+its pure logic is `systems_model`. The shell holds the systems (`Systems`, a context): the panel draws them, and
+`/systems` alone (`SystemsIndex`) shows the loading state until they and the failed jobs have loaded, then replaces
+itself with the first system the panel shows (`systems_model::landing`: the first after its filter, else the first of
+all). With no system it shows `NextAction` with Register, and doesn't redirect. Register's drawer is the shell's: the
+panel's header (**+**, kept on the rail), its empty state and `/systems` open it, and it opens the system it adds.
+Old `/source-sets` links land on `/systems` through `OldSourceSetLink`, keeping the query, and go on from there. The panel's view and whether it is collapsed persist in local storage (`stage-select.systems.view`,
 `stage-select.systems.collapsed`); the URL carries only the open system. Each system is one link drawn four ways by
 CSS (cells, tiles, list, rail) whose name carries its status and counts. One bracket element per region is moved onto
 the open system (`place_cursor`), never drawn per item; opening another system, changing the view, or hiding or
@@ -753,8 +755,8 @@ A PR that changes a screen shows each affected screen before and after, in both 
 ```sh
 python3 -m venv .venv && .venv/bin/pip install playwright && .venv/bin/playwright install chromium   # once
 .venv/bin/python tools/screenshots/shoot.py --list                                # the screens it knows
-.venv/bin/python tools/screenshots/shoot.py --ref main --screens source-sets,activity   # before
-.venv/bin/python tools/screenshots/shoot.py --screens source-sets,activity              # after
+.venv/bin/python tools/screenshots/shoot.py --ref main --screens systems,activity   # before
+.venv/bin/python tools/screenshots/shoot.py --screens systems,activity              # after
 ```
 
 Each run writes `target/screenshots/<label>/<screen>-<theme>-<width>.png`, light and dark at 1440 and 1000px; the

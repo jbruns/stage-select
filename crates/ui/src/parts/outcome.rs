@@ -388,12 +388,10 @@ pub fn finished_words(job: &Job, text: String, in_place: bool) -> String {
     }
 }
 
-/// What a screen's action said: a Job it started, followed to its end; something made at once, with where it is;
-/// or a refusal.
+/// What a screen's action said: a Job it started, followed to its end, or a refusal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
     Job(Box<Job>),
-    Made { text: String, link: Option<Link> },
     Refused(String),
 }
 
@@ -446,7 +444,6 @@ pub fn ShowReports(reports: Reports) -> impl IntoView {
             .into_iter()
             .map(|report| match report {
                 Report::Job(job) => view! { <JobOutcome job=job.id seed=*job /> }.into_any(),
-                Report::Made { text, link } => view! { <Made text link /> }.into_any(),
                 Report::Refused(message) => view! { <Problem message /> }.into_any(),
             })
             .collect_view()

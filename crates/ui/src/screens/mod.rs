@@ -41,7 +41,6 @@ pub use library_folders::{
 pub use profiles::{NewProfile, ProfileScreen, Profiles};
 pub use selection::{NewSelection, SelectionScreen};
 pub use settings::{SettingsPage, provide_settings_drafts};
-pub use source_sets::SourceSets;
 pub use system::SystemPage;
-pub use systems::{OldSourceSetLink, SystemsShell};
+pub use systems::{OldSourceSetLink, SystemsIndex, SystemsShell};
 pub use welcome::{Home, Welcome};
