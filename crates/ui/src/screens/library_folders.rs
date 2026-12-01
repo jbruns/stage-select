@@ -2153,25 +2153,25 @@ fn PlanForm(folder: LibraryFolder) -> impl IntoView {
         </section>
     }
 }
-/// Rebinds the folder to another source set of the same DAT, or to another selection profile.
+/// Rebinds the folder to another source set of the same DAT. Its selection profile changes in the system's settings
+/// column.
 #[component]
 fn ChangeBinding(folder: LibraryFolder, refresh: RwSignal<u64>) -> impl IntoView {
     let id = folder.id;
     let system = folder.system.clone();
     let sets = LocalResource::new(|| api::get::<Vec<SourceSetRecord>>("/source-sets"));
-    let profiles = LocalResource::new(|| api::get::<Vec<ProfileRecord>>("/profiles"));
     let set = RwSignal::new(folder.source_set.clone());
-    let profile = RwSignal::new(folder.profile.clone());
-    let (was_set, was_profile) = (folder.source_set.clone(), folder.profile.clone());
-    // A retired profile stays offered only to the folder already bound to it.
-    let was_profile_shown = StoredValue::new(folder.profile.clone());
+    let was_set = folder.source_set.clone();
     let problem = RwSignal::new(None::<String>);
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let (s, p) = (set.get_untracked(), profile.get_untracked());
+        let s = set.get_untracked();
+        if s == was_set {
+            return;
+        }
         let request = ChangeLibraryFolder {
-            source_set: (s != was_set).then_some(s),
-            profile: (p != was_profile).then_some(p),
+            source_set: Some(s),
+            profile: None,
         };
         leptos::task::spawn_local(async move {
             match api::patch::<_, LibraryFolder>(&format!("/libraries/{id}"), &request).await {
@@ -2182,10 +2182,10 @@ fn ChangeBinding(folder: LibraryFolder, refresh: RwSignal<u64>) -> impl IntoView
     };
     view! {
         <section aria-labelledby="binding-title">
-            <h3 id="binding-title">"Change what it builds"</h3>
+            <h3 id="binding-title">"Build from another source set"</h3>
             <p class="lede">
-                "The next plan builds the new source set's or selection profile's selections. Files already built \
-                stay until a build replaces them."
+                "The next plan builds from the new source set's selections. Files already built stay until a build \
+                replaces them. You change the folder's selection profile in this system's settings."
             </p>
             <form class="form" on:submit=submit>
                 <label>
@@ -2199,24 +2199,6 @@ fn ChangeBinding(folder: LibraryFolder, refresh: RwSignal<u64>) -> impl IntoView
                                 .into_iter()
                                 .filter(move |s| s.dat == system)
                                 .map(|s| view! { <option value=s.name.clone()>{s.name.clone()}</option> })
-                                .collect_view()
-                        }}
-                    </select>
-                </label>
-                <label>
-                    "Selection profile"
-                    <select prop:value=profile on:change=move |ev| profile.set(event_target_value(&ev))>
-                        {move || {
-                            profiles
-                                .get()
-                                .and_then(Result::ok)
-                                .unwrap_or_default()
-                                .into_iter()
-                                .filter(|p| {
-                                    p.latest.is_some()
-                                        && (p.retired_at.is_none() || p.name == was_profile_shown.get_value())
-                                })
-                                .map(|p| view! { <option value=p.name.clone()>{p.name.clone()}</option> })
                                 .collect_view()
                         }}
                     </select>

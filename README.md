@@ -2196,8 +2196,8 @@ Instead of unregistering in place, you can:
 - **Move or rename** a library folder within its root: a plan that renames the folder in place, files and all, never
   copying them. You approve it with its digest; if the service stops part way, it finds where the folder ended up
   when it starts again.
-- **Change what a library folder builds**: bind it to another selection profile, or to another source set of the
-  same system. It is stale until its next build.
+- **Change what a library folder builds**: bind it to another selection profile in the system's settings, or to
+  another source set of the same system on the open folder. It is stale until its next build.
 
 A library folder is also stale when you save its selection profile in a way that could change what it builds: its
 general settings, or its settings or choices for the folder's system. Saving a choice or settings for another system
