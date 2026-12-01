@@ -628,11 +628,105 @@ input[type="file"] {
   display: none;
 }
 
+/* The selection bar between a list's toolbar and its rows: what checking allows, or how many are checked, what they
+   add up to and the actions on them. Checked, it takes the checked wash. */
+.list-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  min-height: 2.75rem;
+  padding: 0.375rem var(--space-3);
+  border: var(--border-width) solid var(--color-divider);
+  border-bottom: 0;
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
+  background: var(--color-surface);
+}
+
+.list-bar.on {
+  background: var(--color-checked);
+}
+
+.list-bar + .list-scroll {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.list-bar[hidden],
+.bar-actions[hidden],
+.bar-clear[hidden],
+.tip-anchor:has(> [hidden]) {
+  display: none;
+}
+
 .list-checked {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
   margin: 0;
+}
+
+.list-checked strong {
+  font-weight: 600;
+}
+
+.list-checked .dim {
+  color: var(--color-text-secondary);
+}
+
+.bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.bar-actions button {
+  white-space: nowrap;
+}
+
+/* Quiet: no border or fill, the action colour. */
+button.quiet {
+  border-color: transparent;
+  background: none;
+  color: var(--color-action);
+}
+
+button.quiet:hover {
+  background: var(--color-hover);
+}
+
+.bar-clear {
+  margin-left: auto;
+}
+
+/* An action refused for the rows checked: in view, disabled, its tooltip saying why. */
+button.refused,
+button.refused:hover {
+  cursor: not-allowed;
+  opacity: 0.6;
+  background: var(--color-surface);
+}
+
+/* The space kept in each kind of place, and in all, above Activity's kept files. */
+.kept-space {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-6);
+  margin: 0 0 var(--space-3);
+}
+
+.kept-space > span + span {
+  padding-left: var(--space-6);
+  border-left: var(--border-width) solid var(--color-divider);
+}
+
+.place-lines {
+  margin: var(--space-2) 0 var(--space-3);
+}
+
+.place-lines li + li {
+  margin-top: var(--space-1);
 }
 
 .link-button {
@@ -1449,6 +1543,12 @@ a.icon-button {
   border: 0;
   border-radius: 0;
   background: none;
+}
+
+/* Disabled for assistive technology, still reached by the arrow keys so its reason is heard. */
+.menu-item[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .drawer {

@@ -1275,7 +1275,7 @@ fn FolderPage(
                 .into_any()
             }
             FolderTab::Kept => {
-                let path = folder.with_value(|f| f.path.clone());
+                let path = folder.with_value(crate::library_model::location);
                 view! { <KeptFiles place=KeptPlace::LibraryFolder { id, path } busy refresh /> }.into_any()
             }
             FolderTab::Romm => view! { <RommTab folder=id /> }.into_any(),

@@ -2958,8 +2958,13 @@ Its screens:
   works on and to the audit, selection or repair it recorded. The list is live: it follows `/api/v1/events`, applies
   `state` and `progress` events by the job `version` rule above, and replaces what it holds with each `resync`
   snapshot, which also arrives after a reconnect. **Kept files** (`/activity/kept`) lists the kept files of every
-  library folder, ingest folder, source set and additions set, most recently kept first; each links to its folder,
-  where you review and delete them.
+  library folder, ingest folder, source set and additions set, most recently kept first, with the space kept in each
+  kind of place and in all. Filter them by place (`?place=`), by what set them aside (`?by=`) and by age (`?age=`, in
+  days). Check files from any places and choose **Delete…**, or choose one place and **Delete every kept file
+  here…**: you review one plan for each place, approved together, and each file's outcome shows under its place. A
+  place that refuses says why and doesn't stop the others. A deleted kept file is gone for good. A library folder's
+  and an additions set's own kept files tab links here, filtered to it; a source set's and an ingest folder's kept
+  files tabs also restore their files.
 
 Every table is virtualized, sorts by its column headers and works from the keyboard: Tab to the table, then the arrow
 keys, Page Up, Page Down, Home and End move the selected row, Enter opens it and Escape clears it. Each screen's

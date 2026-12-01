@@ -160,6 +160,17 @@ impl Selection {
         }
     }
 
+    /// The list's rows reloaded, from the keys `before` to the keys `after`: a row that left no longer counts as
+    /// checked or left out, and with every match checked, a row that arrived is left out, so only rows you saw checked
+    /// are acted on. A first load, from no rows, keeps the selection as the URL gave it.
+    pub fn reloaded(&mut self, before: &BTreeSet<&str>, after: &BTreeSet<&str>) {
+        self.keys.retain(|k| after.contains(k.as_str()));
+        if self.matching && !before.is_empty() {
+            self.keys
+                .extend(after.difference(before).map(|k| k.to_string()));
+        }
+    }
+
     /// How many of the `shown` rows matching the filter are checked, when `listed` of them are in `keys`.
     pub fn shown_count(&self, shown: usize, listed: usize) -> usize {
         if self.matching {
@@ -279,6 +290,34 @@ pub fn template(check: f32, columns: &[Width], actions: f32) -> (String, f32) {
         })
         .sum();
     (tracks.join(" "), min)
+}
+
+/// What the selection bar says while nothing is checked: what checking rows allows, `what` naming the rows ("kept
+/// files").
+pub fn bar_hint(what: &str) -> String {
+    format!("Check {what} to act on several at once.")
+}
+
+/// Why an action on the checked rows waits: nothing is checked yet.
+pub const NONE_CHECKED: &str = "Check the rows to act on first.";
+/// Why an action waits while what it changes is busy with a request.
+pub const HELD: &str = "Wait for the request under way to finish.";
+
+/// Why a toolbar or bar action can't be taken now, or nothing when it can. An action on the checked rows waits for a
+/// row to be checked, any action waits while it is `held`, and then the screen's own `refused` reason applies.
+pub fn refusal(
+    needs_rows: bool,
+    checked: usize,
+    held: bool,
+    refused: Option<String>,
+) -> Option<String> {
+    if needs_rows && checked == 0 {
+        Some(NONE_CHECKED.to_string())
+    } else if held {
+        Some(HELD.to_string())
+    } else {
+        refused
+    }
 }
 
 #[cfg(test)]
@@ -468,6 +507,72 @@ mod tests {
         assert_eq!(
             template(0.0, &[Width::Fixed(4.5)], 0.0),
             ("4.5rem".to_string(), 4.5)
+        );
+    }
+
+    #[test]
+    fn the_bar_says_what_checking_rows_allows_while_none_are() {
+        assert_eq!(
+            bar_hint("kept files"),
+            "Check kept files to act on several at once."
+        );
+    }
+
+    #[test]
+    fn an_action_is_refused_with_its_reason_until_it_can_be_taken() {
+        let why = || Some("Choose one place first.".to_string());
+        assert_eq!(refusal(true, 0, false, None).as_deref(), Some(NONE_CHECKED));
+        assert_eq!(
+            refusal(true, 0, true, why()).as_deref(),
+            Some(NONE_CHECKED),
+            "with nothing checked, that comes first"
+        );
+        assert_eq!(refusal(true, 2, true, why()).as_deref(), Some(HELD));
+        assert_eq!(refusal(true, 2, false, why()), why());
+        assert_eq!(refusal(true, 2, false, None), None);
+        assert_eq!(
+            refusal(false, 0, false, None),
+            None,
+            "a page action needs no rows"
+        );
+        assert_eq!(refusal(false, 0, false, why()), why());
+    }
+
+    #[test]
+    fn a_reload_checks_no_row_that_arrived_and_forgets_rows_that_left() {
+        let keys = |k: &[&'static str]| k.iter().copied().collect::<BTreeSet<&str>>();
+        let mut every = Selection::default();
+        every.select_matching();
+        every.set(["b"], false);
+        every.reloaded(&keys(&["a", "b", "c"]), &keys(&["a", "b", "d", "e"]));
+        assert!(
+            every.matching,
+            "every match stays checked, for an action on the Service"
+        );
+        assert!(every.contains("a"));
+        assert!(!every.contains("b"), "still left out");
+        assert!(
+            !every.contains("d") && !every.contains("e"),
+            "arrived after you checked"
+        );
+        assert_eq!(every.keys, ["b", "d", "e"].map(String::from).into());
+
+        let mut chosen = Selection::default();
+        chosen.set(["a", "c"], true);
+        chosen.reloaded(&keys(&["a", "c"]), &keys(&["a", "d"]));
+        assert_eq!(
+            chosen.count(2, 1),
+            1,
+            "c left the list, so it's no longer checked"
+        );
+        assert!(!chosen.contains("d"));
+
+        let mut from_url = Selection::default();
+        from_url.select_matching();
+        from_url.reloaded(&keys(&[]), &keys(&["a", "b"]));
+        assert!(
+            from_url.contains("a") && from_url.contains("b"),
+            "a first load keeps the link's selection"
         );
     }
 }

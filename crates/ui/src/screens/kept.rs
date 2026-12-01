@@ -4,11 +4,14 @@
 //! restored, each back where it was, through a restore you approve. The pure logic is in `kept_model`.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
+use leptos_router::NavigateOptions;
 use leptos_router::components::A;
-use leptos_router::hooks::use_query_map;
+use leptos_router::hooks::{use_navigate, use_query_map};
 use stage_select_api::SourceSetRecord;
 use stage_select_api::additions::AdditionsSet;
 use stage_select_api::build::{
@@ -23,19 +26,22 @@ use crate::app::Loading;
 use crate::events::use_live;
 use crate::ingest_model::size;
 use crate::kept_model::{
-    Deletion, DeletionRow, KeptPlace, KeptRow, Restore, RestoreRow, SetAsideBy, deleting,
-    deleting_all, newest_first, restoring, summary,
+    AGE_KEY, AGES, BY_KEY, ByFilter, DELETING_KEY, Deletion, DeletionRow, Deletions, KeptFilter,
+    KeptPlace, KeptRow, PLACE_KEY, PlaceDeletion, PlaceFilter, PlaceKind, PlacedDeletionRow,
+    Restore, RestoreRow, SetAsideBy, deleting, deleting_all, deletions_by_place, files,
+    newest_first, one_place, parse_age, parse_deletions, places, restoring, space, summary, tally,
 };
+use crate::library_model::location;
 use crate::model::{short_sha, when};
 use crate::parts::help::Help;
-use crate::parts::icon::Glyph;
+use crate::parts::icon::{Glyph, LabelledIcon};
 use crate::parts::list::{
-    Clip, Column, List, ListRow, RowAction, Selected, ToolAction, Width, last_good_rows,
+    Clip, Column, Keep, List, ListRow, RowAction, Selected, ToolAction, Width, last_good_rows,
 };
-use crate::parts::message::{Message, MessageKind, Problem};
+use crate::parts::message::{Live, Message, MessageKind, Problem};
 use crate::parts::pending::ActionPending;
 use crate::parts::plan::{self, ApproveBar, PlanReview, PlanRow};
-use crate::parts::plan_model::Approval;
+use crate::parts::plan_model::{Approval, PlanBlocker};
 use crate::parts::status::{
     ItemOutcome, KeptDeletionKind, KeptRestoreKind, Status, StatusBadge, StatusIcon,
 };
@@ -80,7 +86,7 @@ fn kept_column(col: KeptCol) -> Column {
             },
         )
         .sortable(),
-        KeptCol::Folder => Column::new("folder", "Folder", Width::Flex { min: 8.0, share: 2 })
+        KeptCol::Folder => Column::new("folder", "Kept in", Width::Flex { min: 8.0, share: 2 })
             .sortable()
             .hint("The folder it is kept in"),
         KeptCol::Size => Column::new("size", "Size", Width::Fixed(7.0))
@@ -140,16 +146,7 @@ fn kind_word(by: &SetAsideBy) -> String {
 }
 
 fn search(row: &KeptRow) -> String {
-    format!(
-        "{} {} {} {}",
-        row.name,
-        row.place.name(),
-        row.reason,
-        row.set_aside_by
-            .as_ref()
-            .map(SetAsideBy::label)
-            .unwrap_or_default()
-    )
+    row.search_text()
 }
 
 /// The link to what set a file aside, as a row action.
@@ -240,30 +237,21 @@ impl ListRow for KeptAnywhere {
     fn compare(&self, other: &Self, col: KeptCol) -> Ordering {
         kept_compare(&self.0, &other.0, col)
     }
-
-    fn href(&self) -> Option<String> {
-        Some(self.0.place.href())
-    }
 }
 
-fn place_link(place: &KeptPlace) -> RowAction {
-    let name = place.name();
-    let (glyph, label) = match place {
-        KeptPlace::LibraryFolder { .. } => (
-            Glyph::Library,
-            format!("Open the kept files of library folder {name}"),
-        ),
-        KeptPlace::IngestFolder(_) => (
-            Glyph::FolderInput,
-            format!("Open the kept files of ingest folder {name}"),
-        ),
-        KeptPlace::SourceSet(_) => (
-            Glyph::Database,
-            format!("Open the kept files of source set {name}"),
-        ),
-        KeptPlace::AdditionsSet(_) => (Glyph::CirclePlus, format!("Open the additions of {name}")),
+/// Narrows Activity's list to the row's place, as a row action.
+fn place_filter_link(place: &KeptPlace) -> RowAction {
+    let glyph = match place {
+        KeptPlace::LibraryFolder { .. } => Glyph::Library,
+        KeptPlace::IngestFolder(_) => Glyph::FolderInput,
+        KeptPlace::SourceSet(_) => Glyph::Database,
+        KeptPlace::AdditionsSet(_) => Glyph::CirclePlus,
     };
-    RowAction::go(glyph, label, place.href())
+    RowAction::go(
+        glyph,
+        format!("Show only the kept files of {}", place.label()),
+        place.kept_href(),
+    )
 }
 
 /// A kept file's reason, where it is, and the SHA-256 it was kept with: the detail pane, never a cell.
@@ -271,7 +259,7 @@ fn kept_detail(row: KeptRow, anywhere: bool) -> AnyView {
     let folder = anywhere.then(|| {
         let (href, name) = (row.place.href(), row.place.name());
         view! {
-            <dt>"Folder"</dt>
+            <dt>"Kept in"</dt>
             <dd>
                 <A href=href>{name}</A>
             </dd>
@@ -354,7 +342,7 @@ async fn every_kept_file() -> Result<Vec<KeptRow>, String> {
         rows.extend(
             kept_files(KeptPlace::LibraryFolder {
                 id: folder.id,
-                path: folder.path,
+                path: location(&folder),
             })
             .await?,
         );
@@ -462,10 +450,12 @@ fn restore_help(place: &KeptPlace) -> Option<&'static str> {
     }
 }
 
-/// The kept-files view. With a `place`, that folder's kept files, and deleting the ones you check, or every one,
-/// through a deletion you review and approve, shown in the list's place while the URL's `kept-deletion` (or
-/// `{scope}-deletion`) names it. Without one, every folder's kept files, each linking to its folder, where you delete
-/// them.
+/// The kept-files view. Without a `place`, Activity's one list of every place's kept files: filtered by place, by what
+/// set a file aside and by age, with the space kept per kind of place and in total, and deleting the files you check,
+/// or every file of the place you filter to, as one deletion per place, reviewed and approved together while the URL's
+/// `deleting` names them. With a `place`, a link into that list filtered to the place; a place whose kept files can be
+/// restored (a source set's or an ingest folder's) keeps its own list too, with deleting and restoring through a plan you review there, until
+/// restoring moves to Activity's list.
 #[component]
 pub fn KeptFiles(
     #[prop(optional)] place: Option<KeptPlace>,
@@ -480,16 +470,206 @@ pub fn KeptFiles(
     refresh: Option<RwSignal<u64>>,
 ) -> impl IntoView {
     match place {
-        Some(place) => view! { <FolderKept place scope busy refresh /> }.into_any(),
+        Some(place) if place.restore_plan_path().is_some() => {
+            view! { <FolderKept place scope busy refresh /> }.into_any()
+        }
+        Some(place) => view! { <PlaceLink place scope /> }.into_any(),
         None => view! { <EveryKept /> }.into_any(),
+    }
+}
+
+/// A place's kept files as a link into Activity's list, filtered to the place, with how many there are. An old link to
+/// the place's own review of a deletion (`kept-deletion`, or `{scope}-deletion`) goes on to that review in Activity.
+#[component]
+fn PlaceLink(place: KeptPlace, scope: Option<String>) -> impl IntoView {
+    let live = use_live();
+    let place = StoredValue::new(place);
+    let old_key = scoped(Some(scope.as_deref().unwrap_or("kept")), "deletion");
+    let query = use_query_map();
+    let navigate = use_navigate();
+    Effect::new(move || {
+        let plan = query.with(|q| q.get(old_key).and_then(|v| v.parse::<i64>().ok()));
+        if let Some(plan) = plan {
+            navigate(
+                &place.with_value(|p| p.deletion_href(plan)),
+                NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                },
+            );
+        }
+    });
+    let files = LocalResource::new(move || {
+        live.settled.track();
+        kept_files(place.get_value())
+    });
+    let lead = move || match files.get() {
+        Some(Ok(rows)) => summary(&rows),
+        _ => String::new(),
+    };
+    let about = place.with_value(about);
+    view! {
+        <p class="lede">{lead}</p>
+        {move || match files.get() {
+            None => view! { <Loading what="the kept files" /> }.into_any(),
+            Some(Err(message)) => view! { <Problem message /> }.into_any(),
+            Some(Ok(_)) => ().into_any(),
+        }}
+        <p>
+            <A href=place.with_value(KeptPlace::kept_href) attr:class="button primary">
+                <LabelledIcon glyph=Glyph::ArrowRight label="Open these in Activity's kept files" />
+            </A>
+        </p>
+        <Help summary="You review and delete kept files in Activity, with every other place's.">
+            <p>{about}</p>
+            <p>
+                "The link opens Activity's kept files showing only this place's. Check the files to delete, or delete \
+                every one, and you review the plan before anything is deleted."
+            </p>
+        </Help>
+    }
+}
+
+/// The URL keys Activity's list keeps its checked and open rows in, cleared when a review opens or closes.
+const LIST_KEYS: [&str; 3] = ["row", "sel", "all"];
+
+/// Activity's "Kept in", "Set aside by" and "Older than" filters, each kept in the URL.
+fn kept_filters(places: Signal<Vec<KeptPlace>>) -> impl IntoView {
+    let query = use_query_map();
+    let edit = use_query_edit();
+    let set = move |key: &'static str, value: String| {
+        edit.run(vec![(key, (!value.is_empty()).then_some(value))]);
+    };
+    let place = Memo::new(move |_| query.with(|q| q.get(PLACE_KEY).unwrap_or_default()));
+    let by = Memo::new(move |_| query.with(|q| q.get(BY_KEY).unwrap_or_default()));
+    let age = Memo::new(move |_| query.with(|q| q.get(AGE_KEY).unwrap_or_default()));
+    let place_options = move || {
+        let chosen = place.get();
+        let kinds = PlaceKind::ALL.map(|k| {
+            let value = k.slug();
+            let on = chosen == value;
+            view! { <option value=value selected=on>{format!("Every {}", k.one())}</option> }
+        });
+        let mut ones = places.get();
+        // A place filtered to stays a choice once its files are gone, so the filter can be seen and cleared.
+        if let PlaceFilter::One(slug) = PlaceFilter::parse(Some(&chosen))
+            && !ones.iter().any(|p| p.slug() == slug)
+        {
+            ones.clear();
+            let text = slug
+                .split_once(':')
+                .map_or(slug.clone(), |(_, n)| n.to_string());
+            return view! {
+                <option value="" selected=false>"Every place"</option>
+                {kinds.into_iter().collect_view()}
+                <option value=slug.clone() selected=true>{text}</option>
+            }
+            .into_any();
+        }
+        let ones = ones
+            .into_iter()
+            .map(|p| {
+                let value = p.slug();
+                let on = chosen == value;
+                view! { <option value=value selected=on>{p.label()}</option> }
+            })
+            .collect_view();
+        view! {
+            <option value="" selected=chosen.is_empty()>"Every place"</option>
+            {kinds.into_iter().collect_view()}
+            {ones}
+        }
+        .into_any()
+    };
+    view! {
+        <label>
+            "Kept in"
+            <select on:change=move |ev| set(PLACE_KEY, event_target_value(&ev))>{place_options}</select>
+        </label>
+        <label>
+            "Set aside by"
+            <select on:change=move |ev| set(BY_KEY, event_target_value(&ev))>
+                {ByFilter::ALL
+                    .map(|b| {
+                        view! {
+                            <option value=b.slug() selected=move || by.get() == b.slug()>
+                                {b.label()}
+                            </option>
+                        }
+                    })
+                    .into_iter()
+                    .collect_view()}
+            </select>
+        </label>
+        <label>
+            "Older than"
+            <select on:change=move |ev| set(AGE_KEY, event_target_value(&ev))>
+                <option value="" selected=move || age.with(String::is_empty)>
+                    "Any age"
+                </option>
+                {AGES
+                    .map(|d| {
+                        let value = d.to_string();
+                        let on = value.clone();
+                        view! {
+                            <option value=value selected=move || age.get() == on>
+                                {format!("{d} days")}
+                            </option>
+                        }
+                    })
+                    .into_iter()
+                    .collect_view()}
+            </select>
+        </label>
+    }
+}
+
+/// The moment `days` days ago, as the Service writes timestamps.
+fn days_ago(days: u32) -> String {
+    let then = js_sys::Date::now() - f64::from(days) * 86_400_000.0;
+    js_sys::Date::new(&then.into())
+        .to_iso_string()
+        .as_string()
+        .unwrap_or_default()
+}
+
+/// The space kept in each kind of place, and in all: the line above the list.
+fn space_strip(rows: Signal<Arc<Vec<KeptAnywhere>>>) -> impl IntoView {
+    move || {
+        rows.with(|r| {
+            let rows: Vec<KeptRow> = r.iter().map(|k| k.0.clone()).collect();
+            let each = space(&rows)
+                .into_iter()
+                .map(|(kind, _, bytes)| {
+                    view! {
+                        <span>
+                            {kind.many()} " " <span class="data">{size(bytes)}</span>
+                        </span>
+                    }
+                })
+                .collect_view();
+            let total = rows.iter().map(|r| r.size).sum();
+            (!rows.is_empty()).then(|| {
+                view! {
+                    <p class="kept-space">
+                        {each}
+                        <span>
+                            "Kept in all " <span class="data">{size(total)}</span> {format!(", {}", files(rows.len()))}
+                        </span>
+                    </p>
+                }
+            })
+        })
     }
 }
 
 #[component]
 fn EveryKept() -> impl IntoView {
     let live = use_live();
+    let reloaded = RwSignal::new(0u64);
     let files = LocalResource::new(move || {
         live.settled.track();
+        reloaded.track();
         every_kept_file()
     });
     let rows = last_good_rows(move || {
@@ -497,30 +677,515 @@ fn EveryKept() -> impl IntoView {
             .get()
             .map(|r| r.map(|rows| rows.into_iter().map(KeptAnywhere).collect()))
     });
-    let lead = move || rows.with(|r| summary(&r.iter().map(|k| k.0.clone()).collect::<Vec<_>>()));
+    let query = use_query_map();
+    let edit = use_query_edit();
+    let place = Memo::new(move |_| query.with(|q| PlaceFilter::parse(q.get(PLACE_KEY).as_deref())));
+    let by = Memo::new(move |_| query.with(|q| ByFilter::parse(q.get(BY_KEY).as_deref())));
+    let age = Memo::new(move |_| query.with(|q| parse_age(q.get(AGE_KEY).as_deref())));
+    let filter = Memo::new(move |_| KeptFilter {
+        place: place.get(),
+        by: by.get(),
+        before: age.get().map(days_ago),
+    });
+    // The list's own filter text, which "Delete every kept file here…" and the lead heed as the grid does.
+    let text = Memo::new(move |_| query.with(|q| q.get("q").unwrap_or_default()));
+    let keep = Signal::derive(move || -> Keep<KeptAnywhere> {
+        let f = filter.get();
+        (!f.is_every()).then(|| {
+            let keep: Arc<dyn Fn(&KeptAnywhere) -> bool + Send + Sync> =
+                Arc::new(move |r: &KeptAnywhere| f.keeps(&r.0));
+            keep
+        })
+    });
+    let all_places = Memo::new(move |_| {
+        rows.with(|r| places(&r.iter().map(|k| k.0.clone()).collect::<Vec<_>>()))
+    });
+
+    let deleting = Memo::new(move |_| query.with(|q| q.get(DELETING_KEY)));
+    let open = move |tokens: Option<String>| {
+        let mut changes: Vec<(&'static str, Option<String>)> = vec![(DELETING_KEY, tokens)];
+        changes.extend(LIST_KEYS.iter().map(|k| (*k, None)));
+        changes.extend(
+            ["q", "sort", "kind", "outcome", "row", "sel", "all"]
+                .map(|k| (scoped(Some(DELETING_KEY), k), None)),
+        );
+        edit.run(changes);
+    };
+    // Places that refused planning: they have no plan for the URL to name, so they're kept here for the review.
+    let refused = RwSignal::new(Vec::<PlaceDeletion>::new());
+    let planning = Action::new_local(move |parts: &Vec<(KeptPlace, PlanKeptDeletion)>| {
+        let parts = parts.clone();
+        async move {
+            let mut across = Vec::new();
+            for (place, body) in parts {
+                across.push(match plan_deletion(place.clone(), body).await {
+                    Ok(d) => PlaceDeletion::planned(place, d),
+                    Err(why) => PlaceDeletion::refused(place, why),
+                });
+            }
+            let across = Deletions(across);
+            refused.set(
+                across
+                    .0
+                    .iter()
+                    .filter(|p| p.deletion.is_none())
+                    .cloned()
+                    .collect(),
+            );
+            let tokens = across.tokens();
+            if tokens.is_empty() {
+                Err(across
+                    .0
+                    .iter()
+                    .map(|p| format!("{}: {}", p.place.label(), p.line()))
+                    .collect::<Vec<_>>()
+                    .join(" "))
+            } else {
+                open(Some(tokens));
+                Ok(())
+            }
+        }
+    });
+    let actions = vec![
+        ToolAction::checked(
+            Glyph::Trash2,
+            "Delete…",
+            move |chosen: Selected<KeptAnywhere>| {
+                let rows: Vec<KeptRow> = chosen.rows.into_iter().map(|k| k.0).collect();
+                // Exactly the rows checked as you clicked: nothing checked, nothing planned.
+                if !rows.is_empty() {
+                    planning.dispatch_local(deletions_by_place(&rows));
+                }
+            },
+        )
+        .held_while(planning.pending().into()),
+        ToolAction::page(Glyph::Trash2, "Delete every kept file here…", move || {
+            if let Ok(place) = all_places
+                .with_untracked(|p| one_place(&filter.get_untracked(), &text.get_untracked(), p))
+            {
+                planning.dispatch_local(vec![(place, deleting_all())]);
+            }
+        })
+        .refused_when(move |_| {
+            all_places
+                .with(|p| one_place(&filter.get(), &text.get(), p))
+                .err()
+        })
+        .held_while(planning.pending().into()),
+    ];
+    let actions = StoredValue::new(actions);
+    let lead = move || {
+        rows.with(|r| {
+            let text = text.get();
+            let shown: Vec<KeptRow> = filter.with(|f| {
+                r.iter()
+                    .filter(|k| f.shows(&k.0, &text))
+                    .map(|k| k.0.clone())
+                    .collect()
+            });
+            if filter.with(KeptFilter::is_every) && text.trim().is_empty() {
+                String::new()
+            } else {
+                format!("Shown: {}", summary(&shown))
+            }
+        })
+    };
+    let list = move || {
+        view! {
+            {space_strip(rows)}
+            <p class="lede">{lead}</p>
+            <Help summary="Nothing here is deleted until you approve deleting it.">
+                <p>
+                    "Each place keeps the files it set aside until you approve deleting them. Check the files to \
+                    delete, from any places, and you review one plan for each place, approved together. To delete \
+                    every kept file of one place, choose it under Kept in."
+                </p>
+                <p>
+                    "A source set's and an ingest folder's kept files can also be restored, from their own kept \
+                    files. A library folder's file goes back through its cleanup, and an addition's by restoring the \
+                    addition."
+                </p>
+            </Help>
+            {move || match files.get() {
+                None => view! { <Loading what="the kept files" /> }.into_any(),
+                Some(Err(message)) => view! { <Problem message /> }.into_any(),
+                Some(Ok(_)) => ().into_any(),
+            }}
+            <ActionPending action=planning status="Planning the deletions…">
+                <List
+                    id="kept-files"
+                    label="Kept files"
+                    rows
+                    empty="No files are set aside in any place."
+                    placeholder="Filter by file, place, reason or what set it aside"
+                    checks="kept files"
+                    tally=Callback::new(|rows: Vec<KeptAnywhere>| {
+                        tally(&rows.into_iter().map(|k| k.0).collect::<Vec<_>>())
+                    })
+                    actions=actions.get_value()
+                    keep
+                    filters=move || kept_filters(all_places.into())
+                    row_actions=Callback::new(move |row: KeptAnywhere| {
+                        let one = row.0.clone();
+                        std::iter::once(place_filter_link(&row.0.place))
+                            .chain(set_aside_action(&row.0))
+                            .chain(std::iter::once(RowAction::destructive(
+                                Glyph::Trash2,
+                                "Delete…",
+                                move || {
+                                    planning.dispatch_local(deletions_by_place(std::slice::from_ref(&one)));
+                                },
+                            )))
+                            .collect()
+                    })
+                    detail=Callback::new(|row: KeptAnywhere| kept_detail(row.0, true))
+                />
+            </ActionPending>
+        }
+        .into_any()
+    };
+    let back = Callback::new(move |()| {
+        refused.set(Vec::new());
+        open(None);
+    });
+    let after = Callback::new(move |()| reloaded.update(|n| *n += 1));
+    move || match deleting.get() {
+        Some(tokens) => view! {
+            <DeletionsReview tokens refused after back />
+        }
+        .into_any(),
+        None => list(),
+    }
+}
+
+/// A kept file a deletion across places covers, in its review: under its place, with its plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PlacedItem(PlacedDeletionRow);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlacedCol {
+    Kind,
+    Place,
+    Plan,
+    Name,
+    Size,
+    Outcome,
+}
+
+impl PlanRow for PlacedItem {
+    type Kind = KeptDeletionKind;
+    fn kind(&self) -> KeptDeletionKind {
+        self.0.row.kind
+    }
+    fn outcome(&self) -> Option<ItemOutcome> {
+        self.0.row.outcome()
+    }
+}
+
+impl ListRow for PlacedItem {
+    type Col = PlacedCol;
+    const COLUMNS: &'static [PlacedCol] = &[
+        PlacedCol::Kind,
+        PlacedCol::Place,
+        PlacedCol::Plan,
+        PlacedCol::Name,
+        PlacedCol::Size,
+        PlacedCol::Outcome,
+    ];
+
+    fn column(col: PlacedCol) -> Column {
+        match col {
+            PlacedCol::Kind => Column::new("kind", "Kind", Width::Fixed(3.5))
+                .sortable()
+                .hint("What the deletion does with the file, or did"),
+            PlacedCol::Place => Column::new("place", "Kept in", Width::Flex { min: 8.0, share: 2 })
+                .sortable()
+                .hint("The place it is kept in, whose plan deletes it"),
+            PlacedCol::Plan => Column::new("plan", "Plan", Width::Fixed(4.5))
+                .sortable()
+                .numeric()
+                .hint("Each place's own plan"),
+            PlacedCol::Name => Column::new(
+                "name",
+                "File",
+                Width::Flex {
+                    min: 10.0,
+                    share: 3,
+                },
+            )
+            .sortable(),
+            PlacedCol::Size => Column::new("size", "Size", Width::Fixed(7.0))
+                .sortable()
+                .numeric(),
+            PlacedCol::Outcome => plan::outcome_column(),
+        }
+    }
+
+    fn key(&self) -> String {
+        self.0.key()
+    }
+
+    fn title(&self) -> String {
+        self.0.row.name.clone()
+    }
+
+    fn search(&self) -> String {
+        format!(
+            "{} {} {} {}",
+            self.0.row.name,
+            self.0.place.name(),
+            self.0.row.kind.look().label,
+            self.0.row.detail.as_deref().unwrap_or_default()
+        )
+    }
+
+    fn cell(&self, col: PlacedCol) -> AnyView {
+        match col {
+            PlacedCol::Kind => {
+                view! { <StatusIcon status=self.0.row.kind tab_stop=false /> }.into_any()
+            }
+            PlacedCol::Place => view! { <Clip text=self.0.place.name() /> }.into_any(),
+            PlacedCol::Plan => format!("#{}", self.0.plan).into_any(),
+            PlacedCol::Name => view! { <Clip text=self.0.row.name.clone() /> }.into_any(),
+            PlacedCol::Size => size(self.0.row.size).into_any(),
+            PlacedCol::Outcome => plan::outcome_cell(self.outcome()),
+        }
+    }
+
+    fn compare(&self, other: &Self, col: PlacedCol) -> Ordering {
+        match col {
+            PlacedCol::Kind => self.0.row.kind.rank().cmp(&other.0.row.kind.rank()),
+            PlacedCol::Place => self.0.place.name().cmp(&other.0.place.name()),
+            PlacedCol::Plan => self.0.plan.cmp(&other.0.plan),
+            PlacedCol::Name => self.0.row.name.cmp(&other.0.row.name),
+            PlacedCol::Size => self.0.row.size.cmp(&other.0.row.size),
+            PlacedCol::Outcome => plan::compare_outcome(self.outcome(), other.outcome()),
+        }
+    }
+}
+
+fn placed_detail(item: PlacedItem) -> AnyView {
+    let PlacedDeletionRow { place, plan, row } = item.0;
+    let href = place.href();
     view! {
-        <p class="lede">{lead}</p>
-        <Help summary="You delete kept files from their folder's page.">
+        <dl class="facts">
+            <dt>"Kept in"</dt>
+            <dd>
+                <A href=href>{place.label()}</A>
+            </dd>
+            <dt>"Plan"</dt>
+            <dd class="data">{format!("#{plan}")}</dd>
+        </dl>
+        {deletion_detail(DeletionItem(row))}
+    }
+    .into_any()
+}
+
+/// Deleting kept files of several places: one deletion per place, named by the URL's `deleting`, in the plan shape.
+/// It says what each place's plan deletes, and that a deleted file is gone for good; approving approves each place's
+/// plan in turn, a place that refuses saying why without stopping the others; then each file's outcome shows under
+/// its place.
+#[component]
+fn DeletionsReview(
+    tokens: String,
+    /// Places that refused planning, which the URL can't name.
+    refused: RwSignal<Vec<PlaceDeletion>>,
+    after: Callback<()>,
+    back: Callback<()>,
+) -> impl IntoView {
+    let live = use_live();
+    let reloaded = RwSignal::new(0u64);
+    let named = StoredValue::new(parse_deletions(&tokens));
+    let loaded = LocalResource::new(move || {
+        live.settled.track();
+        reloaded.track();
+        async move {
+            // A library folder is named by its root and path, from the folder inventory: two roots may hold one path,
+            // and its kept files may all be gone.
+            let paths: BTreeMap<i64, String> = api::get::<Vec<LibraryFolder>>("/libraries")
+                .await
+                .map(|folders| folders.iter().map(|f| (f.id, location(f))).collect())
+                .unwrap_or_default();
+            let mut parts = Vec::new();
+            for (kind, id) in named.get_value() {
+                let d: Result<Deletion, String> = match kind {
+                    PlaceKind::LibraryFolder => api::get::<KeptDeletion>(&kind.deletion_path(id))
+                        .await
+                        .map(Into::into),
+                    _ => api::get::<SourceKeptDeletion>(&kind.deletion_path(id))
+                        .await
+                        .map(Into::into),
+                };
+                // One plan failing to load leaves the others to review and approve.
+                parts.push(match d {
+                    Ok(d) => PlaceDeletion::loaded(kind, d, |id| paths.get(&id).cloned()),
+                    Err(why) => PlaceDeletion::unloaded(kind, id, why),
+                });
+            }
+            Ok::<_, String>(parts)
+        }
+    });
+    // Why a place refused approving, by its slug: kept over reloads, which know only its plan.
+    let refusals = RwSignal::new(BTreeMap::<String, String>::new());
+    let latest = Memo::new(
+        move |prev: Option<&Option<Vec<PlaceDeletion>>>| match loaded.get() {
+            Some(Ok(parts)) => Some(parts),
+            _ => prev.cloned().flatten(),
+        },
+    );
+    let across = Memo::new(move |_| {
+        let mut parts = latest.get().unwrap_or_default();
+        refusals.with(|r| {
+            for part in &mut parts {
+                if let Some(why) = r.get(&part.place.slug()) {
+                    part.refuse(why.clone());
+                }
+            }
+        });
+        parts.extend(refused.get());
+        Deletions(parts)
+    });
+    let approving = Action::new_local(move |going: &Vec<(KeptPlace, Deletion)>| {
+        let going = going.clone();
+        async move {
+            for (place, d) in going {
+                let done =
+                    approve_deletion(place.clone(), d.id, d.owner_id(), d.digest.clone()).await;
+                if let Err(why) = done {
+                    refusals.update(|r| {
+                        r.insert(place.slug(), why);
+                    });
+                }
+            }
+            reloaded.update(|n| *n += 1);
+            after.run(());
+            Ok::<(), String>(())
+        }
+    });
+    let rows = last_good_rows::<_, String>(move || {
+        Some(Ok(
+            across.with(|a| a.rows().into_iter().map(PlacedItem).collect())
+        ))
+    });
+    let summary = Signal::derive(move || across.with(Deletions::summary));
+    let title = Signal::derive(move || across.with(Deletions::title));
+    let blockers = Signal::derive(move || {
+        across.with(|a| {
+            if latest.with(Option::is_some) && a.rows().is_empty() {
+                vec![PlanBlocker {
+                    what: "Nothing to delete".to_string(),
+                    item: None,
+                    why: "every place refused, and each says why".to_string(),
+                    fix: "Go back to the kept files and check others.".to_string(),
+                    link: None,
+                }]
+            } else {
+                Vec::new()
+            }
+        })
+    });
+    let places = move || {
+        across.with(|a| {
+            a.0.iter()
+                .map(|p| {
+                    let head = p.place.label();
+                    let head = {
+                        let mut c = head.chars();
+                        c.next()
+                            .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                            .unwrap_or_default()
+                    };
+                    let line = p.line();
+                    match &p.refused {
+                        Some(_) => view! {
+                            <li>
+                                <Message kind=MessageKind::PROBLEM live=Live::Off>
+                                    <strong>{head}</strong>
+                                    ": "
+                                    {line}
+                                </Message>
+                            </li>
+                        }
+                        .into_any(),
+                        None => view! {
+                            <li>
+                                <strong>{head}</strong>
+                                ": "
+                                {line}
+                            </li>
+                        }
+                        .into_any(),
+                    }
+                })
+                .collect_view()
+        })
+    };
+    let approve = move || {
+        let a = across.get();
+        let going = a.to_approve();
+        let bar = (!going.is_empty()).then(|| {
+            let going = StoredValue::new(going);
+            view! {
+                <ApproveBar
+                    label=a.approve_label()
+                    approval=Approval {
+                        blocked: false,
+                        ..Approval::default()
+                    }
+                    on_approve=Callback::new(move |()| {
+                        approving.dispatch_local(going.get_value());
+                    })
+                    busy=approving.pending()
+                    note="A deleted kept file is gone for good: nothing can bring it back."
+                />
+            }
+        });
+        view! {
+            {bar}
+            <ul class="plain place-lines" aria-label="Each place's plan">
+                {places}
+            </ul>
+        }
+    };
+    let help = move || {
+        view! {
             <p>
-                "Each folder keeps the files it set aside until you approve deleting them. Open a file's folder to \
-                plan deleting it."
+                "Each place keeps its own plan, with its own approval: approving here approves each in turn. Each \
+                plan binds its files as they read when it was made: a file deleted only while it still reads so. \
+                One that changed since is left kept, and its row says why."
             </p>
-        </Help>
-        {move || match files.get() {
-            None => view! { <Loading what="the kept files" /> }.into_any(),
+        }
+    };
+    view! {
+        <h3>{title}</h3>
+        <div class="form">
+            <button type="button" on:click=move |_| back.run(())>
+                "Back to the kept files"
+            </button>
+        </div>
+        {move || match loaded.get() {
+            None if latest.with(Option::is_none) => {
+                view! { <Loading what="the deletions" /> }.into_any()
+            }
             Some(Err(message)) => view! { <Problem message /> }.into_any(),
-            Some(Ok(_)) => ().into_any(),
+            _ => ().into_any(),
         }}
-        <List
-            id="kept-files"
-            label="Kept files"
+        <PlanReview
+            id="kept-deletions"
+            label="Deleting kept files"
             rows
-            empty="No files are set aside in any folder."
-            placeholder="Filter by file, folder, reason or what set it aside"
-            row_actions=Callback::new(move |row: KeptAnywhere| {
-                std::iter::once(place_link(&row.0.place)).chain(set_aside_action(&row.0)).collect()
-            })
-            detail=Callback::new(|row: KeptAnywhere| kept_detail(row.0, true))
+            empty="The plans cover no files."
+            placeholder="Filter by file, place or outcome"
+            detail=Callback::new(placed_detail)
+            summary
+            blockers
+            approve=move || view! {
+                <ActionPending action=approving status="Deleting the kept files…">
+                    {approve}
+                </ActionPending>
+            }
+            help=help
+            scope=DELETING_KEY
         />
     }
 }

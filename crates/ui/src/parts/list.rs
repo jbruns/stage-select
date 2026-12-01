@@ -4,6 +4,7 @@
 //! The pure logic is in `parts::list_model`.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use leptos::html;
@@ -200,8 +201,12 @@ enum ToolRun<T: 'static> {
     Checked(Callback<Selected<T>>),
 }
 
-/// A toolbar button, an icon with its label: for the page, or for the checked rows (disabled while none are).
-/// Buttons that don't fit go under the toolbar's ⋯.
+/// Why an action is refused for the rows checked, or nothing when it isn't.
+type Refuse<T> = Arc<dyn Fn(&[T]) -> Option<String> + Send + Sync>;
+
+/// An action, an icon with its label: for the page, a toolbar button, whose buttons that don't fit go under the
+/// toolbar's ⋯; or for the checked rows, a button in the list's selection bar, shown once a row is checked. Either may
+/// be refused with its reason (`refused_when`): it stays in view, disabled, and its tooltip says why.
 #[derive(Clone)]
 pub struct ToolAction<T: 'static> {
     glyph: Glyph,
@@ -209,6 +214,7 @@ pub struct ToolAction<T: 'static> {
     run: ToolRun<T>,
     /// While true, the action is disabled.
     held: Option<Signal<bool>>,
+    refuse: Option<Refuse<T>>,
 }
 
 impl<T: Clone + Send + Sync + 'static> ToolAction<T> {
@@ -222,6 +228,7 @@ impl<T: Clone + Send + Sync + 'static> ToolAction<T> {
             label: label.into(),
             run: ToolRun::Page(Callback::new(move |()| run())),
             held: None,
+            refuse: None,
         }
     }
 
@@ -235,6 +242,7 @@ impl<T: Clone + Send + Sync + 'static> ToolAction<T> {
             label: label.into(),
             run: ToolRun::Checked(Callback::new(run)),
             held: None,
+            refuse: None,
         }
     }
 
@@ -244,8 +252,60 @@ impl<T: Clone + Send + Sync + 'static> ToolAction<T> {
         self
     }
 
+    /// Refuses the action while `why`, given the rows checked (in list order, none for a page action with nothing
+    /// checked), gives a reason: the action stays in view, disabled, and says why. It may read signals, such as the
+    /// list's own filters.
+    pub fn refused_when(
+        mut self,
+        why: impl Fn(&[T]) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        self.refuse = Some(Arc::new(why));
+        self
+    }
+
     fn is_held(&self) -> bool {
         self.held.is_some_and(|h| h.get())
+    }
+
+    /// Whether it acts on the checked rows, and so sits in the selection bar.
+    fn on_checked(&self) -> bool {
+        matches!(self.run, ToolRun::Checked(_))
+    }
+
+    /// Why it can't be taken now with `checked` rows checked, `rows` being those rows; nothing when it can.
+    fn why(&self, checked: usize, rows: &[T]) -> Option<String> {
+        model::refusal(
+            self.on_checked(),
+            checked,
+            self.is_held(),
+            self.refuse.as_ref().and_then(|r| r(rows)),
+        )
+    }
+}
+
+/// The rows the selection `c` checks: every row shown but those unchecked since, with every match checked; else the
+/// rows its keys list, in list order.
+fn picked<T: Clone>(
+    c: &model::Selection,
+    rows: &[T],
+    keys: &[String],
+    shown: &[u32],
+    order: &[u32],
+) -> Vec<T> {
+    if c.matching {
+        shown
+            .iter()
+            .map(|&i| i as usize)
+            .filter(|&i| !c.keys.contains(&keys[i]))
+            .map(|i| rows[i].clone())
+            .collect()
+    } else {
+        order
+            .iter()
+            .map(|&i| i as usize)
+            .filter(|&i| c.keys.contains(&keys[i]))
+            .map(|i| rows[i].clone())
+            .collect()
     }
 }
 
@@ -330,6 +390,12 @@ pub fn List<T: ListRow>(
     /// keeps its own filter, sort and open row.
     #[prop(optional, into)]
     scope: MaybeProp<String>,
+    /// What its rows are, lowercase, for the selection bar's hint: "kept files" ("Check kept files to act on…").
+    #[prop(optional, into)]
+    checks: Option<String>,
+    /// What the checked rows add up to, shown in the selection bar beside how many are checked: "4.0 MB in 2 places".
+    #[prop(optional)]
+    tally: Option<Callback<Vec<T>, String>>,
 ) -> impl IntoView {
     let scope = StoredValue::new(scope.get_untracked());
     let (query, set_query) = use_list_query_in(scope.get_value());
@@ -418,6 +484,23 @@ pub fn List<T: ListRow>(
         })
     });
     let checked_count = Memo::new(move |_| checked.with(|c| c.count(count.get(), listed.get())));
+    // A reload: rows that left are no longer checked, and with every match checked, rows that arrived are left out,
+    // so an action acts only on rows you saw checked.
+    Effect::watch(
+        move || keys.get(),
+        move |after, before, _| {
+            let Some(before) = before else { return };
+            let before: BTreeSet<&str> = before.iter().map(String::as_str).collect();
+            let after: BTreeSet<&str> = after.iter().map(String::as_str).collect();
+            let now = checked.get_untracked();
+            let mut next = now.clone();
+            next.reloaded(&before, &after);
+            if next != now {
+                update(&|q| q.checked = next.clone());
+            }
+        },
+        false,
+    );
     let header = Memo::new(move |_| checked.with(|c| c.checked(count.get(), listed.get())));
 
     if let Some(keep) = keep {
@@ -436,23 +519,7 @@ pub fn List<T: ListRow>(
         let c = checked.get_untracked();
         let rows = rows.with_untracked(|r| {
             keys.with_untracked(|k| {
-                if c.matching {
-                    shown.with_untracked(|s| {
-                        s.iter()
-                            .map(|&i| i as usize)
-                            .filter(|&i| !c.keys.contains(&k[i]))
-                            .map(|i| r[i].clone())
-                            .collect()
-                    })
-                } else {
-                    order.with_untracked(|o| {
-                        o.iter()
-                            .map(|&i| i as usize)
-                            .filter(|&i| c.keys.contains(&k[i]))
-                            .map(|i| r[i].clone())
-                            .collect()
-                    })
-                }
+                shown.with_untracked(|s| order.with_untracked(|o| picked(&c, r, k, s, o)))
             })
         });
         Selected {
@@ -465,6 +532,19 @@ pub fn List<T: ListRow>(
             },
         }
     };
+
+    // The checked rows, followed as they change, for what the selection bar says of them and the actions they refuse:
+    // gathered only when the list asks for either.
+    let follows = tally.is_some() || actions.iter().any(|a| a.refuse.is_some());
+    let checked_rows = Memo::new(move |_| {
+        if !follows || checked_count.get() == 0 {
+            return Arc::new(Vec::new());
+        }
+        let c = checked.get();
+        Arc::new(
+            rows.with(|r| keys.with(|k| shown.with(|s| order.with(|o| picked(&c, r, k, s, o))))),
+        )
+    });
 
     // Scrolling and the window of rendered rows.
     let scroller = NodeRef::<html::Div>::new();
@@ -826,15 +906,29 @@ pub fn List<T: ListRow>(
         }
     });
 
+    let (on_checked, on_page): (Vec<_>, Vec<_>) = actions.into_iter().partition(|a| a.on_checked());
+    let bar = selection_bar(
+        label,
+        on_checked,
+        checks,
+        tally,
+        count,
+        checked_count,
+        filter,
+        checked_rows,
+        selected_rows,
+        update,
+    );
     let toolbar = toolbar(
         label,
-        actions,
+        on_page,
         count,
         total,
         checked_count,
         filter,
         placeholder,
         filters,
+        checked_rows,
         selected_rows,
         update,
         to_top,
@@ -937,6 +1031,7 @@ pub fn List<T: ListRow>(
         <div class="split list-split">
             <div class="split-list">
                 {toolbar}
+                {bar}
                 <div
                     class="list-scroll"
                     node_ref=scroller
@@ -1097,6 +1192,152 @@ fn labelled_act(action: RowAction, go: Callback<String>) -> AnyView {
     }
 }
 
+/// One action's button, in the toolbar or the selection bar: refused while `why` says why, staying in view, disabled
+/// for assistive technology too, with the reason as its tooltip and in its name.
+fn action_button(
+    glyph: Glyph,
+    text: String,
+    class: &'static str,
+    why: Signal<Option<String>>,
+    hidden: Signal<bool>,
+    node: NodeRef<html::Button>,
+    run: impl Fn() + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let tip = Signal::derive(move || why.get().unwrap_or_default());
+    view! {
+        <Tooltip label=tip>
+            <button
+                type="button"
+                class=class
+                class:refused=move || why.with(Option::is_some)
+                node_ref=node
+                hidden=hidden
+                aria-disabled=move || why.with(Option::is_some).then_some("true")
+                on:click=move |_| {
+                    if why.with_untracked(Option::is_none) {
+                        run()
+                    }
+                }
+            >
+                <LabelledIcon glyph label=text />
+                {move || why.get().map(|w| view! { <span class="visually-hidden">{format!(": {w}")}</span> })}
+            </button>
+        </Tooltip>
+    }
+}
+
+/// The selection bar between the toolbar and the rows: with nothing checked, what checking rows allows; with rows
+/// checked, how many, what they add up to (`tally`), the actions on them, each refused with its reason where it
+/// can't apply, and Clear. A list with no actions on checked rows shows it only while rows are checked.
+#[allow(clippy::too_many_arguments)]
+fn selection_bar<T: ListRow>(
+    label: StoredValue<String>,
+    actions: Vec<ToolAction<T>>,
+    checks: Option<String>,
+    tally: Option<Callback<Vec<T>, String>>,
+    count: Memo<usize>,
+    checked_count: Memo<usize>,
+    filter: Memo<String>,
+    checked_rows: Memo<Arc<Vec<T>>>,
+    selected_rows: impl Fn() -> Selected<T> + Copy + Send + Sync + 'static,
+    update: impl Fn(&dyn Fn(&mut ListQuery)) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let offers = !actions.is_empty();
+    let hint = StoredValue::new(model::bar_hint(checks.as_deref().unwrap_or("rows")));
+    let actions = StoredValue::new(actions);
+    let any = move || checked_count.get() > 0;
+    let buttons = (0..actions.with_value(Vec::len))
+        .map(|i| {
+            let (glyph, text) = actions.with_value(|a| (a[i].glyph, a[i].label.clone()));
+            let why = Signal::derive(move || {
+                let n = checked_count.get();
+                checked_rows.with(|rows| actions.with_value(|a| a[i].why(n, rows)))
+            });
+            let run = move || {
+                if let Some(ToolRun::Checked(run)) =
+                    actions.with_value(|a| a.get(i).map(|a| a.run.clone()))
+                {
+                    run.run(selected_rows())
+                }
+            };
+            action_button(
+                glyph,
+                text,
+                "small",
+                why,
+                Signal::stored(false),
+                NodeRef::new(),
+                run,
+            )
+        })
+        .collect_view();
+    let matching_offer = move || {
+        let n = count.get();
+        let c = checked_count.get();
+        (c > 0 && c < n).then(|| {
+            let text = if filter.with(|f| f.trim().is_empty()) {
+                format!("Select all {n}")
+            } else {
+                format!("Select all {n} matching")
+            };
+            view! {
+                <button
+                    type="button"
+                    class="link-button"
+                    on:click=move |_| update(&|q| q.checked.select_matching())
+                >
+                    {text}
+                </button>
+            }
+        })
+    };
+    let summary = move || {
+        tally.and_then(|t| {
+            let rows = checked_rows.get();
+            (!rows.is_empty()).then(|| view! { <span class="dim">{t.run(rows.to_vec())}</span> })
+        })
+    };
+    view! {
+        <div
+            class="list-bar"
+            class:on=any
+            hidden=move || !(offers || any())
+            role="group"
+            aria-label=move || format!("{} selection", label.get_value())
+        >
+            <p class="list-checked">
+                <span class="visually-hidden" role="status">
+                    {move || any().then(|| format!("{} selected", checked_count.get()))}
+                </span>
+                {move || {
+                    if any() {
+                        view! {
+                            <strong aria-hidden="true">{format!("{} selected", checked_count.get())}</strong>
+                            {summary}
+                            {matching_offer}
+                        }
+                        .into_any()
+                    } else {
+                        view! { <span class="dim">{hint.get_value()}</span> }.into_any()
+                    }
+                }}
+            </p>
+            <div class="bar-actions" hidden=move || !any()>
+                {buttons}
+            </div>
+            <button
+                type="button"
+                class="quiet bar-clear"
+                hidden=move || !any()
+                aria-label="Clear the selection"
+                on:click=move |_| update(&|q| q.checked.clear())
+            >
+                "Clear"
+            </button>
+        </div>
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn toolbar<T: ListRow>(
     label: StoredValue<String>,
@@ -1107,6 +1348,7 @@ fn toolbar<T: ListRow>(
     filter: Memo<String>,
     placeholder: Option<String>,
     filters: Option<ViewFn>,
+    checked_rows: Memo<Arc<Vec<T>>>,
     selected_rows: impl Fn() -> Selected<T> + Copy + Send + Sync + 'static,
     update: impl Fn(&dyn Fn(&mut ListQuery)) + Copy + Send + Sync + 'static,
     to_top: impl Fn() + Copy + Send + Sync + 'static,
@@ -1134,12 +1376,18 @@ fn toolbar<T: ListRow>(
         }
         fits.set(measured.with_value(|m| model::fit(m, TOOLBAR_GAP, room, MORE_WIDTH)));
     });
-    let none_checked = move || checked_count.get() == 0;
+    let why = move |i: usize| {
+        let n = checked_count.get();
+        checked_rows.with(|rows| actions.with_value(|a| a[i].why(n, rows)))
+    };
     let run = move |i: usize| {
         let Some(action) = actions.with_value(|a| a.get(i).cloned()) else {
             return;
         };
-        if action.held.is_some_and(|h| h.get_untracked()) {
+        if action
+            .why(checked_count.get_untracked(), &checked_rows.get_untracked())
+            .is_some()
+        {
             return;
         }
         match action.run {
@@ -1149,26 +1397,17 @@ fn toolbar<T: ListRow>(
     };
     let buttons = (0..n)
         .map(|i| {
-            let (glyph, text, needs) = actions.with_value(|a| {
-                (
-                    a[i].glyph,
-                    a[i].label.clone(),
-                    matches!(a[i].run, ToolRun::Checked(_)),
-                )
-            });
+            let (glyph, text) = actions.with_value(|a| (a[i].glyph, a[i].label.clone()));
             let node = refs.with_value(|r| r[i]);
-            view! {
-                <button
-                    type="button"
-                    class="tool"
-                    node_ref=node
-                    hidden=move || { i >= fits.get() }
-                    disabled=move || { (needs && none_checked()) || actions.with_value(|a| a[i].is_held()) }
-                    on:click=move |_| run(i)
-                >
-                    <LabelledIcon glyph label=text />
-                </button>
-            }
+            action_button(
+                glyph,
+                text,
+                "tool",
+                Signal::derive(move || why(i)),
+                Signal::derive(move || i >= fits.get()),
+                node,
+                move || run(i),
+            )
         })
         .collect_view();
     let more = move || {
@@ -1178,21 +1417,18 @@ fn toolbar<T: ListRow>(
                     {move || {
                         (fits.get_untracked()..n)
                             .map(|i| {
-                                let (glyph, text, needs) = actions
-                                    .with_value(|a| {
-                                        (
-                                            a[i].glyph,
-                                            a[i].label.clone(),
-                                            matches!(a[i].run, ToolRun::Checked(_)),
-                                        )
-                                    });
+                                let (glyph, text) = actions
+                                    .with_value(|a| (a[i].glyph, a[i].label.clone()));
+                                let refused = Memo::new(move |_| why(i));
+                                let label = Signal::derive(move || match refused.get() {
+                                    Some(w) => format!("{text}: {w}"),
+                                    None => text.clone(),
+                                });
                                 view! {
                                     <MenuItem
-                                        label=text
+                                        label
                                         glyph
-                                        disabled=Signal::derive(move || {
-                                            (needs && none_checked()) || actions.with_value(|a| a[i].is_held())
-                                        })
+                                        disabled=Signal::derive(move || refused.with(Option::is_some))
                                         on_select=move |()| run(i)
                                     />
                                 }
@@ -1200,26 +1436,6 @@ fn toolbar<T: ListRow>(
                             .collect_view()
                     }}
                 </Menu>
-            }
-        })
-    };
-    let matching_offer = move || {
-        let n = count.get();
-        let c = checked_count.get();
-        (c > 0 && c < n).then(|| {
-            let text = if filter.with(|f| f.trim().is_empty()) {
-                format!("Select all {n}")
-            } else {
-                format!("Select all {n} matching")
-            };
-            view! {
-                <button
-                    type="button"
-                    class="link-button"
-                    on:click=move |_| update(&|q| q.checked.select_matching())
-                >
-                    {text}
-                </button>
             }
         })
     };
@@ -1235,17 +1451,6 @@ fn toolbar<T: ListRow>(
                 {buttons}
                 {more}
             </div>
-            <Show when=move || { checked_count.get() > 0 }>
-                <p class="list-checked" role="status">
-                    <span>{move || format!("{} selected", checked_count.get())}</span>
-                    {matching_offer}
-                    <IconButton
-                        glyph=Glyph::X
-                        label="Clear the selection"
-                        on_click=move |()| update(&|q| q.checked.clear())
-                    />
-                </p>
-            </Show>
             {filters.map(|f| f.run())}
             <label class="list-filter">
                 <Svg glyph=Glyph::Search />

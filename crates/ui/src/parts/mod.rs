@@ -38,6 +38,8 @@ pub mod pending;
 pub mod plan;
 pub mod plan_model;
 pub mod planning;
+pub mod review;
+pub mod review_model;
 pub mod status;
 pub mod tabs;
 pub mod theme;

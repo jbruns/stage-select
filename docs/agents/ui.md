@@ -42,8 +42,10 @@ the shape; a departure not named here is a defect.
   editor (see "Profiles" below), Settings › Storage policy, Settings › Operations (the plain tables inside its form included), and First
   run ("Set up Stage Select", `/welcome`). None has the shared list or a strip of counts.
 - **Prose**: About is prose by design, with no list.
-- **A list with no strip of counts**, because every row is one kind: Settings › Unregistered, Kept files (Activity ›
-  Kept files and each folder's Kept files tab) and Additions (`/additions` and Source Set › Additions).
+- **A list with no strip of counts**, because every row is one kind: Settings › Unregistered, a source set's Kept files
+  tab and Additions (`/additions` and Source Set › Additions). Activity › Kept files has a strip of the space kept
+  per kind of place and in all, which doesn't filter: its filters are the "Kept in", "Set aside by" and "Older than"
+  selects beside the filter text.
 - **A table inside a page**: Source Set › Overview's "By region" stays a plain table of counts by region, not rows
   with a detail.
 - **A count that doesn't filter**: Source Set › Overview's "Repairs" strip has one count, of the games no repair can
@@ -70,12 +72,19 @@ Approve is never below the list, and no paragraph sits above it.
 
 - **One list.** Every list of rows is a `List`: no other table component, and no bulleted list of rows with inline
   actions. A small table of settings (the permission policy, ceilings) may be a plain `<table>`.
-- **One kept-files view**, wherever kept files are shown: `screens::kept::KeptFiles { place?, scope?, busy?, refresh? }`
-  on a source set's, a library folder's and an ingest folder's Kept tab, under each additions set, and (without
-  `place`) on Activity. Its pure parts (rows, the count and size, the "set aside by" link, the deletion's summary)
-  are in `kept_model`. Deleting is planned from the folder's list and reviewed in place (the plan's id in the URL's
-  `kept-deletion`, or `{scope}-deletion`); so is restoring a source set's or an ingest folder's kept files
-  (`kept-restore`, or `{scope}-restore`).
+- **One kept-files list**: Activity › Kept files, `screens::kept::KeptFiles` without `place`, lists every place's kept
+  files (library folders, ingest folders, source sets, additions sets), filtered by place (`place`: a kind's slug,
+  `source-set`, or one place's, `source-set:<name>`, `library-folder:<id>`), by what set a file aside (`by`) and by
+  age (`age`, in days), with the space kept per kind of place and in total. Its bar deletes the checked files, and
+  its toolbar every kept file of the one place filtered to, as one deletion per place through each place's own
+  routes, reviewed together in the list's place while the URL's `deleting` names them (`source-set-5,
+  library-folder-9`), and approved place by place in one action: a place that refuses says why under the Approve
+  bar and doesn't stop the others, and each file's outcome shows under its place. Its pure parts (rows, filters,
+  space, splitting by place, `Deletions`) are in `kept_model`. A place's Kept tab (`KeptFiles { place }`, on a
+  library folder and under each additions set) is a link into that list filtered to the place
+  (`KeptPlace::kept_href`). A place whose kept files can be restored (a source set's or an ingest folder's) keeps its own list too, with
+  deleting and restoring planned and reviewed in place (`kept-deletion` and `kept-restore`, or `{scope}-…`), until
+  restoring moves to Activity's list.
 - **One tab mechanism.** The current tab is always in the URL, so a reload and a shared link keep it. Never hold a
   tab in a signal alone.
 - **Drawer or page.** Creating or confirming something from a list opens a `Drawer`. Only the profile editor and
@@ -113,6 +122,9 @@ pure logic there too.
 | A side panel over the page             | `Drawer { open, title }`                               | `overlay`   |
 | A path field's folder browser          | `FolderPicker { field, value, within?, on_choose, disabled?, create? }` in `.path-field` | `folder_picker` |
 | Any list of rows                       | `List { id, label, rows, empty, detail, .. }`          | `list`      |
+| What checked rows can do (the bar)     | `ToolAction::checked`, with `List { checks?, tally? }` (see Managed lists) | `list` |
+| An action refused, saying why          | `ToolAction::refused_when(\|rows\| why)`             | `list`      |
+| Review of an action the Service does directly | `review::direct_review(..)` over a `review_model::DirectReview` | `review` |
 | Cell text that may not fit             | `Clip { text }`                                        | `list`      |
 | A cell that shows less than it says    | `CellTip { label }` around its icon and short text     | `list`      |
 | Filter, sort, open/checked rows in URL | `use_list_query()` (`List` uses it already)            | `url_state` |
@@ -122,7 +134,7 @@ pure logic there too.
 | The trail to the pages above this one  | `Crumbs { trail: Vec<(href, label)>, here }`           | `layout`    |
 | A plan's items, reviewed in bulk       | `PlanReview { id, label, rows, summary, detail, .. }`  | `plan`      |
 | Current → proposed in a cell           | `Change { current, proposed }`                         | `plan`      |
-| Approve and "Plan again" above a plan  | `ApproveBar { label, approval, on_approve, .. }`       | `plan`      |
+| Approve and "Plan again" above a plan  | `ApproveBar { label, approval, on_approve, note?, .. }` (`note`: what can't be undone) | `plan` |
 | An item's choice, in its cell and detail | `plan::choice_select(label, offers, planned, now, ..)` | `plan`      |
 | Light/dark override                    | `ThemeToggle` (already in the header)                  | `theme`     |
 
@@ -154,7 +166,7 @@ nothing is fetched at runtime. The licence ships at `/licences/lucide.txt` and i
 is told apart by colour alone. Vocabularies: `FindingStatus`, `GameStatus`, `SourceSetStatus`, `LibraryStatus`,
 `PlanKind` (repair plans, `From<RepairKind>`), `BuildKind` (build plans, builds and cleanups, `From<ItemKind>`),
 `IngestStatus`, `KeptDeletionKind` (a kept file in a deletion plan), `KeptRestoreKind` (a kept file in a restore
-plan), `JobState`, `DatFileStatus`, `CuePackStatus` (a
+plan), `DirectKind` (a checked row in the review of a direct action: refused or going ahead), `JobState`, `DatFileStatus`, `CuePackStatus` (a
 row of the DATs screen's Cue packs tab), `FetchState` (a row of its Fetching tab), `RootKind` (a row of Settings ›
 Roots, by kind), `SupportFileStatus` (an arcade selection's support files), `StepStatus`
 (a first-run step), `Outcome` (a game's selection outcome), `AvailabilityStatus` (what you have of a game, on claims or
@@ -382,11 +394,15 @@ toolbar fit, column template) is in `parts::list_model`. `screens/dats.rs` is th
    - `detail: Callback<T, AnyView>`: the open row's summary, under its actions in the `DetailPane` (or the drawer
      below 1100px). Its title is `title()`. It follows the row's data across reloads, and closes if the row leaves
      `rows`.
-   - `actions: Vec<ToolAction<T>>`: toolbar buttons, icon and label. `ToolAction::page(glyph, label, || ..)` acts on
-     the page; `ToolAction::checked(glyph, label, |chosen: Selected<T>| ..)` acts on the checked rows and is
-     disabled while none are. `Selected { rows, matching, left_out }`: `rows` are the checked rows in list order;
-     with every match checked, `matching` holds the filter and `left_out` the keys unchecked since, so a Service
-     action can apply to the filter rather than to a list of keys. Buttons that don't fit go under a ⋯ menu.
+   - `actions: Vec<ToolAction<T>>`: buttons, icon and label. `ToolAction::page(glyph, label, || ..)` acts on the
+     page, in the toolbar, where buttons that don't fit go under a ⋯ menu;
+     `ToolAction::checked(glyph, label, |chosen: Selected<T>| ..)` acts on the checked rows, in the selection bar
+     (see Managed lists). `Selected { rows, matching, left_out }`: `rows` are the checked rows in list order; with
+     every match checked, `matching` holds the filter and `left_out` the keys unchecked since, so a Service action
+     can apply to the filter rather than to a list of keys. `.refused_when(|rows| ..)` refuses either kind with a
+     reason, and `.held_while(signal)` holds it while a request is under way.
+   - `checks` (what the rows are, lowercase: "kept files") words the selection bar's hint, and `tally`
+     (`Callback<Vec<T>, String>`) says what the checked rows add up to ("4.0 MB in 2 places").
    - `row_actions: Callback<T, Vec<RowAction>>` and `quick` (1 or 2, default 1): the first `quick` actions are
      icons at the row's end, shown on hover, on the keyboard cursor and on the open row; the rest are under the
      row's ⋯ menu. The detail shows them all, labelled. `RowAction::go(glyph, label, href)`,
@@ -414,6 +430,31 @@ toolbar fit, column template) is in `parts::list_model`. `screens/dats.rs` is th
    cursor; Space checks (Shift+Space checks the range from the last one); Enter opens; Escape closes the open row.
    Clicking a row opens it, except on its links, buttons and checkbox. `p.shown` reads "N of M" and carries
    `data-query` and `data-shown` for the bench.
+
+### Managed lists
+
+A list of things you own (kept files, DAT revisions, cue packs, additions, library folders, and the games lists'
+exports) is a managed list (ADR 0034): the thing's whole lifecycle is acted on where it is listed, never on another
+page. It is the one `List`, used this way:
+
+1. **The selection bar.** `List` draws one bar between its toolbar and its rows whenever it has an action on checked
+   rows (`ToolAction::checked`), and otherwise only while rows are checked. With nothing checked it says, dimmed,
+   what checking allows (`list_model::bar_hint(checks)`). With rows checked it takes the checked wash and shows "N
+   selected", the `tally`, "Select all N" while only some are checked, the actions on the checked rows, and Clear.
+   Never add a second bar or a toolbar button for checked rows.
+2. **Refused, with the reason.** An action that can't apply stays in view, disabled (`aria-disabled`, so the
+   keyboard still reaches it), and its tooltip and accessible name say why: nothing checked, a request under way
+   (`held_while`), or the screen's own `refused_when` reason, in that order (`list_model::refusal`). Under the
+   toolbar's ⋯ a refused action's item is disabled and its label carries the reason. A row action that can't apply
+   is `RowAction::unavailable`, its label saying why.
+3. **Actions open a review, never a confirm.** A label that ends in "…" opens a review in the plan shape, in the
+   list's place, its id in the URL. Where the Service has a plan for the action (a Change Plan, a kept deletion),
+   that plan is reviewed, one per place; several places' plans are reviewed and approved together, as Activity's
+   kept files do (`kept_model::Deletions`). Where the Service acts directly, `parts::review::direct_review` shows the
+   same review over a `review_model::DirectReview`: the checked rows, each going ahead or refused with its reason
+   (`DirectKind`), Approve counting what goes ahead, then each row's outcome as the Service answers, one row after
+   another, a failure keeping its reason and stopping none of the rest. No plan kind is added for it.
+4. **State what can't be undone** beside Approve ("A deleted kept file is gone for good."), never only in `Help`.
 
 ### URL state
 
