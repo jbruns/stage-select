@@ -33,6 +33,7 @@ In a selection profile, choose "Start from the default order" to copy the defaul
 or remove regions. A region you leave out of your own order is not selected. "Reset to the default order" empties the
 setting again, so the default applies.
 
-On a system's tab, "Reset to defaults for this system" sets every setting for that system to the defaults, whatever
-your global settings say; your global overrides still apply, and your choices stay. "Use global settings for this
-system" goes back to your global settings instead.
+With the editor's "Settings for" on one system, "Reset to defaults" sets every setting for that system to the
+defaults, whatever your own defaults say; your default overrides still apply, and your choices stay. "Use your
+defaults for this system" goes back to your defaults instead. With "Settings for" on every system, "Reset to
+defaults" resets your defaults, and each system's own settings stay.

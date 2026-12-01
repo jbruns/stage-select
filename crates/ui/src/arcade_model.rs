@@ -346,7 +346,7 @@ impl ArcadeSource {
     pub fn label(self) -> &'static str {
         match self {
             ArcadeSource::Defaults => "Defaults",
-            ArcadeSource::Global => "From global settings",
+            ArcadeSource::Global => "From your defaults",
             ArcadeSource::System => "Set for this system",
         }
     }

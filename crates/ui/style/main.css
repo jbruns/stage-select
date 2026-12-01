@@ -1137,19 +1137,6 @@ textarea.lines {
   max-width: 48rem;
 }
 
-.staged {
-  margin: var(--space-6) 0;
-  padding: var(--space-3) var(--space-4);
-  border: var(--border-width) solid var(--color-action);
-  border-left-width: var(--space-1);
-  border-radius: var(--radius-control);
-  background: var(--color-surface);
-}
-
-.staged h2 {
-  margin-top: 0;
-}
-
 /* A long form's Save, kept in view at the bottom of the window while you scroll its sections. */
 .save-bar {
   position: sticky;
@@ -1699,47 +1686,182 @@ a.icon-button {
   }
 }
 
-/* The Profile editor: settings on the left, the what-if preview of a chosen source set on the right. */
+/* Profiles (DESIGN.md, "Layout"): the profiles, the open profile's editor and its live preview, in three columns of
+   240px, the rest and 420px. The editor flows with the page; the profiles and the preview stay in view beside it. */
 
-.editor-split {
+.profiles-work {
   display: grid;
-  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  gap: var(--space-6);
+  grid-template-columns: 15rem minmax(0, 1fr) 26.25rem;
+  gap: var(--space-4);
   align-items: start;
+  margin-top: var(--space-4);
 }
 
-.editor-preview {
-  position: sticky;
-  top: var(--space-4);
-  padding: var(--space-4);
+.profiles-work.none-open {
+  grid-template-columns: 15rem minmax(0, 1fr);
+}
+
+.profiles-work > .pane {
+  min-width: 0;
   background: var(--color-surface);
   border: var(--border-width) solid var(--color-divider);
-  border-radius: var(--radius-control);
 }
 
-.editor-preview h2 {
-  margin-top: 0;
+.profiles-work .pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+  padding: 10px 12px;
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.profiles-work .pane-head h2 {
+  margin: 0;
+  font-size: 1.0625rem;
+  line-height: 1.5rem;
+}
+
+.profiles-work .pane-head .sum {
+  color: var(--color-text-secondary);
+  font-size: var(--type-meta);
+}
+
+.profiles-work .pane-head .right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.profiles-work .pane-head .right label {
+  color: var(--color-text-secondary);
+  font-size: var(--type-meta);
+}
+
+.profiles-work .pane-head select {
+  max-width: 16rem;
+}
+
+.profiles-work .name-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--type-meta);
+}
+
+.profiles-work .pane-body {
+  padding: 10px 12px;
+}
+
+.profiles-work .pane-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-6);
+  margin: 0;
+  padding: 10px 12px;
+  border-top: var(--border-width) solid var(--color-divider);
+  font-size: var(--type-meta);
+}
+
+.plist,
+.profile-preview {
+  position: sticky;
+  top: var(--space-4);
+  max-height: calc(100vh - 2 * var(--space-4));
+  overflow: auto;
+}
+
+.plist ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plist a {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  border-bottom: var(--border-width) solid var(--color-divider);
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.plist a:hover {
+  background: var(--color-hover);
+}
+
+.plist a[aria-current="page"] {
+  background: var(--color-checked);
+  box-shadow: var(--current-edge);
+  font-weight: 600;
+}
+
+.plist small {
+  color: var(--color-text-secondary);
+  font-weight: 400;
+}
+
+.plist .note {
+  padding: 0 12px;
+}
+
+.plist-tools {
+  display: grid;
+  gap: var(--space-2);
+  padding: 10px 12px;
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.plist-tools input,
+.plist-tools select {
+  width: 100%;
+}
+
+/* A preview made before your latest change: kept in view, dimmed, under a notice that says so. */
+.profile-preview .stale {
+  opacity: 0.6;
+}
+
+.profile-preview .comparison {
+  margin: var(--space-3) 0;
 }
 
 /* The preview is too narrow for a detail beside its lists, so an open row's detail goes under the list. */
-.editor-preview .list-split {
+.profile-preview .list-split {
   flex-direction: column;
   align-items: stretch;
 }
 
-.editor-preview .detail-pane {
+.profile-preview .detail-pane {
   flex: none;
   position: static;
   max-height: none;
 }
 
 @media (max-width: 68.75rem) {
-  .editor-split {
+  .profiles-work,
+  .profiles-work.none-open {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .editor-preview {
+  .plist,
+  .profile-preview {
     position: static;
+    max-height: none;
+  }
+
+  .plist ul {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .plist li {
+    flex: 1 1 12rem;
   }
 }
 
