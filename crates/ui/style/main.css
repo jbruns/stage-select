@@ -1810,6 +1810,23 @@ a.icon-button {
   padding: 0 12px;
 }
 
+.plist-tools {
+  display: grid;
+  gap: var(--space-2);
+  padding: 10px 12px;
+  border-bottom: var(--border-width) solid var(--color-divider);
+}
+
+.plist-tools input,
+.plist-tools select {
+  width: 100%;
+}
+
+/* A preview made before your latest change: kept in view, dimmed, under a notice that says so. */
+.profile-preview .stale {
+  opacity: 0.6;
+}
+
 .profile-preview .comparison {
   margin: var(--space-3) 0;
 }

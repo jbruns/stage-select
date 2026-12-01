@@ -17,7 +17,7 @@ use stage_select_api::{
 
 use crate::api;
 use crate::app::{Loading, navigator};
-use crate::arcade_model::{arcade_systems, stray_arcade_problem, use_global_arcade};
+use crate::arcade_model::{stray_arcade_problem, use_global_arcade};
 use crate::events::use_live;
 use crate::model::{revision_label, short_sha, when};
 use crate::parts::choice::Choice;
@@ -30,10 +30,12 @@ use crate::parts::pending::Pending;
 use crate::parts::status::{GroupStatus, StatusCount};
 use crate::parts::tabs::{Tab, Tabs, use_tab_keyed};
 use crate::parts::url_state::use_query_edit;
+use crate::parts::url_state::{query_string, use_list_query};
 use crate::profiles_model::{
-    DEFAULTS_LABEL, SCOPE_KEY, Scope, comparison_line, profile_href, profile_line, reset_scope,
-    save_label, save_request, saved_line, scope_systems, unsaved_changes, unsaved_line, uses_line,
-    versions_line,
+    DEFAULTS_LABEL, Draft, Drafts, NEW_NAME, PROFILE_SORTS, PreviewShown, SCOPE_KEY, Scope,
+    comparison_line, draft_notice, preview_shown, profile_href, profile_line, profile_rows,
+    reset_scope, save_label, save_request, saved_line, saved_on, scope_systems, sort_label,
+    system_is_arcade, unsaved_changes, unsaved_line, uses_line, versions_line,
 };
 use crate::screens::arcade_settings::ArcadeSettingsForm;
 use crate::screens::selection::{ChangesTable, ReleasesPanel, SelectionForm};
@@ -88,8 +90,19 @@ fn ProfilesHead(#[prop(optional, into)] actions: Option<ViewFn>) -> impl IntoVie
     }
 }
 
-/// The profiles, in the page's first column: each a link to its editor, the open one marked current. It reads them
-/// again after every write, so that a save shows its new version here.
+thread_local! {
+    /// Your unsaved changes per profile while the workbench is open, so that opening another profile, or a new one,
+    /// and coming back keeps them. Gone on a reload.
+    static DRAFTS: ArcRwSignal<Drafts> = ArcRwSignal::new(Drafts::default());
+}
+
+fn drafts() -> ArcRwSignal<Drafts> {
+    DRAFTS.with(Clone::clone)
+}
+
+/// The profiles, in the page's first column: each a link to its editor, the open one marked current, filtered and
+/// sorted by the URL's `q` and `sort`, which its links keep. It reads them again after every write, so that a save
+/// shows its new version here.
 #[component]
 fn ProfileNav(#[prop(into)] current: Option<String>) -> impl IntoView {
     let writes = api::writes();
@@ -99,10 +112,81 @@ fn ProfileNav(#[prop(into)] current: Option<String>) -> impl IntoView {
     });
     let loaded = last_good_rows(move || profiles.get());
     let current = StoredValue::new(current);
+    let (query, set_query) = use_list_query();
+    let kept = drafts();
+    let shown = Memo::new(move |_| {
+        let q = query.get();
+        loaded.with(|all| profile_rows(all, &q.filter, q.sort.as_ref()))
+    });
+    // What a link to a profile keeps of the list: its filter and sort.
+    let keep = Memo::new(move |_| {
+        let q = query.get();
+        let pairs: Vec<(String, String)> = q
+            .to_pairs()
+            .into_iter()
+            .filter(|(k, _)| matches!(*k, "q" | "sort"))
+            .map(|(k, v)| (k.to_string(), v))
+            .collect();
+        query_string(&pairs)
+    });
+    let sort_value = Memo::new(move |_| {
+        query.with(|q| {
+            q.sort
+                .as_ref()
+                .map(|s| format!("{}{}", if s.descending { "-" } else { "" }, s.column))
+                .unwrap_or_default()
+        })
+    });
+    let set_filter = move |text: String| {
+        let mut q = query.get_untracked();
+        q.filter = text;
+        set_query.run(q);
+    };
+    let set_sort = move |value: String| {
+        let mut q = query.get_untracked();
+        q.sort = crate::parts::url_state::ListQuery::from_pairs([("sort", value.as_str())]).sort;
+        set_query.run(q);
+    };
     view! {
         <nav class="pane plist" aria-labelledby="plist-title">
             <div class="pane-head">
                 <h2 id="plist-title">"Profiles"</h2>
+            </div>
+            <div class="plist-tools">
+                <label>
+                    <span class="visually-hidden">"Filter profiles"</span>
+                    <input
+                        type="search"
+                        placeholder="Filter by name or saver"
+                        prop:value=move || query.with(|q| q.filter.clone())
+                        on:input=move |ev| set_filter(event_target_value(&ev))
+                    />
+                </label>
+                <label>
+                    <span class="visually-hidden">"Sort profiles"</span>
+                    <select
+                        prop:value=sort_value
+                        on:change=move |ev| set_sort(event_target_value(&ev))
+                    >
+                        {move || {
+                            let now = sort_value.get();
+                            let known = PROFILE_SORTS.iter().any(|(k, _)| *k == now);
+                            (!known)
+                                .then(|| view! { <option value=now.clone() selected=true>{sort_label(&now)}</option> })
+                        }}
+                        {PROFILE_SORTS
+                            .iter()
+                            .map(|(value, label)| {
+                                let value = *value;
+                                view! {
+                                    <option value=value selected=move || sort_value.with(|s| s == value)>
+                                        {*label}
+                                    </option>
+                                }
+                            })
+                            .collect_view()}
+                    </select>
+                </label>
             </div>
             {move || match profiles.get() {
                 None => view! { <Loading what="the selection profiles" /> }.into_any(),
@@ -111,23 +195,31 @@ fn ProfileNav(#[prop(into)] current: Option<String>) -> impl IntoView {
             }}
             <ul>
                 {move || {
-                    let rows = loaded.get();
-                    rows.iter()
-                        .cloned()
+                    let keep = keep.get();
+                    shown
+                        .get()
+                        .into_iter()
                         .map(|record| {
                             let here = current.with_value(|c| c.as_deref() == Some(record.name.as_str()));
                             let retired = record
                                 .retired_at
                                 .is_some()
                                 .then(|| view! { " " <span class="tag">"Retired"</span> });
+                            let name = record.name.clone();
+                            let kept = kept.clone();
+                            let unsaved = move || {
+                                kept.with(|d| d.has(Some(&name)))
+                                    .then(|| view! { " " <span class="tag">"Unsaved"</span> })
+                            };
                             view! {
                                 <li>
                                     <A
-                                        href=profile_href(&record.name)
+                                        href=format!("{}{keep}", profile_href(&record.name))
                                         attr:aria-current=here.then_some("page")
                                     >
-                                        <span class="plist-name">{record.name.clone()} {retired}</span>
+                                        <span class="plist-name">{record.name.clone()} {retired} {unsaved}</span>
                                         <small class="data">{profile_line(&record)}</small>
+                                        {saved_on(&record).map(|s| view! { <small class="data">{s}</small> })}
                                     </A>
                                 </li>
                             }
@@ -135,6 +227,10 @@ fn ProfileNav(#[prop(into)] current: Option<String>) -> impl IntoView {
                         .collect_view()
                 }}
             </ul>
+            {move || {
+                (shown.with(Vec::is_empty) && loaded.with(|l| !l.is_empty()))
+                    .then(|| view! { <p class="note">"No profile matches the filter."</p> })
+            }}
             {move || {
                 profiles
                     .get()
@@ -161,9 +257,16 @@ fn ProfileHelp() -> impl IntoView {
     }
 }
 
-/// The profiles, with none open.
+/// The profiles, with none open. An old link to the list with a profile open (`?row=<name>`) opens that profile.
 #[component]
 pub fn Profiles() -> impl IntoView {
+    let query = use_query_map();
+    let go = navigator();
+    Effect::new(move || {
+        if let Some(row) = query.with(|q| q.get("row")).filter(|r| !r.is_empty()) {
+            go.run(profile_href(&row));
+        }
+    });
     view! {
         <ProfilesHead />
         <div class="profiles-work none-open">
@@ -229,11 +332,13 @@ pub fn ProfileScreen() -> impl IntoView {
             </div>
         }
         .into_any(),
-        Some(Ok(record)) => view! {
+        Some(Ok(record)) => {
+            let live = live_record(record.clone());
+            view! {
             <Editor
                 name=Some(record.name.clone())
                 initial=record.latest.clone()
-                record=record.clone()
+                record=live
                 on_retire=Callback::new(move |()| {
                     retiring.set(true);
                     request_animation_frame(|| {
@@ -244,23 +349,18 @@ pub fn ProfileScreen() -> impl IntoView {
                 })
                 saved_before=Signal::derive(move || just_saved.get())
             />
-            <Uses record=record.clone() />
+            <Uses record=live />
             <Retirement record refresh open=retiring />
             <ProfileHelp />
+            }
+            .into_any()
         }
-        .into_any(),
     }
 }
 
-/// What uses the profile, in tabs under its editor: the library folders bound to it, its previews and its versions.
-/// The tabs live in the URL's `uses`, so that opening one leaves the editor's scope and its draft in place.
-///
-/// It reads the profile again after every write and settled job, from `record` on, so that a save or a build shows
-/// which folders are on the newest version; the editor, which owns the draft, is left alone.
-#[component]
-fn Uses(record: ProfileRecord) -> impl IntoView {
-    let uses = use_tab_keyed("uses");
-    let open = Memo::new(move |_| uses.current());
+/// The profile as the Service has it now, read again after every write and settled job from `record` on, so that a
+/// save or a build shows in what uses it; the editor, which owns the draft, is left alone.
+fn live_record(record: ProfileRecord) -> Signal<ProfileRecord> {
     let name = record.name.clone();
     let writes = api::writes();
     let settled = use_live().settled;
@@ -270,13 +370,22 @@ fn Uses(record: ProfileRecord) -> impl IntoView {
         let path = profile_href(&name);
         async move { api::get::<ProfileRecord>(&path).await.ok() }
     });
-    let record = Memo::new(move |prev: Option<&ProfileRecord>| {
+    Memo::new(move |prev: Option<&ProfileRecord>| {
         fetched
             .get()
             .flatten()
             .or_else(|| prev.cloned())
             .unwrap_or_else(|| record.clone())
-    });
+    })
+    .into()
+}
+
+/// What uses the profile, in tabs under its editor: the library folders bound to it, its previews and its versions.
+/// The tabs live in the URL's `uses`, so that opening one leaves the editor's scope and its draft in place.
+#[component]
+fn Uses(record: Signal<ProfileRecord>) -> impl IntoView {
+    let uses = use_tab_keyed("uses");
+    let open = Memo::new(move |_| uses.current());
     let tabs = Signal::derive(move || {
         let open = open.get();
         let folders = record.with(|r| r.library_folders.len());
@@ -297,7 +406,7 @@ fn Uses(record: ProfileRecord) -> impl IntoView {
                 match open.get().as_deref() {
                     Some("previews") => view! { <Previews name /> }.into_any(),
                     Some("versions") => view! { <Versions name /> }.into_any(),
-                    _ => view! { <Folders record=record.into() /> }.into_any(),
+                    _ => view! { <Folders record /> }.into_any(),
                 }
             }}
         </section>
@@ -750,7 +859,10 @@ fn version_detail(row: VersionRow) -> AnyView {
 #[component]
 fn Versions(name: String) -> impl IntoView {
     let path = format!("{}/versions", profile_href(&name));
+    let writes = api::writes();
     let versions = LocalResource::new(move || {
+        // Again after a save, which makes a version.
+        writes.track();
         let path = path.clone();
         async move { api::get::<Vec<ProfileVersion>>(&path).await }
     });
@@ -816,9 +928,9 @@ enum PreviewMode {
 fn Editor(
     name: Option<String>,
     initial: Option<ProfileVersion>,
-    /// The saved profile, for what its editor's foot says uses it; none for a new one.
+    /// The saved profile as the Service has it now, for what its editor's foot says uses it; none for a new one.
     #[prop(optional)]
-    record: Option<ProfileRecord>,
+    record: Option<Signal<ProfileRecord>>,
     /// Opens the fold that retires the profile.
     #[prop(optional)]
     on_retire: Option<Callback<()>>,
@@ -829,11 +941,46 @@ fn Editor(
     let go = navigator();
     let existing = name.is_some();
     let current = name.clone();
-    let name = RwSignal::new(name.unwrap_or_else(|| "Default".to_string()));
-    let base = RwSignal::new(initial.as_ref().map(|v| v.version));
-    let latest = StoredValue::new(initial.clone());
-    let saved = RwSignal::new(initial.map(|v| v.profile).unwrap_or_default());
-    let profile = RwSignal::new(saved.get_untracked());
+    // Your changes from when you last left this profile, if you left any unsaved.
+    let kept = drafts().with_untracked(|d| d.get(current.as_deref()).cloned());
+    let name = RwSignal::new(match &kept {
+        Some(d) if !existing => d.name.clone(),
+        _ => name.unwrap_or_else(|| NEW_NAME.to_string()),
+    });
+    let latest = RwSignal::new(initial.clone());
+    let newest_profile = initial.map(|v| v.profile).unwrap_or_default();
+    let base = RwSignal::new(match &kept {
+        Some(d) => d.base,
+        None => latest.with_untracked(|l| l.as_ref().map(|v| v.version)),
+    });
+    let saved = RwSignal::new(
+        kept.as_ref()
+            .map_or(newest_profile.clone(), |d| d.saved.clone()),
+    );
+    let profile = RwSignal::new(kept.map_or(newest_profile, |d| d.profile));
+    {
+        let key = current.clone();
+        Effect::new(move || {
+            let draft = Draft {
+                base: base.get(),
+                saved: saved.get(),
+                profile: profile.get(),
+                name: name.get(),
+            };
+            drafts().update(|d| d.keep(key.as_deref(), draft));
+        });
+    }
+    // Back to the newest version, dropping your changes.
+    let discard = move || {
+        let newest = latest.get_untracked();
+        base.set(newest.as_ref().map(|v| v.version));
+        let p = newest.map(|v| v.profile).unwrap_or_default();
+        saved.set(p.clone());
+        profile.set(p);
+    };
+    let stale_draft = Memo::new(move |_| {
+        draft_notice(base.get(), latest.with(|l| l.as_ref().map(|v| v.version)))
+    });
     let changes = Memo::new(move |_| profile.with(|p| saved.with(|s| unsaved_changes(s, p))));
     let dirty = Memo::new(move |_| changes.get() > 0);
     let vocabulary = LocalResource::new(|| api::get::<Vocabulary>("/vocabulary"));
@@ -858,7 +1005,8 @@ fn Editor(
         check();
     });
 
-    let preview = RwSignal::new(None::<Result<Arc<Preview>, String>>);
+    // The last preview, with the source set and the settings it was made of.
+    let preview = RwSignal::new(None::<(String, SelectionProfile, Result<Arc<Preview>, String>)>);
     let running = RwSignal::new(false);
     let slow = RwSignal::new(BTreeSet::<String>::new());
     let mode = Memo::new(move |_| {
@@ -883,10 +1031,11 @@ fn Editor(
         if source_set.is_empty() {
             return;
         }
+        let made_of = profile.get_untracked();
         let request = PreviewRequest {
             source_set: source_set.clone(),
             revision: None,
-            profile: profile.get_untracked(),
+            profile: made_of.clone(),
         };
         let n = sequence.get_value() + 1;
         sequence.set_value(n);
@@ -906,10 +1055,10 @@ fn Editor(
                 && p.elapsed_ms > SLOW_PREVIEW_MS
             {
                 slow.update(|s| {
-                    s.insert(source_set);
+                    s.insert(source_set.clone());
                 });
             }
-            preview.set(Some(result.map(Arc::new)));
+            preview.set(Some((source_set, made_of, result.map(Arc::new))));
         });
     };
     let live_preview = debouncer(run_preview);
@@ -934,16 +1083,30 @@ fn Editor(
         ]);
     };
 
-    let previewed_system = Memo::new(move |_| {
+    // How the last preview stands against the source set and the settings in view now.
+    let shown = Memo::new(move |_| {
         preview.with(|p| {
-            p.as_ref()?
-                .as_ref()
-                .ok()
-                .map(|p| p.selection.system.clone())
+            p.as_ref().map(|(made_set, made_of, _)| {
+                set.with(|s| profile.with(|now| preview_shown(made_set, made_of, s, now)))
+            })
         })
     });
+    // The System the last preview was of, and whether it was an Arcade DAT's.
+    let previewed = Memo::new(move |_| {
+        preview.with(|p| match p {
+            Some((_, _, Ok(p))) => Some((
+                p.selection.system.clone(),
+                p.selection.pins.arcade.is_some(),
+            )),
+            _ => None,
+        })
+    });
+    let previewed_system = Memo::new(move |_| previewed.get().map(|(s, _)| s));
     let systems_loaded = registered;
     let registered = Memo::new(move |_| registered.get().and_then(Result::ok).unwrap_or_default());
+    // Whether the registered source sets' systems are known: loaded, or failed, which leaves only the profile and
+    // the preview to tell an arcade system.
+    let known = Memo::new(move |_| systems_loaded.with(Option::is_some));
     let systems = Memo::new(move |_| {
         let previewed = previewed_system.get();
         let scope = scope.get();
@@ -958,13 +1121,23 @@ fn Editor(
             })
         })
     });
-    // The systems of Arcade DATs, whose settings are the arcade selector's.
+    // Whether the open system takes arcade settings, the arcade selector's; none until that is known, so that its
+    // form and its reset never guess.
     let arcade = Memo::new(move |_| {
-        let previewed = preview.with(|p| match p {
-            Some(Ok(p)) if p.selection.pins.arcade.is_some() => Some(p.selection.system.clone()),
-            _ => None,
-        });
-        registered.with(|r| profile.with(|p| arcade_systems(r, previewed.as_deref(), p)))
+        let scope = scope.get();
+        let system = scope.system()?;
+        let previewed = previewed.get();
+        let loaded = known.get();
+        registered.with(|r| {
+            profile.with(|p| {
+                system_is_arcade(
+                    system,
+                    loaded.then_some(r.as_slice()),
+                    previewed.as_ref().map(|(s, a)| (s.as_str(), *a)),
+                    p,
+                )
+            })
+        })
     });
     // A system's settings preview against its source set, once the systems are known; otherwise the first source
     // set.
@@ -1004,6 +1177,7 @@ fn Editor(
             saving.set(false);
             match result {
                 Ok(done) if !existing => {
+                    drafts().update(|d| d.forget(None));
                     let job = done
                         .jobs
                         .first()
@@ -1017,7 +1191,7 @@ fn Editor(
                 }
                 Ok(done) => {
                     base.set(Some(done.version.version));
-                    latest.set_value(Some(done.version.clone()));
+                    latest.set(Some(done.version.clone()));
                     saved.set(done.version.profile.clone());
                     outcome.set(Some(Ok(done)));
                 }
@@ -1032,11 +1206,16 @@ fn Editor(
             && !name.with(|n| n.trim().is_empty())
             && (base.get().is_none() || dirty.get())
     };
+    // Held while the open system's type is unknown, so it never resets to the other type's defaults.
+    let reset_held = move || scope.with(|s| s.system().is_some()) && arcade.get().is_none();
     let reset = move |_| {
         let scope = scope.get_untracked();
-        let is_arcade = scope
-            .system()
-            .is_some_and(|s| arcade.with_untracked(|a| a.iter().any(|x| x == s)));
+        let Some(is_arcade) = arcade
+            .get_untracked()
+            .or(scope.system().is_none().then_some(false))
+        else {
+            return;
+        };
         profile.update(|p| reset_scope(p, &scope, is_arcade));
     };
 
@@ -1050,17 +1229,17 @@ fn Editor(
             </button>
             <button
                 type="button"
-                disabled=move || !dirty.get()
-                on:click=move |_| profile.set(saved.get_untracked())
+                disabled=move || !dirty.get() && stale_draft.with(Option::is_none)
+                on:click=move |_| discard()
             >
                 "Discard changes"
             </button>
         }
     });
 
-    let record = StoredValue::new(record);
     view! {
         <ProfilesHead actions=head_actions />
+        {move || stale_draft.get().map(|line| view! { <Message kind=MessageKind::NOTICE>{line}</Message> })}
         {move || {
             saved_before
                 .and_then(|s| s.get())
@@ -1119,7 +1298,7 @@ fn Editor(
                             Some(v) if dirty.get() => format!("Editing version {v}."),
                             Some(v) => {
                                 latest
-                                    .with_value(|l| {
+                                    .with(|l| {
                                         l.as_ref()
                                             .map(|l| {
                                                 format!(
@@ -1165,7 +1344,7 @@ fn Editor(
                                     .collect_view()
                             }}
                         </select>
-                        <button type="button" class="small" on:click=reset>
+                        <button type="button" class="small" disabled=reset_held on:click=reset>
                             "Reset to defaults"
                         </button>
                     </div>
@@ -1190,32 +1369,34 @@ fn Editor(
                             (Scope::Defaults, Some(vocabulary)) => {
                                 view! { <GlobalSettings profile vocabulary=Arc::new(vocabulary) /> }.into_any()
                             }
-                            (Scope::System(system), Some(_)) if arcade.with(|a| a.contains(&system)) => {
-                                view! { <ArcadeSettingsForm profile system /> }.into_any()
-                            }
-                            (Scope::System(system), Some(vocabulary)) => {
-                                view! {
-                                    <SystemSettingsForm profile system vocabulary=Arc::new(vocabulary) />
+                            (Scope::System(system), Some(vocabulary)) => match arcade.get() {
+                                None => view! { <Loading what="the system's settings" /> }.into_any(),
+                                Some(true) => view! { <ArcadeSettingsForm profile system /> }.into_any(),
+                                Some(false) => {
+                                    view! {
+                                        <SystemSettingsForm profile system vocabulary=Arc::new(vocabulary) />
+                                    }
+                                        .into_any()
                                 }
-                                    .into_any()
-                            }
+                            },
                         }
                     }}
                 </div>
                 {record
-                    .get_value()
                     .map(|record| {
                         let uses = use_tab_keyed("uses");
                         view! {
                             <p class="pane-foot">
-                                <a href=format!("{}#uses", uses.href(None))>{uses_line(&record)}</a>
-                                <a href=format!("{}#uses", uses.href(Some("versions")))>
-                                    {versions_line(&record)}
+                                <a href=move || format!("{}#uses", uses.href(None))>
+                                    {move || record.with(uses_line)}
                                 </a>
-                                <span>{format!("Created {}", when(&record.created_at))}</span>
+                                <a href=move || format!("{}#uses", uses.href(Some("versions")))>
+                                    {move || record.with(versions_line)}
+                                </a>
+                                <span>{move || record.with(|r| format!("Created {}", when(&r.created_at)))}</span>
                                 {on_retire
                                     .map(|retire| {
-                                        let label = if record.retired_at.is_some() {
+                                        let label = move || if record.with(|r| r.retired_at.is_some()) {
                                             "Restore this profile…"
                                         } else {
                                             "Retire this profile…"
@@ -1291,10 +1472,15 @@ fn Editor(
                     <Pending
                         pending=running
                         status=Signal::derive(move || format!("Previewing what this profile keeps from {}…", set.get()))
-                        problem=Signal::derive(move || preview.with(|p| p.as_ref().and_then(|p| p.as_ref().err().cloned())))
+                        problem=Signal::derive(move || {
+                            if shown.get() == Some(PreviewShown::Hidden) {
+                                return None;
+                            }
+                            preview.with(|p| p.as_ref().and_then(|(_, _, r)| r.as_ref().err().cloned()))
+                        })
                     >
-                        {move || match preview.get() {
-                            None => {
+                        {move || match (shown.get(), preview.with(|p| p.as_ref().map(|(_, _, r)| r.clone()))) {
+                            (None | Some(PreviewShown::Hidden), _) | (_, None) => {
                                 sets.get()
                                     .and_then(Result::ok)
                                     .filter(Vec::is_empty)
@@ -1303,10 +1489,25 @@ fn Editor(
                                     })
                                     .into_any()
                             }
-                            Some(Err(_)) => ().into_any(),
-                            Some(Ok(p)) => {
+                            (_, Some(Err(_))) => ().into_any(),
+                            (Some(state), Some(Ok(p))) => {
                                 let this = existing.then(|| name.get_untracked());
-                                view! { <PreviewView preview=p this /> }.into_any()
+                                let stale = (state == PreviewShown::Stale).then(|| {
+                                    let line = if mode.get_untracked() == PreviewMode::Button {
+                                        "Out of date: these are from before your latest change. Press Preview to \
+                                        see what your changes select."
+                                    } else {
+                                        "Out of date: these are from before your latest change."
+                                    };
+                                    view! { <Message kind=MessageKind::NOTICE>{line}</Message> }
+                                });
+                                view! {
+                                    {stale}
+                                    <div class:stale=state == PreviewShown::Stale>
+                                        <PreviewView preview=p source_set=set.get_untracked() this />
+                                    </div>
+                                }
+                                    .into_any()
                             }
                         }}
                     </Pending>
@@ -1334,9 +1535,9 @@ fn Editor(
 }
 
 /// What a preview selects, and what changed from the latest saved selection for its DAT revision, whichever profile
-/// made that. `this` is the profile in the editor, none for a new one.
+/// made that. `source_set` is the one it previewed, `this` the profile in the editor, none for a new one.
 #[component]
-fn PreviewView(preview: Arc<Preview>, this: Option<String>) -> impl IntoView {
+fn PreviewView(preview: Arc<Preview>, source_set: String, this: Option<String>) -> impl IntoView {
     let selection = &preview.selection;
     let summary = selection.summary;
     let groups = group_counts(&selection.groups);
@@ -1395,7 +1596,9 @@ fn PreviewView(preview: Arc<Preview>, this: Option<String>) -> impl IntoView {
         <p class="note comparison">
             {move || {
                 let made = made_with.get().flatten();
-                this.with_value(|this| comparison_line(against, made.as_ref(), this.as_deref(), count))
+                this.with_value(|this| {
+                    comparison_line(&source_set, against, made.as_ref(), this.as_deref(), count)
+                })
             }}
             {against
                 .map(|id| {

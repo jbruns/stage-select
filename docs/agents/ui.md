@@ -467,21 +467,33 @@ text, secondary text and tones at 4.5:1, and its cursor at 3:1, on the night, a 
 `screens::profiles` is one page in three columns (240px, the editor, 420px): the profiles, the open profile's editor,
 and a live preview of its unsaved changes. Its pure logic is `profiles_model`. The profiles column is navigation, like
 the crumbs: a `nav` of links, the open one `aria-current="page"`, not a `List`, since each row is one action (open
-it) with no detail, checking, sorting or filtering. Below 1100px the three columns stack.
+it) with no detail or checking. It filters by name or who saved it and sorts by name or saved date, in the URL's `q`
+and `sort` (`profile_rows`, which still sorts by any column the old list had, so old links keep their order), and its
+links keep both; an old `/profiles?row=<name>` opens that profile. Below 1100px the three columns stack.
+
+- **Drafts.** Your unsaved changes are kept per profile (`Drafts`, `None` for a new one) while the workbench is open,
+  so opening another profile and coming back keeps them; the list marks a profile with some "Unsaved". Kept changes
+  that start from an older version than the newest say a save is refused (`draft_notice`), and Discard changes goes to
+  the newest. A reload drops them.
 
 - **Scope.** The editor edits the profile's defaults or one System's settings, chosen by "Settings for" and kept in
   the URL's `system` (absent for the defaults); an old link's `tab` is read as the System. Link to a System's settings
   with `profiles_model::scoped_profile_href(name, Some(system))`, which gives `/profiles/:name?system=<System>`.
-  "Reset to defaults" in the editor's head resets the scope open.
+  "Reset to defaults" in the editor's head resets the scope open. Whether a system takes arcade settings is
+  `system_is_arcade`, unknown until the registered source sets load; until then its form waits and Reset is disabled,
+  and both use the same answer.
 - **Head.** "Selection profiles", the count of unsaved changes (`unsaved_changes`, each default setting, System
   setting and Game Group choice once), Save (`save_label`), Discard changes and New profile. Save sends the version it
   started from (`save_request`), so the Service refuses it when another was saved meanwhile; the refusal shows as a
   problem and your changes stay.
 - **Preview.** `POST /preview` of the draft against the source set in "Against", which never changes a selection. It
   says what changes compared with the latest saved selection for that DAT revision, and which profile made it, since
-  it may be another (`comparison_line`). "When you save, make a selection of …" queues one with the save.
+  it may be another (`comparison_line`). A result is tied to the source set and the settings it was made of
+  (`preview_shown`): another source set's is not shown, and one made before your latest change shows dimmed under a
+  notice that it is out of date. "When you save, make a selection of …" queues one with the save.
 - **Below the columns**: the library folders, previews and versions in tabs (`uses`), then retiring, collapsed. The
-  editor's foot links to them.
+  editor's foot links to them, keeping the query as it is now. The foot and the tabs follow the profile as the
+  Service has it after every write and settled job, and the versions list reads again after a save.
 
 ### Systems panel
 
