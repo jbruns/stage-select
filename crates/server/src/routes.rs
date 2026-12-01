@@ -141,8 +141,14 @@ pub fn router(state: AppState, auth: Arc<Auth>, ui: Option<&std::path::Path>) ->
         .route("/source-sets/{name}", get(source_set))
         .route("/source-sets/{name}/history", get(history))
         .route("/source-sets/{name}/unfillable", get(unfillable))
-        .route("/source-sets/{name}/fixdat", get(fixdat))
-        .route("/source-sets/{name}/have-miss.csv", get(have_miss))
+        .route(
+            "/source-sets/{name}/fixdat",
+            get(fixdat).post(fixdat_of_games),
+        )
+        .route(
+            "/source-sets/{name}/have-miss.csv",
+            get(have_miss).post(have_miss_of_games),
+        )
         .route("/source-sets/{name}/follow", put(set_follow))
         .route("/source-sets/{name}/coverage", put(set_coverage))
         .route(
@@ -2126,6 +2132,30 @@ async fn have_miss(
 ) -> ApiResult<Response> {
     let (Path(name), Query(query)) = (name?, query?);
     let export = blocking(&state, move |store| store.have_miss(&name, query.selection)).await?;
+    Ok(download(export, "text/csv; charset=utf-8"))
+}
+
+/// The Fixdat of a Source Set's latest Audit, of the Games the body names alone, as a download.
+async fn fixdat_of_games(
+    State(state): State<AppState>,
+    name: Result<Path<String>, PathRejection>,
+    body: Result<Json<stage_select_api::ExportGames>, JsonRejection>,
+) -> ApiResult<Response> {
+    use stage_select_store::FixdatScope;
+    let (Path(name), Json(body)) = (name?, body?);
+    let scope = Some(FixdatScope::Games(body.games));
+    let export = blocking(&state, move |store| store.fixdat(&name, scope)).await?;
+    Ok(download(export, "application/xml"))
+}
+
+/// The have/miss CSV of a Source Set's latest Audit, of the Games the body names alone, as a download.
+async fn have_miss_of_games(
+    State(state): State<AppState>,
+    name: Result<Path<String>, PathRejection>,
+    body: Result<Json<stage_select_api::ExportGames>, JsonRejection>,
+) -> ApiResult<Response> {
+    let (Path(name), Json(body)) = (name?, body?);
+    let export = blocking(&state, move |store| store.have_miss_of(&name, body.games)).await?;
     Ok(download(export, "text/csv; charset=utf-8"))
 }
 

@@ -1,6 +1,6 @@
 //! The Systems page (ADR 0034): the systems panel beside the open system. A system is a Source Set and everything
-//! built from it; until the system page lands, the open system shows the Source Set screen, and `/systems` alone the
-//! Source sets list.
+//! built from it; the open system shows the system page (`screens::system`), and `/systems` alone the Source sets
+//! list.
 
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use leptos_router::components::{Outlet, Redirect};
 use leptos_router::hooks::{use_location, use_navigate};
 use leptos_use::storage::use_local_storage;
 use leptos_use::{UseElementSizeReturn, use_element_size};
-use stage_select_api::SourceSetSummary;
+use stage_select_api::{Job, SourceSetSummary};
 use wasm_bindgen::JsCast;
 
 use crate::api;
@@ -89,9 +89,15 @@ fn SystemsPanel() -> impl IntoView {
         api::get::<Vec<SourceSetSummary>>("/source-set-summaries")
     });
     let latest = last_good_rows(move || loaded.get());
+    // The failed jobs, so a system whose latest audit failed shows so; without them, none does.
+    let failed_jobs = LocalResource::new(move || {
+        live.settled.track();
+        api::get::<Vec<Job>>("/failed-jobs")
+    });
+    let failed = last_good_rows(move || failed_jobs.get());
     let all = Memo::new(move |_| {
         let jobs = live_jobs(live);
-        Arc::new(latest.with(|s| systems(s, &jobs)))
+        Arc::new(latest.with(|s| failed.with(|f| systems(s, &jobs, f))))
     });
     let location = use_location();
     let open = Memo::new(move |_| open_system(&location.pathname.get()));

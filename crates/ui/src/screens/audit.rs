@@ -545,11 +545,20 @@ impl PartialEq for EntryItem {
 }
 
 impl EntryItem {
+    pub(crate) fn new(entries: Arc<AuditEntries>, flags: FlagsNow, i: u32) -> Self {
+        EntryItem { entries, flags, i }
+    }
+
+    /// The entry's row in the audit.
+    pub(crate) fn row(&self) -> &stage_select_api::EntryRow {
+        &self.entries.rows[self.i as usize]
+    }
+
     fn entry(&self) -> &Entry {
         &self.entries.rows[self.i as usize].entry
     }
 
-    fn finding_status(&self) -> FindingStatus {
+    pub(crate) fn finding_status(&self) -> FindingStatus {
         let entry = self.entry();
         let payload = entry
             .evidence
@@ -806,7 +815,7 @@ pub fn EntriesPanel(
     }
 }
 
-fn entry_detail(row: &EntryItem) -> AnyView {
+pub(crate) fn entry_detail(row: &EntryItem) -> AnyView {
     let entry = row.entry().clone();
     let evidence = evidence_text(&entry);
     let read = payload_read_text(&entry);
@@ -1002,20 +1011,34 @@ impl PartialEq for GameItem {
 }
 
 impl GameItem {
-    fn game(&self) -> &Game {
+    pub(crate) fn new(games: Arc<AuditGames>, flags: FlagsNow, i: u32) -> Self {
+        GameItem { games, flags, i }
+    }
+
+    /// The game's index among the audit's games.
+    pub(crate) fn index(&self) -> usize {
+        self.i as usize
+    }
+
+    /// The game's row in the audit.
+    pub(crate) fn row(&self) -> &stage_select_api::GameRow {
+        &self.games.rows[self.i as usize]
+    }
+
+    pub(crate) fn game(&self) -> &Game {
         &self.games.rows[self.i as usize].game
     }
 
-    fn status(&self) -> AvailabilityStatus {
+    pub(crate) fn status(&self) -> AvailabilityStatus {
         let game = self.game();
         AvailabilityStatus::of(game.status, !game.claimed_roms.is_empty())
     }
 
-    fn flag(&self) -> Option<&ReviewFlag> {
+    pub(crate) fn flag(&self) -> Option<&ReviewFlag> {
         self.flags.get(&self.game().name)
     }
 
-    fn placement(&self) -> Option<Placement> {
+    pub(crate) fn placement(&self) -> Option<Placement> {
         self.games.placement(self.i as usize)
     }
 }
@@ -1204,7 +1227,7 @@ pub fn GamesPanel(
     }
 }
 
-fn game_detail(
+pub(crate) fn game_detail(
     row: &GameItem,
     rule: Option<HeaderRule>,
     folders: Memo<Vec<LibraryFolder>>,

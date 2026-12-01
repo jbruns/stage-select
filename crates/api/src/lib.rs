@@ -650,6 +650,14 @@ pub struct SourceSetSummary {
     pub library_folders: Vec<BoundFolder>,
 }
 
+/// The body of `POST /source-sets/{name}/fixdat` and `POST /source-sets/{name}/have-miss.csv`: the Games an export
+/// of the latest Audit lists, such as the rows checked in the workbench's games list. Each must be a Game of that
+/// Audit's DAT Revision. A body rather than a query, as a long list of names would not fit in a URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportGames {
+    pub games: Vec<String>,
+}
+
 /// A registered Library Folder bound to a Source Set, as its [`SourceSetSummary`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoundFolder {

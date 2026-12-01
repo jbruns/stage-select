@@ -2263,6 +2263,7 @@ What these versions promise you:
 | `GET /api/v1/source-sets/{name}/unfillable`        | the games of its latest audit that a repair planned now would leave incomplete, because nothing you have holds a ROM each lacks, each as a repair plan's `left_incomplete` gives it, with no `item`: worked out as you ask, from what that audit found, your cue packs and the assessed items of your ingest folders, reading no file of the source set; empty before its first audit, while that audit is pruned or was against another DAT, or while it found no game incomplete |
 | `GET /api/v1/source-sets/{name}/fixdat`            | a fixdat of what its latest audit found missing; `?scope=coverage` lists only the games in its coverage, the default when it has one, and `?scope=dat` every game of the DAT, the default otherwise; `?selection=<id>` limits it to the games that selection kept instead; `400` for both a scope and a selection, or `scope=coverage` without a coverage |
 | `GET /api/v1/source-sets/{name}/have-miss.csv`     | a have/miss CSV of its latest audit, every game of the DAT whatever its coverage; `?selection=<id>` as for the fixdat |
+| `POST /api/v1/source-sets/{name}/fixdat`, `POST /api/v1/source-sets/{name}/have-miss.csv` | the same file of only the games a JSON body `{"games": [...]}` names, such as the rows you check in the workbench's games list; `400` when it names none, or a game not in the DAT revision of the latest audit |
 | `GET /api/v1/source-sets/{name}/ingests`           | approved ingest plans that changed it, newest first: DAT imports that queued an audit of it, and additions to its DAT's additions set |
 | `PUT /api/v1/source-sets/{name}/follow`            | follow its DAT, or stop: `{"follow"}`; returns the source set |
 | `PUT /api/v1/source-sets/{name}/repairs-may-change` | let Stage Select change it, or stop: `{"repairs_may_change"}`; adds or removes its path in its root's `writable_paths`. Returns `{"source_set", "voided"?}`, each approved plan, not yet started, that stopping voided, as for `PUT /roots/{name}`; `409` while unfinished work writing to it stands in the way |
@@ -2744,40 +2745,65 @@ Its screens:
   the DAT, with a live preview of the folder it names; change the template, or type over the path and use "Use the
   proposed path" to go back. When the DAT has no `{platform}`, the preview says so and you type the path.
   **Browse…** beside the path opens the folder browser in the root you chose (see "Browsing for a folder").
-- **A source set** (`/systems/<name>`, beside the systems panel) is one page in tabs, each linkable as `?tab=`. **Overview** shows the
-  latest audit's game statuses and how many entries need review, a badge per finding that opens the entries with
-  that finding, its facts with its evidence coverage (how many entries rest on payloads read and how many on
-  claims) and how many games may not play without their header, and why it is stale, downloads a fixdat or have/miss
-  CSV of what the latest audit found missing, for the whole DAT or the games one selection kept, and starts an audit
-  against the default DAT revision or a newer one, as a quick inventory
-  or an incremental (the default) or full audit. With a coverage, the game statuses are headed **In your coverage**,
-  and a line under them counts what is **Outside your coverage**: the games you have, those incomplete and those
-  with an unknown region, which you keep and none of which counts as missing. When the clone lists aren't there, it
-  says your coverage couldn't be applied and the counts are the whole DAT's. When the latest audit found games
-  incomplete that no repair can fill, because nothing in your source set, your ingest folders or, for a `.cue` sheet,
-  the cue packs you imported for its DAT holds what they lack, a **Repairs** strip counts them as **No repair can fill**,
-  and a list of them follows: open one to see the ROMs it lacks, where Stage Select looked and what would fill it, as a
-  repair plan says. It counts your source set's files as the latest audit found them, and your ingest folders and cue
-  packs as they are now. **By region**, under the counts, opens a
-  table of the latest audit's games by region and game status, each region outside your coverage marked so, with a
-  row of every game once; a game in several regions counts in each. It lists the regions in your coverage, and **All
-  regions** shows the rest. The download chooses **Missing in your coverage** (the default with a coverage), **The
-  whole DAT** or a selection; the have/miss CSV lists every game of the DAT unless you choose a selection. The
-  **Coverage** section shows the coverage and its regions, and **Edit coverage** opens the coverage editor (or
-  `?edit=coverage`): choose **Every region** or **Only some regions**, then check presets, or open **Choose regions**
-  to check single regions, grouped by preset, with **Other regions** last. World games are always covered, and a
-  game with no region tag only when you choose Unknown. Before you save, a line previews the change, such as
-  "Missing in your coverage: 1204 now, 312 after saving. 2 library folders will become stale." **Save coverage**
-  saves it; no file changes and no new audit is needed. **Single copy**, shown once a library folder is built from
-  it, says how many of its games each library folder holds as their only copy, linking to it, names the library
-  folder that holds its placed games, lets you choose it when several are built from it, and lists the games a build
-  flagged as needing review, with why. Its header checks it for changes and follows its DAT. **Games** and
-  **Entries** show the latest audit's game statuses and entries, as the audit screen does. A MAME ListXML's source set
-  shows no **Edit coverage**: its **Coverage** section says in one line why it has none. **Library folders** lists its
-  library folders with their status. **Additions** shows
-  its DAT's additions set. **History** is one timeline of its audits, repairs, ingests into it, builds from it and
-  what made it stale (checks that found changes and newer revisions of the DAT it follows), newest first; **Change DAT…**, under its more actions menu, binds it to another DAT of the same DAT format, showing what that changes first; a past audit opens read-only. **Permissions** lists what its latest check for changes found differs from your permission policy, as a library folder's does; **Kept files** lists what its repairs set aside, where you pick some
-  and approve deleting them, or restoring them where they were. **Repair** shows while a repair is under way, or when a link names a plan.
+- **A system** (`/systems/<name>/<stage>`, beside the systems panel) is one page: its name and status, at most one
+  primary action (shown only when it leads to a stage other than the one open), **Audit**, **Audit with options** and
+  a more actions menu (**Check for changes**, **Preview a selection**, **New library folder**, **Change DAT…**). Under
+  the head, a pipeline of five stages, **Source**, **Audit**, **Repair**, **Select** and **Build**, each a block with
+  its state and one figure; a stage waiting on you says so in its first line, and a failed one is drawn in the failed
+  tone. Open one by clicking it, or move between them with the arrow keys and open one with Enter or Space. `/systems/<name>` opens the first stage
+  that waits on you (Source when its folder can't be used; Audit when it was never audited, its latest audit failed,
+  or it is stale, on claims or needs review; Repair while a repair plan is open; Select while a game group waits on
+  your choice; Build while a library folder has a plan open, drift, or is incomplete or stale), else Audit. A list's
+  filter, sort and open row stay in the query, and an old `?tab=` link opens the stage that now holds it. A system
+  whose latest audit failed, with none finished since, shows **Audit failed**.
+  - **Source** shows its root and path, DAT, evidence and when it was registered, and its kept files and additions as
+    counts that open their lists (`?view=kept`, `?view=additions`). When its folder can't be used, it says what is
+    wrong and offers **Audit again** and your roots. **Permissions** lists what its latest check for changes found
+    differs from your permission policy, as a library folder's does; **Kept files** lists what its repairs set aside,
+    where you pick some and approve deleting them, or restoring them where they were. **History** is one timeline of its
+    audits, repairs, ingests into it, builds from it and what made it stale (checks that found changes and newer
+    revisions of the DAT it follows), newest first; a past audit opens read-only. **Change DAT…** binds it to another
+    DAT of the same DAT format, showing what that changes first. Its settings follow, until they move to a column of
+    their own: **Single copy**, shown once a library folder is built from it, says how many of its games each library
+    folder holds as their only copy, linking to it, names the library folder that holds its placed games, lets you
+    choose it when several are built from it, and lists the games a build flagged as needing review, with why. The
+    **Coverage** section shows the coverage and its regions, and **Edit coverage** opens the coverage editor (or
+    `?edit=coverage`): choose **Every region** or **Only some regions**, then check presets, or open **Choose
+    regions** to check single regions, grouped by preset, with **Other regions** last. World games are always covered,
+    and a game with no region tag only when you choose Unknown. Before you save, a line previews the change, such as
+    "Missing in your coverage: 1204 now, 312 after saving. 2 library folders will become stale." **Save coverage**
+    saves it; no file changes and no new audit is needed. A MAME ListXML's source set shows no **Edit coverage**: its
+    **Coverage** section says in one line why it has none. **About it** links to fetching its DAT, names the DAT
+    revision of the latest audit, its warnings and the revision it was last verified against, and lets you follow its
+    DAT. The export downloads a fixdat or have/miss CSV of what the latest audit found missing, for **Missing in your
+    coverage** (the default with a coverage), **The whole DAT** or the games one selection kept; the have/miss CSV
+    lists every game of the DAT unless you choose a selection.
+  - **Audit** is one list of the latest audit's games, one row each, and says which audit its counts are from; after
+    a failed audit it says what failed and offers **Audit again**. Counts by game status filter the list in place,
+    beside its text filter: with a coverage they are headed **In your coverage**, and a line under the list counts
+    what is **Outside your coverage**: the games you have, those incomplete and those with an unknown region, which
+    you keep and none of which counts as missing. When the clone lists aren't there, it says your coverage couldn't be
+    applied and the counts are the whole DAT's. **No game** counts the entries that belong to no game of the DAT and
+    lists them, one row each. The entries by finding each show the games with such an entry, as the **Finding** filter
+    does; the **State** filter shows the games with an entry verified, or one that needs review. While either narrows the
+    games, the entries of no game it matches list under them, and **No game** applies both too. Each game's **Finding** is the worst finding among its entries and how many it has; open a game to see its
+    status, placement and ROMs, then each of its entries with its finding, reason, evidence, algorithms and header.
+    Check games to export them (a checked game stays checked across audits, by its name): **Export as a fixdat** and
+    **Export as CSV**, on the list's selection bar, download a fixdat or have/miss CSV of
+    only the games you checked. When the latest audit found games incomplete that no repair can fill, because nothing
+    in your source set, your ingest folders or, for a `.cue` sheet, the cue packs you imported for its DAT holds what
+    they lack, a **Repairs** strip counts them as **No repair can fill**, and a list of them follows: open one to see
+    the ROMs it lacks, where Stage Select looked and what would fill it, as a repair plan says. It counts your source
+    set's files as the latest audit found them, and your ingest folders and cue packs as they are now. **By region**
+    opens a table of the latest audit's games by region and game status, each region outside your coverage marked so,
+    with a row of every game once; a game in several regions counts in each. It lists the regions in your coverage,
+    and **All regions** shows the rest. Why it is stale shows above the list.
+  - **Repair** shows the repair plan open, or the one a link names, and proposes one when none is.
+  - **Select** lists the selections made for it, newest first, each opening its page, and offers **Preview a
+    selection**.
+  - **Build** lists the library folders built from it, with their status, and offers **New library folder**.
+
+  An empty or blocked stage says what comes next and offers it.
 - **DATs** (`/dats`) has three tabs. **Revisions** lists every DAT revision, newest first within each DAT, with its name, provider ("Unknown" when
   its header doesn't show one), version, date, whether its file is kept and how many source sets use its DAT. Its
   detail adds what the header says (description, author, homepage, URL, format), where the file came from (file,

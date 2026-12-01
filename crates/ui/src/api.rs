@@ -211,3 +211,50 @@ pub async fn games(audit: i64) -> Result<Vec<GameRow>, String> {
         }
     }
 }
+
+/// Posts `body` to `path` and saves the file it answers, named by `name` from its `Content-Disposition` (or after the
+/// path's last segment), as a download from the browser.
+pub async fn download<B: Serialize>(
+    path: &str,
+    body: &B,
+    name: impl Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    use wasm_bindgen::JsCast;
+    let response = Request::post(&url(path))
+        .json(body)
+        .map_err(|e| e.to_string())?
+        .send()
+        .await
+        .map_err(failed)?;
+    let response = checked(response).await?;
+    let file = response
+        .headers()
+        .get("content-disposition")
+        .and_then(|d| name(&d))
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or("export").to_string());
+    let kind = response.headers().get("content-type").unwrap_or_default();
+    let bytes = response.binary().await.map_err(|e| e.to_string())?;
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes.as_slice()));
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type(&kind);
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options)
+        .map_err(|_| "Your browser couldn't hold the file.".to_string())?;
+    let href = web_sys::Url::create_object_url_with_blob(&blob)
+        .map_err(|_| "Your browser couldn't hold the file.".to_string())?;
+    let document = leptos::prelude::document();
+    let link: web_sys::HtmlAnchorElement = document
+        .create_element("a")
+        .map_err(|_| "Your browser couldn't save the file.".to_string())?
+        .unchecked_into();
+    link.set_href(&href);
+    link.set_download(&file);
+    link.click();
+    // Freed once the browser has taken the file, not at once: some browsers read it after the click returns.
+    leptos::prelude::set_timeout(
+        move || {
+            let _ = web_sys::Url::revoke_object_url(&href);
+        },
+        std::time::Duration::from_secs(10),
+    );
+    Ok(())
+}

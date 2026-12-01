@@ -2739,3 +2739,231 @@ body:has(.shell) .footer {
     overflow: visible;
   }
 }
+
+/* The system page: its head, the pipeline of its five stages as tabs, and the open stage beside the settings column
+   (empty until #449 fills it). A stage is a block with its number, name and state, one figure and two facts; an arrow
+   joins each to the next. The open stage wears the keyboard cursor's corner brackets outside its border; a stage
+   waiting on you has its first fact in the review tone; a failed stage its border in the failed tone; a stage not
+   reached yet is dashed. */
+.system {
+  container: system / inline-size;
+  display: grid;
+  gap: var(--space-4);
+  padding-top: var(--space-4);
+}
+
+.pipeline {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: var(--space-6);
+}
+
+.stage {
+  position: relative;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2px;
+  align-content: start;
+  min-height: 7rem;
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  background: var(--color-surface);
+  border: var(--border-width) solid var(--color-divider);
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.stage:hover {
+  background: var(--color-hover);
+}
+
+.stage + .stage::before {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--space-6) - var(--border-width));
+  top: 50%;
+  width: var(--space-6);
+  border-top: var(--border-width) solid var(--color-control-border);
+}
+
+.stage .top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 600;
+  font-size: .75rem;
+  line-height: 1rem;
+}
+
+.stage .n {
+  font-family: var(--font-data);
+  font-weight: 400;
+  color: var(--color-text-secondary);
+}
+
+.stage .nm {
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-weight: var(--font-display-weight);
+  font-size: .9375rem;
+  line-height: 1.25rem;
+}
+
+.stage .state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  margin-left: auto;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.stage .state .word {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+  color: var(--color-text-secondary);
+}
+
+.stage .fig {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--font-data);
+  font-size: 1.375rem;
+  line-height: 1.75rem;
+  white-space: nowrap;
+}
+
+.stage .fig.long {
+  font-size: 1rem;
+}
+
+.stage .f1 {
+  font-weight: 600;
+  font-size: .8125rem;
+  line-height: 1.125rem;
+}
+
+.stage .f2 {
+  font-size: .8125rem;
+  line-height: 1.125rem;
+  color: var(--color-text-secondary);
+}
+
+.stage.waits .f1 {
+  color: var(--color-review);
+}
+
+.stage.fails {
+  border-color: var(--color-failed);
+}
+
+.stage.fails .f1 {
+  color: var(--color-failed);
+}
+
+.stage.off {
+  background: none;
+  border-style: dashed;
+}
+
+.stage[aria-selected="true"] {
+  border-color: var(--color-cursor);
+}
+
+.stage[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * var(--space-2));
+  pointer-events: none;
+  background-image: var(--cursor-brackets-image);
+  background-position: var(--cursor-brackets-position);
+  background-size: var(--cursor-brackets-size);
+  background-repeat: no-repeat;
+}
+
+.stage:focus-visible {
+  outline: var(--focus-width) solid var(--color-focus);
+  outline-offset: var(--space-2);
+}
+
+.system-work {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-6);
+  align-items: start;
+}
+
+.stage-pane {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stage-empty {
+  padding: var(--space-4);
+  background: var(--color-surface);
+  border: var(--border-width) dashed var(--color-divider);
+}
+
+.stage-empty p {
+  margin: 0 0 var(--space-3);
+}
+
+.stage-sub {
+  margin-top: var(--space-6);
+}
+
+.game-entries > li + li {
+  margin-top: var(--space-4);
+}
+
+.game-entries h5 {
+  margin: 0 0 var(--space-1);
+  font-size: inherit;
+}
+
+/* The stages fit the work area, not the window: beside the systems panel a narrow window leaves it little room. Below
+   56rem a stage drops its state's word (its icon keeps the label) and shrinks its figure; below 36rem the stages
+   stack. */
+@container system (max-width: 56rem) {
+  .pipeline {
+    gap: var(--space-4);
+  }
+
+  .stage + .stage::before {
+    left: calc(-1 * var(--space-4) - var(--border-width));
+    width: var(--space-4);
+  }
+
+  .stage .state .word {
+    display: none;
+  }
+
+  .stage .fig {
+    font-size: 1rem;
+  }
+}
+
+@container system (max-width: 36rem) {
+  .pipeline {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-2);
+  }
+
+  .stage {
+    min-height: 0;
+  }
+
+  .stage + .stage::before {
+    display: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .stage[aria-selected="true"] {
+    border-width: var(--focus-width);
+  }
+}

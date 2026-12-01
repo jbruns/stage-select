@@ -244,6 +244,64 @@ fn with_a_coverage_the_fixdat_lists_only_what_it_covers_by_default_and_names_the
 }
 
 #[test]
+fn a_fixdat_of_chosen_games_lists_only_those_the_source_set_lacks_whatever_its_coverage() {
+    let env = Env::new();
+    env.cover(&["Europe", "UK"]);
+    let chosen = vec!["Pong (USA)".to_string(), "Adventure (USA)".to_string()];
+
+    let (games, xml) = env.fixdat_games(Some(FixdatScope::Games(chosen)));
+
+    assert_eq!(games, ["Pong (USA)", "Adventure (USA)"]);
+    assert!(xml.contains("limited to the 2 games you chose"), "{xml}");
+}
+
+#[test]
+fn a_have_miss_csv_of_chosen_games_has_a_row_for_each_and_no_other() {
+    let env = Env::new();
+    let chosen = vec!["Yars (USA, Europe)".to_string(), "Pong (USA)".to_string()];
+
+    let export = env.store.have_miss_of(SET, chosen).unwrap();
+
+    let games: Vec<&str> = export
+        .content
+        .lines()
+        .skip(1)
+        .map(|row| row.split(',').next().unwrap())
+        .collect();
+    // In DAT order, not the order chosen.
+    assert_eq!(games, ["Pong (USA)", "\"Yars (USA"]);
+}
+
+#[test]
+fn an_export_of_no_games_or_of_a_game_not_in_the_dat_is_refused() {
+    let env = Env::new();
+
+    for chosen in [
+        vec![],
+        vec!["Pong (USA)".to_string(), "Nope (USA)".to_string()],
+    ] {
+        let refused = env
+            .store
+            .fixdat(SET, Some(FixdatScope::Games(chosen.clone())));
+        let Err(Error::Refused(why)) = refused else {
+            panic!("{refused:?}");
+        };
+        assert!(why.contains("game"), "{why}");
+        assert!(matches!(
+            env.store.have_miss_of(SET, chosen),
+            Err(Error::Refused(_))
+        ));
+    }
+    let Err(Error::Refused(why)) = env.store.fixdat(
+        SET,
+        Some(FixdatScope::Games(vec!["Nope (USA)".to_string()])),
+    ) else {
+        panic!("refused");
+    };
+    assert!(why.contains("Nope (USA)"), "{why}");
+}
+
+#[test]
 fn a_coverage_fixdat_of_a_source_set_without_a_coverage_is_refused() {
     let env = Env::new();
 

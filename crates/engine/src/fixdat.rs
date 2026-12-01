@@ -37,12 +37,16 @@ pub enum Scope<'a> {
         regions: &'a [String],
         games: &'a HashSet<String>,
     },
+    /// `games` are the Games the Operator chose, such as the rows checked in the workbench's games list.
+    Chosen { games: &'a HashSet<String> },
 }
 
 impl Scope<'_> {
     fn games(&self) -> &HashSet<String> {
         match self {
-            Scope::Selection { games, .. } | Scope::Coverage { games, .. } => games,
+            Scope::Selection { games, .. }
+            | Scope::Coverage { games, .. }
+            | Scope::Chosen { games } => games,
         }
     }
 }
@@ -93,6 +97,14 @@ impl Lacking<'_> {
                     description,
                     ", limited to the games in its coverage: {}",
                     regions.join(", ")
+                );
+            }
+            Some(Scope::Chosen { games }) => {
+                let _ = write!(
+                    description,
+                    ", limited to the {} game{} you chose",
+                    games.len(),
+                    if games.len() == 1 { "" } else { "s" }
                 );
             }
             None => {}

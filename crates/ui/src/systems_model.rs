@@ -213,13 +213,21 @@ pub fn compare(a: &System, b: &System) -> Ordering {
 }
 
 /// Every Source Set as a system, in the panel's order. `jobs` are the live book's, applied as the Source sets list
-/// and `folder_lines` apply them, so a Job just started shows before the summaries are fetched again.
-pub fn systems(summaries: &[SourceSetSummary], jobs: &[Job]) -> Vec<System> {
+/// and `folder_lines` apply them, so a Job just started shows before the summaries are fetched again. `failed` are
+/// `/failed-jobs`: with the live book, they say whose latest Audit failed (`system_model::failed_audit`).
+pub fn systems(summaries: &[SourceSetSummary], jobs: &[Job], failed: &[Job]) -> Vec<System> {
     let running = source_set_model::running(jobs);
     let mut all: Vec<System> = summaries
         .iter()
         .map(|summary| {
-            let set = source_set_model::status(summary, running.contains(&summary.set.name));
+            let mut facts = source_set_model::facts(summary, running.contains(&summary.set.name));
+            facts.audit_failed = crate::system_model::failed_audit(
+                failed.iter().chain(jobs),
+                &summary.set,
+                summary.latest.as_ref(),
+            )
+            .is_some();
+            let set = SourceSetStatus::of(facts);
             let folders = source_set_model::folder_lines(summary, jobs)
                 .into_iter()
                 .map(|line| line.status);
@@ -710,7 +718,7 @@ mod tests {
                 0,
             ),
         ];
-        let all = systems(&summaries, &[]);
+        let all = systems(&summaries, &[], &[]);
         let names: Vec<&str> = all.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
@@ -747,9 +755,40 @@ mod tests {
                 summary("GB spare", "No-Intro/Nintendo - Game Boy"),
             ],
             &[],
+            &[],
         );
         assert_eq!(all.len(), 2);
         assert!(all.iter().all(|s| s.code == Some("GB")));
+    }
+
+    #[test]
+    fn a_system_whose_latest_audit_job_failed_shows_audit_failed_until_an_audit_finishes() {
+        use crate::system_model::tests::job;
+        use stage_select_api::{JobKind, JobState};
+        let set = audited(
+            summary("NES", "No-Intro/Nintendo - Entertainment System"),
+            3,
+            0,
+        );
+        let failed = job(7, JobKind::Audit, JobState::Failed, "2026-01-02T00:00:00Z");
+        let status = |summaries: &[SourceSetSummary], failed: &[Job]| {
+            systems(summaries, &[], failed)[0].status
+        };
+        assert_eq!(
+            status(std::slice::from_ref(&set), std::slice::from_ref(&failed)),
+            SystemStatus::SourceSet(SourceSetStatus::AuditFailed)
+        );
+        assert_eq!(
+            status(std::slice::from_ref(&set), &[]),
+            SystemStatus::SourceSet(SourceSetStatus::Verified)
+        );
+        let mut since = set.clone();
+        since.latest.as_mut().unwrap().finished_at = "2026-01-03T00:00:00Z".into();
+        assert_eq!(
+            status(&[since], &[failed]),
+            SystemStatus::SourceSet(SourceSetStatus::Verified),
+            "an audit finished since clears it"
+        );
     }
 
     fn system(name: &str, status: SystemStatus) -> System {
