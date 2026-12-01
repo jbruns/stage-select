@@ -13,9 +13,7 @@ use stage_select_api::{
 
 use crate::library_model;
 use crate::model::needs_review_from_counts;
-use crate::parts::status::{
-    LibraryStatus, PlanState, SourceSetFacts, SourceSetStatus, StaleCause, by_attention,
-};
+use crate::parts::status::{LibraryStatus, PlanState, SourceSetFacts, StaleCause};
 use crate::parts::url_state::encode;
 use crate::roots_model::voided_lines;
 
@@ -213,24 +211,6 @@ pub fn evidence_coverage(audit: &AuditSummary) -> String {
         said.push_str(&format!("; {unreadable} unreadable"));
     }
     said
-}
-
-pub fn status(summary: &SourceSetSummary, running: bool) -> SourceSetStatus {
-    SourceSetStatus::of(facts(summary, running))
-}
-
-/// Every source set with its row status, `running` naming those a job is under way for, in the list's default order:
-/// what needs attention first, then by name. The Source sets badge counts the same statuses.
-pub fn checked_in(
-    summaries: &[SourceSetSummary],
-    running: &[String],
-) -> Vec<(SourceSetStatus, SourceSetSummary)> {
-    let mut rows: Vec<(SourceSetStatus, SourceSetSummary)> = summaries
-        .iter()
-        .map(|s| (status(s, running.contains(&s.set.name)), s.clone()))
-        .collect();
-    rows.sort_by(|(a, x), (b, y)| by_attention((*a, &x.set.name), (*b, &y.set.name)));
-    rows
 }
 
 /// What a check counted, leaving out what it found none of: "2 changed, 1 added".
@@ -580,7 +560,7 @@ pub fn selection_option(selection: &stage_select_api::SelectionRecord) -> String
     )
 }
 
-/// A library folder bound to a source set, as the source sets list's detail pane shows it.
+/// A library folder bound to a source set, with its live status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderLine {
     /// Its live status, as the Library folders list shows it.
@@ -636,22 +616,6 @@ pub fn folder_lines(summary: &SourceSetSummary, jobs: &[Job]) -> Vec<FolderLine>
         .collect()
 }
 
-/// The source set's library folders cell: how many, or "None".
-pub fn folders_label(summary: &SourceSetSummary) -> String {
-    match summary.library_folders.len() {
-        0 => "None".to_string(),
-        n => n.to_string(),
-    }
-}
-
-/// The source sets list's order by library folders: fewest first, then by name.
-pub fn compare_folders(a: &SourceSetSummary, b: &SourceSetSummary) -> std::cmp::Ordering {
-    a.library_folders
-        .len()
-        .cmp(&b.library_folders.len())
-        .then_with(|| a.set.name.cmp(&b.set.name))
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -662,6 +626,12 @@ mod tests {
     use stage_select_api::roots::VoidedPlanKind;
 
     use super::*;
+    use crate::parts::status::SourceSetStatus;
+
+    /// A source set's status from its summary alone, with no failed audit job.
+    fn status(summary: &SourceSetSummary, running: bool) -> SourceSetStatus {
+        SourceSetStatus::of(facts(summary, running))
+    }
 
     #[test]
     fn a_source_sets_api_paths_stay_under_source_sets_while_its_page_moves_to_systems() {
@@ -861,49 +831,6 @@ mod tests {
         let mut s = summary(Some(audit(1, "t", "b", review)), None);
         s.set.name = name.into();
         s
-    }
-
-    #[test]
-    fn the_one_source_set_needing_review_comes_first_and_is_the_one_counted() {
-        let sets = [
-            named("Atari 2600", 0),
-            named("Game Boy", 0),
-            summary(None, None),
-            named("NES", 3),
-            named("SNES", 0),
-        ];
-        let rows = checked_in(&sets, &[]);
-        let order: Vec<(&str, SourceSetStatus)> = rows
-            .iter()
-            .map(|(s, r)| (r.set.name.as_str(), *s))
-            .collect();
-        assert_eq!(
-            order,
-            [
-                ("NES", SourceSetStatus::NeedsReview),
-                ("Atari 2600", SourceSetStatus::Verified),
-                ("Game Boy", SourceSetStatus::Verified),
-                ("SNES", SourceSetStatus::Verified),
-                ("GB", SourceSetStatus::NeverAudited),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_running_source_set_shows_running_and_leaves_the_count() {
-        let sets = [named("NES", 3), named("SNES", 2)];
-        let rows = checked_in(&sets, &["NES".to_string()]);
-        let order: Vec<(&str, SourceSetStatus)> = rows
-            .iter()
-            .map(|(s, r)| (r.set.name.as_str(), *s))
-            .collect();
-        assert_eq!(
-            order,
-            [
-                ("NES", SourceSetStatus::Running),
-                ("SNES", SourceSetStatus::NeedsReview)
-            ]
-        );
     }
 
     #[test]
@@ -1310,31 +1237,9 @@ mod tests {
     }
 
     #[test]
-    fn a_source_set_with_no_library_folder_shows_none_and_has_no_folder_lines() {
+    fn a_source_set_with_no_library_folder_has_no_folder_lines() {
         let none = with_folders("GB", Vec::new());
-        assert_eq!(folders_label(&none), "None");
         assert_eq!(folder_lines(&none, &[]), []);
-    }
-
-    #[test]
-    fn the_folders_cell_counts_them() {
-        let one = with_folders("GB", vec![bound(1, "gb", None)]);
-        let two = with_folders("GB", vec![bound(1, "a", None), bound(2, "b", None)]);
-        assert_eq!(folders_label(&one), "1");
-        assert_eq!(folders_label(&two), "2");
-    }
-
-    #[test]
-    fn sorting_by_folders_puts_the_source_sets_nothing_builds_from_first_then_by_name() {
-        let mut sets = [
-            with_folders("NES", vec![bound(1, "a", None), bound(2, "b", None)]),
-            with_folders("SNES", Vec::new()),
-            with_folders("GB", vec![bound(3, "c", None)]),
-            with_folders("Atari", Vec::new()),
-        ];
-        sets.sort_by(compare_folders);
-        let names: Vec<&str> = sets.iter().map(|s| s.set.name.as_str()).collect();
-        assert_eq!(names, ["Atari", "SNES", "GB", "NES"]);
     }
 
     #[test]

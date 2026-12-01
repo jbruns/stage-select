@@ -1,6 +1,6 @@
 //! The Systems page (ADR 0034): the systems panel beside the open system. A system is a Source Set and everything
-//! built from it; the open system shows the system page (`screens::system`), and `/systems` alone the Source sets
-//! list.
+//! built from it; the open system shows the system page (`screens::system`). `/systems` alone lands on the first
+//! system the panel shows, or offers Register when there is none.
 
 use std::sync::Arc;
 
@@ -17,27 +17,106 @@ use stage_select_api::{Job, SourceSetSummary};
 use wasm_bindgen::JsCast;
 
 use crate::api;
+use crate::app::Loading;
 use crate::events::use_live;
 use crate::parts::icon::{Glyph, Svg};
 use crate::parts::layers::modal_open;
 use crate::parts::list::last_good_rows;
+use crate::parts::message::Problem;
 use crate::parts::meter::{Fill, game_parts, segments};
-use crate::parts::overlay::Tooltip;
+use crate::parts::overlay::{Drawer, Tooltip};
 use crate::parts::status::{Look, Tone};
 use crate::screens::library_folders::live_jobs;
+use crate::screens::source_sets::Register;
+use crate::screens::system::NextAction;
 use crate::systems_model::{
-    Group, KeyPress, Move, PanelView, Row, Shortcut, System, group_counts, neighbour, open_system,
-    redirect, rows, scroll_to_show, shortcut, step, system_href, systems, tab_stop, tone_rank,
-    visible,
+    Group, KeyPress, Move, PanelView, Row, Shortcut, System, group_counts, landing, neighbour,
+    open_system, redirect, rows, scroll_to_show, shortcut, step, system_href, systems, tab_stop,
+    tone_rank, visible,
 };
 
 /// The local storage keys holding the panel's view and whether it is collapsed; `tools/screenshots/shoot.py` sets them.
 const VIEW_KEY: &str = "stage-select.systems.view";
 const COLLAPSED_KEY: &str = "stage-select.systems.collapsed";
 
-/// The Systems page: the panel, and the open system or the Source sets list beside it.
+/// The systems, shared by the panel and `/systems` alone, which lands on the first the panel shows.
+#[derive(Clone, Copy)]
+struct Systems {
+    /// Every system, in the panel's order.
+    all: Memo<Arc<Vec<System>>>,
+    /// The systems the panel shows, after its filter, in its order.
+    shown: Memo<Vec<System>>,
+    query: RwSignal<String>,
+    only: RwSignal<Option<Group>>,
+    /// Whether the summaries and the failed jobs have each loaded once, so `all` is in its order.
+    ready: Signal<bool>,
+    /// Why the summaries didn't load, while they don't.
+    problem: Signal<Option<String>>,
+    /// Whether the drawer to register a source set is open.
+    registering: RwSignal<bool>,
+}
+
+impl Systems {
+    fn new() -> Systems {
+        let live = use_live();
+        let writes = api::writes();
+        let loaded = LocalResource::new(move || {
+            live.settled.track();
+            writes.track();
+            api::get::<Vec<SourceSetSummary>>("/source-set-summaries")
+        });
+        let latest = last_good_rows(move || loaded.get());
+        // The failed jobs, so a system whose latest audit failed shows so; without them, none does.
+        let failed_jobs = LocalResource::new(move || {
+            live.settled.track();
+            api::get::<Vec<Job>>("/failed-jobs")
+        });
+        let failed = last_good_rows(move || failed_jobs.get());
+        let all = Memo::new(move |_| {
+            let jobs = live_jobs(live);
+            Arc::new(latest.with(|s| failed.with(|f| systems(s, &jobs, f))))
+        });
+        let query = RwSignal::new(String::new());
+        let only = RwSignal::new(None::<Group>);
+        let shown = Memo::new(move |_| {
+            all.with(|a| {
+                visible(a, &query.get(), only.get())
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<System>>()
+            })
+        });
+        // A failed load of the failed jobs leaves them out, as the panel does; it doesn't hold the order back.
+        let ready = Signal::derive(move || {
+            loaded.with(Option::is_some) && failed_jobs.with(Option::is_some)
+        });
+        let problem = Signal::derive(move || match loaded.get() {
+            Some(Err(message)) => Some(message),
+            _ => None,
+        });
+        Systems {
+            all,
+            shown,
+            query,
+            only,
+            ready,
+            problem,
+            registering: RwSignal::new(false),
+        }
+    }
+}
+
+/// The Systems page: the panel, and the open system beside it. Register's drawer opens from the panel's header, its
+/// empty state, and `/systems` with no system, and opens the system it adds.
 #[component]
 pub fn SystemsShell() -> impl IntoView {
+    let state = Systems::new();
+    provide_context(state);
+    let navigate = use_navigate();
+    let added = Callback::new(move |name: String| {
+        state.registering.set(false);
+        navigate(&system_href(&name), Default::default());
+    });
     view! {
         <div class="shell">
             <SystemsPanel />
@@ -45,6 +124,54 @@ pub fn SystemsShell() -> impl IntoView {
                 <Outlet />
             </div>
         </div>
+        <Drawer open=state.registering title="Register a source set">
+            <Register on_added=added />
+        </Drawer>
+    }
+}
+
+/// `/systems` alone: it lands on the first system the panel shows, replacing itself so Back skips it, and shows the
+/// loading state until the systems are in their order. With no system, it offers Register.
+#[component]
+pub fn SystemsIndex() -> impl IntoView {
+    let state = expect_context::<Systems>();
+    let navigate = use_navigate();
+    let to = Memo::new(move |_| {
+        state
+            .ready
+            .get()
+            .then(|| state.all.with(|a| state.shown.with(|s| landing(a, s))))
+            .flatten()
+    });
+    Effect::new(move || {
+        if let Some(to) = to.get() {
+            navigate(
+                &to,
+                NavigateOptions {
+                    replace: true,
+                    ..Default::default()
+                },
+            );
+        }
+    });
+    move || {
+        if let Some(message) = state.problem.get() {
+            return view! { <h1>"Systems"</h1> <Problem message /> }.into_any();
+        }
+        if !state.ready.get() || to.with(Option::is_some) {
+            return view! { <Loading what="the systems" /> }.into_any();
+        }
+        view! {
+            <h1>"Systems"</h1>
+            <NextAction line="No systems yet. Register a source set, a folder of your games checked against its DAT, \
+                and it becomes a system here."
+                .to_string()>
+                <button type="button" class="primary" on:click=move |_| state.registering.set(true)>
+                    "Register a source set"
+                </button>
+            </NextAction>
+        }
+        .into_any()
     }
 }
 
@@ -81,24 +208,15 @@ fn in_control(ev: &web_sys::KeyboardEvent) -> bool {
 /// anywhere.
 #[component]
 fn SystemsPanel() -> impl IntoView {
-    let live = use_live();
-    let writes = api::writes();
-    let loaded = LocalResource::new(move || {
-        live.settled.track();
-        writes.track();
-        api::get::<Vec<SourceSetSummary>>("/source-set-summaries")
-    });
-    let latest = last_good_rows(move || loaded.get());
-    // The failed jobs, so a system whose latest audit failed shows so; without them, none does.
-    let failed_jobs = LocalResource::new(move || {
-        live.settled.track();
-        api::get::<Vec<Job>>("/failed-jobs")
-    });
-    let failed = last_good_rows(move || failed_jobs.get());
-    let all = Memo::new(move |_| {
-        let jobs = live_jobs(live);
-        Arc::new(latest.with(|s| failed.with(|f| systems(s, &jobs, f))))
-    });
+    let Systems {
+        all,
+        shown,
+        query,
+        only,
+        ready,
+        registering,
+        ..
+    } = expect_context::<Systems>();
     let location = use_location();
     let open = Memo::new(move |_| open_system(&location.pathname.get()));
 
@@ -109,16 +227,6 @@ fn SystemsPanel() -> impl IntoView {
             .get()
             .parse()
             .unwrap_or_else(|()| PanelView::default_for(all.with(|a| a.len())))
-    });
-    let query = RwSignal::new(String::new());
-    let only = RwSignal::new(None::<Group>);
-    let shown = Memo::new(move |_| {
-        all.with(|a| {
-            visible(a, &query.get(), only.get())
-                .into_iter()
-                .cloned()
-                .collect::<Vec<System>>()
-        })
     });
 
     let panel = NodeRef::<html::Aside>::new();
@@ -281,6 +389,16 @@ fn SystemsPanel() -> impl IntoView {
                         })
                         .collect_view()}
                 </div>
+                <Tooltip label="Register a source set".to_string()>
+                    <button
+                        type="button"
+                        class="icon-button shell-button register"
+                        aria-label="Register a source set"
+                        on:click=move |_| registering.set(true)
+                    >
+                        <Svg glyph=Glyph::Plus />
+                    </button>
+                </Tooltip>
                 {move || {
                     let (glyph, label) = if collapsed.get() {
                         (Glyph::PanelLeftOpen, "Show the systems panel ( [ )")
@@ -350,8 +468,19 @@ fn SystemsPanel() -> impl IntoView {
                     if !shown.with(Vec::is_empty) {
                         return None;
                     }
-                    Some(if total == 0 {
-                        view! { <p class="panel-empty">"No systems yet. Register a source set to add one."</p> }
+                    Some(if !ready.get() {
+                        view! { <p class="panel-empty" aria-live="polite">"Loading the systems…"</p> }.into_any()
+                    } else if total == 0 {
+                        view! {
+                            <p class="panel-empty">"No systems yet. Register a source set to add one."</p>
+                            <button
+                                type="button"
+                                class="small shell-button"
+                                on:click=move |_| registering.set(true)
+                            >
+                                "Register a source set"
+                            </button>
+                        }
                             .into_any()
                     } else {
                         view! {

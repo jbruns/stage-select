@@ -2715,8 +2715,11 @@ short code and status icon (a system whose DAT has no short code shows its icon 
 focus); press it again, or the button at the top, to bring it back. The panel is one tab stop: the arrow keys move
 through it, Enter opens a system, and Alt with Up or Down steps to the next system from anywhere. Corner brackets
 mark the open system. The panel's view and whether it is hidden are remembered in your browser; the address carries
-the open system. `/systems` alone lists the source sets beside the panel. An old link to `/source-sets` or a source
-set's page lands on its system, on the stage that now holds the tab it named.
+the open system. **+** at the top of the panel, or **Register a source set** when you have none, registers a source
+set and opens its system. Choosing **Systems** opens the first system the panel shows, in its order and after its
+filter (the first of all when the filter leaves none); with no systems yet, it offers to register a source set. An old
+link to `/source-sets` lands there too, and an old link to a source set's page lands on its system, on the stage that
+now holds the tab it named.
 
 Once jobs have run, a strip at the top of Activity shows how fast the service reads and writes, against the byte-rate
 caps in force ("312 MiB/s of 400 MiB/s cap"; just the rate where nothing caps it), files per second, its CPU use where
@@ -2734,22 +2737,12 @@ Its screens:
   source set in a source sets root; audit it; and, once you have a play library root, make a library folder. Each step
   waits for the one it needs, and you can skip any of them and take it later from the screen it names. Settings, then
   About, links back to these steps.
-- **Source sets** (`/systems`, beside the systems panel) lists each source set with its status (running, repair open, needs review, stale, resting on
-  claims, verified or never audited), in that order and then by name unless you sort by a column, under a strip of
-  counts by status, each showing only those rows when you choose it; a stale status carries an icon for each cause, files changed or a newer DAT
-  revision, and a set whose latest audit matched entries only on claims
-  (a quick inventory) never reads verified, its game counts by game status (in its coverage only, when it has one),
-  its coverage, its DAT and its latest audit. The **Coverage** column reads "Every region", the presets a coverage is
-  made of (such as "USA + Canada"), or how many regions it names after you chose them one by one; its tooltip lists
-  the regions, and an icon shows "Coverage not applied" when the clone lists aren't there to read games' regions.
-  Each row audits
-  in one click and offers checking it for changes, proposing or reviewing its repair, previewing a selection, making a library folder, and
-  opening its library folders, additions, history or kept files; check rows to audit them, check them for changes or propose their repairs together, which says it is making each plan while it
-  waits. Register adds another from a root, a DAT, a path in the root and its coverage, every region unless you
-  choose otherwise in the coverage editor described below. The path template proposes the path from
-  the DAT, with a live preview of the folder it names; change the template, or type over the path and use "Use the
-  proposed path" to go back. When the DAT has no `{platform}`, the preview says so and you type the path.
-  **Browse…** beside the path opens the folder browser in the root you chose (see "Browsing for a folder").
+- **Register a source set** (**+** at the top of the systems panel) adds one from a root, a DAT, a path in the root
+  and its coverage, every region unless you choose otherwise in the coverage editor described below, and opens its
+  system. The path template proposes the path from the DAT, with a live preview of the folder it names; change the
+  template, or type over the path and use "Use the proposed path" to go back. When the DAT has no `{platform}`, the
+  preview says so and you type the path. **Browse…** beside the path opens the folder browser in the root you chose
+  (see "Browsing for a folder").
 - **A system** (`/systems/<name>/<stage>`, beside the systems panel) is one page: its name and status, at most one
   primary action (shown only when it leads to a stage other than the one open), **Audit**, **Audit with options** and
   a more actions menu (**Check for changes**, **Preview a selection**, **New library folder**). Under

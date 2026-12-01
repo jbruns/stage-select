@@ -212,8 +212,8 @@ pub fn compare(a: &System, b: &System) -> Ordering {
         .then_with(|| a.name.cmp(&b.name))
 }
 
-/// Every Source Set as a system, in the panel's order. `jobs` are the live book's, applied as the Source sets list
-/// and `folder_lines` apply them, so a Job just started shows before the summaries are fetched again. `failed` are
+/// Every Source Set as a system, in the panel's order. `jobs` are the live book's, applied as `folder_lines` applies
+/// them, so a Job just started shows before the summaries are fetched again. `failed` are
 /// `/failed-jobs`: with the live book, they say whose latest Audit failed (`system_model::failed_audit`).
 pub fn systems(summaries: &[SourceSetSummary], jobs: &[Job], failed: &[Job]) -> Vec<System> {
     let running = source_set_model::running(jobs);
@@ -523,6 +523,12 @@ pub fn redirect(pathname: &str, search: &str) -> Option<String> {
         s => format!("?{s}"),
     };
     Some(format!("/systems{rest}{search}"))
+}
+
+/// Where `/systems` alone lands: the first system the panel shows (`shown`, in its order, after its filter), else,
+/// when the filter leaves none, the first of `all`. `None` when there are no systems, and `/systems` stays.
+pub fn landing(all: &[System], shown: &[System]) -> Option<String> {
+    shown.first().or(all.first()).map(|s| system_href(&s.name))
 }
 
 /// The system `pathname` opens: the Source Set name after `/systems/`, percent-decoded. `None` on `/systems` itself.
@@ -911,6 +917,40 @@ mod tests {
         );
         assert_eq!(redirect("/source-setsx", ""), None);
         assert_eq!(redirect("/libraries/3", ""), None);
+    }
+
+    #[test]
+    fn systems_alone_lands_on_the_first_system_the_panel_shows() {
+        let all = [
+            system(
+                "Nintendo - Game Boy",
+                SystemStatus::SourceSet(SourceSetStatus::Stale),
+            ),
+            system(
+                "Sega - Game Gear",
+                SystemStatus::SourceSet(SourceSetStatus::Verified),
+            ),
+        ];
+        let shown = |query: &str, only| -> Vec<System> {
+            visible(&all, query, only).into_iter().cloned().collect()
+        };
+        // Unfiltered, the first in the panel's order: what waits on you.
+        assert_eq!(
+            landing(&all, &shown("", None)),
+            Some("/systems/Nintendo%20-%20Game%20Boy".into())
+        );
+        // Filtered, the first the filter leaves.
+        assert_eq!(
+            landing(&all, &shown("", Some(Group::Verified))),
+            Some("/systems/Sega%20-%20Game%20Gear".into())
+        );
+        // A filter that leaves none falls back to the first of every system.
+        assert_eq!(
+            landing(&all, &shown("nothing matches", None)),
+            Some("/systems/Nintendo%20-%20Game%20Boy".into())
+        );
+        // No systems: `/systems` stays.
+        assert_eq!(landing(&[], &[]), None);
     }
 
     #[test]

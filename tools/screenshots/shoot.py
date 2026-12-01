@@ -6,7 +6,7 @@ tools/clone-lists/fetch needs (curl, tar, sha256sum). Run it from the repository
     python3 -m venv .venv && .venv/bin/pip install playwright && .venv/bin/playwright install chromium
     .venv/bin/python tools/screenshots/shoot.py                       # this tree, as "after"
     .venv/bin/python tools/screenshots/shoot.py --ref main            # main, as "main"
-    .venv/bin/python tools/screenshots/shoot.py --screens source-sets,activity --label after
+    .venv/bin/python tools/screenshots/shoot.py --screens systems,activity --label after
     .venv/bin/python tools/screenshots/shoot.py --route 'kept=/activity/kept' --screens kept
     .venv/bin/python tools/screenshots/shoot.py --list                # the screens it knows, and stops
 
@@ -65,13 +65,16 @@ made.
 Twelve screens aren't a route alone. library-remove checks two of play/atari-2600-removed's built files and opens
 the drawer that removes their games, with Delete chosen. library-delete opens play/atari-2600-old's lifecycle fold
 and asks to delete the folder. root-register and source-set-register open the Register drawer of Roots and of
-Source sets, the latter with "Only some regions" chosen, and capture the drawer whole; root-edit opens the root
-sets' row and its Edit drawer, and system-settings captures a system's settings column whole. Three are captured at 1440px
+the systems panel's header (+), the latter with "Only some regions" chosen, and capture the drawer whole; root-edit
+opens the root sets' row and its Edit drawer, and system-settings captures a system's settings column whole. Three are captured at 1440px
 only. row-states checks the DATs list's fourth row, then
 opens, checks, puts the keyboard cursor on and hovers its second row, and captures the list and its detail. It fails
 the run if its cursor row's brackets (their computed background-image) are missing while the grid has keyboard
 focus. systems-filtered presses the systems panel's
-"Waiting on you" chip. systems-rail-end opens the panel's last system and collapses it, and asserts the open
+"Waiting on you" chip. systems-landing opens /systems alone and asserts it lands on the panel's first system, on a
+stage as a system's page opens, or, with --empty, that it stays and offers Register. systems-landing-filtered presses
+the panel's last status chip, chooses Systems in the top bar, and asserts it lands on the first system that chip
+leaves, not the first of all. systems-rail-end opens the panel's last system and collapses it, and asserts the open
 system's mark shows in the rail; systems-keys-in-dialog opens Change DAT from the settings column, presses Alt+Down and [ in its dropdown, and
 asserts the system stays open and the panel shown. systems-cells, systems-list and systems-rail set the panel's view, or collapse it, in local
 storage before capturing; every other screen clears those keys, so the panel picks tiles for 40 systems. messages sets every Repack item of the repair plan to Leave, a draft that changes nothing in the store, and
@@ -189,7 +192,8 @@ SCREENS = {
     "systems-filtered": "/systems/{findings_set}",
     "systems-rail-end": "/systems/{findings_set}",
     "systems-keys-in-dialog": "/systems/{findings_set}",
-    "source-sets": "/systems",
+    "systems-landing": "/systems",
+    "systems-landing-filtered": "/systems/{findings_set}",
     "old-source-set-link": "/source-sets/{findings_set}?tab=repair",
     "source-set": "/systems/{findings_set}",
     "source-set-repair": "/systems/{findings_set}?tab=repair",
@@ -279,8 +283,8 @@ SCREENS = {
     "messages": "/systems/{findings_set}?tab=repair",
     "root-register": "/settings/roots",
     "root-edit": "/settings/roots?row=sets",
-    "source-set-register": "/systems",
-    "folder-picker": "/systems",
+    "source-set-register": "/systems/{findings_set}",
+    "folder-picker": "/systems/{findings_set}",
     "system-settings": "/systems/{findings_set}/source",
 }
 
@@ -347,8 +351,8 @@ PROFILES_MEASURE = """
 """
 
 # The screens the layout assertions measure. Later slices add theirs.
-LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "systems-filtered", "source-sets",
-                  "source-set", "old-source-set-link", "systems-rail-end", "systems-keys-in-dialog",
+LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "systems-filtered", "systems-landing",
+                  "systems-landing-filtered", "source-set", "old-source-set-link", "systems-rail-end", "systems-keys-in-dialog",
                   "profile", "profile-system", "new-profile",
                   "activity-kept", "activity-kept-place", "kept-across", "kept-deletion", "library-kept",
                   "kept-deletion-old-link", "kept-restore", "kept-restore-old-link", "kept-restore-across",
@@ -823,7 +827,23 @@ def layout(page, name, width):
             f"{name} at {width}: a saved link to a library folder's deletion reopens it in Activity "
             f"({here.path}?{here.query})",
         ))
-    if name in LANDS_ON or name == "source-set":
+    landed = False
+    if name == "systems-landing":
+        order = page.evaluate(PANEL_ORDER)
+        here = urllib.parse.urlsplit(page.url).path
+        landed = bool(order["order"])
+        if landed:
+            results.append((
+                on_system(here, order["order"][0]) and order["open"] == order["order"][0],
+                f"{name} at {width}: /systems lands on the panel's first system ({here}; first {order['order'][0]})",
+            ))
+        else:
+            offers = page.locator(".shell-work").get_by_role("button", name="Register a source set").count()
+            results.append((
+                here == "/systems" and offers == 1,
+                f"{name} at {width}: with no systems, /systems stays and offers Register ({here}, {offers} button)",
+            ))
+    if name in LANDS_ON or name == "source-set" or landed:
         p = page.evaluate(PIPELINE)
         results.append((
             p["stages"] == 5 and len(p["open"]) == 1 and p["open"][0] == f"stage-{p['pathStage']}" and not p["tab"],
@@ -1098,6 +1118,42 @@ def keys_in_dialog(page):
     return Drawer(page) if open_drawer else page
 
 
+# The systems the panel shows, in its order, as their links' paths; and the open one.
+PANEL_ORDER = """
+() => ({
+  order: [...document.querySelectorAll('.systems-panel a.sys')].map((a) => a.getAttribute('href')),
+  open: document.querySelector("a.sys[aria-current='true']")?.getAttribute('href') ?? null,
+})
+"""
+
+
+def on_system(path, href):
+    """Whether `path` is the system page `href` names, on any stage."""
+    return bool(href) and (path == href or path.startswith(href + "/"))
+
+
+def landing_filtered(page):
+    """Systems in the top bar while the panel is filtered to its last status chip: it lands on the first system the
+    filter leaves, not the first of all."""
+    first_of_all = page.evaluate(PANEL_ORDER)["order"][0]
+    chip = page.locator(".systems-panel .chips .chip").last
+    label = chip.text_content().strip()
+    chip.click()
+    page.wait_for_timeout(300)
+    page.locator(".bar").get_by_role("link", name="Systems").click()
+    page.wait_for_url(lambda u: urllib.parse.urlsplit(u).path not in ("/systems", "/systems/"))
+    page.wait_for_timeout(500)
+    m = page.evaluate(PANEL_ORDER)
+    here = urllib.parse.urlsplit(page.url).path
+    DRIVEN_CHECKS.append((
+        bool(m["order"]) and on_system(here, m["order"][0]) and m["open"] == m["order"][0]
+        and not on_system(here, first_of_all),
+        f"systems-landing-filtered: Systems, filtered to {label!r}, lands on the first system the filter leaves "
+        f"({here}; first shown {m['order'][:1]}, first of all {first_of_all})",
+    ))
+    return page
+
+
 def filtered(page):
     """The panel filtered to what waits on you, by its status chip."""
     page.locator(".chip").filter(has_text="Waiting on you").click()
@@ -1286,8 +1342,8 @@ class Column:
 
 
 def source_set_register(page):
-    """The source sets' Register drawer with "Only some regions" chosen, so its coverage shows the presets."""
-    page.get_by_role("button", name="Register", exact=True).click()
+    """The systems panel's Register drawer with "Only some regions" chosen, so its coverage shows the presets."""
+    page.locator(".panel-head").get_by_role("button", name="Register a source set").click()
     page.locator(".drawer").get_by_text("Only some regions").click()
     page.wait_for_timeout(300)
     return Drawer(page)
@@ -1296,7 +1352,7 @@ def source_set_register(page):
 def folder_picker(page):
     """The folder picker, opened from the source set form's path in the root `sets`: its trail starts at the root,
     so it shows no local path."""
-    page.get_by_role("button", name="Register", exact=True).click()
+    page.locator(".panel-head").get_by_role("button", name="Register a source set").click()
     page.get_by_role("button", name="Browse for the source set's path").click()
     page.locator(".folder-list button").first.wait_for()
     page.wait_for_timeout(300)
@@ -1542,6 +1598,7 @@ DRIVEN = {
     "dats-revision-link": dats_revision_link,
     "additions-retire": additions_retire,
     "systems-filtered": filtered,
+    "systems-landing-filtered": landing_filtered,
     "systems-rail-end": rail_end,
     "systems-keys-in-dialog": keys_in_dialog,
     "library-remove": library_remove,
