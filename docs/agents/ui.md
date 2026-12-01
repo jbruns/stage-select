@@ -93,7 +93,8 @@ Approve is never below the list, and no paragraph sits above it.
   kept files go back through its cleanup and an additions set's by restoring each addition, so the review lists those
   places apart, with "Plan the cleanup" and a link to each addition, not under the one approval. Its pure parts (rows,
   filters, space, `split`, `made`, `KeptPlans` and the job's report) are in `kept_model`. A place's Kept tab
-  (`KeptFiles { place }`) is a link into that list filtered to the place (`KeptPlace::kept_href`), and an old link to
+  (`KeptFiles { place }`) is a link into that list filtered to the place (`KeptPlace::kept_href`), an open library
+  folder shows how many kept files it has beside the same link (`system_model::build::kept_href`), and an old link to
   a place's own review of a deletion or a restore redirects to that review in Activity.
 - **One tab mechanism.** The current tab is always in the URL, so a reload and a shared link keep it. Never hold a
   tab in a signal alone.
@@ -195,7 +196,7 @@ or the entries of no game).
   or call `highest(iter)` for any vocabulary.
 - A status needs a look when its tone is `Review` or `Failed` (`needs_a_look`). An open plan waits on you, so
   `SourceSetStatus::RepairOpen` and `LibraryStatus::PlanOpen` take the review tone, not the active one. The Source
-  sets and Library folders lists open in that order, by rank then name (`by_attention`, through
+  sets list and the Build stage's library folders open in that order, by rank then name (`by_attention`, through
   `source_set_model::checked_in` and `library_model::checked_in`). A sort in the URL still wins. Lists fetch again on
   settled Jobs and on `api::writes()`, which every accepted write bumps, since some writes change a status without a
   Job.
@@ -365,7 +366,7 @@ While a plan is approved or planned again, your choices are held as they are: pa
 `choice_select`, `set_actions`, `apply_to_all` and `AdditionFields`, which disable their controls and ignore input
 while it's true (`ToolAction::held_while` for any other toolbar action). Keep staged choices, addition fields and
 the approving state out of the view a reload makes again: a screen whose page is rebuilt as each job settles keeps
-them in a stable owner keyed by plan (library folders: `library_plan::provide_staging`, a `Stage` per plan or
+them in a stable owner keyed by plan (library folders: `library_plan::provide_staging`, made by the Build stage, a `Stage` per plan or
 cleanup draft; repairs: `RepairDesk`), and reconciles reloaded rows with `Picks::reconcile`, which drops only picks
 an item no longer offers.
 
@@ -434,6 +435,11 @@ toolbar fit, column template) is in `parts::list_model`. `screens/dats.rs` is th
      (`Option<Arc<dyn Fn(&T) -> bool>>`), applied with the filter text. Changing it clears an "every match"
      selection.
    - `legend: ViewFn`: the strip under the list, usually `Legend { statuses: present(rows), list: id }`.
+   - `opens` (a URL key): for a list whose open row the page shows beneath it rather than in a detail pane, as the
+     Build stage shows its open library folder under `folder`. The open row is opened, closed and marked under that
+     key, and `detail` shows nowhere. Escape leaves it open, since the page always shows a row. `belongs` names the
+     URL keys that go with the open row (the Build stage's `plan` and `part`, `OF_THE_OPEN_FOLDER`), dropped when
+     another row opens, so a plan a hand-off named for one folder never shows under another.
    - `scope` (any string): for a second list on one page, the prefix of its URL keys (`changes-q`, `changes-row`,
      …), so each list keeps its own filter, sort, open row and checks. One list per page goes unscoped. Give each
      list on a page its own `id` too: the `id` prefixes its element ids.
@@ -560,6 +566,18 @@ reload drops unsaved choices, wherever you are. The picker's links (`profile_hre
 shown clear the checked game groups, which belong to the selection they were checked in. Every selection of the
 system is listed below, scoped `selections`. A list of game groups (here and on a selection's page) always counts chosen,
 unresolved and left out, at zero too (`selection_model::status_counts`), as #451 asks.
+
+The Build stage is the system's library folders, a managed list scoped `folders`, with the open folder beneath it,
+named by `folder` (`system_model::build::open_folder`: the first in the list when none is named, and a notice for
+one that isn't this system's). There is no library folders page and no folder page: `/libraries/:id` finds the
+folder's system and lands there (`old_folder_link`), an old `?tab=` showing its part (`part=plan`, `drift`,
+`builds`, …, which the open folder scrolls to, unfolding RomM or Permissions, then drops) and moving that tab's list
+keys into the list's scope (`files-…`, `builds-…`, `romm-…`, `folder-permissions-…`); its Kept files tab goes to
+Activity. Link a folder with `folder_href(set, id)` where the source set is known, else `folder_link(id)`, the
+`/libraries/:id` that finds it. `/libraries/new` lands on the stage's **New library folder** drawer (`new=1`,
+`selection=<id>`). The open folder's plan is the stage's one unscoped list. The folder names its selection profile
+and links to the Select stage with it chosen (`profile_href`, `?profile=<name>`): the selection itself is shown
+there, never here. A plan blocked by an unresolved game group links there too (`build_model::plan_blockers`).
 
 A failed audit is `SourceSetStatus::AuditFailed`, derived in the workbench (`system_model::failed_audit`) from
 `/failed-jobs`: the latest final audit job of the source set failed, and no audit has finished since.

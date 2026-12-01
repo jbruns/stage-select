@@ -33,7 +33,7 @@ target/screenshots/.work/<label>/:
   group the Atari DAT lacks, so the Atari selection has a stale choice;
 - a second selection profile, Handheld, with a selection of the Game Boy source set and the library folder
   play/game-boy-handheld, never planned, so the Game Boy's folders use two profiles;
-- four library folders: play/atari-2600, its plan approved and built (so READY shows), then one built file changed and
+- four library folders: play/atari-2600, its plan approved and built, then one built file changed and
   a stray file added and the folder checked, so its drift tab has drift; play/game-boy, its plan waiting for
   approval; play/game-boy-built, built, so its overview lists the games its source set lacks; and
   play/atari-2600-cleanup, built, then given a stray file and checked, and a cleanup planned that sets the stray file
@@ -118,8 +118,16 @@ None of them approves.
 system-repair asserts the plan's per-item choice shows without scrolling sideways at 1440 with the systems panel open,
 and its columns read kind, your choice, current → proposed, why, outcome; system-repair-none (the Mega Drive source set,
 no repair proposed) says why no repair is open and offers to propose one; and system-repair-read-only (the PC Engine
-source set, which Stage Select may not change) says so, points to that setting in the settings column and offers no proposal. Later slices
-add theirs to LAYOUT_SCREENS and `layout`.
+source set, which Stage Select may not change) says so, points to that setting in the settings column and offers no
+proposal.
+On the Build stage (system-build, system-build-empty, and the library-* screens, which are old
+`/libraries/<id>?tab=…` links): an old link lands on its system's Build stage with its folder open (`folder=<id>`, no
+`tab`), the open folder shows its plan, drift, builds and built files without leaving the stage and names its
+selection profile with a link to the Select stage with that profile chosen, an old tab's part is scrolled into view
+and its `part` dropped, a system with no library folder says so and offers New library folder, `/libraries` lands on
+the systems and `/libraries/new` on the Build stage's New library folder drawer. On every screen it measures, yellow
+appears only on the open system's marker and the emblem: no other visible element or pseudo-element draws in it, and
+the only image is the emblem. Later slices add theirs to LAYOUT_SCREENS and `layout`.
 """
 
 import argparse
@@ -189,6 +197,8 @@ SCREENS = {
     "new-profile": "/new-profile",
     "selection": "/selections/{selection}",
     "libraries": "/libraries",
+    "library-new": "/libraries/new?source_set={selected_set}",
+    "system-build-empty": "/systems/{incomplete_set}/build",
     "library": "/libraries/{library}",
     "library-plan": "/libraries/{library}?tab=plan",
     "library-no-source": "/libraries/{no_source_library}",
@@ -318,7 +328,9 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "system-audit-unmatched", "system-keys", "system-settings",
                   "system-select-profiles", "system-select-none",
                   "dats", "dats-cue-packs", "dats-fetching", "dats-delete-refused", "dats-deletion", "cue-removal",
-                  "dats-revision-link"}
+                  "dats-revision-link", "system-build-empty", "libraries", "library-new",
+                  "library", "library-plan", "library-no-source", "library-pending-plan", "library-drift",
+                  "library-cleanup", "library-removed", "library-removal-plan", "library-folder-deletion"}
 
 
 # The stage each system screen opens, by the path it lands on: an old `?tab=` link redirects to its stage, and a bare
@@ -340,7 +352,155 @@ LANDS_ON = {
     "system-select-profiles": "select",
     "system-select-none": "select",
     "system-build": "build",
+    "system-build-empty": "build",
+    "library-new": "build",
+    "library": "build",
+    "library-plan": "build",
+    "library-no-source": "build",
+    "library-pending-plan": "build",
+    "library-drift": "build",
+    "library-cleanup": "build",
+    "library-removed": "build",
+    "library-removal-plan": "build",
+    "library-folder-deletion": "build",
 }
+
+# What the seed made, by name, for the assertions that check a screen opened what its route names.
+MADE = {}
+
+# The Build stage screens that open a library folder: the seed's name for the folder, and the part an old tab shows.
+FOLDER_OPENS = {
+    "system-build": (None, None),
+    "library": ("library", None),
+    "library-plan": ("library", "plan"),
+    "library-no-source": ("no_source_library", None),
+    "library-pending-plan": ("pending_library", "plan"),
+    "library-drift": ("library", "drift"),
+    "library-cleanup": ("cleanup_library", "plan"),
+    "library-removed": ("removed_library", None),
+    "library-removal-plan": ("removed_library", "plan"),
+    "library-folder-deletion": ("deleting_library", "plan"),
+}
+
+# The Build stage: the folder open and its parts, its link to the Select stage, an old tab's part, and the empty state.
+BUILD_MEASURE = """
+(part) => {
+  const q = new URLSearchParams(location.search);
+  const parts = ['folder-plan', 'folder-drift', 'folder-builds', 'folder-files', 'folder-selection', 'folder-romm',
+                 'folder-permissions'];
+  const section = part ? document.getElementById('folder-' + part) : null;
+  const profile = document.querySelector('.open-folder .folder-facts a[href*="/select?profile="]');
+  const kept = document.querySelector('.open-folder .folder-facts a[href^="/activity/kept"]');
+  const dialogs = [...document.querySelectorAll('[role=dialog]')].filter((d) => d.checkVisibility());
+  return {
+    path: location.pathname, folder: q.get('folder'), part: q.get('part'), tab: q.get('tab'), isNew: q.get('new'),
+    head: document.querySelector('.open-folder .folder-head h3')?.textContent ?? null,
+    openRows: document.querySelectorAll('.stage-pane .list-row.open').length,
+    sections: parts.filter((id) => document.getElementById(id)),
+    profileHref: profile?.getAttribute('href') ?? null, keptHref: kept?.getAttribute('href') ?? null,
+    partTop: section ? Math.round(section.getBoundingClientRect().top) : null, viewHeight: innerHeight,
+    empty: document.querySelector('.stage-pane .stage-empty')?.textContent ?? '',
+    dialogs: dialogs.map((d) => d.getAttribute('aria-label') || d.textContent.trim().slice(0, 40)),
+  };
+}
+"""
+
+# Every visible element and pseudo-element that draws in yellow, and every visible image: yellow belongs to the open
+# system's marker and the emblem alone (DESIGN.md, "The Yellow Once Rule").
+YELLOW = """
+() => {
+  const yellow = /rgba?\\(248, 208, 56/;
+  const props = ['color', 'backgroundColor', 'backgroundImage', 'borderTopColor', 'borderRightColor',
+                 'borderBottomColor', 'borderLeftColor', 'outlineColor', 'fill', 'stroke', 'boxShadow',
+                 'textDecorationColor'];
+  const name = (el, pseudo) => {
+    const cls = typeof el.className === 'string' && el.className ? '.' + el.className.trim().split(/\\s+/).join('.') : '';
+    return el.tagName.toLowerCase() + cls + (pseudo || '');
+  };
+  const drawn = (cs) => cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+  const found = [];
+  let markers = 0;
+  for (const el of document.querySelectorAll('body *')) {
+    if (!el.checkVisibility()) continue;
+    const marker = el.matches('.sys[aria-current="true"] .chosen');
+    for (const pseudo of [null, '::before', '::after']) {
+      const cs = getComputedStyle(el, pseudo);
+      if (pseudo && (cs.content === 'none' || cs.content === 'normal' || !drawn(cs))) continue;
+      // A border or outline of no width draws nothing, whatever its colour.
+      const hits = props.filter((p) => yellow.test(cs[p] || '')
+        && !(p.startsWith('border') && parseFloat(cs[p.replace('Color', 'Width')]) === 0)
+        && !(p === 'outlineColor' && (cs.outlineStyle === 'none' || parseFloat(cs.outlineWidth) === 0)));
+      if (!hits.length) continue;
+      if (marker && !pseudo) markers += 1; else found.push(name(el, pseudo) + ' ' + hits.join(','));
+    }
+  }
+  const images = [...document.images].filter((i) => i.checkVisibility()).map((i) => i.getAttribute('src'));
+  return {found: found.slice(0, 5), more: Math.max(0, found.length - 5), markers, images};
+}
+"""
+EMBLEM = "/stage-select-emblem-small.svg"
+
+
+def yellow_once(page, name, width):
+    """Yellow on the open system's marker and the emblem only."""
+    y = page.evaluate(YELLOW)
+    others = [i for i in y["images"] if i != EMBLEM]
+    return [(
+        not y["found"] and not others and y["markers"] <= 1,
+        f"{name} at {width}: yellow appears only on the open system's marker ({y['markers']}) and the emblem "
+        f"(other yellow: {y['found']}{' and ' + str(y['more']) + ' more' if y['more'] else ''}; other images: "
+        f"{others})",
+    )]
+
+
+def build_layout(page, name, width):
+    """The Build stage's assertions for `name` at `width`."""
+    results = []
+    if name == "libraries":
+        path = urllib.parse.urlsplit(page.url).path
+        return [(path == "/systems", f"{name} at {width}: /libraries lands on the systems ({path})")]
+    key, part = FOLDER_OPENS.get(name, (None, None))
+    b = page.evaluate(BUILD_MEASURE, part)
+    if name == "library-new":
+        results.append((
+            b["isNew"] == "1" and "New library folder" in " ".join(b["dialogs"]),
+            f"{name} at {width}: /libraries/new opens the Build stage's New library folder drawer "
+            f"(new={b['isNew']!r}, dialogs {b['dialogs']})",
+        ))
+        return results
+    if name == "system-build-empty":
+        results.append((
+            "No library folder" in b["empty"] and "New library folder" in b["empty"] and not b["head"],
+            f"{name} at {width}: with no library folder the stage says so and offers New library folder "
+            f"({b['empty'][:80]!r})",
+        ))
+        return results
+    if name not in FOLDER_OPENS:
+        return results
+    want = str(MADE[key]) if key else None
+    results.append((
+        b["folder"] is not None and (want is None or b["folder"] == want) and not b["tab"] and b["openRows"] == 1
+        and b["head"],
+        f"{name} at {width}: the folder {want or 'first'} is open beneath the list (folder={b['folder']!r}, "
+        f"tab={b['tab']!r}, {b['openRows']} open row, {b['head']!r})",
+    ))
+    results.append((
+        all(f"folder-{p}" in b["sections"] for p in ("plan", "drift", "builds", "files")),
+        f"{name} at {width}: its plan, drift, builds and built files are on the stage ({b['sections']})",
+    ))
+    results.append((
+        (b["profileHref"] or "").startswith(f"{b['path'].rsplit('/', 1)[0]}/select?profile=")
+        and (b["keptHref"] or "").startswith("/activity/kept?place=library-folder"),
+        f"{name} at {width}: its selection is one link away ({b['profileHref']!r}) and its kept files are a link "
+        f"({b['keptHref']!r})",
+    ))
+    if part:
+        results.append((
+            b["part"] is None and b["partTop"] is not None and 0 <= b["partTop"] < b["viewHeight"],
+            f"{name} at {width}: the old tab's part, {part}, is in view ({b['partTop']}px of {b['viewHeight']}) "
+            f"and part dropped ({b['part']!r})",
+        ))
+    return results
 
 # The system page's pipeline: its stages, the one selected, and the path's stage.
 PIPELINE = """
@@ -585,6 +745,9 @@ def layout(page, name, width):
         ))
     if name in PROFILE_SCREENS:
         results.extend(profile_layout(page, name, width))
+    if name in FOLDER_OPENS or name in ("libraries", "library-new", "system-build-empty"):
+        results.extend(build_layout(page, name, width))
+    results.extend(yellow_once(page, name, width))
     return results
 
 
@@ -951,7 +1114,10 @@ def library_remove(page):
 
 def library_delete(page):
     """A library folder's lifecycle fold open, asking you to confirm making the plan that deletes the folder."""
-    fold = page.locator("details.lifecycle")
+    # The open folder holds more than one lifecycle fold, and a closed fold's buttons are hidden, so find it by its summary.
+    fold = page.locator("details.lifecycle").filter(
+        has=page.locator("summary", has_text="Unregister, delete, set aside or move")
+    )
     fold.locator("summary").click()
     fold.get_by_role("button", name="Delete library folder…").click()
     page.wait_for_timeout(300)
@@ -1934,6 +2100,7 @@ def main():
 
     with serving(binary, site, work) as url:
         made, failures = ({}, []) if args.empty else seed(Api(url), work / "data")
+        MADE.update(made)
         routes = {}
         for name, route in screens.items():
             try:

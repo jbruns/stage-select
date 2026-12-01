@@ -19,10 +19,9 @@ use crate::parts::theme::ThemeToggle;
 use crate::screens::Bench;
 use crate::screens::{
     About, Activity, Additions, AuditScreen, BuildScreen, DatRevisions, Home, IngestFolderScreen,
-    IngestFolders, Jobs, KeptFiles, Libraries, LibrariesPages, LibraryFolderScreen,
-    NewLibraryFolder, NewProfile, NewSelection, OldSourceSetLink, Operations, ProfileScreen,
-    Profiles, Roots, SelectionScreen, SourceSets, StoragePolicyScreen, SystemPage, SystemsShell,
-    Unregistered, Welcome, provide_planner,
+    IngestFolders, Jobs, KeptFiles, NewProfile, NewSelection, OldLibraryLink, OldNewLibraryLink,
+    OldSourceSetLink, Operations, ProfileScreen, Profiles, Roots, SelectionScreen, SourceSets,
+    StoragePolicyScreen, SystemPage, SystemsShell, Unregistered, Welcome, provide_planner,
 };
 use crate::shell::{SeenJobs, needing_attention, waiting_on_decision};
 
@@ -68,11 +67,10 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/profiles/:name") view=ProfileScreen />
                     <Route path=path!("/selections/new") view=NewSelection />
                     <Route path=path!("/selections/:id") view=SelectionScreen />
-                    <ParentRoute path=path!("/libraries") view=LibrariesPages>
-                        <Route path=path!("") view=Libraries />
-                        <Route path=path!("new") view=NewLibraryFolder />
-                        <Route path=path!(":id") view=LibraryFolderScreen />
-                    </ParentRoute>
+                    // Library folders are each system's Build stage: old links land there.
+                    <Route path=path!("/libraries") view=|| view! { <Redirect path="/systems" options=replace() /> } />
+                    <Route path=path!("/libraries/new") view=OldNewLibraryLink />
+                    <Route path=path!("/libraries/:id") view=OldLibraryLink />
                     <Route path=path!("/builds/:id") view=BuildScreen />
                     <Route path=path!("/ingest") view=IngestFolders />
                     <Route path=path!("/ingest/:root") view=IngestFolderScreen />

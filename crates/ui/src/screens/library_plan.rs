@@ -26,7 +26,6 @@ use crate::build_model::{
 };
 use crate::cleanup_model::{self, CleanupChoice, CleanupItem, Found};
 use crate::events::use_live;
-use crate::library_model::FolderTab;
 use crate::model::when;
 use crate::parts::icon::Glyph;
 use crate::parts::list::{Clip, Column, ListRow, Width};
@@ -38,7 +37,8 @@ use crate::parts::plan::{
 use crate::parts::plan_model::{Approval, Picks, PlanBlocker, PlanPart, offered_by_any};
 use crate::parts::status::{BuildKind, CleanupKind, ItemOutcome, Status, StatusIcon};
 use crate::screens::additions::{AdditionFields, new_addition};
-use crate::screens::library_folders::{tab_href, use_planner};
+use crate::screens::library_folders::use_planner;
+use crate::system_model::build::{Part, part_href};
 
 /// What approving a plan that places or returns games does to your source set.
 const CHANGES_SOURCE_SET: &str = "Approving this plan also changes your source set: each game placed is taken out \
@@ -47,21 +47,44 @@ your source set, or in its kept files.";
 
 /// The plan `plan` of the folder `folder`, loaded. `refresh` reloads the folder once you approve or plan again.
 #[component]
-pub fn LibraryPlan(plan: i64, folder: i64, refresh: RwSignal<u64>) -> impl IntoView {
+pub fn LibraryPlan(
+    plan: i64,
+    folder: i64,
+    refresh: RwSignal<u64>,
+    /// The Select stage with the folder's selection profile chosen, where an unresolved game group is resolved.
+    #[prop(optional, into)]
+    select: Option<String>,
+    /// The plan shown instead when `plan` isn't the folder's: a link may name another folder's plan.
+    #[prop(default = None)]
+    otherwise: Option<i64>,
+) -> impl IntoView {
     let live = use_live();
     let loaded = LocalResource::new(move || {
         live.settled.track();
         refresh.track();
-        async move { api::get::<Plan>(&format!("/plans/{plan}")).await }
+        async move {
+            let asked = api::get::<Plan>(&format!("/plans/{plan}")).await?;
+            match otherwise {
+                Some(other) if asked.content.folder != folder && other != plan => {
+                    api::get::<Plan>(&format!("/plans/{other}")).await
+                }
+                _ => Ok(asked),
+            }
+        }
     });
     move || match loaded.get() {
         None => view! { <Loading what="the plan" /> }.into_any(),
         Some(Err(message)) => view! { <Problem message /> }.into_any(),
+        Some(Ok(plan)) if plan.content.folder != folder => {
+            view! { <p class="note">"No plan yet. Choose Plan build to make one."</p> }.into_any()
+        }
         Some(Ok(plan)) if plan.content.cleanup.is_some() => {
             let plan = Some(plan);
             view! { <CleanupLoad plan folder refresh /> }.into_any()
         }
-        Some(Ok(plan)) => view! { <PlanView plan folder refresh /> }.into_any(),
+        Some(Ok(plan)) => {
+            view! { <PlanView plan folder refresh select=select.clone() /> }.into_any()
+        }
     }
 }
 
@@ -151,9 +174,10 @@ impl Staging {
     }
 }
 
-/// Keeps the stages of the library folder screen's plans, for `use_staging`. `refresh` reloads the folder once a
-/// cleanup is planned.
-pub fn provide_staging(refresh: RwSignal<u64>) {
+/// Keeps the stages of the plans of the system `set`'s library folders, for `use_staging`. `refresh` reloads the
+/// folder once a cleanup is planned, which then shows.
+pub fn provide_staging(refresh: RwSignal<u64>, set: String) {
+    let set = StoredValue::new(set);
     let go = navigator();
     let stages = StoredValue::new(BTreeMap::<Staged, Stage>::new());
     let planning = Action::new_local(move |(folder, body): &(i64, PlanCleanup)| {
@@ -166,7 +190,7 @@ pub fn provide_staging(refresh: RwSignal<u64>) {
                     draft.clear();
                 }
                 refresh.update(|n| *n += 1);
-                go.run(tab_href(folder, FolderTab::Plan));
+                go.run(part_href(&set.get_value(), folder, Part::Plan));
             }
             planned
         }
@@ -701,7 +725,12 @@ fn item_view(row: ItemRow) -> AnyView {
 
 /// A build plan, in the plan shape.
 #[component]
-fn PlanView(plan: Plan, folder: i64, refresh: RwSignal<u64>) -> impl IntoView {
+fn PlanView(
+    plan: Plan,
+    folder: i64,
+    refresh: RwSignal<u64>,
+    select: Option<String>,
+) -> impl IntoView {
     let selection = plan.content.selection;
     let facts = StoredValue::new(plan.clone());
     let stage = use_staging().stage(Staged::Plan(plan.id));
@@ -858,7 +887,7 @@ fn PlanView(plan: Plan, folder: i64, refresh: RwSignal<u64>) -> impl IntoView {
     let changes_set =
         !plan.content.returns.is_empty() || plan.content.items.iter().any(|i| i.changes_source_set);
     let blockers = Signal::stored(if open {
-        build_model::plan_blockers(&plan.content.blockers, selection)
+        build_model::plan_blockers(&plan.content.blockers, select.as_deref())
     } else {
         Vec::new()
     });
@@ -1546,7 +1575,7 @@ fn CleanupView(
     let said = chooser.map_or_else(|| RwSignal::new(None), |c| c.said);
     let blockers = {
         let mut blockers = match (&plan, open) {
-            (Some(p), true) => build_model::plan_blockers(&p.content.blockers, p.content.selection),
+            (Some(p), true) => build_model::plan_blockers(&p.content.blockers, None),
             _ => Vec::new(),
         };
         if open && !draft && !changes {

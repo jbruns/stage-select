@@ -471,7 +471,7 @@ impl ListRow for FolderRow {
     }
 
     fn href(&self) -> Option<String> {
-        Some(format!("/libraries/{}", self.0.id))
+        Some(crate::system_model::build::folder_link(self.0.id))
     }
 }
 

@@ -27,7 +27,7 @@ use crate::parts::message::{Problem, Said};
 use crate::parts::overlay::Drawer;
 use crate::parts::status::{GameFlag, Placement, StatusIcon};
 use crate::placement_model::{
-    Holding, flag_detail, folder_name, lost_line, placed_line, review_line,
+    Holding, flag_detail, folder_at, folder_name, lost_line, placed_line, review_line,
 };
 use crate::profiles_model::scoped_profile_href;
 use crate::screens::coverage::{self, CoverageDrawer};
@@ -46,6 +46,7 @@ use crate::storage_model::{
     self as storage, Against, DEFAULT_KEY, Setting, Value, against, against_line, choices,
     default_of, default_option, own_of, saved_line, set_own, value_of,
 };
+use crate::system_model::build::folder_href;
 use crate::system_model::repair::MAY_CHANGE_ID;
 use crate::system_model::settings::{
     FolderProfile, Rare, additions_line, folder_profiles, others_of_dat, profile_choices,
@@ -629,7 +630,7 @@ fn LibraryFolders(cx: SystemContext) -> impl IntoView {
                     rows.into_iter()
                         .map(|row| {
                             let choices = profile_choices(&profiles, &row.profile);
-                            view! { <FolderSetting row choices system=system.clone() changing problem /> }
+                            view! { <FolderSetting row choices set=name.clone() system=system.clone() changing problem /> }
                         })
                         .collect_view()
                         .into_any()
@@ -653,6 +654,8 @@ fn LibraryFolders(cx: SystemContext) -> impl IntoView {
 fn FolderSetting(
     row: FolderProfile,
     choices: Vec<String>,
+    /// The source set the folder is built from, whose Build stage opens it.
+    set: String,
     /// The name profiles file this system under; `None` when its DAT can't be read.
     system: Option<String>,
     changing: RwSignal<bool>,
@@ -701,7 +704,7 @@ fn FolderSetting(
     };
     view! {
         <div class="set folder-set">
-            <A href=format!("/libraries/{id}")><code class="path">{row.place.clone()}</code></A>
+            <A href=folder_href(&set, id)><code class="path">{row.place.clone()}</code></A>
             <span></span>
             <label for=select.clone()>"Selection profile"</label>
             <select
@@ -899,7 +902,7 @@ fn SingleCopy(name: String, present: Option<u64>) -> impl IntoView {
                                 <li>
                                     <StatusIcon status=Placement::Placed />
                                     " "
-                                    <A href=format!("/libraries/{}", p.library_folder)>{line}</A>
+                                    <A href=folder_at(&folders, p.library_folder)>{line}</A>
                                     {lost}
                                 </li>
                             }
@@ -915,7 +918,7 @@ fn SingleCopy(name: String, present: Option<u64>) -> impl IntoView {
             Holding::Only(id) => view! {
                 <span>"Library folder holding placed games"</span>
                 <span class="val">
-                    <A href=format!("/libraries/{id}")>{folder_name(&folders, id)}</A>
+                    <A href=folder_at(&folders, id)>{folder_name(&folders, id)}</A>
                 </span>
             }
             .into_any(),

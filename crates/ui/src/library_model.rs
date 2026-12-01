@@ -7,26 +7,11 @@ use stage_select_api::storage::release_of;
 use stage_select_api::{Job, JobKind, JobState, SelectionRecord, SourceSetSystem};
 
 use crate::coverage_model::label_in_sentence;
-use crate::parts::status::{LibraryFacts, LibraryStatus, Placement, PlanState, by_attention};
-use crate::parts::tabs::tab_link;
+use crate::parts::status::{LibraryFacts, LibraryStatus, Placement, by_attention};
 
 /// Whether the folder's latest check, made since its current build, found it differs from that build.
 pub fn drifted(folder: &LibraryFolder) -> bool {
     folder.drifted()
-}
-
-/// Where the folder's plan is, for its Plan tab's icon: being made while you wait (`planning`), carried out by a build
-/// (`building`), or waiting on your approval (`open`).
-pub fn plan_state(planning: bool, building: bool, open: bool) -> Option<PlanState> {
-    if planning {
-        Some(PlanState::Proposing)
-    } else if building {
-        Some(PlanState::Running)
-    } else if open {
-        Some(PlanState::Open)
-    } else {
-        None
-    }
 }
 
 /// What is true of the folder.
@@ -43,8 +28,8 @@ pub fn folder_problem_line(folder: &LibraryFolder) -> Option<String> {
         .map(|why| format!("Its folder can't be used: {why}."))
 }
 
-/// Whether `job` is a build that finished: the one message READY may stand beside. A build you cancelled, or one that
-/// failed or was interrupted, didn't finish, and a check isn't a build.
+/// Whether `job` is a build that finished: the one message that may say every file is in place. A build you
+/// cancelled, or one that failed or was interrupted, didn't finish, and a check isn't a build.
 pub fn build_finished(job: &Job) -> bool {
     job.kind == JobKind::Build
         && job.state == JobState::Succeeded
@@ -227,66 +212,6 @@ pub fn romm_exclusions(folders: &[String]) -> String {
     out
 }
 
-/// A tab of a Library Folder's page, named in its URL's `tab`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FolderTab {
-    Overview,
-    Selection,
-    Plan,
-    Builds,
-    Drift,
-    Permissions,
-    Kept,
-    Romm,
-}
-
-impl FolderTab {
-    pub const ALL: [FolderTab; 8] = [
-        FolderTab::Overview,
-        FolderTab::Selection,
-        FolderTab::Plan,
-        FolderTab::Builds,
-        FolderTab::Drift,
-        FolderTab::Permissions,
-        FolderTab::Kept,
-        FolderTab::Romm,
-    ];
-
-    /// The tab a URL's `tab` names; Overview for none, or for one it doesn't know.
-    pub fn parse(tab: Option<&str>) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|t| Some(t.key()) == tab)
-            .unwrap_or(FolderTab::Overview)
-    }
-
-    pub fn key(self) -> &'static str {
-        match self {
-            FolderTab::Overview => "overview",
-            FolderTab::Selection => "selection",
-            FolderTab::Plan => "plan",
-            FolderTab::Builds => "builds",
-            FolderTab::Drift => "drift",
-            FolderTab::Permissions => "permissions",
-            FolderTab::Kept => "kept",
-            FolderTab::Romm => "romm",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            FolderTab::Overview => "Overview",
-            FolderTab::Selection => "Selection",
-            FolderTab::Plan => "Plan",
-            FolderTab::Builds => "Builds",
-            FolderTab::Drift => "Drift",
-            FolderTab::Permissions => "Permissions",
-            FolderTab::Kept => "Kept files",
-            FolderTab::Romm => "RomM",
-        }
-    }
-}
-
 /// The plans asked for in turn, to tell the answer to the latest from those it superseded.
 #[derive(Debug, Default)]
 pub struct Replans {
@@ -467,19 +392,20 @@ pub fn removal_result(action: RemoveAction, chosen: &ChosenGames) -> String {
     }
 }
 
-/// The URL key naming the plan the Plan tab shows, when it isn't the folder's latest: one you just asked for.
+/// The URL key naming the plan the open folder's plan shows, when it isn't the folder's latest: one you just asked
+/// for.
 pub const PLAN_KEY: &str = "plan";
 
-/// Library folder `folder`'s Plan tab at plan `plan`, as asking for it returned it.
+/// Library folder `folder`'s plan `plan`, as asking for it returned it, when only the folder's ID is known: its old
+/// link, which lands on the folder's Build stage with that plan shown.
 pub fn plan_href(folder: i64, plan: i64) -> String {
-    tab_link(
-        &format!("/libraries/{folder}"),
-        Some(FolderTab::Plan.key()),
-        &[(PLAN_KEY, &plan.to_string())],
+    format!(
+        "{}?tab=plan&{PLAN_KEY}={plan}",
+        crate::system_model::build::folder_link(folder)
     )
 }
 
-/// The plan the Plan tab shows: the URL's `plan`, or else the folder's latest.
+/// The plan the open folder's plan shows: the URL's `plan`, or else the folder's latest.
 pub fn shown_plan(asked: Option<&str>, latest: Option<i64>) -> Option<i64> {
     asked.and_then(|p| p.parse().ok()).or(latest)
 }
@@ -738,28 +664,12 @@ mod tests {
     }
 
     #[test]
-    fn the_plan_tab_shows_a_plan_being_made_built_or_waiting_on_you() {
-        assert_eq!(plan_state(false, false, false), None);
-        assert_eq!(plan_state(false, false, true), Some(PlanState::Open));
-        assert_eq!(plan_state(false, true, false), Some(PlanState::Running));
-        assert_eq!(plan_state(true, false, true), Some(PlanState::Proposing));
-    }
-
-    #[test]
-    fn the_plan_tab_shows_the_plan_you_asked_for_or_else_the_latest() {
+    fn a_plan_asked_for_elsewhere_opens_on_its_folder_and_shows_that_plan() {
         assert_eq!(plan_href(3, 52), "/libraries/3?tab=plan&plan=52");
         assert_eq!(shown_plan(Some("52"), Some(60)), Some(52));
         assert_eq!(shown_plan(None, Some(60)), Some(60));
         assert_eq!(shown_plan(Some("x"), Some(60)), Some(60));
         assert_eq!(shown_plan(None, None), None);
-    }
-
-    #[test]
-    fn a_tab_is_read_from_its_key_and_anything_else_opens_the_overview() {
-        assert_eq!(FolderTab::parse(Some("plan")), FolderTab::Plan);
-        assert_eq!(FolderTab::parse(Some("kept")), FolderTab::Kept);
-        assert_eq!(FolderTab::parse(Some("Plan")), FolderTab::Overview);
-        assert_eq!(FolderTab::parse(None), FolderTab::Overview);
     }
 
     fn job(id: i64, kind: JobKind, state: JobState) -> Job {

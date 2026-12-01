@@ -886,10 +886,9 @@ pub fn publishing(detail: &BuildDetail) -> u64 {
         .count() as u64
 }
 
-/// Whether a build earned the READY mark: it succeeded and every file it set out to write is in place, none failed,
-/// pending, uncertain or still publishing. A build job succeeds even when a file's re-hash fails, so the job's state
-/// alone can't say.
-pub fn ready(detail: &BuildDetail) -> bool {
+/// Whether a build put every file it set out to write in place: it succeeded, and none failed, is pending, uncertain or
+/// still publishing. A build job succeeds even when a file's re-hash fails, so the job's state alone can't say.
+pub fn all_in_place(detail: &BuildDetail) -> bool {
     let b = &detail.build;
     b.state == BuildState::Succeeded
         && b.failed == 0
@@ -946,11 +945,6 @@ pub fn folders_for<'a>(
         .collect()
 }
 
-/// Where you confirm an unresolved group: its selection, opened at the group.
-pub fn group_href(selection: i64, group: &str) -> String {
-    format!("/selections/{selection}?group={}", url_component(group))
-}
-
 /// What to do about a blocker of the kind `kind`.
 fn blocker_fix(kind: BlockerKind) -> &'static str {
     match kind {
@@ -959,7 +953,7 @@ fn blocker_fix(kind: BlockerKind) -> &'static str {
             "Audit the source set against the selection's DAT revision, then plan again."
         }
         BlockerKind::Unresolved => {
-            "Confirm a choice for the group, or build the resolved game groups only."
+            "Resolve the group on the Select stage, then plan again, or build the resolved game groups only."
         }
         BlockerKind::ReadOnlyRoot => "Make the root writable, then plan again.",
         BlockerKind::FolderMissing => "Put the folder back, then plan again.",
@@ -971,8 +965,9 @@ fn blocker_fix(kind: BlockerKind) -> &'static str {
     }
 }
 
-/// A plan's `blockers`, in the plan shape; an unresolved group links to its choice in the selection `selection`.
-pub fn plan_blockers(blockers: &[Blocker], selection: i64) -> Vec<PlanBlocker> {
+/// A plan's `blockers`, in the plan shape. An unresolved game group links to `select`, the Select stage with the
+/// plan's selection profile chosen, where it is resolved.
+pub fn plan_blockers(blockers: &[Blocker], select: Option<&str>) -> Vec<PlanBlocker> {
     blockers
         .iter()
         .map(|b| PlanBlocker {
@@ -980,25 +975,12 @@ pub fn plan_blockers(blockers: &[Blocker], selection: i64) -> Vec<PlanBlocker> {
             item: b.target.clone().or_else(|| b.group.clone()),
             why: b.message.clone(),
             fix: blocker_fix(b.kind).to_string(),
-            link: b
-                .group
-                .as_ref()
-                .map(|g| (group_href(selection, g), "Confirm a choice".to_string())),
+            link: (b.kind == BlockerKind::Unresolved)
+                .then_some(select)
+                .flatten()
+                .map(|href| (href.to_string(), "Resolve it in Select".to_string())),
         })
         .collect()
-}
-
-/// Percent-encodes everything but unreserved characters, as `encodeURIComponent` does.
-fn url_component(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1046,26 +1028,34 @@ mod tests {
 
     /// The store's `a_source_that_fails_its_rehash_fails_only_its_item`: the job succeeds, yet one file failed.
     #[test]
-    fn a_build_is_ready_only_when_every_file_it_set_out_to_write_is_in_place() {
+    fn a_build_has_every_file_in_place_only_when_none_failed_waits_or_is_uncertain() {
         use ItemState::*;
         let clean = built(BuildState::Succeeded, 5, 0, &[Applied; 5]);
-        assert!(ready(&clean));
+        assert!(all_in_place(&clean));
         let rehash = built(
             BuildState::Succeeded,
             4,
             1,
             &[Applied, Failed, Applied, Applied, Applied],
         );
-        assert!(!ready(&rehash), "a failed file keeps it from ready");
+        assert!(
+            !all_in_place(&rehash),
+            "a failed file keeps it from being in place"
+        );
         let mut pending = clean.clone();
         pending.build.pending = 1;
-        assert!(!ready(&pending));
+        assert!(!all_in_place(&pending));
         let mut uncertain = clean.clone();
         uncertain.build.uncertain = 1;
-        assert!(!ready(&uncertain));
+        assert!(!all_in_place(&uncertain));
         let publishing = built(BuildState::Succeeded, 4, 0, &[Applied, Publishing]);
-        assert!(!ready(&publishing));
-        assert!(!ready(&built(BuildState::Failed, 5, 0, &[Applied; 5])));
+        assert!(!all_in_place(&publishing));
+        assert!(!all_in_place(&built(
+            BuildState::Failed,
+            5,
+            0,
+            &[Applied; 5]
+        )));
     }
 
     #[test]
@@ -1457,14 +1447,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unresolved_group_links_to_its_selection_with_the_name_escaped() {
-        assert_eq!(
-            group_href(7, "café & co/1"),
-            "/selections/7?group=caf%C3%A9%20%26%20co%2F1"
-        );
-    }
-
-    #[test]
     fn each_blocker_names_what_it_blocks_on_and_what_to_do() {
         let blockers: Vec<Blocker> = serde_json::from_value(serde_json::json!([
             { "kind": "cleanup", "message": "it changed since the check", "target": "notes.txt" },
@@ -1472,20 +1454,35 @@ mod tests {
             { "kind": "read_only_root", "message": "the root is read-only" },
         ]))
         .unwrap();
-        let shown = plan_blockers(&blockers, 7);
+        let shown = plan_blockers(&blockers, Some("/systems/NES/select?profile=Everyday"));
         let items: Vec<_> = shown.iter().map(|b| b.item.as_deref()).collect();
         assert_eq!(items, [Some("notes.txt"), Some("Pong & co"), None]);
         assert_eq!(shown[0].what, "Cleanup");
         assert_eq!(shown[0].why, "it changed since the check");
         assert!(shown.iter().all(|b| !b.fix.is_empty()), "{shown:?}");
+        assert_eq!(shown[0].link, None);
+        assert_eq!(shown[2].link, None);
+    }
+
+    #[test]
+    fn a_plan_blocked_by_an_unresolved_game_group_says_so_and_links_to_the_select_stage() {
+        let blockers: Vec<Blocker> = serde_json::from_value(serde_json::json!([
+            { "kind": "unresolved", "message": "Pong has two releases", "group": "Pong & co" },
+        ]))
+        .unwrap();
+        let shown = plan_blockers(&blockers, Some("/systems/NES/select?profile=Everyday"));
+        assert_eq!(shown[0].what, "Unresolved game group");
+        assert_eq!(shown[0].item.as_deref(), Some("Pong & co"));
+        assert!(shown[0].fix.contains("Select"), "{:?}", shown[0].fix);
         assert_eq!(
-            shown[1].link,
+            shown[0].link,
             Some((
-                "/selections/7?group=Pong%20%26%20co".to_string(),
-                "Confirm a choice".to_string()
+                "/systems/NES/select?profile=Everyday".to_string(),
+                "Resolve it in Select".to_string()
             ))
         );
-        assert_eq!(shown[2].link, None);
+        // Where the plan can't say which system it is, it still says what to do.
+        assert_eq!(plan_blockers(&blockers, None)[0].link, None);
     }
 
     /// The kinds counted from a plan's rows, as `kind_counts` counts them for the review's strip.

@@ -69,6 +69,14 @@ pub fn folder_name(folders: &[LibraryFolder], id: i64) -> String {
     )
 }
 
+/// Where a library folder opens: its system's Build stage, or by its ID alone once it isn't among `folders`.
+pub fn folder_at(folders: &[LibraryFolder], id: i64) -> String {
+    folders.iter().find(|f| f.id == id).map_or_else(
+        || crate::system_model::build::folder_link(id),
+        |f| crate::system_model::build::folder_href(&f.source_set, id),
+    )
+}
+
 /// Which library folder holds the source set's placed games, and whether you choose it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Holding {
@@ -419,6 +427,8 @@ mod tests {
         let folders = [folder(4, "Atari", "atari")];
         assert_eq!(folder_name(&folders, 4), "play: atari");
         assert_eq!(folder_name(&folders, 9), "library folder #9");
+        assert_eq!(folder_at(&folders, 4), "/systems/Atari/build?folder=4");
+        assert_eq!(folder_at(&folders, 9), "/libraries/9");
     }
 
     #[test]

@@ -227,6 +227,7 @@ pub fn RommTab(folder: i64) -> impl IntoView {
                 <List
                     id="romm"
                     label="Files RomM sees otherwise"
+                    scope=crate::system_model::build::ROMM_SCOPE
                     rows
                     empty="RomM agrees with every file your builds made."
                     placeholder="Filter by file, game or RomM's name"

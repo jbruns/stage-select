@@ -20,7 +20,9 @@ use super::layout::DetailPane;
 pub use super::list_model::Width;
 use super::list_model::{self as model, Checked, Step};
 use super::overlay::{Drawer, Menu, MenuItem, Tooltip};
-use super::url_state::{ListQuery, query_string, use_list_query_in};
+use super::url_state::{
+    ListQuery, edited, open_edit, query_string, use_list_query_in, use_query_edit,
+};
 
 /// Every row is this tall, here and in the stylesheet (`--table-row-min-height`).
 pub const ROW_HEIGHT: f64 = 40.0;
@@ -396,6 +398,14 @@ pub fn List<T: ListRow>(
     /// What the checked rows add up to, shown in the selection bar beside how many are checked: "4.0 MB in 2 places".
     #[prop(optional)]
     tally: Option<Callback<Vec<T>, String>>,
+    /// For a list whose open row the page shows below it, as the Build stage shows its open library folder: the URL
+    /// key that names the open row instead of `row`. Opening, closing and marking the open row go by this key, and
+    /// `detail` shows in no pane or drawer. Escape leaves it open: the page always shows a row.
+    #[prop(optional)]
+    opens: Option<&'static str>,
+    /// With `opens`, the URL keys that go with the open row, dropped when another opens.
+    #[prop(optional)]
+    belongs: &'static [&'static str],
 ) -> impl IntoView {
     let scope = StoredValue::new(scope.get_untracked());
     let (query, set_query) = use_list_query_in(scope.get_value());
@@ -426,7 +436,21 @@ pub fn List<T: ListRow>(
     });
     let filter = Memo::new(move |_| query.with(|q| q.filter.clone()));
     let needle = Memo::new(move |_| filter.with(|f| model::needle(f)));
-    let open_key = Memo::new(move |_| query.with(|q| q.selected.clone()));
+    let open_key = Memo::new(move |_| match opens {
+        Some(key) => query_map.with(|m| m.get(key).filter(|v| !v.is_empty())),
+        None => query.with(|q| q.selected.clone()),
+    });
+    let edit = use_query_edit();
+    // Opens the row `key`, or closes the open row, under the list's own key or the page's.
+    let set_open = move |key: Option<String>| match opens {
+        Some(name) => edit.run(open_edit(
+            name,
+            open_key.get_untracked().as_deref(),
+            key,
+            belongs,
+        )),
+        None => update(&|q| q.selected = key.clone()),
+    };
     let checked = Memo::new(move |_| query.with(|q| q.checked.clone()));
     let sort = Memo::new(move |_| {
         query.with(|q| {
@@ -630,7 +654,7 @@ pub fn List<T: ListRow>(
     let open = move |index: usize| {
         if let Some(key) = key_at(index) {
             cursor.set(Some(index));
-            update(&|q| q.selected = Some(key.clone()));
+            set_open(Some(key));
         }
     };
     let toggle = move |index: usize, range: bool| {
@@ -679,9 +703,7 @@ pub fn List<T: ListRow>(
                     open(at);
                 }
             }
-            "Escape" if open_key.get_untracked().is_some() => {
-                update(&|q| q.selected = None);
-            }
+            "Escape" if opens.is_none() && open_key.get_untracked().is_some() => set_open(None),
             _ => {}
         }
     };
@@ -945,10 +967,11 @@ pub fn List<T: ListRow>(
         let mut q = query.get();
         q.selected = None;
         let pairs = query_map.with(|m| {
-            q.merged_in(
-                scope.get_value().as_deref(),
-                m.latest_values().map(|(k, v)| (k.as_ref(), v)),
-            )
+            let pairs = m.latest_values().map(|(k, v)| (k.as_ref(), v));
+            match opens {
+                Some(name) => edited(pairs, &[(name, None)]),
+                None => q.merged_in(scope.get_value().as_deref(), pairs),
+            }
         });
         format!("{}{}", location.pathname.get(), query_string(&pairs))
     });
@@ -964,7 +987,7 @@ pub fn List<T: ListRow>(
                 && key.is_some()
                 && was_key == key
             {
-                update(&|q| q.selected = None);
+                set_open(None);
             }
         },
         false,
@@ -1004,7 +1027,7 @@ pub fn List<T: ListRow>(
         }
     };
     let drawer_open = RwSignal::new(false);
-    Effect::new(move || drawer_open.set(narrow.get() && is_open.get()));
+    Effect::new(move || drawer_open.set(opens.is_none() && narrow.get() && is_open.get()));
     Effect::watch(
         move || drawer_open.get(),
         move |open, prev, _| {
@@ -1013,7 +1036,7 @@ pub fn List<T: ListRow>(
                 && narrow.get_untracked()
                 && open_key.with_untracked(Option::is_some)
             {
-                update(&|q| q.selected = None);
+                set_open(None);
             }
         },
         false,
@@ -1094,7 +1117,7 @@ pub fn List<T: ListRow>(
                 {legend.map(|l| l.run())}
             </div>
             {move || {
-                if narrow.get() || !is_open.get() {
+                if opens.is_some() || narrow.get() || !is_open.get() {
                     return None;
                 }
                 Some(

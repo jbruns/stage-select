@@ -472,7 +472,7 @@ fn Done(step: Step, last: RwSignal<Option<Held>>, changed: Callback<()>) -> impl
         Step::Library => view! {
             <Message kind=MessageKind::DONE live=Live::Off>
                 {held(|h| format!("You have {} library folders. ", h.libraries))}
-                <A href="/libraries">"Open your library folders"</A>
+                <A href="/systems">"Open your systems"</A>
             </Message>
         }
         .into_any(),
