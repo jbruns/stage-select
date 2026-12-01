@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage Select workbench prototype</title>
+<link rel="stylesheet" href="prototype.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <a class="brand" href="#" aria-label="Stage Select">
+    <svg viewBox="0 0 48 48" width="22" height="22" aria-hidden="true"><g fill="#2F62F0"><rect x="6" y="6" width="10" height="10"/><rect x="19" y="6" width="10" height="10"/><rect x="32" y="6" width="10" height="10"/><rect x="6" y="19" width="10" height="10"/><rect x="32" y="19" width="10" height="10"/><rect x="6" y="32" width="10" height="10"/><rect x="19" y="32" width="10" height="10"/><rect x="32" y="32" width="10" height="10"/></g><rect x="19" y="19" width="10" height="10" fill="#F8D038"/></svg>
+    <span>Stage Select</span>
+  </a>
+  <nav aria-label="Workbench">
+    <a href="#" data-page="systems" aria-current="page">Systems</a>
+    <a href="#" data-page="ingest">Ingest <span class="badge" title="2 waiting on your decision">2</span></a>
+    <a href="#" data-page="activity">Activity <span class="badge" title="1 failed and not yet seen">1</span></a>
+    <a href="#" data-page="profiles">Profiles</a>
+    <a href="#" data-page="dats">DATs</a>
+    <a href="#" data-page="settings">Settings</a>
+  </nav>
+  <span class="proto">Prototype, invented data</span>
+  <span class="live"><i class="dot"></i>Live · <span class="mono">2</span> jobs active</span>
+  <button class="icon-btn on-shell" id="theme" type="button" aria-label="Switch theme" title="Switch theme"></button>
+</header>
+
+<div class="shell" id="shell">
+  <aside class="panel" id="panel" aria-label="Systems">
+    <div class="panel-head">
+      <h2>Systems</h2>
+      <span class="mono dim" id="sys-count"></span>
+      <div class="seg" role="group" aria-label="View">
+        <button type="button" data-view="cells" title="Cells: status and meter for each system" aria-label="Cells"></button>
+        <button type="button" data-view="tiles" title="Tiles: every system on one screen" aria-label="Tiles"></button>
+        <button type="button" data-view="list" title="List: grouped by status" aria-label="List"></button>
+      </div>
+      <button class="icon-btn on-shell" id="collapse" type="button"></button>
+    </div>
+    <div class="panel-tools">
+      <label class="filter on-shell"><span class="visually-hidden">Filter systems</span>
+        <input id="sys-filter" type="search" placeholder="Filter systems" autocomplete="off"></label>
+      <div class="chips" id="sys-chips" role="group" aria-label="Filter by status"></div>
+    </div>
+    <div class="panel-body" id="sys-body"></div>
+    <details class="panel-foot legend"><summary>Key <span class="dim"><kbd>[</kbd> hides this panel.</span></summary><div id="legend"></div></details>
+  </aside>
+
+  <main id="main" tabindex="-1">
+    <div id="system"></div>
+    <div id="page" class="page" hidden></div>
+  </main>
+</div>
+<script src="data.js"></script>
+<script src="pages.js"></script>
+<script src="prototype.js"></script>
+</body>
+</html>

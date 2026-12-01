@@ -182,7 +182,7 @@ verified, `of(status, claimed)`), `ChoiceStatus`, `SelectionFlag` (a group's fla
 
 ### Segmented meter
 
-`parts::meter` draws "how much of a whole" as a row of equal segments (the style guide's "Segmented meter"), and
+`parts::meter` draws "how much of a whole" as a row of equal segments, and
 only three things get one: a running job's progress (`ProgressMeter`, done filled in the active tone, the rest
 outlined), a plan being made (`PercentMeter`, the same, of 100) and a source set's games by game status
 (`GamesMeter`, complete filled in the good tone, incomplete hatched in the review tone, missing outlined; nothing to
@@ -448,7 +448,7 @@ tests in `theme.rs` passing: every tone, text, secondary text and action colour 
 hover and checked rows, each surface on its own; the state marks (cursor, open and current edges, focus, the
 control border) at least 3:1 on the same surfaces; and the primary button's label on its fill and hover fill.
 
-Each interaction state has its own look, from the style guide's "Interaction states", so a row can be hovered,
+Each interaction state has its own look, so a row can be hovered,
 checked, under the cursor and open at once and show all four:
 
 | State | Look | Where |
@@ -463,8 +463,8 @@ checked, under the cursor and open at once and show all four:
 The open edge and the hover ring are layers of one `box-shadow` (`--open-mark`, `--hover-mark`), so set those
 properties rather than `box-shadow` on a row. Never mark a state with a colour alone.
 
-`button.primary` is the action fill (`--color-action-fill`, hovering `--color-action-fill-hover`), as the brand
-kit's style guide says. The fonts are Chakra Petch 700 for `h1` and `h2` (`--font-display`), and Stage Sans 400 and
+`button.primary` is the action fill (`--color-action-fill`, hovering `--color-action-fill-hover`), as `DESIGN.md`
+says. The fonts are Chakra Petch 700 for `h1` and `h2` (`--font-display`), and Stage Sans 400 and
 600 and Stage Mono 400, IBM Plex Sans and IBM Plex Mono renamed because a subset of a font with a reserved name must
 not keep it. They are subset WOFF2 files in `assets/fonts/` with their licences beside them, all served by the
 Service. Use weight 600, never 700, outside headings: no other weight ships. To change the fonts or their coverage,
