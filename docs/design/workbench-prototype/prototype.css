@@ -1,4 +1,4 @@
-/* Stage Select workbench prototype. DESIGN.md records this system. Colours began from docs/brand-kit/stage-select-tokens.css; the shell is navy in
+/* Stage Select workbench prototype. DESIGN.md records this system. Colours began from the tokens now at crates/ui/assets/stage-select-tokens.css; the shell is navy in
    both themes. A prototype: not shipped, and not the workbench's stylesheet. */
 @font-face { font-family: "Chakra Petch"; font-weight: 700; src: url("../../../crates/ui/assets/fonts/ChakraPetch-Bold.woff2") format("woff2"); }
 @font-face { font-family: "Stage Sans"; font-weight: 400; src: url("../../../crates/ui/assets/fonts/StageSans-Regular.woff2") format("woff2"); }

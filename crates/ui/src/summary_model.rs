@@ -20,12 +20,6 @@ pub struct Lists {
     pub entries: Option<&'static str>,
 }
 
-/// A source set's page: its Games and Entries tabs.
-pub const ON_SOURCE_SET: Lists = Lists {
-    games: Some("games"),
-    entries: Some("entries"),
-};
-
 /// An audit's page: its entries first, its games on the `games` tab.
 pub const ON_AUDIT: Lists = Lists {
     games: Some("games"),
@@ -237,6 +231,12 @@ pub(crate) fn finding_of(status: FindingStatus) -> Finding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A page with its games and its entries each on a tab of its own, neither the first.
+    const ON_SOURCE_SET: Lists = Lists {
+        games: Some("games"),
+        entries: Some("entries"),
+    };
 
     use stage_select_api::{OpenRepair, SourceSetRecord, SourceSetStale};
 

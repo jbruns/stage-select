@@ -302,7 +302,8 @@ components:
 
 This file records the system as built in the prototype at `docs/design/workbench-prototype/`. Every token above is
 taken from `prototype.css`, with the later rule winning where the stylesheet overrides itself. The structure it
-serves is ADR 0034.
+serves is ADR 0034. The workbench's tokens, `crates/ui/assets/stage-select-tokens.css`, are written from these colours
+and type steps, and the tests in `crates/ui/src/parts/theme.rs` check that the two agree: change them together.
 
 ## Overview
 
@@ -649,7 +650,7 @@ The emblem is a 3 x 3 grid of square cells on a rounded plaque. The centre cell 
 sky corner brackets. The other eight are cobalt. The cursor in the workbench is the same shape as the cursor in the
 mark.
 
-| File in `docs/brand-kit/` | Use |
+| File in `crates/ui/assets/` | Use |
 | --- | --- |
 | `stage-select-emblem.svg` | The emblem, 48px and larger, on a light ground |
 | `stage-select-emblem-small.svg` | 16 to 32px: no brackets, larger cells. The favicon and the top bar |

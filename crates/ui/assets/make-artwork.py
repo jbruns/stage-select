@@ -2,7 +2,7 @@
 """Writes the Stage Select artwork beside this file: the emblem and the lockups.
 
 The artwork is drawn here, from the numbers below, so every file is a vector master and a change is one edit and
-one run: `python3 docs/brand-kit/make-artwork.py`. It needs only the standard library.
+one run: `python3 crates/ui/assets/make-artwork.py`. It needs only the standard library.
 """
 
 from pathlib import Path

@@ -16,7 +16,7 @@
 //! - `overlay`: `Tooltip`, `Menu` and `Drawer`, hosted in a `<Portal>`, stacked by `layers`.
 //! - `theme`: the light and dark themes and `ThemeToggle`.
 //! - `url_state`: a list's filter, sort, selected row and tab in the query string.
-//! - `layout`: `SplitView`, `DetailPane` and the `Crumbs` above a page below a list.
+//! - `layout`: `DetailPane` and the `Crumbs` above a page below a list.
 //! - `tabs`: `Tabs`, `RouteTabs` and `use_tab`, the one row of tabs, whose open tab is always in the URL.
 //! - `folder_picker`: `FolderPicker`, a Browse… button beside a path field that opens a folder browser.
 

@@ -5,9 +5,6 @@
 !crates/
 crates/*/tests/
 crates/ui/bench/
-# The brand kit's tokens and emblem, which the workbench's assets link to.
-!docs/brand-kit/stage-select-tokens.css
-!docs/brand-kit/stage-select-emblem-small.svg
 # Stage Select's licence, for the workbench's About page.
 !LICENSE
 # The clone-list pins, which the binary embeds, and the script that fetches what they pin.

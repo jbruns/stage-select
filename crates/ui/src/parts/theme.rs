@@ -182,7 +182,7 @@ mod tests {
 
     /// Every custom property the tokens and the workbench's stylesheet declare, the stylesheet's winning.
     fn properties() -> HashMap<String, String> {
-        let tokens = include_str!("../../../../docs/brand-kit/stage-select-tokens.css");
+        let tokens = include_str!("../../assets/stage-select-tokens.css");
         let main = include_str!("../../style/main.css");
         let mut map = HashMap::new();
         for css in [tokens, main] {
@@ -408,6 +408,145 @@ mod tests {
                     ratio >= 4.5,
                     "{selector}'s label is {ratio:.2}:1 in the {} theme",
                     if dark { "dark" } else { "light" }
+                );
+            }
+        }
+    }
+
+    /// `DESIGN.md`'s front matter: the YAML between its first two `---` lines.
+    fn design() -> &'static str {
+        let design = include_str!("../../../../DESIGN.md");
+        let front = design
+            .strip_prefix("---\n")
+            .expect("DESIGN.md opens with front matter");
+        &front[..front.find("\n---\n").expect("its front matter closes")]
+    }
+
+    /// The `key: value` lines of `block`, a top-level key of `DESIGN.md`'s front matter, quotes dropped. A nested
+    /// entry's lines come under its name, as `display.fontSize`.
+    fn entries(block: &str) -> HashMap<String, String> {
+        let mut map = HashMap::new();
+        let mut inside = false;
+        let mut entry = String::new();
+        for line in design().lines() {
+            if !line.starts_with(' ') {
+                inside = line == format!("{block}:");
+                continue;
+            }
+            let trimmed = line.trim();
+            if !inside || trimmed.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = trimmed.split_once(':') else {
+                continue;
+            };
+            let value = value.trim().trim_matches('"');
+            if line.starts_with("    ") {
+                map.insert(format!("{entry}.{key}"), value.to_string());
+            } else if value.is_empty() {
+                entry = key.to_string();
+            } else {
+                map.insert(key.to_string(), value.to_string());
+            }
+        }
+        map
+    }
+
+    /// Every colour `DESIGN.md` names is the colour its token has in the shipped tokens: each work-area colour in
+    /// the light theme, its `-dark` form in the dark theme, and each shell colour in both themes but the night,
+    /// which the dark theme deepens.
+    #[test]
+    fn the_tokens_are_the_colours_design_md_names() {
+        let map = properties();
+        let colours = entries("colors");
+        let work = [
+            ("canvas", "--color-canvas"),
+            ("surface", "--color-surface"),
+            ("subtle", "--color-surface-subtle"),
+            ("text", "--color-text"),
+            ("dim", "--color-text-secondary"),
+            ("line", "--color-divider"),
+            ("control", "--color-control-border"),
+            ("action", "--color-action"),
+            ("action-fill", "--color-action-fill"),
+            ("action-hover", "--color-action-fill-hover"),
+            ("hover", "--color-hover"),
+            ("checked", "--color-checked"),
+            ("cursor", "--color-cursor"),
+            ("good", "--tone-good"),
+            ("review", "--tone-review"),
+            ("failed", "--tone-failed"),
+            ("active", "--tone-active"),
+            ("neutral", "--tone-neutral"),
+        ];
+        let shell = [
+            ("deck", "--shell-deck"),
+            ("deck-raised", "--shell-deck-raised"),
+            ("cell-line", "--shell-cell-line"),
+            ("cobalt", "--shell-cobalt"),
+            ("sky", "--shell-cursor"),
+            ("yellow", "--shell-marker"),
+            ("shell-text", "--shell-text"),
+            ("shell-dim", "--shell-dim"),
+            ("shell-line", "--shell-line"),
+            ("on-fill", "--shell-on-fill"),
+            ("on-fill", "--color-on-action"),
+            ("shell-good", "--shell-good"),
+            ("shell-review", "--shell-review"),
+            ("shell-failed", "--shell-failed"),
+            ("shell-active", "--shell-active"),
+            ("shell-neutral", "--shell-neutral"),
+        ];
+        let mut expected: Vec<(String, &str, bool)> = Vec::new();
+        for (name, token) in work {
+            expected.push((name.to_string(), token, false));
+            expected.push((format!("{name}-dark"), token, true));
+        }
+        for (name, token) in shell {
+            expected.push((name.to_string(), token, false));
+            expected.push((name.to_string(), token, true));
+        }
+        expected.push(("night".into(), "--shell-night", false));
+        expected.push(("night-dark".into(), "--shell-night", true));
+        for (name, token, dark) in expected {
+            let design = colours
+                .get(&name)
+                .unwrap_or_else(|| panic!("DESIGN.md names {name}"));
+            let design = Rgb::parse(design).unwrap_or_else(|| panic!("{name} is a hex colour"));
+            let shipped = resolve(&map, &map[token], dark);
+            assert_eq!(
+                shipped,
+                design,
+                "{token} in the {} theme is DESIGN.md's {name}",
+                if dark { "dark" } else { "light" }
+            );
+        }
+    }
+
+    /// The type steps the tokens ship are `DESIGN.md`'s, in rem of 16px: a page's title its display, a pane's its
+    /// headline, the body its body, and the meta line its label.
+    #[test]
+    fn the_type_steps_are_design_mds() {
+        let map = properties();
+        let type_steps = entries("typography");
+        let px = |rem: &str| -> f64 {
+            16.0 * rem
+                .strip_suffix("rem")
+                .and_then(|n| n.parse::<f64>().ok())
+                .unwrap_or_else(|| panic!("{rem} is in rem"))
+        };
+        for (step, size, line) in [
+            ("display", "--type-page", "--line-page"),
+            ("headline", "--type-section", "--line-section"),
+            ("body", "--type-body", "--line-body"),
+            ("label", "--type-meta", "--line-meta"),
+        ] {
+            for (key, token) in [("fontSize", size), ("lineHeight", line)] {
+                let design = &type_steps[&format!("{step}.{key}")];
+                assert_eq!(
+                    format!("{}px", px(&map[token])),
+                    *design,
+                    "{token} is DESIGN.md's {step} {key}"
                 );
             }
         }

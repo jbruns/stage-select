@@ -39,8 +39,7 @@ use crate::repair_model::{
     unfinished_note, unplanned,
 };
 use crate::screens::additions::AdditionFields;
-use crate::screens::source_sets::tab_href;
-use crate::source_set_model::PageTab;
+use crate::system_model::{Stage, stage_href};
 
 /// What the pending status says while a plan is made.
 pub const MAKING_PLAN: &str = "Making the repair plan… a large source set can take a while.";
@@ -869,7 +868,7 @@ fn PlanShown(desk: RepairDesk, plan: RepairPlan, replaced: bool) -> impl IntoVie
         view! {
             <Message kind=MessageKind::NOTICE live=Live::Off>
                 "A newer plan replaced this one, so it is shown read-only. "
-                <A href=tab_href(&desk.name.get_value(), PageTab::Repair)>"Show the source set's repair"</A>
+                <A href=stage_href(&desk.name.get_value(), Stage::Repair)>"Show the source set's repair"</A>
             </Message>
         }
     });

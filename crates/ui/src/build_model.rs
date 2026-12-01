@@ -7,70 +7,15 @@ use stage_select_api::SelectionRecord;
 use stage_select_api::build::BuildSummary;
 use stage_select_api::build::{
     Blocker, BlockerKind, BuildDetail, BuildItem, BuildState, Cause, CleanupAction, DriftEntry,
-    DriftKind, FileOutcome, FolderDeletionOutcome, FolderLeftover, IncompleteCounts,
-    IncompleteReason, ItemKind, ItemState, KeepReason, LibraryFolder, PlaceHow, PlanChoices,
-    PlanContent, PlanItem, PlanPlace, PlanRemoval, PlanSummary, RemovalKind, RemoveAction,
-    RestoreKind, ReturnHow, UnfinishedBuild,
+    DriftKind, FolderDeletionOutcome, FolderLeftover, IncompleteCounts, IncompleteReason, ItemKind,
+    ItemState, KeepReason, LibraryFolder, PlaceHow, PlanChoices, PlanContent, PlanItem, PlanPlace,
+    PlanRemoval, PlanSummary, RemovalKind, RemoveAction, RestoreKind, ReturnHow, UnfinishedBuild,
 };
 
 use crate::activity_model::bytes;
 use crate::parts::plan_model::{self, Does, PlanBlocker, kind_slug};
 use crate::parts::status::{BuildKind, ItemOutcome, Status};
 use crate::parts::tabs::tab_link;
-
-pub fn item_kind_label(kind: ItemKind) -> &'static str {
-    match kind {
-        ItemKind::Copy => "Copy",
-        ItemKind::Repack => "Repack",
-        ItemKind::Unchanged => "Unchanged",
-        ItemKind::NoSource => "No source",
-        ItemKind::Conflict => "Conflict",
-        ItemKind::Blocked => "Blocked",
-        ItemKind::Adopt => "Adopt",
-        ItemKind::Unresolved => "Unresolved",
-        ItemKind::Remove => "Remove",
-        ItemKind::KeepAside => "Set aside",
-        ItemKind::Acknowledge => "Acknowledge",
-        ItemKind::Restore => "Restore",
-        ItemKind::Place => "Place",
-        ItemKind::Return => "Return",
-    }
-}
-
-/// What a group of items means, for the heading over them.
-pub fn item_kind_note(kind: ItemKind) -> &'static str {
-    match kind {
-        ItemKind::Copy => "Copied as they are: the source is already this game's TorrentZip.",
-        ItemKind::Repack => "Written as a TorrentZip from the verified ROMs.",
-        ItemKind::Unchanged => "Already in the folder, built from the same ROMs.",
-        ItemKind::NoSource => "No audited file holds every ROM, so these are skipped.",
-        ItemKind::Conflict => {
-            "A file the store did not build, or one changed since it was built, is at the target. It is never \
-             overwritten, so these are skipped unless you choose to set the file aside and rebuild."
-        }
-        ItemKind::Blocked => "These cannot be built as planned, so they are skipped.",
-        ItemKind::Adopt => {
-            "Files already in the folder that hold the ROMs the DAT expects. You chose to adopt them: they are \
-             recorded as built, and nothing is written."
-        }
-        ItemKind::Unresolved => {
-            "Their groups are unresolved, and you build the resolved groups only. Whatever is at their targets is \
-             left untouched."
-        }
-        ItemKind::Remove => {
-            "Built files no longer selected: each is set aside, or forgotten if it is gone."
-        }
-        ItemKind::KeepAside => "Moved, whole, into the retention area as kept files.",
-        ItemKind::Acknowledge => "Left as they are, and no longer reported until they change.",
-        ItemKind::Restore => "Kept files put back into the folder.",
-        ItemKind::Place => {
-            "Single copy: moved or copied here from the source set, as its only copy, and taken out of the source set."
-        }
-        ItemKind::Return => {
-            "Single copy: games placed here, moved or copied back into the source set, and verified there."
-        }
-    }
-}
 
 pub fn incomplete_reason_label(reason: IncompleteReason) -> &'static str {
     match reason {
@@ -129,17 +74,6 @@ pub fn unfinished_label(unfinished: &UnfinishedBuild) -> String {
     )
 }
 
-pub fn file_outcome_label(outcome: FileOutcome) -> &'static str {
-    match outcome {
-        FileOutcome::Unchanged => "Unchanged",
-        FileOutcome::Refreshed => "Unchanged, record refreshed",
-        FileOutcome::Repacked => "Same ROMs, another ZIP",
-        FileOutcome::Conflict => "Conflict",
-        FileOutcome::Missing => "Missing",
-        FileOutcome::Unreadable => "Unreadable",
-    }
-}
-
 pub fn drift_kind_label(kind: DriftKind) -> &'static str {
     match kind {
         DriftKind::Unselected => "Known title, not selected",
@@ -147,23 +81,6 @@ pub fn drift_kind_label(kind: DriftKind) -> &'static str {
         DriftKind::Renamed => "Known title under another name",
         DriftKind::Unknown => "Unknown file",
         DriftKind::Directory => "Directory, never opened",
-    }
-}
-
-pub fn cleanup_action_label(action: CleanupAction) -> &'static str {
-    match action {
-        CleanupAction::KeepAside => "Set aside",
-        CleanupAction::Adopt => "Adopt",
-        CleanupAction::Acknowledge => "Acknowledge",
-        CleanupAction::AddAddition => "Add to additions",
-    }
-}
-
-pub fn restore_kind_label(kind: RestoreKind) -> &'static str {
-    match kind {
-        RestoreKind::Restore => "Put back and record as built",
-        RestoreKind::Adopt => "Adopt under its game's file name",
-        RestoreKind::PutBack => "Put back as it was",
     }
 }
 
@@ -838,16 +755,6 @@ pub fn build_state_label(state: BuildState) -> &'static str {
     }
 }
 
-pub fn item_state_label(state: ItemState) -> &'static str {
-    match state {
-        ItemState::Pending => "Not written",
-        ItemState::Publishing => "Writing",
-        ItemState::Applied => "Written",
-        ItemState::Failed => "Failed",
-        ItemState::Uncertain => "Uncertain",
-    }
-}
-
 /// A build's files as its page shows them: its counts, then its files, failures first and written last.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildFiles {
@@ -923,15 +830,6 @@ pub fn troubles(b: &BuildSummary) -> Vec<Trouble> {
         ),
     })
     .collect()
-}
-
-/// The plan's items by kind, the ones a build writes first, leaving out kinds with none.
-pub fn by_kind(items: &[PlanItem]) -> Vec<(ItemKind, Vec<&PlanItem>)> {
-    ItemKind::ALL
-        .into_iter()
-        .map(|kind| (kind, items.iter().filter(|i| i.kind == kind).collect()))
-        .filter(|(_, items): &(ItemKind, Vec<&PlanItem>)| !items.is_empty())
-        .collect()
 }
 
 /// The library folders `selection` can be built into: those bound to its source set and selection profile.
@@ -1254,31 +1152,6 @@ mod tests {
             removed: Vec::new(),
             gone: None,
         }
-    }
-
-    #[test]
-    fn items_are_grouped_by_kind_with_written_ones_first_and_empty_kinds_left_out() {
-        let items = [
-            item("Pong", ItemKind::NoSource),
-            item("Combat", ItemKind::Repack),
-            item("Yars", ItemKind::Copy),
-            item("Adventure", ItemKind::Repack),
-        ];
-
-        let grouped = by_kind(&items);
-
-        let shape: Vec<(ItemKind, Vec<&str>)> = grouped
-            .iter()
-            .map(|(k, items)| (*k, items.iter().map(|i| i.game.as_str()).collect()))
-            .collect();
-        assert_eq!(
-            shape,
-            [
-                (ItemKind::Copy, vec!["Yars"]),
-                (ItemKind::Repack, vec!["Combat", "Adventure"]),
-                (ItemKind::NoSource, vec!["Pong"]),
-            ]
-        );
     }
 
     #[test]

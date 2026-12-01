@@ -413,14 +413,24 @@ pub fn shown_plan(asked: Option<&str>, latest: Option<i64>) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How many of `rows` need a look: their status's tone is review or failed.
+    fn needing_a_look<S: crate::parts::status::Status, T>(rows: &[(S, T)]) -> usize {
+        rows.iter()
+            .filter(|(s, _)| {
+                matches!(
+                    s.look().tone,
+                    crate::parts::status::Tone::Review | crate::parts::status::Tone::Failed
+                )
+            })
+            .count()
+    }
     use stage_select_api::build::IncompleteCounts;
     use stage_select_api::build::{
         BuildState, BuildSummary, CheckSummary, PlanSummary, Stale, UnfinishedBuild,
     };
     use stage_select_api::selection::{SelectionPins, SelectionSummary};
     use stage_select_api::{ProfileVersionRef, Workers};
-
-    use crate::parts::status::needing_a_look;
 
     fn folder() -> LibraryFolder {
         LibraryFolder {
@@ -886,7 +896,7 @@ mod tests {
                 ("a2600", LibraryStatus::NeverBuilt),
             ]
         );
-        assert_eq!(needing_a_look(rows.iter().map(|(s, _)| *s)), 2);
+        assert_eq!(needing_a_look(&rows), 2);
     }
 
     #[test]

@@ -263,7 +263,7 @@ mod tests {
         repair.repair = Some(9);
         assert_eq!(
             Outcome::of(&repair).unwrap().href(),
-            "/systems/Atari%202600?tab=repair&plan=9"
+            "/systems/Atari%202600/repair?plan=9"
         );
 
         assert_eq!(Outcome::of(&job(4, JobState::Queued)), None);

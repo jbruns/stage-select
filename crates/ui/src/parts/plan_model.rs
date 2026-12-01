@@ -105,19 +105,6 @@ pub fn apply_choice<'a, C: Copy + Eq + 'a>(
     outcome
 }
 
-/// The choices every one of `offers` offers, in the first's order: what "apply to all" can set for a kind.
-pub fn offered_by_all<'a, C: Copy + Eq + 'a>(offers: impl IntoIterator<Item = &'a [C]>) -> Vec<C> {
-    let mut offers = offers.into_iter();
-    let Some(first) = offers.next() else {
-        return Vec::new();
-    };
-    let mut common = first.to_vec();
-    for o in offers {
-        common.retain(|c| o.contains(c));
-    }
-    common
-}
-
 /// The choices any of `offers` offers, in the order first met: what can be set for rows of mixed offers.
 pub fn offered_by_any<'a, C: Copy + Eq + 'a>(offers: impl IntoIterator<Item = &'a [C]>) -> Vec<C> {
     let mut any = Vec::new();
@@ -246,21 +233,6 @@ impl<C: Copy + Eq> Picks<C> {
             .into_iter()
             .filter(|(key, c)| self.now(key, *c) != *c)
             .count()
-    }
-
-    /// The choices to plan again with: every item's choice now, from `planned`, where it isn't `default`, the choice an
-    /// item takes when none is asked for.
-    pub fn requested<'a>(
-        &self,
-        planned: impl IntoIterator<Item = (&'a str, C)>,
-        default: C,
-    ) -> BTreeMap<String, C> {
-        planned
-            .into_iter()
-            .map(|(key, c)| (key, self.now(key, c)))
-            .filter(|(_, c)| *c != default)
-            .map(|(key, c)| (key.to_string(), c))
-            .collect()
     }
 }
 
@@ -455,11 +427,9 @@ mod tests {
     }
 
     #[test]
-    fn all_offers_what_every_item_does_and_any_what_one_does() {
+    fn any_offers_what_one_item_does() {
         let offers: [&[u8]; 2] = [&[1, 2, 3], &[3, 2]];
-        assert_eq!(offered_by_all(offers), [2, 3]);
         assert_eq!(offered_by_any(offers), [1, 2, 3]);
-        assert!(offered_by_all::<u8>([]).is_empty());
     }
 
     const RENAMES: Does = Does::new("renames", "entry", "entries");
@@ -532,19 +502,6 @@ mod tests {
         );
         assert_eq!(picks.now("a", 0), 2);
         assert_eq!(picks.now("b", 0), 0);
-    }
-
-    #[test]
-    fn planning_again_asks_for_every_choice_that_isnt_the_default() {
-        let mut picks = Picks::default();
-        picks.pick("a", 1);
-        picks.pick("c", 0);
-        // b keeps what the plan gave it, which isn't the default.
-        let planned = [("a", 0), ("b", 2), ("c", 1)];
-        assert_eq!(
-            picks.requested(planned, 0),
-            BTreeMap::from([("a".to_string(), 1), ("b".to_string(), 2)])
-        );
     }
 
     #[test]

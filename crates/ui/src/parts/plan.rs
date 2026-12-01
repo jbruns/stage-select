@@ -90,11 +90,6 @@ pub fn compare_outcome(a: Option<ItemOutcome>, b: Option<ItemOutcome>) -> std::c
     rank(a).cmp(&rank(b))
 }
 
-/// The kind the URL's `kind` filters a plan review by, and a way to change it.
-pub fn use_kind_filter<K: Status>() -> (Signal<Option<K>>, Callback<Option<K>>) {
-    use_status_filter("kind")
-}
-
 /// The status the URL's `key` filters a list by, and a way to change it: for a strip of counts that filter.
 pub fn use_status_filter<K: Status>(key: &'static str) -> (Signal<Option<K>>, Callback<Option<K>>) {
     use_status_filter_in(None, key)

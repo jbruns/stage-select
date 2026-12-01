@@ -36,7 +36,7 @@ The CHD tests need chdman. They skip without it, except where `CI` is set, where
   release fixtures run when selection is. It prints what it chose and why first.
 - **Paths outside `crates/`:** `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.cargo/` and `.config/` select
   every crate. `third_party/` and the clone-list and curated-list fetch scripts select selection, which compiles their
-  pins in and whose tests read the fixtures; `docs/brand-kit/` selects ui, which compiles its tokens in. Anything else,
+  pins in and whose tests read the fixtures; `DESIGN.md` selects ui, whose theme tests read it. Anything else,
   such as docs, selects nothing.
 - **`--crate X [-- ARGS]`:** clippy and nextest for X alone, X a folder under `crates/` or a package name, with ARGS
   as nextest's filter. Repeat `--crate` for several crates.
