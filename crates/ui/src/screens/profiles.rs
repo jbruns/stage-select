@@ -12,8 +12,7 @@ use stage_select_api::selection::{
 };
 use stage_select_api::{
     Preview, PreviewRequest, ProfileCheck, ProfileFolder, ProfileRecord, ProfileVersion,
-    SaveProfile, SavedProfile, SelectionRecord, SourceSetRecord, SourceSetSystem,
-    StartSelectionFor, Vocabulary,
+    SavedProfile, SelectionRecord, SourceSetRecord, SourceSetSystem, Vocabulary,
 };
 
 use crate::api;
@@ -21,30 +20,31 @@ use crate::app::{Loading, navigator};
 use crate::arcade_model::{arcade_systems, stray_arcade_problem, use_global_arcade};
 use crate::events::use_live;
 use crate::model::{revision_label, short_sha, when};
+use crate::parts::choice::Choice;
 use crate::parts::help::Help;
-use crate::parts::layout::Crumbs;
 use crate::parts::list::{Clip, Column, List, ListRow, Width, last_good_rows};
 use crate::parts::message::{Message, MessageKind, Problem};
 use crate::parts::outcome::JobOutcome;
 use crate::parts::overlay::Drawer;
 use crate::parts::pending::Pending;
 use crate::parts::status::{GroupStatus, StatusCount};
-use crate::parts::tabs::{Tab, Tabs, use_tab, use_tab_keyed};
+use crate::parts::tabs::{Tab, Tabs, use_tab_keyed};
+use crate::parts::url_state::use_query_edit;
+use crate::profiles_model::{
+    DEFAULTS_LABEL, SCOPE_KEY, Scope, comparison_line, profile_href, profile_line, save_label,
+    save_request, saved_line, scope_systems, unsaved_changes, unsaved_line, uses_line,
+};
 use crate::screens::arcade_settings::ArcadeSettingsForm;
 use crate::screens::selection::{ChangesTable, ReleasesPanel, SelectionForm};
 use crate::selection_model::{
-    SelectionIndex, Setting, Source, add_item, group_counts, lines, move_item, on_newest,
-    preview_set, reset_global, reset_system, system_tabs, use_global_settings,
+    SelectionIndex, Setting, Source, add_item, group_counts, lines, move_item, preview_set,
+    reset_global, reset_system, use_global_settings,
 };
 
 /// How long the editor waits after an edit before checking it and previewing it.
 const DEBOUNCE: Duration = Duration::from_millis(500);
 /// A preview slower than this switches its source set to the Preview button.
 const SLOW_PREVIEW_MS: u64 = 2000;
-
-fn profile_href(name: &str) -> String {
-    format!("/profiles/{}", api::segment(name))
-}
 
 pub fn category_label(category: Category) -> &'static str {
     match category {
@@ -70,219 +70,130 @@ pub fn category_label(category: Category) -> &'static str {
     }
 }
 
-/// The selection profiles, newest version of each.
-#[derive(Clone, PartialEq)]
-struct ProfileItem(ProfileRecord);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProfileCol {
-    Name,
-    Version,
-    Folders,
-    OnNewest,
-    Saved,
-    SavedBy,
-}
-
-impl ListRow for ProfileItem {
-    type Col = ProfileCol;
-    const COLUMNS: &'static [ProfileCol] = &[
-        ProfileCol::Name,
-        ProfileCol::Version,
-        ProfileCol::Folders,
-        ProfileCol::OnNewest,
-        ProfileCol::Saved,
-        ProfileCol::SavedBy,
-    ];
-
-    fn column(col: ProfileCol) -> Column {
-        match col {
-            ProfileCol::Name => Column::new(
-                "name",
-                "Selection profile",
-                Width::Flex {
-                    min: 14.0,
-                    share: 3,
-                },
-            )
-            .sortable(),
-            ProfileCol::Version => Column::new("version", "Version", Width::Fixed(5.5))
-                .numeric()
-                .sortable()
-                .hint("Its newest version"),
-            ProfileCol::Folders => Column::new("folders", "Library folders", Width::Fixed(8.5))
-                .numeric()
-                .sortable()
-                .hint("The library folders that use it"),
-            ProfileCol::OnNewest => Column::new("on-newest", "On newest", Width::Fixed(7.5))
-                .numeric()
-                .sortable()
-                .hint("The library folders last built with its newest version"),
-            ProfileCol::Saved => Column::new("saved", "Saved", Width::Fixed(11.0)).sortable(),
-            ProfileCol::SavedBy => {
-                Column::new("saved-by", "Saved by", Width::Flex { min: 8.0, share: 1 }).sortable()
-            }
-        }
-    }
-
-    fn key(&self) -> String {
-        self.0.name.clone()
-    }
-
-    fn title(&self) -> String {
-        self.0.name.clone()
-    }
-
-    fn search(&self) -> String {
-        let saved_by = self.0.latest.as_ref().map(|v| v.saved_by.as_str());
-        format!("{} {}", self.0.name, saved_by.unwrap_or_default())
-    }
-
-    fn cell(&self, col: ProfileCol) -> AnyView {
-        let latest = self.0.latest.as_ref();
-        match col {
-            ProfileCol::Name => {
-                let retired = self
-                    .0
-                    .retired_at
-                    .is_some()
-                    .then(|| view! { " " <span class="tag">"Retired"</span> });
-                view! { <Clip text=self.0.name.clone() /> {retired} }.into_any()
-            }
-            ProfileCol::Version => latest
-                .map_or("—".to_string(), |v| v.version.to_string())
-                .into_any(),
-            ProfileCol::Folders => self.0.library_folders.len().to_string().into_any(),
-            ProfileCol::OnNewest => {
-                if self.0.library_folders.is_empty() {
-                    "—".into_any()
-                } else {
-                    on_newest(&self.0).to_string().into_any()
-                }
-            }
-            ProfileCol::Saved => latest
-                .map(|v| view! { <Clip text=when(&v.saved_at) /> })
-                .into_any(),
-            ProfileCol::SavedBy => latest
-                .map(|v| view! { <Clip text=v.saved_by.clone() /> })
-                .into_any(),
-        }
-    }
-
-    fn compare(&self, other: &Self, col: ProfileCol) -> std::cmp::Ordering {
-        let (a, b) = (self.0.latest.as_ref(), other.0.latest.as_ref());
-        match col {
-            ProfileCol::Name => self.0.name.to_lowercase().cmp(&other.0.name.to_lowercase()),
-            ProfileCol::Version => a.map(|v| v.version).cmp(&b.map(|v| v.version)),
-            ProfileCol::Folders => self
-                .0
-                .library_folders
-                .len()
-                .cmp(&other.0.library_folders.len()),
-            ProfileCol::OnNewest => on_newest(&self.0).cmp(&on_newest(&other.0)),
-            ProfileCol::Saved => a.map(|v| &v.saved_at).cmp(&b.map(|v| &v.saved_at)),
-            ProfileCol::SavedBy => a.map(|v| &v.saved_by).cmp(&b.map(|v| &v.saved_by)),
-        }
-    }
-
-    fn href(&self) -> Option<String> {
-        Some(profile_href(&self.0.name))
-    }
-}
-
-fn profile_detail(item: ProfileItem) -> AnyView {
-    let record = item.0;
-    let latest = record.latest.clone();
-    view! {
-        <dl class="facts">
-            {match latest {
-                Some(v) => view! {
-                    <dt>"Newest version"</dt>
-                    <dd>{v.version}</dd>
-                    <dt>"Saved"</dt>
-                    <dd>{when(&v.saved_at)} " by " {v.saved_by.clone()}</dd>
-                }
-                .into_any(),
-                None => view! {
-                    <dt>"Newest version"</dt>
-                    <dd>"Not saved yet"</dd>
-                }
-                .into_any(),
-            }}
-            <dt>"Created"</dt>
-            <dd>{when(&record.created_at)}</dd>
-            {record.retired_at.map(|at| view! {
-                <dt>"Retired"</dt>
-                <dd>{format!("{}: hidden from new choices, its versions kept", when(&at))}</dd>
-            })}
-        </dl>
-    }
-    .into_any()
-}
-
+/// The page's head: its title, and the open profile's save, discard and count of unsaved changes beside "New
+/// profile".
 #[component]
-pub fn Profiles() -> impl IntoView {
-    let profiles = LocalResource::new(|| api::get::<Vec<ProfileRecord>>("/profiles"));
-    let rows = Signal::derive(move || {
-        Arc::new(
-            profiles
-                .get()
-                .and_then(Result::ok)
-                .unwrap_or_default()
-                .into_iter()
-                .map(ProfileItem)
-                .collect::<Vec<_>>(),
-        )
-    });
+fn ProfilesHead(#[prop(optional, into)] actions: Option<ViewFn>) -> impl IntoView {
     view! {
         <header class="page-head top">
             <div class="page-title">
                 <h1>"Selection profiles"</h1>
             </div>
             <div class="page-actions">
-                <A href="/new-profile" attr:class="button primary">
-                    "New selection profile"
-                </A>
+                {actions.map(|a| a.run())}
+                <A href="/new-profile" attr:class="button">"New profile"</A>
             </div>
         </header>
-        {move || match profiles.get() {
-            None => view! { <Loading what="the selection profiles" /> }.into_any(),
-            Some(Err(message)) => view! { <Problem message /> }.into_any(),
-            Some(Ok(list)) if list.is_empty() => {
-                view! {
-                    <p class="note">
-                        "You have no selection profile yet. Start from the defaults: preview what they select, change anything you like, then confirm."
-                    </p>
-                }
-                    .into_any()
-            }
-            Some(Ok(_)) => ().into_any(),
-        }}
-        <List
-            id="profiles"
-            label="Selection profiles"
-            rows
-            empty="No selection profiles yet."
-            placeholder="Filter by name or who saved it"
-            detail=Callback::new(profile_detail)
-        />
+    }
+}
+
+/// The profiles, in the page's first column: each a link to its editor, the open one marked current. It reads them
+/// again after every write, so that a save shows its new version here.
+#[component]
+fn ProfileNav(#[prop(into)] current: Option<String>) -> impl IntoView {
+    let writes = api::writes();
+    let profiles = LocalResource::new(move || {
+        writes.track();
+        api::get::<Vec<ProfileRecord>>("/profiles")
+    });
+    let loaded = last_good_rows(move || profiles.get());
+    let current = StoredValue::new(current);
+    view! {
+        <nav class="pane plist" aria-labelledby="plist-title">
+            <div class="pane-head">
+                <h2 id="plist-title">"Profiles"</h2>
+            </div>
+            {move || match profiles.get() {
+                None => view! { <Loading what="the selection profiles" /> }.into_any(),
+                Some(Err(message)) => view! { <Problem message /> }.into_any(),
+                Some(Ok(_)) => ().into_any(),
+            }}
+            <ul>
+                {move || {
+                    let rows = loaded.get();
+                    rows.iter()
+                        .cloned()
+                        .map(|record| {
+                            let here = current.with_value(|c| c.as_deref() == Some(record.name.as_str()));
+                            let retired = record
+                                .retired_at
+                                .is_some()
+                                .then(|| view! { " " <span class="tag">"Retired"</span> });
+                            view! {
+                                <li>
+                                    <A
+                                        href=profile_href(&record.name)
+                                        attr:aria-current=here.then_some("page")
+                                    >
+                                        <span class="plist-name">{record.name.clone()} {retired}</span>
+                                        <small class="data">{profile_line(&record)}</small>
+                                    </A>
+                                </li>
+                            }
+                        })
+                        .collect_view()
+                }}
+            </ul>
+            {move || {
+                profiles
+                    .get()
+                    .and_then(Result::ok)
+                    .filter(Vec::is_empty)
+                    .map(|_| view! { <p class="note">"No selection profiles yet."</p> })
+            }}
+        </nav>
+    }
+}
+
+/// The help every Profiles page ends with.
+#[component]
+fn ProfileHelp() -> impl IntoView {
+    view! {
         <Help summary="What a selection profile is">
             <p>
                 "A selection profile holds your settings for choosing one version per game, and your choices where \
-                you want something else. Every save is kept as a new version. A library folder built with an older \
-                version isn't on the newest until you plan and run its next build."
+                you want something else. Its defaults apply to every system; a system's own settings replace them \
+                there. Every save is kept as a new version. A library folder built with an older version isn't on \
+                the newest until you plan and run its next build."
             </p>
         </Help>
+    }
+}
+
+/// The profiles, with none open.
+#[component]
+pub fn Profiles() -> impl IntoView {
+    view! {
+        <ProfilesHead />
+        <div class="profiles-work none-open">
+            <ProfileNav current=None />
+            <section class="pane" aria-labelledby="none-open-title">
+                <div class="pane-head">
+                    <h2 id="none-open-title">"No profile open"</h2>
+                </div>
+                <div class="pane-body">
+                    <p class="note">
+                        "Choose a profile to edit its settings and preview what it selects. To make a new one, \
+                        choose New profile: it starts from the defaults, and you preview what they select, change \
+                        anything you like, then confirm."
+                    </p>
+                </div>
+            </section>
+        </div>
+        <ProfileHelp />
     }
 }
 
 /// The first run: an unsaved draft with no settings, which means the defaults.
 #[component]
 pub fn NewProfile() -> impl IntoView {
-    view! { <Editor name=None initial=None /> }
+    view! {
+        <Editor name=None initial=None />
+        <ProfileHelp />
+    }
 }
 
-/// One selection profile: its editor on the newest version, and its versions.
+/// One selection profile: its editor on the newest version and its preview, then what uses it and retiring it.
 #[component]
 pub fn ProfileScreen() -> impl IntoView {
     let params = use_params_map();
@@ -300,36 +211,48 @@ pub fn ProfileScreen() -> impl IntoView {
         let version = q.get("saved")?.parse::<u32>().ok()?;
         Some((version, q.get("job").and_then(|j| j.parse::<i64>().ok())))
     });
-    move || {
-        match record.get() {
-        None => view! { <Loading what="the selection profile" /> }.into_any(),
-        Some(Err(message)) => view! {
-            <h1>"Selection profile"</h1>
-            <Problem message />
+    let retiring = RwSignal::new(false);
+    move || match record.get() {
+        None => view! {
+            <ProfilesHead />
+            <Loading what="the selection profile" />
         }
         .into_any(),
-        Some(Ok(record)) => {
-            view! {
-                {move || just_saved
-                    .get()
-                    .map(|(version, job)| {
-                        view! {
-                            <Message kind=MessageKind::DONE>{format!("Saved version {version}.")}</Message>
-                            {job.map(|job| view! { <JobOutcome job /> })}
-                        }
-                    })}
-                <Editor name=Some(record.name.clone()) initial=record.latest.clone() />
-                <Uses record=record.clone() />
-                <Retirement record refresh />
-            }
-            .into_any()
+        Some(Err(message)) => view! {
+            <ProfilesHead />
+            <div class="profiles-work none-open">
+                <ProfileNav current=Some(name.get_untracked()) />
+                <section class="pane">
+                    <Problem message />
+                </section>
+            </div>
         }
-    }
+        .into_any(),
+        Some(Ok(record)) => view! {
+            <Editor
+                name=Some(record.name.clone())
+                initial=record.latest.clone()
+                record=record.clone()
+                on_retire=Callback::new(move |()| {
+                    retiring.set(true);
+                    request_animation_frame(|| {
+                        if let Some(fold) = document().get_element_by_id("retire") {
+                            fold.scroll_into_view();
+                        }
+                    });
+                })
+                saved_before=Signal::derive(move || just_saved.get())
+            />
+            <Uses record=record.clone() />
+            <Retirement record refresh open=retiring />
+            <ProfileHelp />
+        }
+        .into_any(),
     }
 }
 
-/// What uses the profile, in tabs beside its editor: the library folders bound to it, its previews and its versions.
-/// The tabs live in the URL's `uses`, so that opening one leaves the editor's own tab and its draft in place.
+/// What uses the profile, in tabs under its editor: the library folders bound to it, its previews and its versions.
+/// The tabs live in the URL's `uses`, so that opening one leaves the editor's scope and its draft in place.
 ///
 /// It reads the profile again after every write and settled job, from `record` on, so that a save or a build shows
 /// which folders are on the newest version; the editor, which owns the draft, is left alone.
@@ -366,7 +289,7 @@ fn Uses(record: ProfileRecord) -> impl IntoView {
         .collect::<Vec<_>>()
     });
     view! {
-        <section class="uses" aria-label="What uses this profile">
+        <section class="uses" id="uses" aria-label="What uses this profile">
             <Tabs label="What uses this profile" tabs />
             {move || {
                 let name = record.with_untracked(|r| r.name.clone());
@@ -500,7 +423,11 @@ fn Folders(record: Signal<ProfileRecord>) -> impl IntoView {
 /// Retiring the profile, which hides it from new choices and keeps its versions for the selections that used them,
 /// or restoring it.
 #[component]
-fn Retirement(record: ProfileRecord, refresh: RwSignal<u64>) -> impl IntoView {
+fn Retirement(
+    record: ProfileRecord,
+    refresh: RwSignal<u64>,
+    open: RwSignal<bool>,
+) -> impl IntoView {
     let problem = RwSignal::new(None::<String>);
     let retired = record.retired_at.clone();
     let path = format!(
@@ -538,7 +465,20 @@ fn Retirement(record: ProfileRecord, refresh: RwSignal<u64>) -> impl IntoView {
         ),
     };
     view! {
-        <details class="lifecycle">
+        <details
+            class="lifecycle"
+            id="retire"
+            prop:open=open
+            on:toggle=move |ev| {
+                use wasm_bindgen::JsCast;
+                if let Some(d) = ev
+                    .target()
+                    .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                {
+                    open.set(d.has_attribute("open"));
+                }
+            }
+        >
             <summary>{label}</summary>
             <p>{lede}</p>
             <button type="button" on:click=act>{label}</button>
@@ -843,6 +783,9 @@ fn Versions(name: String) -> impl IntoView {
     }
 }
 
+/// A new profile's first save, from the URL: the version it made, and the selection job it queued.
+type JustSaved = (u32, Option<i64>);
+
 /// Runs `f` once edits have paused for [`DEBOUNCE`], unless the editor is gone by then.
 fn debouncer(f: impl Fn() + Clone + 'static) -> impl Fn() + Clone + 'static {
     let pending = StoredValue::new(None::<TimeoutHandle>);
@@ -859,26 +802,42 @@ fn debouncer(f: impl Fn() + Clone + 'static) -> impl Fn() + Clone + 'static {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 enum PreviewMode {
     Live,
     /// Previews of this source set were slow, so they run on the Preview button.
     Button,
 }
 
-/// The editor: global settings and a tab per system, checked and previewed live, saved as a new version.
+/// The editor: the page's head with Save, the profiles, the open profile's settings for the scope in the URL (its
+/// defaults or one system's), and a live preview of the unsaved changes against a source set you pick.
 #[component]
-fn Editor(name: Option<String>, initial: Option<ProfileVersion>) -> impl IntoView {
+fn Editor(
+    name: Option<String>,
+    initial: Option<ProfileVersion>,
+    /// The saved profile, for what its editor's foot says uses it; none for a new one.
+    #[prop(optional)]
+    record: Option<ProfileRecord>,
+    /// Opens the fold that retires the profile.
+    #[prop(optional)]
+    on_retire: Option<Callback<()>>,
+    /// The version a new profile's first save made, and the selection job it queued, from the URL.
+    #[prop(optional)]
+    saved_before: Option<Signal<Option<JustSaved>>>,
+) -> impl IntoView {
     let go = navigator();
     let existing = name.is_some();
+    let current = name.clone();
     let name = RwSignal::new(name.unwrap_or_else(|| "Default".to_string()));
     let base = RwSignal::new(initial.as_ref().map(|v| v.version));
+    let latest = StoredValue::new(initial.clone());
     let saved = RwSignal::new(initial.map(|v| v.profile).unwrap_or_default());
     let profile = RwSignal::new(saved.get_untracked());
-    let dirty = Memo::new(move |_| profile.with(|p| saved.with(|s| p != s)));
+    let changes = Memo::new(move |_| profile.with(|p| saved.with(|s| unsaved_changes(s, p))));
+    let dirty = Memo::new(move |_| changes.get() > 0);
     let vocabulary = LocalResource::new(|| api::get::<Vocabulary>("/vocabulary"));
     let sets = LocalResource::new(|| api::get::<Vec<SourceSetRecord>>("/source-sets"));
-    // The system of every registered source set, so that each has a tab before anything was previewed. Without
+    // The system of every registered source set, so that each is a scope before anything was previewed. Without
     // the engine there are none, and the preview says why.
     let registered = LocalResource::new(|| api::get::<Vec<SourceSetSystem>>("/systems"));
     let set = RwSignal::new(String::new());
@@ -961,6 +920,19 @@ fn Editor(name: Option<String>, initial: Option<ProfileVersion>) -> impl IntoVie
         }
     });
 
+    // The scope lives in the URL's `system`, so that a link can open one system's settings and a reload keeps it.
+    let query = use_query_map();
+    let edit_query = use_query_edit();
+    let scope = Memo::new(move |_| {
+        query.with(|q| Scope::from_query(q.latest_values().map(|(k, v)| (k.as_ref(), v))))
+    });
+    let choose_scope = move |next: Scope| {
+        edit_query.run(vec![
+            (SCOPE_KEY, next.system().map(str::to_owned)),
+            ("tab", None),
+        ]);
+    };
+
     let previewed_system = Memo::new(move |_| {
         preview.with(|p| {
             p.as_ref()?
@@ -973,17 +945,19 @@ fn Editor(name: Option<String>, initial: Option<ProfileVersion>) -> impl IntoVie
     let registered = Memo::new(move |_| registered.get().and_then(Result::ok).unwrap_or_default());
     let systems = Memo::new(move |_| {
         let previewed = previewed_system.get();
+        let scope = scope.get();
         registered.with(|r| {
             profile.with(|p| {
-                system_tabs(
+                scope_systems(
                     p,
                     r.iter().filter_map(|s| s.system.as_deref()),
                     previewed.as_deref(),
+                    &scope,
                 )
             })
         })
     });
-    // The systems of Arcade DATs, whose tabs hold the arcade settings in place of the Retool ones.
+    // The systems of Arcade DATs, whose settings are the arcade selector's.
     let arcade = Memo::new(move |_| {
         let previewed = preview.with(|p| match p {
             Some(Ok(p)) if p.selection.pins.arcade.is_some() => Some(p.selection.system.clone()),
@@ -991,24 +965,10 @@ fn Editor(name: Option<String>, initial: Option<ProfileVersion>) -> impl IntoVie
         });
         registered.with(|r| profile.with(|p| arcade_systems(r, previewed.as_deref(), p)))
     });
-    let url_tab = use_tab();
-    let tab = Memo::new(move |_| url_tab.current());
-    let settings_tabs = Signal::derive(move || {
-        let open = tab.get();
-        std::iter::once(Tab::new(
-            url_tab.href(None),
-            "Global settings",
-            open.is_none(),
-        ))
-        .chain(systems.get().into_iter().map(|system| {
-            let current = open.as_deref() == Some(system.as_str());
-            Tab::new(url_tab.href(Some(&system)), system, current)
-        }))
-        .collect::<Vec<_>>()
-    });
-    // A system's tab previews against its source set, once the systems are known; otherwise the first source set.
+    // A system's settings preview against its source set, once the systems are known; otherwise the first source
+    // set.
     Effect::new(move || {
-        let open = tab.get();
+        let scope = scope.get();
         let first = sets.with(|s| match s {
             Some(Ok(sets)) => sets.first().map(|s| s.name.clone()),
             _ => None,
@@ -1018,7 +978,7 @@ fn Editor(name: Option<String>, initial: Option<ProfileVersion>) -> impl IntoVie
             _ => None,
         });
         let next = set.with_untracked(|current| {
-            preview_set(current, open.as_deref(), known.as_deref(), first.as_deref())
+            preview_set(current, scope.system(), known.as_deref(), first.as_deref())
         });
         if let Some(next) = next {
             set.set(next);
@@ -1030,18 +990,12 @@ fn Editor(name: Option<String>, initial: Option<ProfileVersion>) -> impl IntoVie
     let saving = RwSignal::new(false);
     let save = move |_| {
         let target = name.get_untracked().trim().to_string();
-        let request = SaveProfile {
-            profile: profile.get_untracked(),
-            base_version: base.get_untracked(),
-            queue: if queue.get_untracked() && !set.get_untracked().is_empty() {
-                vec![StartSelectionFor {
-                    source_set: set.get_untracked(),
-                    revision: None,
-                }]
-            } else {
-                Vec::new()
-            },
-        };
+        let then_select = queue.get_untracked().then(|| set.get_untracked());
+        let request = save_request(
+            profile.get_untracked(),
+            base.get_untracked(),
+            then_select.as_deref(),
+        );
         let path = format!("{}/versions", profile_href(&target));
         saving.set(true);
         leptos::task::spawn_local(async move {
@@ -1062,230 +1016,330 @@ fn Editor(name: Option<String>, initial: Option<ProfileVersion>) -> impl IntoVie
                 }
                 Ok(done) => {
                     base.set(Some(done.version.version));
+                    latest.set_value(Some(done.version.clone()));
                     saved.set(done.version.profile.clone());
                     outcome.set(Some(Ok(done)));
                 }
+                // A refusal, such as another version saved meanwhile, keeps your changes in the editor.
                 Err(message) => outcome.set(Some(Err(message))),
             }
         });
     };
-    let save_label = move || match base.get() {
-        None => "Confirm and save version 1".to_string(),
-        Some(v) => format!("Save version {}", v + 1),
+    let can_save = move || {
+        !saving.get()
+            && problems.with(Vec::is_empty)
+            && !name.with(|n| n.trim().is_empty())
+            && (base.get().is_none() || dirty.get())
+    };
+    let reset = move |_| {
+        let scope = scope.get_untracked();
+        profile.update(|p| match scope.system() {
+            None => reset_global(p),
+            Some(system) => reset_system(p, system),
+        });
     };
 
+    let head_actions = ViewFn::from(move || {
+        view! {
+            <span class="note" aria-live="polite">
+                {move || unsaved_line(changes.get())}
+            </span>
+            <button type="button" class="primary" disabled=move || !can_save() on:click=save>
+                {move || save_label(base.get())}
+            </button>
+            <button
+                type="button"
+                disabled=move || !dirty.get()
+                on:click=move |_| profile.set(saved.get_untracked())
+            >
+                "Discard changes"
+            </button>
+        }
+    });
+
+    let record = StoredValue::new(record);
     view! {
-        <Crumbs
-            trail=vec![("/profiles".to_string(), "Selection profiles".to_string())]
-            here=if existing { name.get_untracked() } else { "New selection profile".to_string() }
-        />
-        <h1>
-            {move || {
-                if existing { format!("Selection profile {}", name.get()) } else { "New selection profile".to_string() }
-            }}
-        </h1>
-        <p class="lede">
-            {move || match base.get() {
-                None => {
-                    "An unsaved draft with no settings, so the defaults apply. Preview what it selects, change anything you like, then confirm to save version 1.".to_string()
-                }
-                Some(v) if dirty.get() => format!("Editing version {v}. You have unsaved changes."),
-                Some(v) => format!("Version {v}, the newest."),
-            }}
-        </p>
-        {(!existing)
-            .then(|| {
-                view! {
-                    <form class="form" on:submit=|ev| ev.prevent_default()>
-                        <label>
-                            "Name"
-                            <input
-                                type="text"
-                                prop:value=name
-                                on:input=move |ev| name.set(event_target_value(&ev))
-                                maxlength="100"
-                            />
-                        </label>
-                    </form>
-                }
-            })}
-        <div class="editor-split">
-        <div class="editor-settings">
+        <ProfilesHead actions=head_actions />
         {move || {
-            let problems = problems.get();
-            (!problems.is_empty())
-                .then(|| {
+            saved_before
+                .and_then(|s| s.get())
+                .map(|(version, job)| {
                     view! {
-                        <Message kind=MessageKind::PROBLEM>
-                            <p>"These settings can't be used yet:"</p>
-                            <ul>{problems.into_iter().map(|p| view! { <li>{p}</li> }).collect_view()}</ul>
-                        </Message>
+                        <Message kind=MessageKind::DONE>{format!("Saved version {version}.")}</Message>
+                        {job.map(|job| view! { <JobOutcome job /> })}
                     }
                 })
         }}
-        <Tabs label="Settings" tabs=settings_tabs />
         {move || {
-            let vocabulary = vocabulary.get().and_then(Result::ok);
-            match (tab.get(), vocabulary) {
-                (_, None) => view! { <Loading what="the names you can use" /> }.into_any(),
-                (None, Some(vocabulary)) => {
-                    view! { <GlobalSettings profile vocabulary=Arc::new(vocabulary) /> }.into_any()
-                }
-                (Some(system), Some(_)) if arcade.with(|a| a.contains(&system)) => {
-                    view! { <ArcadeSettingsForm profile system /> }.into_any()
-                }
-                (Some(system), Some(vocabulary)) => {
-                    view! { <SystemSettingsForm profile system vocabulary=Arc::new(vocabulary) /> }
-                        .into_any()
-                }
-            }
-        }}
-
-        <section class="staged" aria-labelledby="save-title">
-            <h2 id="save-title">{move || if base.get().is_none() { "Confirm" } else { "Save" }}</h2>
-            <div class="actions">
-                <label class="inline">
-                    <input
-                        type="checkbox"
-                        prop:checked=queue
-                        on:change=move |ev| queue.set(event_target_checked(&ev))
-                    />
-                    {move || {
-                        let s = set.get();
-                        if s.is_empty() {
-                            "Then make a selection (register a source set first)".to_string()
-                        } else {
-                            format!("Then make a selection for {s}")
-                        }
-                    }}
-                </label>
-                <button
-                    type="button"
-                    class="primary"
-                    disabled=move || {
-                        saving.get() || !problems.with(Vec::is_empty) || name.with(|n| n.trim().is_empty())
-                            || (base.get().is_some() && !dirty.get())
-                    }
-                    on:click=save
-                >
-                    {save_label}
-                </button>
-                <button
-                    type="button"
-                    disabled=move || !dirty.get()
-                    on:click=move |_| profile.set(saved.get_untracked())
-                >
-                    "Discard changes"
-                </button>
-            </div>
-            {move || {
-                outcome
-                    .get()
-                    .map(|outcome| match outcome {
-                        Ok(done) => {
-                            let message = if done.created {
-                                format!("Saved version {}.", done.version.version)
-                            } else {
-                                format!(
-                                    "Nothing changed, so no new version was saved; version {} stays the newest.",
-                                    done.version.version,
-                                )
-                            };
-                            view! {
-                                <Message kind=MessageKind::DONE>{message}</Message>
-                                {done
-                                    .jobs
-                                    .into_iter()
-                                    .map(|job| view! { <JobOutcome job=job.id seed=job /> })
-                                    .collect_view()}
-                            }
-                                .into_any()
-                        }
-                        Err(message) => view! { <Problem message /> }.into_any(),
-                    })
-            }}
-        </section>
-
-        </div>
-        <section class="editor-preview" aria-labelledby="preview-title">
-            <h2 id="preview-title">"Selection preview"</h2>
-            <form class="form" on:submit=move |ev| {
-                ev.prevent_default();
-                run_preview();
-            }>
-                <label>
-                    "Source set"
-                    <select prop:value=set on:change=move |ev| set.set(event_target_value(&ev))>
-                        {move || {
-                            sets.get()
-                                .and_then(Result::ok)
-                                .unwrap_or_default()
+            outcome
+                .get()
+                .map(|outcome| match outcome {
+                    Ok(done) => {
+                        let line = saved_line(&done);
+                        view! {
+                            <Message kind=MessageKind::DONE>{line}</Message>
+                            {done
+                                .jobs
                                 .into_iter()
-                                .map(|s| {
-                                    let name = s.name;
-                                    view! { <option value=name.clone()>{name.clone()}</option> }
-                                })
-                                .collect_view()
-                        }}
-                    </select>
-                </label>
-                <button type="submit" disabled=move || set.with(String::is_empty)>
-                    "Preview"
-                </button>
-            </form>
-            <p class="note">
-                {move || {
-                    if mode.get() == PreviewMode::Button {
-                        "Previews of this source set take more than 2 seconds, so they run when you press Preview."
-                    } else {
-                        "The preview follows your edits. Nothing is saved until you save."
-                    }
-                }}
-            </p>
-            <Pending
-                pending=running
-                status=Signal::derive(move || format!("Previewing what this profile keeps from {}…", set.get()))
-                problem=Signal::derive(move || preview.with(|p| p.as_ref().and_then(|p| p.as_ref().err().cloned())))
-            >
-                {move || match preview.get() {
-                    None => {
-                        sets.get()
-                            .and_then(Result::ok)
-                            .filter(Vec::is_empty)
-                            .map(|_| {
-                                view! { <p class="note">"Register a source set to preview what this profile selects."</p> }
-                            })
+                                .map(|job| view! { <JobOutcome job=job.id seed=job /> })
+                                .collect_view()}
+                        }
                             .into_any()
                     }
-                    Some(Err(_)) => ().into_any(),
-                    Some(Ok(p)) => view! { <PreviewView preview=p /> }.into_any(),
-                }}
-            </Pending>
-            {move || {
-                (existing && !set.with(String::is_empty))
-                    .then(|| {
-                        let href = format!(
-                            "/selections/new?profile={}&source_set={}",
-                            api::segment(&name.get()),
-                            api::segment(&set.get()),
-                        );
+                    Err(message) => view! { <Problem message /> }.into_any(),
+                })
+        }}
+        <div class="profiles-work">
+            <ProfileNav current=current />
+            <section class="pane profile-editor" aria-labelledby="editor-title">
+                <div class="pane-head">
+                    {if existing {
+                        view! { <h2 id="editor-title">{move || name.get()}</h2> }.into_any()
+                    } else {
                         view! {
-                            <p class="note">
-                                "To keep this preview and review it one game group at a time, save, then "
-                                <A href=href>"preview a selection"</A>
-                                "."
+                            <h2 id="editor-title">"New profile"</h2>
+                            <label class="name-field">
+                                "Name"
+                                <input
+                                    type="text"
+                                    prop:value=name
+                                    on:input=move |ev| name.set(event_target_value(&ev))
+                                    maxlength="100"
+                                />
+                            </label>
+                        }
+                            .into_any()
+                    }}
+                    <span class="sum">
+                        {move || match base.get() {
+                            None => {
+                                "An unsaved draft with no settings, so the defaults apply.".to_string()
+                            }
+                            Some(v) if dirty.get() => format!("Editing version {v}."),
+                            Some(v) => {
+                                latest
+                                    .with_value(|l| {
+                                        l.as_ref()
+                                            .map(|l| {
+                                                format!(
+                                                    "Version {v}, the newest, saved {} by {}.",
+                                                    when(&l.saved_at),
+                                                    l.saved_by,
+                                                )
+                                            })
+                                    })
+                                    .unwrap_or_else(|| format!("Version {v}, the newest."))
+                            }
+                        }}
+                    </span>
+                    <div class="right">
+                        <label for="scope">"Settings for"</label>
+                        <select
+                            id="scope"
+                            prop:value=move || {
+                                // Again once the options are in, so that the scope stays chosen.
+                                systems.track();
+                                scope.with(Scope::choice)
+                            }
+                            on:change=move |ev| choose_scope(Scope::from_choice(&event_target_value(&ev)))
+                        >
+                            <option value="" selected=move || scope.with(|c| *c == Scope::Defaults)>
+                                {DEFAULTS_LABEL}
+                            </option>
+                            {move || {
+                                systems
+                                    .get()
+                                    .into_iter()
+                                    .map(|s| {
+                                        let chosen = s.clone();
+                                        view! {
+                                            <option
+                                                value=s.clone()
+                                                selected=move || scope.with(|c| c.system() == Some(chosen.as_str()))
+                                            >
+                                                {s.clone()}
+                                            </option>
+                                        }
+                                    })
+                                    .collect_view()
+                            }}
+                        </select>
+                        <button type="button" class="small" on:click=reset>
+                            "Reset to defaults"
+                        </button>
+                    </div>
+                </div>
+                {move || {
+                    let problems = problems.get();
+                    (!problems.is_empty())
+                        .then(|| {
+                            view! {
+                                <Message kind=MessageKind::PROBLEM>
+                                    <p>"These settings can't be used yet:"</p>
+                                    <ul>{problems.into_iter().map(|p| view! { <li>{p}</li> }).collect_view()}</ul>
+                                </Message>
+                            }
+                        })
+                }}
+                <div class="pane-body">
+                    {move || {
+                        let vocabulary = vocabulary.get().and_then(Result::ok);
+                        match (scope.get(), vocabulary) {
+                            (_, None) => view! { <Loading what="the names you can use" /> }.into_any(),
+                            (Scope::Defaults, Some(vocabulary)) => {
+                                view! { <GlobalSettings profile vocabulary=Arc::new(vocabulary) /> }.into_any()
+                            }
+                            (Scope::System(system), Some(_)) if arcade.with(|a| a.contains(&system)) => {
+                                view! { <ArcadeSettingsForm profile system /> }.into_any()
+                            }
+                            (Scope::System(system), Some(vocabulary)) => {
+                                view! {
+                                    <SystemSettingsForm profile system vocabulary=Arc::new(vocabulary) />
+                                }
+                                    .into_any()
+                            }
+                        }
+                    }}
+                </div>
+                {record
+                    .get_value()
+                    .map(|record| {
+                        let versions = record.latest.as_ref().map_or(0, |v| v.version);
+                        let uses = use_tab_keyed("uses");
+                        view! {
+                            <p class="pane-foot">
+                                <a href=format!("{}#uses", uses.href(None))>{uses_line(&record)}</a>
+                                <a href=format!("{}#uses", uses.href(Some("versions")))>
+                                    {match versions {
+                                        1 => "1 version saved".to_string(),
+                                        n => format!("{n} versions saved"),
+                                    }}
+                                </a>
+                                <span>{format!("Created {}", when(&record.created_at))}</span>
+                                {on_retire
+                                    .map(|retire| {
+                                        let label = if record.retired_at.is_some() {
+                                            "Restore this profile…"
+                                        } else {
+                                            "Retire this profile…"
+                                        };
+                                        view! {
+                                            <button
+                                                type="button"
+                                                class="link-button"
+                                                on:click=move |_| retire.run(())
+                                            >
+                                                {label}
+                                            </button>
+                                        }
+                                    })}
                             </p>
                         }
-                    })
-            }}
-        </section>
+                    })}
+            </section>
+            <section class="pane profile-preview" aria-labelledby="preview-title">
+                <form
+                    class="pane-head"
+                    on:submit=move |ev| {
+                        ev.prevent_default();
+                        run_preview();
+                    }
+                >
+                    <h2 id="preview-title">"Preview"</h2>
+                    <div class="right">
+                        <label for="against">"Against"</label>
+                        <select id="against" prop:value=set on:change=move |ev| set.set(event_target_value(&ev))>
+                            {move || {
+                                sets.get()
+                                    .and_then(Result::ok)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|s| {
+                                        let name = s.name;
+                                        view! { <option value=name.clone()>{name.clone()}</option> }
+                                    })
+                                    .collect_view()
+                            }}
+                        </select>
+                        <button type="submit" class="small" disabled=move || set.with(String::is_empty)>
+                            "Preview"
+                        </button>
+                    </div>
+                </form>
+                <div class="pane-body">
+                    <p class="note small">
+                        {move || {
+                            if mode.get() == PreviewMode::Button {
+                                "Previews of this source set take more than 2 seconds, so they run when you press \
+                                Preview. A preview saves nothing."
+                            } else {
+                                "The preview follows your unsaved changes. It saves nothing and changes no selection."
+                            }
+                        }}
+                    </p>
+                    <Choice
+                        checked=queue
+                        on_change=Callback::new(move |on| queue.set(on))
+                        disabled=Signal::derive(move || set.with(String::is_empty))
+                    >
+                        {move || {
+                            let s = set.get();
+                            if s.is_empty() {
+                                "When you save, make a selection (register a source set first)".to_string()
+                            } else {
+                                format!("When you save, make a selection of {s}")
+                            }
+                        }}
+                    </Choice>
+                    <Pending
+                        pending=running
+                        status=Signal::derive(move || format!("Previewing what this profile keeps from {}…", set.get()))
+                        problem=Signal::derive(move || preview.with(|p| p.as_ref().and_then(|p| p.as_ref().err().cloned())))
+                    >
+                        {move || match preview.get() {
+                            None => {
+                                sets.get()
+                                    .and_then(Result::ok)
+                                    .filter(Vec::is_empty)
+                                    .map(|_| {
+                                        view! { <p class="note">"Register a source set to preview what this profile selects."</p> }
+                                    })
+                                    .into_any()
+                            }
+                            Some(Err(_)) => ().into_any(),
+                            Some(Ok(p)) => {
+                                let this = existing.then(|| name.get_untracked());
+                                view! { <PreviewView preview=p this /> }.into_any()
+                            }
+                        }}
+                    </Pending>
+                    {move || {
+                        (existing && !set.with(String::is_empty))
+                            .then(|| {
+                                let href = format!(
+                                    "/selections/new?profile={}&source_set={}",
+                                    api::segment(&name.get()),
+                                    api::segment(&set.get()),
+                                );
+                                view! {
+                                    <p class="note small">
+                                        "To keep this preview and review it one game group at a time, save, then "
+                                        <A href=href>"preview a selection"</A>
+                                        "."
+                                    </p>
+                                }
+                            })
+                    }}
+                </div>
+            </section>
         </div>
     }
 }
 
-/// What a preview selects, and what changed from the latest saved selection.
+/// What a preview selects, and what changed from the latest saved selection for its DAT revision, whichever profile
+/// made that. `this` is the profile in the editor, none for a new one.
 #[component]
-fn PreviewView(preview: Arc<Preview>) -> impl IntoView {
+fn PreviewView(preview: Arc<Preview>, this: Option<String>) -> impl IntoView {
     let selection = &preview.selection;
     let summary = selection.summary;
     let groups = group_counts(&selection.groups);
@@ -1301,63 +1355,72 @@ fn PreviewView(preview: Arc<Preview>) -> impl IntoView {
     ));
     let changes = preview.diff.clone();
     let count = changes.len();
+    let against = preview.against;
+    // Which profile made the selection compared with, since it may not be this one.
+    let made_with = LocalResource::new(move || async move {
+        match against {
+            Some(id) => api::get::<SelectionRecord>(&format!("/selections/{id}"))
+                .await
+                .ok()
+                .map(|s| s.profile),
+            None => None,
+        }
+    });
+    let this = StoredValue::new(this);
+    let revision = revision_label(&preview.dat_revision);
+    let system = format!(
+        "{} · {}",
+        selection.system,
+        if selection.system_settings {
+            "its own settings apply"
+        } else {
+            "only your defaults apply"
+        }
+    );
+    let took = format!("{:.1} s", preview.elapsed_ms as f64 / 1000.0);
     view! {
-        <dl class="facts">
-            <dt>"DAT revision"</dt>
-            <dd>
-                {revision_label(&preview.dat_revision)}
-            </dd>
-            <dt>"System"</dt>
-            <dd>
-                {selection.system.clone()} " · "
-                {if selection.system_settings {
-                    "your system settings apply"
-                } else {
-                    "only the global settings apply"
-                }}
-            </dd>
-            <dt>"Took"</dt>
-            <dd>{format!("{:.1} s", preview.elapsed_ms as f64 / 1000.0)}</dd>
-        </dl>
         <ul class="counts">
+            <StatusCount status=Outcome::Kept>{summary.kept}</StatusCount>
+            <StatusCount status=Outcome::Clone what="Clones">{summary.clones}</StatusCount>
+            <StatusCount status=Outcome::LeftOut>{summary.left_out}</StatusCount>
+            <StatusCount status=GroupStatus::Unresolved>{unresolved}</StatusCount>
+            <StatusCount status=GroupStatus::ChoiceToReview what="Choices to review">
+                {to_review}
+            </StatusCount>
+            <StatusCount status=GroupStatus::YourChoice what="Your choices">
+                {yours}
+            </StatusCount>
             <li class="count">
                 <span class="n">{summary.groups}</span>
                 <span class="what">"Game groups"</span>
             </li>
-            <StatusCount status=Outcome::Kept>{summary.kept}</StatusCount>
-            <StatusCount status=Outcome::Clone what="Clones">{summary.clones}</StatusCount>
-            <StatusCount status=Outcome::LeftOut>{summary.left_out}</StatusCount>
-            <StatusCount status=GroupStatus::ChoiceToReview what="Choices to review">
-                {to_review}
-            </StatusCount>
-            <StatusCount status=GroupStatus::Unresolved>{unresolved}</StatusCount>
-            <StatusCount status=GroupStatus::YourChoice what="Your choices">
-                {yours}
-            </StatusCount>
         </ul>
-        <h3>"Changes"</h3>
-        {match preview.against {
-            Some(against) => {
-                view! {
-                    <p class="lede">
-                        "Compared with "
-                        <A href=format!("/selections/{against}")>{format!("selection #{against}")}</A>
-                        {format!(
-                            ", the latest saved selection for this DAT revision: {count} {} change outcome.",
-                            if count == 1 { "game" } else { "games" },
-                        )}
-                    </p>
-                    {(count > 0).then(|| view! { <ChangesTable id="preview-changes" changes /> })}
-                }
-                    .into_any()
-            }
-            None => {
-                view! { <p class="note">"There is no saved selection for this DAT revision to compare with yet."</p> }
-                    .into_any()
-            }
-        }}
+        <p class="note comparison">
+            {move || {
+                let made = made_with.get().flatten();
+                this.with_value(|this| comparison_line(against, made.as_ref(), this.as_deref(), count))
+            }}
+            {against
+                .map(|id| {
+                    view! {
+                        " "
+                        <A href=format!("/selections/{id}")>{format!("Open selection #{id}")}</A>
+                    }
+                })}
+        </p>
+        {(count > 0).then(|| view! { <ChangesTable id="preview-changes" changes /> })}
         <h3>"What it selects"</h3>
         <ReleasesPanel index audited=false />
+        <Help summary="What this preview ran">
+            <dl class="facts">
+                <dt>"DAT revision"</dt>
+                <dd>{revision}</dd>
+                <dt>"System"</dt>
+                <dd>{system}</dd>
+                <dt>"Took"</dt>
+                <dd>{took}</dd>
+            </dl>
+        </Help>
     }
 }
 
@@ -1413,7 +1476,7 @@ fn SystemSetting(
                                 type="button"
                                 on:click=move |_| profile.update(|p| setting.use_global(p, &system.get_value()))
                             >
-                                "Use global setting"
+                                "Use the default"
                             </button>
                         }
                             .into_any()
@@ -1463,7 +1526,7 @@ const LANGUAGES_EMPTY: &str = "The languages of your region order.";
 const LOCALIZATION_EMPTY: &str = "No local names.";
 const VIDEO_EMPTY: &str = "The default order.";
 
-/// The global settings tab.
+/// The profile's defaults, which every system uses unless it sets its own.
 #[component]
 fn GlobalSettings(
     profile: RwSignal<SelectionProfile>,
@@ -1471,11 +1534,8 @@ fn GlobalSettings(
 ) -> impl IntoView {
     let choices = move || profile.with(|p| p.choices.values().map(|c| c.len()).sum::<usize>());
     view! {
-        <div class="settings" role="region" aria-label="Global settings">
+        <div class="settings" role="region" aria-label="Your defaults">
             <div class="actions">
-                <button type="button" on:click=move |_| profile.update(reset_global)>
-                    "Reset to defaults"
-                </button>
                 <button
                     type="button"
                     disabled=move || choices() == 0
@@ -1653,9 +1713,9 @@ fn SystemSettingsForm(
             <p class="lede">
                 {move || {
                     if has_own() {
-                        "Some settings are set for this system; the rest come from your global settings."
+                        "Some settings are set for this system; the rest come from your defaults."
                     } else {
-                        "Every setting comes from your global settings. Set one for this system to change it here only."
+                        "Every setting comes from your defaults. Set one for this system to change it here only."
                     }
                 }}
             </p>
@@ -1683,10 +1743,7 @@ fn SystemSettingsForm(
                     disabled=move || !has_own()
                     on:click=move |_| profile.update(|p| use_global_settings(p, &s.get_value()))
                 >
-                    "Use global settings for this system"
-                </button>
-                <button type="button" on:click=move |_| profile.update(|p| reset_system(p, &s.get_value()))>
-                    "Reset to defaults for this system"
+                    "Use your defaults for this system"
                 </button>
                 <button
                     type="button"
@@ -1697,7 +1754,7 @@ fn SystemSettingsForm(
                 </button>
             </div>
             <p class="note small">
-                "Reset to defaults sets every setting for this system to the defaults, whatever your global settings say. Your global overrides still apply, and your choices stay."
+                "Reset to defaults sets every setting for this system to the defaults, whatever your own defaults say. Your default overrides still apply, and your choices stay."
             </p>
             <AdditionsCheck profile system=s />
             <SystemSetting
@@ -1807,7 +1864,7 @@ fn SystemSettingsForm(
             <fieldset class="setting">
                 <legend>"Overrides for this system"</legend>
                 <p class="source">
-                    <span class="tag">"Added to global settings"</span>
+                    <span class="tag">"Added to your defaults"</span>
                 </p>
                 <OverrideHelp />
                 <LineEditor
@@ -1829,9 +1886,9 @@ fn SystemSettingsForm(
                     <span class="tag">
                         {move || {
                             if profile.with(|p| own(p, &s.get_value()).replace_post_filters) {
-                                "Replace global settings"
+                                "Replaces your defaults"
                             } else {
-                                "Added to global settings"
+                                "Added to your defaults"
                             }
                         }}
                     </span>
@@ -1845,7 +1902,7 @@ fn SystemSettingsForm(
                             update_own(profile, &s.get_value(), |o| o.replace_post_filters = on)
                         }
                     />
-                    "Use only these, not the global post filters"
+                    "Use only these, not your default post filters"
                 </label>
                 <LineEditor
                     id="s-post"

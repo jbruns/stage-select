@@ -73,9 +73,12 @@ asserts the system stays open and the panel shown. systems-cells, systems-list a
 storage before capturing; every other screen clears those keys, so the panel picks tiles for 40 systems. messages sets every Repack item of the repair plan to Leave, a draft that changes nothing in the store, and
 captures the page down to that notice. folder-picker opens the source set form's folder picker in the root `sets`.
 
-Layout assertions run on the systems screens (LAYOUT_SCREENS) in each theme and width, and the run prints each as PASS
-or FAIL and exits non-zero if any fails: no horizontal page scroll at 1440 and 1000 wide, and, at 1440 x 900, the
-panel opening in tiles with at least 40 systems, neither it nor the page scrolling vertically. Later slices add theirs to LAYOUT_SCREENS and
+Layout assertions run on the systems and Profiles screens (LAYOUT_SCREENS) in each theme and width, and the run
+prints each as PASS or FAIL and exits non-zero if any fails: no horizontal page scroll at 1440 and 1000 wide, and, at
+1440 x 900, the panel opening in tiles with at least 40 systems, neither it nor the page scrolling vertically. On the
+Profiles screens (profile, profile-system, which opens the editor scoped to the Game Boy's system, and new-profile):
+the profiles, the editor and the preview side by side at 1440, the profiles 240px and the preview 420px wide, and
+stacked below 1100px; and the editor's scope the one the URL names. Later slices add theirs to LAYOUT_SCREENS and
 `layout`.
 """
 
@@ -129,6 +132,8 @@ SCREENS = {
     "audit": "/audits/{audit}",
     "profiles": "/profiles",
     "profile": "/profiles/Everyday",
+    "profile-system": "/profiles/Everyday?system={findings_set}",
+    "new-profile": "/new-profile",
     "selection": "/selections/{selection}",
     "libraries": "/libraries",
     "library": "/libraries/{library}",
@@ -221,9 +226,27 @@ MEASURE = """
 }
 """
 
+# Where the Profiles page's columns are: the profiles, the editor and the preview, and the editor's scope.
+PROFILES_MEASURE = """
+() => {
+  const box = (sel) => {
+    const e = document.querySelector(sel);
+    if (!e) return null;
+    const r = e.getBoundingClientRect();
+    return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width};
+  };
+  return {
+    list: box('.profiles-work .plist'), editor: box('.profiles-work .profile-editor'),
+    preview: box('.profiles-work .profile-preview'),
+    scope: document.querySelector('#scope')?.value ?? null,
+  };
+}
+"""
+
 # The screens the layout assertions measure. Later slices add theirs.
 LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "systems-filtered", "source-sets",
-                  "source-set", "old-source-set-link", "systems-rail-end", "systems-keys-in-dialog"}
+                  "source-set", "old-source-set-link", "systems-rail-end", "systems-keys-in-dialog",
+                  "profile", "profile-system", "new-profile"}
 # At least this many systems fit the tiles view at 1440 x 900 without scrolling.
 TILES_FIT = 40
 
@@ -250,6 +273,40 @@ def layout(page, name, width):
             m["pageScrollHeight"] <= m["pageClientHeight"],
             f"{name} at {width}x{HEIGHT}: no vertical page scroll ({m['pageScrollHeight']} <= {m['pageClientHeight']})",
         ))
+    if name in PROFILE_SCOPES:
+        results.extend(profile_layout(page, name, width))
+    return results
+
+
+# The Profiles screens, each with the scope its editor opens on: "" for the profile's defaults.
+PROFILE_SCOPES = {"profile": "", "profile-system": "Nintendo - Game Boy", "new-profile": ""}
+
+
+def profile_layout(page, name, width):
+    """The Profiles page's assertions: its three columns side by side at 1440, 240px and 420px at the sides, and
+    stacked in one column below 1100px; and the editor open on the scope the URL names."""
+    m = page.evaluate(PROFILES_MEASURE)
+    lst, editor, preview = m["list"], m["editor"], m["preview"]
+    if not (lst and editor and preview):
+        return [(False, f"{name} at {width}: the profiles, the editor and the preview all show ({m})")]
+    results = []
+    if width >= 1100:
+        results.append((
+            abs(lst["width"] - 240) <= 1 and abs(preview["width"] - 420) <= 1
+            and lst["right"] <= editor["left"] and editor["right"] <= preview["left"]
+            and abs(lst["top"] - editor["top"]) <= 1 and abs(editor["top"] - preview["top"]) <= 1,
+            f"{name} at {width}: three columns side by side, the profiles {lst['width']:.0f}px and the preview "
+            f"{preview['width']:.0f}px wide",
+        ))
+    else:
+        results.append((
+            lst["bottom"] <= editor["top"] and editor["bottom"] <= preview["top"],
+            f"{name} at {width}: the profiles, the editor and the preview stacked in one column",
+        ))
+    results.append((
+        m["scope"] == PROFILE_SCOPES[name],
+        f"{name} at {width}: the editor opens on {PROFILE_SCOPES[name] or 'your defaults'!r} ({m['scope']!r})",
+    ))
     return results
 
 

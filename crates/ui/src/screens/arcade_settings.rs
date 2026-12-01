@@ -37,9 +37,9 @@ pub fn ArcadeSettingsForm(profile: RwSignal<SelectionProfile>, system: String) -
                 {move || match source.get() {
                     ArcadeSource::Defaults => "Every setting is the default. Change one to set it for this system.",
                     ArcadeSource::Global => {
-                        "Every setting comes from your global arcade settings. Change one to set them all for this system."
+                        "Every setting comes from your default arcade settings. Change one to set them all for this system."
                     }
-                    ArcadeSource::System => "These settings are set for this system and replace your global ones.",
+                    ArcadeSource::System => "These settings are set for this system and replace your defaults.",
                 }}
             </p>
             <p class="source">
@@ -51,7 +51,7 @@ pub fn ArcadeSettingsForm(profile: RwSignal<SelectionProfile>, system: String) -
                     disabled=move || source.get() != ArcadeSource::System
                     on:click=move |_| profile.update(|p| use_global_arcade(p, &s.get_value()))
                 >
-                    "Use global settings for this system"
+                    "Use your defaults for this system"
                 </button>
                 <button type="button" on:click=move |_| profile.update(|p| reset_arcade(p, &s.get_value()))>
                     "Reset to defaults for this system"

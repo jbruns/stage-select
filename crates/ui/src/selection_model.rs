@@ -685,7 +685,7 @@ pub enum Source {
 impl Source {
     pub fn label(self) -> &'static str {
         match self {
-            Source::Global => "From global settings",
+            Source::Global => "From your defaults",
             Source::System => "Set for this system",
         }
     }

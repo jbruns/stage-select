@@ -39,7 +39,7 @@ These screens depart from the shape by decision. A reviewer accepts the departur
 the shape; a departure not named here is a defect.
 
 - **Forms and steps**, because the Operator edits or follows them rather than scans rows: the Selection Profile
-  editor, Settings › Storage policy, Settings › Operations (the plain tables inside its form included), and First
+  editor (see "Profiles" below), Settings › Storage policy, Settings › Operations (the plain tables inside its form included), and First
   run ("Set up Stage Select", `/welcome`). None has the shared list or a strip of counts.
 - **Prose**: About is prose by design, with no list.
 - **A list with no strip of counts**, because every row is one kind: Settings › Unregistered, Kept files (Activity ›
@@ -440,7 +440,7 @@ you there. Two forms:
   the filters in `parts::tabs::TAB_STATE`) and `plan`. A new list filter key goes in `TAB_STATE`. Changing only the query keeps the
   page mounted, so a draft survives a change of tab; don't read the whole query in a closure that renders the page.
 - **A second row on a page**: `use_tab_keyed(key)` reads and links its own key, as the profile page's `uses` beside
-  the editor's `tab`. Its links keep the other row's tab and drop only the scoped lists' state, so opening one leaves
+  the editor's scope (`system`). Its links keep the other row's tab and drop only the scoped lists' state, so opening one leaves
   the other row, and a draft in it, in place.
 - **Child routes**: `RouteTabs` over a `ParentRoute`, as on Activity and Settings.
 
@@ -461,6 +461,27 @@ The shell (the top bar and the systems panel) is navy in both themes, from the `
 takes its light-on-dark `--shell-*` tone, which `.bar .tone-*` and `.systems-panel .tone-*` apply to the same `tone-*`
 classes, and the focus ring, brackets and pressed underline are `--shell-cursor`. The shell's contrast tests check its
 text, secondary text and tones at 4.5:1, and its cursor at 3:1, on the night, a system at rest and one hovered.
+
+### Profiles
+
+`screens::profiles` is one page in three columns (240px, the editor, 420px): the profiles, the open profile's editor,
+and a live preview of its unsaved changes. Its pure logic is `profiles_model`. The profiles column is navigation, like
+the crumbs: a `nav` of links, the open one `aria-current="page"`, not a `List`, since each row is one action (open
+it) with no detail, checking, sorting or filtering. Below 1100px the three columns stack.
+
+- **Scope.** The editor edits the profile's defaults or one System's settings, chosen by "Settings for" and kept in
+  the URL's `system` (absent for the defaults); an old link's `tab` is read as the System. Link to a System's settings
+  with `profiles_model::scoped_profile_href(name, Some(system))`, which gives `/profiles/:name?system=<System>`.
+  "Reset to defaults" in the editor's head resets the scope open.
+- **Head.** "Selection profiles", the count of unsaved changes (`unsaved_changes`, each default setting, System
+  setting and Game Group choice once), Save (`save_label`), Discard changes and New profile. Save sends the version it
+  started from (`save_request`), so the Service refuses it when another was saved meanwhile; the refusal shows as a
+  problem and your changes stay.
+- **Preview.** `POST /preview` of the draft against the source set in "Against", which never changes a selection. It
+  says what changes compared with the latest saved selection for that DAT revision, and which profile made it, since
+  it may be another (`comparison_line`). "When you save, make a selection of …" queues one with the save.
+- **Below the columns**: the library folders, previews and versions in tabs (`uses`), then retiring, collapsed. The
+  editor's foot links to them.
 
 ### Systems panel
 
