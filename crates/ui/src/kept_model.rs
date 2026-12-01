@@ -10,10 +10,12 @@ use stage_select_api::build::{
 use stage_select_api::ingest::IngestKeptFile;
 use stage_select_api::repair::{
     KeptFileReviewed, SourceKeptDeletion, SourceKeptFile, SourceKeptRestore,
+    SourceKeptRestoreContent,
 };
 
 use crate::build_model::keep_reason_label;
 use crate::ingest_model::size;
+use crate::parts::plan_model::PlanBlocker;
 use crate::parts::status::{ItemOutcome, KeptDeletionKind, KeptRestoreKind};
 use crate::parts::tabs::tab_href;
 use crate::parts::url_state::encode;
@@ -368,7 +370,7 @@ impl RestoreRow {
     /// What became of the file once the restore was carried out: none while it is still to restore.
     pub fn outcome(&self) -> Option<ItemOutcome> {
         match self.kind {
-            KeptRestoreKind::Restore => None,
+            KeptRestoreKind::Restore | KeptRestoreKind::Refused => None,
             KeptRestoreKind::Restored => Some(ItemOutcome::Done),
             KeptRestoreKind::Left => Some(ItemOutcome::NotDone),
         }
@@ -394,12 +396,24 @@ impl Restore {
     /// The one line the review leads with, in numbers.
     pub fn summary(&self) -> String {
         let n = self.rows.len();
+        let restorable = self.restorable();
         if !self.approved {
-            let total = self.rows.iter().map(|r| r.size).sum();
-            return format!("Restores {}, {}.", files(n), size(total));
+            let total = (self.rows.iter())
+                .filter(|r| r.kind != KeptRestoreKind::Refused)
+                .map(|r| r.size)
+                .sum();
+            let restores = match restorable {
+                0 => "Restores no kept files.".to_string(),
+                _ => format!("Restores {}, {}.", files(restorable), size(total)),
+            };
+            return match n - restorable {
+                0 => restores,
+                1 => format!("{restores} 1 is refused."),
+                refused => format!("{restores} {refused} are refused."),
+            };
         }
         if !self.finished {
-            return format!("Restoring {}.", files(n));
+            return format!("Restoring {}.", files(restorable));
         }
         let restored = (self.rows.iter())
             .filter(|r| r.kind == KeptRestoreKind::Restored)
@@ -433,27 +447,57 @@ impl Restore {
         }
     }
 
+    /// How many of its files it puts back once you approve it: all but those it refused.
+    pub fn restorable(&self) -> usize {
+        (self.rows.iter())
+            .filter(|r| r.kind != KeptRestoreKind::Refused)
+            .count()
+    }
+
     /// The approve button's label: what approving does.
     pub fn approve_label(&self) -> String {
-        format!("Approve and restore {}", files(self.rows.len()))
+        format!("Approve and restore {}", files(self.restorable()))
+    }
+
+    /// What blocks approving it: while it is to approve, every file it covers being refused.
+    pub fn blockers(&self) -> Vec<PlanBlocker> {
+        (!self.approved && self.restorable() == 0)
+            .then(|| PlanBlocker {
+                what: "Nothing to restore".into(),
+                item: None,
+                why: "every file it covers is refused, and each row says why".into(),
+                fix: "Do what a row says, such as moving out what holds its name, then plan restoring it again."
+                    .into(),
+                link: None,
+            })
+            .into_iter()
+            .collect()
     }
 }
 
+/// Each file `content` covers, as it will be, or was once `outcomes` say what became of it: one the plan refused shows
+/// as refused, with why, until the restore ends, then as left kept.
 fn restore_rows(
-    files: Vec<SourceKeptFile>,
+    content: SourceKeptRestoreContent,
     finished: bool,
     outcomes: &[KeptRestoreOutcome],
 ) -> Vec<RestoreRow> {
-    files
+    let refused = content.refused;
+    content
+        .files
         .into_iter()
         .map(|f| {
             let ended = outcomes.iter().find(|o| o.id == f.id);
-            let kind = match ended {
-                Some(o) if o.restored => KeptRestoreKind::Restored,
-                Some(_) => KeptRestoreKind::Left,
-                None if finished => KeptRestoreKind::Left,
-                None => KeptRestoreKind::Restore,
+            let refusal = refused.iter().find(|r| r.id == f.id);
+            let kind = match (ended, refusal) {
+                (Some(o), _) if o.restored => KeptRestoreKind::Restored,
+                (Some(_), _) => KeptRestoreKind::Left,
+                (None, _) if finished => KeptRestoreKind::Left,
+                (None, Some(_)) => KeptRestoreKind::Refused,
+                (None, None) => KeptRestoreKind::Restore,
             };
+            let detail =
+                (ended.and_then(|o| o.detail.clone())).or_else(|| refusal.map(|r| r.why.clone()));
             RestoreRow {
                 id: f.id,
                 name: f.name,
@@ -461,7 +505,7 @@ fn restore_rows(
                 generation: f.generation,
                 size: f.file.size,
                 kind,
-                detail: ended.and_then(|o| o.detail.clone()),
+                detail,
             }
         })
         .collect()
@@ -476,8 +520,8 @@ impl From<SourceKeptRestore> for Restore {
             approved: r.approval.is_some(),
             finished,
             recovery_error: r.recovery_error,
-            rows: restore_rows(r.content.files, finished, &r.outcomes),
             owner_id: r.content.source_set,
+            rows: restore_rows(r.content, finished, &r.outcomes),
             owner: r.owner,
         }
     }
@@ -1113,6 +1157,7 @@ mod tests {
                 source_set: 4,
                 files: vec![source_file(1, Some(7), None), source_file(2, Some(7), None)],
                 reviewed: vec![],
+                refused: vec![],
             },
             approval: approved.then(|| Approval {
                 digest: "r1".into(),
@@ -1232,6 +1277,81 @@ mod tests {
             vec![restored(1, true, None), restored(2, true, None)],
         ));
         assert_eq!(every.summary(), "Restored 2 kept files.");
+    }
+
+    #[test]
+    fn a_refused_file_shows_why_counts_apart_and_is_left_kept_once_the_restore_ends() {
+        let taken =
+            "Combat.a26 is taken in the ingest folder, so its kept file can't go back there";
+        let mut planned = source_restore(false, vec![]);
+        planned.content.refused = vec![stage_select_api::repair::KeptRestoreRefusal {
+            id: 2,
+            why: taken.into(),
+        }];
+        let shown = Restore::from(planned.clone());
+        assert_eq!(
+            shown.summary(),
+            "Restores 1 kept file, 4 bytes. 1 is refused."
+        );
+        assert_eq!(shown.approve_label(), "Approve and restore 1 kept file");
+        assert_eq!(shown.restorable(), 1);
+        let rows: Vec<_> = (shown.rows.iter())
+            .map(|r| (r.kind, r.outcome(), r.detail.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (KeptRestoreKind::Restore, None, None),
+                (KeptRestoreKind::Refused, None, Some(taken)),
+            ]
+        );
+
+        let mut every = planned.clone();
+        every
+            .content
+            .refused
+            .push(stage_select_api::repair::KeptRestoreRefusal {
+                id: 1,
+                why: taken.into(),
+            });
+        let every = Restore::from(every);
+        assert_eq!(every.restorable(), 0);
+        assert!(
+            every
+                .blockers()
+                .iter()
+                .any(|b| b.what == "Nothing to restore"),
+            "{:?}",
+            every.blockers()
+        );
+        assert!(shown.blockers().is_empty());
+        assert_eq!(every.summary(), "Restores no kept files. 2 are refused.");
+
+        let mut done = planned;
+        done.approval = Some(Approval {
+            digest: "r1".into(),
+            actor: "you".into(),
+            at: "2026-01-05T00:00:01Z".into(),
+        });
+        done.finished_at = Some("2026-01-05T00:00:02Z".into());
+        done.outcomes = vec![restored(1, true, None), restored(2, false, Some(taken))];
+        let done = Restore::from(done);
+        assert_eq!(
+            done.summary(),
+            "Restored 1 of 2 kept files. 1 was left kept."
+        );
+        assert_eq!(
+            (
+                done.rows[1].kind,
+                done.rows[1].outcome(),
+                done.rows[1].detail.as_deref()
+            ),
+            (
+                KeptRestoreKind::Left,
+                Some(ItemOutcome::NotDone),
+                Some(taken)
+            )
+        );
     }
 
     #[test]

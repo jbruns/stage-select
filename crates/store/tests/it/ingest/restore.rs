@@ -23,6 +23,17 @@ fn discarded(env: &Env, names: &[(&str, &[u8])]) {
     assert!(applied.outcomes.iter().all(|o| o.moved), "{applied:#?}");
 }
 
+/// The id of the kept file `name` that `restore` covers.
+fn kept_id_of(restore: &SourceKeptRestore, name: &str) -> i64 {
+    restore
+        .content
+        .files
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap()
+        .id
+}
+
 fn kept_id(env: &Env, name: &str) -> i64 {
     let kept = env.store.ingest_kept_files("in").unwrap();
     kept.iter()
@@ -112,25 +123,54 @@ fn planning_and_approving_a_restore_read_no_kept_item() {
 }
 
 #[test]
-fn a_restore_onto_a_taken_name_changes_nothing_and_says_why() {
+fn a_restore_onto_a_taken_name_refuses_that_item_says_why_and_puts_back_the_rest() {
     let env = Env::new();
     discarded(
         &env,
-        &[("mystery.a26", b"homebrew"), ("other.a26", b"other")],
+        &[
+            ("mystery.a26", b"homebrew"),
+            ("other.a26", b"other"),
+            ("spare.a26", b"spare"),
+        ],
     );
     env.put("mystery.a26", b"newcomer");
+    let mystery = kept_id(&env, "mystery.a26");
     let before = env.listing();
 
-    let refused = plan(&env, vec![kept_id(&env, "mystery.a26")]);
+    let restore = plan(&env, vec![mystery, kept_id(&env, "spare.a26")]).unwrap();
 
-    match refused {
-        Err(Error::Refused(why)) => assert!(
-            why.contains("mystery.a26") && why.contains("taken in the ingest folder"),
-            "{why}"
-        ),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(env.listing(), before);
+    assert_eq!(env.listing(), before, "planning changes nothing");
+    assert_eq!(restore.content.files.len(), 2);
+    assert_eq!(restore.content.reviewed.len(), 1, "only spare is put back");
+    assert!(
+        matches!(&restore.content.refused[..], [r] if r.id == mystery
+            && r.why.contains("mystery.a26") && r.why.contains("taken in the ingest folder")),
+        "{:#?}",
+        restore.content.refused
+    );
+    let done = approve(&env, &restore).unwrap();
+    let outcome = |id: i64| done.outcomes.iter().find(|o| o.id == id).unwrap();
+    assert!(!outcome(mystery).restored, "{done:#?}");
+    assert_eq!(
+        outcome(mystery).detail.as_deref(),
+        Some(restore.content.refused[0].why.as_str())
+    );
+    assert!(
+        outcome(kept_id_of(&restore, "spare.a26")).restored,
+        "{done:#?}"
+    );
+    assert_eq!(
+        std::fs::read(env.dir("in").join("mystery.a26")).unwrap(),
+        b"newcomer"
+    );
+    assert_eq!(
+        std::fs::read(env.dir("in").join("spare.a26")).unwrap(),
+        b"spare"
+    );
+    let left: Vec<String> = (env.store.ingest_kept_files("in").unwrap().into_iter())
+        .map(|k| k.name)
+        .collect();
+    assert_eq!(left.len(), 2, "mystery and other stay kept: {left:?}");
 
     // Taken between plan and approval.
     let restore = plan(&env, vec![kept_id(&env, "other.a26")]).unwrap();

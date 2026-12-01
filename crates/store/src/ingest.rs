@@ -411,6 +411,51 @@ fn disk_folder(dir: &FolderDir, name: &str, matcher: &Matcher) -> std::io::Resul
     Ok(Folder::Disks(chds))
 }
 
+/// Why a scan wouldn't see a file put at `name` in the Ingest Folder opened as `dir`, if it wouldn't: a file in a
+/// folder is an item only as a CHD of a folder of Disks, and a scan skips a folder holding anything but CHDs, as
+/// [`disk_folder`] reads it. `None` while it would see it, or while the folder isn't there yet.
+pub(crate) fn unseen_by_scan(dir: &FolderDir, name: &str) -> Option<String> {
+    let (folder, _) = name.split_once('/')?;
+    let sub = match dir.sub(folder) {
+        Ok(sub) => sub,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        // Not a folder, or not one that can be opened: the restore's own check of its path says why.
+        Err(_) => return None,
+    };
+    let unseen = |child: &str| {
+        format!(
+            "{folder} holds {child}, which isn't a CHD, so a scan would skip the folder and never see {name}; move \
+             {child} out of it first"
+        )
+    };
+    let entries = match sub.entries() {
+        Ok(entries) => entries,
+        Err(e) => {
+            return Some(format!(
+                "{folder} can't be read, so a scan wouldn't see {name}: {e}"
+            ));
+        }
+    };
+    for (child, _) in entries {
+        if is_ignored(&child) {
+            continue;
+        }
+        match sub.stat(&child) {
+            Ok(Some(st))
+                if FolderDir::kind(&st) == FileType::RegularFile
+                    && extension(&child).as_deref() == Some("chd") => {}
+            Ok(None) => {}
+            Ok(Some(_)) => return Some(unseen(&child)),
+            Err(e) => {
+                return Some(format!(
+                    "{folder} can't be read, so a scan wouldn't see {name}: {e}"
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// A DAT file's native name and version, and the provider part of its key as it reads, not yet spelled as the store
 /// keeps it.
 #[derive(Debug, Clone, Serialize, Deserialize)]

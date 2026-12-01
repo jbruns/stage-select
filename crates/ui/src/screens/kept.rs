@@ -1160,7 +1160,7 @@ fn RestoreReview(
                 view! {
                     <ApproveBar
                         label=r.approve_label()
-                        approval=Approval::default()
+                        approval=Approval { blocked: r.restorable() == 0, ..Approval::default() }
                         on_approve=Callback::new(move |()| {
                             approving.dispatch_local(shown.get_value());
                         })
@@ -1185,7 +1185,8 @@ fn RestoreReview(
                         short_sha(&r.digest),
                     )}
                     "A file goes back only while the name it goes back to is free and it is unchanged since you \
-                    planned this. One that isn't is left kept, and its row says why. "
+                    planned this. One whose name was taken, or that couldn't go back, when you planned this is \
+                    refused; one that changed since is left kept. Either row says why. "
                     {place.with_value(KeptPlace::restored_then)}
                 </p>
                 <p>
@@ -1216,6 +1217,9 @@ fn RestoreReview(
             placeholder="Filter by file or outcome"
             detail=Callback::new(restore_detail)
             summary
+            blockers=Signal::derive(move || {
+                latest.with(|r| r.as_ref().map(Restore::blockers).unwrap_or_default())
+            })
             approve=move || view! {
                 <ActionPending action=approving status="Restoring the kept files…">
                     {approve}

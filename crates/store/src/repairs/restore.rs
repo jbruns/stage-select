@@ -12,7 +12,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use rustix::fs::FileType;
 use stage_select_api::build::{Approval, KeptRestoreOutcome, PlanKeptRestore};
 use stage_select_api::repair::{
-    KeptFileReviewed, SourceKeptFile, SourceKeptRestore, SourceKeptRestoreContent,
+    KeptFileReviewed, KeptRestoreRefusal, SourceKeptFile, SourceKeptRestore,
+    SourceKeptRestoreContent,
 };
 
 use super::deletion::{Owner, all_still_kept, kept_of};
@@ -58,6 +59,15 @@ impl Place {
             Place::Source => "a source set",
             Place::Ingest => "an ingest folder",
         }
+    }
+
+    /// Why `name` in this place's folder, opened as `dir`, can't take its kept file back now: [`taken`], or, in an
+    /// Ingest Folder, a scan wouldn't see it there. `None` while it can.
+    fn refusal(self, dir: &FolderDir, name: &str) -> Option<String> {
+        taken(dir, name, self.owner().what()).or_else(|| match self {
+            Place::Source => None,
+            Place::Ingest => crate::ingest::unseen_by_scan(dir, name),
+        })
     }
 
     fn kind(self) -> RegistrationKind {
@@ -295,19 +305,23 @@ impl Store {
                 "pick at least one kept file to restore".into(),
             ));
         }
-        let mut names = BTreeSet::new();
-        if let Some(twice) = picked.iter().find(|f| !names.insert(f.name.as_str())) {
-            return Err(Error::Refused(format!(
-                "you picked more than one kept file from {}; only one can go back there",
-                twice.name
-            )));
-        }
         let dir = self.open_owner(owner, set)?.map_err(Error::Refused)?;
         let mut generations = Generations::new(self, owner.scope(set), &dir);
-        let mut reviewed = Vec::new();
+        let (mut reviewed, mut refused) = (Vec::new(), Vec::new());
+        let mut names = BTreeSet::new();
         for file in &picked {
-            if let Some(why) = taken(&dir, &file.name, owner.what()) {
-                return Err(Error::Refused(why));
+            // A file that can't go back is refused on its own, with why; the rest of the plan stands.
+            let why = if !names.insert(file.name.as_str()) {
+                Some(format!(
+                    "you picked more than one kept file from {}; only one can go back there",
+                    file.name
+                ))
+            } else {
+                place.refusal(&dir, &file.name)
+            };
+            if let Some(why) = why {
+                refused.push(KeptRestoreRefusal { id: file.id, why });
+                continue;
             }
             let generation = match generations.get(file.generation)? {
                 Ok(Some((_, generation))) => generation,
@@ -339,6 +353,7 @@ impl Store {
                 source_set: set,
                 files: picked,
                 reviewed,
+                refused,
             };
             tx.execute(
                 &place.sql(
@@ -419,7 +434,9 @@ impl Store {
                     params![id, audit],
                 )?;
             }
-            for file in &content.files {
+            // Only the files it puts back are its to restore: one it refused stays kept as it is.
+            let refused: BTreeSet<i64> = content.refused.iter().map(|r| r.id).collect();
+            for file in content.files.iter().filter(|f| !refused.contains(&f.id)) {
                 tx.execute(
                     &place.sql(
                         "UPDATE {kept} SET restore_id = ?2, error = NULL WHERE id = ?1 AND state = 'kept'",
@@ -521,9 +538,16 @@ impl Store {
         })?;
         let reviewed: HashMap<i64, &KeptFileReviewed> =
             plan.content.reviewed.iter().map(|r| (r.id, r)).collect();
+        let refused: HashMap<i64, &str> = (plan.content.refused.iter())
+            .map(|r| (r.id, r.why.as_str()))
+            .collect();
         let mut generations = Generations::new(self, owner.scope(set), &dir);
         let mut outcomes = Vec::new();
         for file in &plan.content.files {
+            if let Some(why) = refused.get(&file.id) {
+                outcomes.push(outcome(file, false, Some((*why).to_owned())));
+                continue;
+            }
             let done = match states.get(&file.id) {
                 Some((_, Some(_), _)) => outcome(file, true, None),
                 Some((state, None, Some(why))) if state == "kept" => {
@@ -629,7 +653,7 @@ impl Store {
         {
             return self.back_in_place(place, file);
         }
-        if let Some(why) = taken(dir, &file.name, what) {
+        if let Some(why) = place.refusal(dir, &file.name) {
             // Moved out of the kept files but not proven back, as a stop while returning what wasn't the file leaves
             // it: said as it is, never recorded restored.
             if generation.stat(&file.kept_name).map_err(io)?.is_none() {
