@@ -141,7 +141,8 @@ lists it with its source set, resets it, asserts "1 unsaved change" and discards
 On Ingest, ingest lists the items of both
 ingest folders in one list and ingest-folder only drop's; additions asserts the selection bar sits above the additions;
 ingest-old-link and additions-old-link assert a saved link to an ingest folder's plan, and to the additions, land on
-the Ingest page; additions-retire checks every addition, chooses Retire… and asserts the review leads with what it
+the Ingest page, and system-additions-old-view a source set's old additions view on the Additions lens filtered to
+its DAT; additions-retire checks every addition, chooses Retire… and asserts the review leads with what it
 does and puts Approve above the additions, approving nothing. Later slices add theirs to LAYOUT_SCREENS and `layout`.
 """
 
@@ -232,7 +233,8 @@ SCREENS = {
     "additions": "/ingest?tab=additions",
     "additions-old-link": "/additions",
     "additions-retire": "/ingest?tab=additions",
-    "source-set-additions": "/systems/{additions_set}",
+    "source-set-additions": "/systems/{additions_set}/source",
+    "system-additions-old-view": "/systems/{additions_set}/source?view=additions",
     "ingest": "/ingest",
     "ingest-folder": "/ingest?folder=drop",
     "ingest-old-link": "/ingest/drop?tab=plan&plan={addition_plan}",
@@ -363,7 +365,8 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "settings-ingest", "settings-romm", "settings-notifications", "settings-permissions",
                   "settings-override", "operations", "operations-calibration", "operations-fetching", "unregistered",
                   "about",
-                  "ingest", "ingest-folder", "ingest-old-link", "additions", "additions-old-link", "additions-retire"}
+                  "ingest", "ingest-folder", "ingest-old-link", "additions", "additions-old-link", "additions-retire",
+                  "system-additions-old-view"}
 
 # Where each Settings screen lands, as (path, the setting in hand): `/settings` alone on Storage, and each old tab on
 # the group that holds its settings.
@@ -788,13 +791,17 @@ def layout(page, name, width):
             f"{name} at {width}: the selection bar sits above the additions and says what checking allows "
             f"({k['bar']} < {k['grid']}: {k['barText']!r})",
         ))
-    if name in ("ingest-old-link", "additions-old-link"):
+    if name in ("ingest-old-link", "additions-old-link", "system-additions-old-view"):
         here = urllib.parse.urlsplit(page.url)
         query = urllib.parse.parse_qs(here.query)
         if name == "ingest-old-link":
             landed = (here.path == "/ingest" and query.get("folder") == ["drop"]
                       and query.get("view") == ["plan"] and "plan" in query)
             what = "a saved link to an ingest folder's plan opens it on the Ingest page"
+        elif name == "system-additions-old-view":
+            landed = (here.path == "/ingest" and query.get("tab") == ["additions"]
+                      and bool(query.get("system")))
+            what = "a saved link to a source set's additions opens the Additions lens filtered to its DAT"
         else:
             landed = here.path == "/ingest" and query.get("tab") == ["additions"]
             what = "a saved link to the additions opens the Additions lens"

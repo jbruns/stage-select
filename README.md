@@ -2759,7 +2759,8 @@ Its screens:
   filter, sort and open row stay in the query, and an old `?tab=` link opens the stage that now holds it. A system
   whose latest audit failed, with none finished since, shows **Audit failed**.
   - **Source** shows its root and path, DAT, evidence and when it was registered, and its kept files and additions as
-    counts that open their lists (`?view=kept`, `?view=additions`). When its folder can't be used, it says what is
+    counts that open their lists: its kept files here (`?view=kept`), its additions on the Ingest page's Additions
+    lens, filtered to its DAT. When its folder can't be used, it says what is
     wrong and offers **Audit again** and your roots. **Permissions** lists what its latest check for changes found
     differs from your permission policy, as a library folder's does; **Kept files** lists what its repairs set aside,
     where you pick some and approve deleting them, or restoring them where they were. **History** is one timeline of its
@@ -2974,8 +2975,9 @@ Its screens:
   can also check items and decide for those from the bar above the list, decide for one item from its row, or pick a
   decision in each item's **Your choice** and then **Plan N decisions**, which plans only the items your filters
   show and says how many picked items they hide. An item a decision doesn't apply to is left out, and the page says
-  how many. A plan is one folder's: decisions on items of two folders make a plan for each, and the page lists them
-  with what each came to; one plan alone opens. Items the service refuses are named with why, and keep the decision
+  how many. A plan is one folder's, and a folder gets one plan at a time: decisions on items of two folders make a plan
+  for each, and the page lists them with what each came to, while a folder's other decisions stay picked, saying
+  why, for you to plan once you approve or reject its plan; one plan alone opens. Items the service refuses are named with why, and keep the decision
   for you to try again. Opening an
   item shows the evidence its assessment found, what is proposed, and its last move; for a candidate addition, the
   system, name and parent game to add it as; for a DAT, the DAT it is a revision of, read from its header. A plan shows

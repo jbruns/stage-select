@@ -656,6 +656,37 @@ pub struct Asked {
     pub asks: Vec<FolderAsk>,
     /// Each decision that left items out, in the order first met, with how many.
     pub left_out: Vec<(Decision, usize)>,
+    /// The decisions held back, each with its folder and items: approving one plan of a folder makes the folder's
+    /// other plans stale, so a folder gets one plan at a time and its other planned decisions stay picked.
+    pub held: Vec<(String, Decision, Vec<i64>)>,
+}
+
+impl Asked {
+    /// What was held back and why, if anything was.
+    pub fn held_note(&self) -> Option<String> {
+        if self.held.is_empty() {
+            return None;
+        }
+        let mut out: Vec<String> = self
+            .held
+            .iter()
+            .map(|(folder, decision, items)| {
+                let n = items_text(items.len());
+                let what = match decision {
+                    Decision::Add => format!("add {n} as additions"),
+                    Decision::Import => format!("import {n}"),
+                    Decision::Discard => format!("discard {n}"),
+                    Decision::Dismiss => format!("dismiss {n}"),
+                };
+                format!("Ingest folder {folder}: your decision to {what} stays picked.")
+            })
+            .collect();
+        out.push(
+            "A folder gets one plan at a time; plan it once you've approved or rejected this one."
+                .into(),
+        );
+        Some(out.join(" "))
+    }
 }
 
 impl FolderAsk {
@@ -738,7 +769,7 @@ pub fn made_summary(done: &[Made]) -> String {
     match plans {
         0 => {}
         1 => out.push("Made 1 plan.".to_string()),
-        n => out.push(format!("Made {n} plans, one per folder and decision.")),
+        n => out.push(format!("Made {n} plans, one per folder.")),
     }
     if dismissed > 0 {
         out.push(format!("Dismissed {}.", items_text(dismissed)));
@@ -753,8 +784,9 @@ pub fn made_summary(done: &[Made]) -> String {
 }
 
 /// What deciding `picks`, each an item's id and the decision on it, asks of the Service: for each folder, in the order
-/// its items come in `rows`, one request per decision in [`Decision::ALL`]'s order. An ingest plan is one folder's, so
-/// decisions on items of two folders make a plan for each. An item missing from `rows`, or that its decision doesn't
+/// its items come in `rows`, a plan for its first planned decision in [`Decision::ALL`]'s order and a dismissal for its
+/// dismissed items. An ingest plan is one folder's, and approving it makes the folder's other plans stale, so
+/// decisions on items of two folders make a plan for each, and a folder's other planned decisions are held. An item missing from `rows`, or that its decision doesn't
 /// apply to, is left out and counted.
 pub fn asks(picks: &[(i64, Decision)], rows: &[FolderItem], choices: &Choices) -> Asked {
     let mut asked = Asked::default();
@@ -792,6 +824,7 @@ pub fn asks(picks: &[(i64, Decision)], rows: &[FolderItem], choices: &Choices) -
         }
     }
     for folder in folders {
+        let mut planned = false;
         for decision in Decision::ALL {
             let Some((_, _, items)) = going.iter().find(|(f, d, _)| f == folder && *d == decision)
             else {
@@ -802,7 +835,14 @@ pub fn asks(picks: &[(i64, Decision)], rows: &[FolderItem], choices: &Choices) -
                 left_out: 0,
             };
             let ask = match request(decision, &bulk, items, choices) {
-                Some(plan) => Ask::Plan(plan),
+                Some(_) if planned => {
+                    asked.held.push((folder.to_string(), decision, bulk.items));
+                    continue;
+                }
+                Some(plan) => {
+                    planned = true;
+                    Ask::Plan(plan)
+                }
                 None => Ask::Dismiss(bulk.items),
             };
             asked.asks.push(FolderAsk {
@@ -1711,14 +1751,14 @@ mod tests {
         assert_eq!(
             made_summary(&[
                 planned("drop", 4),
-                planned("drop", 5),
+                planned("downloads", 5),
                 Made::Dismissed {
                     folder: "drop".into(),
                     items: 1
                 },
                 refused.clone(),
             ]),
-            "Made 2 plans, one per folder and decision. Dismissed 1 item. Refused 2 items, which keep your choice."
+            "Made 2 plans, one per folder. Dismissed 1 item. Refused 2 items, which keep your choice."
         );
         assert_eq!(
             refused.line(),
@@ -1731,7 +1771,7 @@ mod tests {
     }
 
     #[test]
-    fn decisions_on_items_of_two_folders_make_one_plan_per_folder_and_decision() {
+    fn decisions_on_items_of_two_folders_make_one_plan_per_folder_and_hold_the_rest() {
         let rows = merged(&folders(), None);
         let picks = [
             (3, Decision::Discard),
@@ -1760,12 +1800,6 @@ mod tests {
             [
                 ("drop", Decision::Add, Some(IngestAction::Addition), vec![1]),
                 (
-                    "drop",
-                    Decision::Discard,
-                    Some(IngestAction::Discard),
-                    vec![2]
-                ),
-                (
                     "downloads",
                     Decision::Discard,
                     Some(IngestAction::Discard),
@@ -1773,8 +1807,21 @@ mod tests {
                 ),
                 ("downloads", Decision::Dismiss, None, vec![4]),
             ],
-            "folders in the list's order, each folder's decisions in their own order"
+            "folders in the list's order, each folder's first planned decision and its dismissals"
         );
+        assert_eq!(
+            asked.held,
+            [("drop".to_string(), Decision::Discard, vec![2])],
+            "approving one plan of a folder makes its others stale, so a folder's other decisions wait"
+        );
+        assert_eq!(
+            asked.held_note().as_deref(),
+            Some(
+                "Ingest folder drop: your decision to discard 1 item stays picked. A folder gets one plan at a \
+                 time; plan it once you've approved or rejected this one."
+            )
+        );
+        assert_eq!(Asked::default().held_note(), None);
         let Ask::Plan(add) = &asked.asks[0].ask else {
             panic!("adding makes a plan")
         };

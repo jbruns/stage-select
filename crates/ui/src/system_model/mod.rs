@@ -72,8 +72,9 @@ impl Stage {
     }
 }
 
-/// The query key of the Source stage's second view, and its values: a Source Set's kept files and its DAT's
-/// additions, until #453 and #455 give them their own places.
+/// The query key of the Source stage's second view, and its values: a Source Set's kept files, until #453 gives them
+/// their own place, and its DAT's additions, which an old link names and which now redirect to the Ingest page's
+/// Additions lens.
 pub const VIEW: &str = "view";
 pub const VIEW_KEPT: &str = "kept";
 pub const VIEW_ADDITIONS: &str = "additions";

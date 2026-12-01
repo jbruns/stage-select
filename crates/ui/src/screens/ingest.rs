@@ -714,7 +714,7 @@ const STATUS: &str = "status";
 
 /// The items of the folders shown: a strip of how many show each status, with the decisions you can apply to all of
 /// them; the list, with decisions on the items you check and a choice per item; and "Plan N decisions", which makes
-/// one plan per folder and decision, opening it when it makes one alone.
+/// at most one plan per folder at a time, opening it when it makes one alone.
 #[component]
 fn Items(
     latest: Memo<Option<Loaded>>,
@@ -857,14 +857,13 @@ fn Items(
             additions: edits.get_untracked(),
         };
         let asked = ingest_model::asks(&chosen, &rows, &choices);
-        said.set((!asked.left_out.is_empty()).then(|| {
-            asked
-                .left_out
-                .iter()
-                .map(|(d, n)| d.left_out(*n))
-                .collect::<Vec<_>>()
-                .join(" ")
-        }));
+        let notes: Vec<String> = asked
+            .left_out
+            .iter()
+            .map(|(d, n)| d.left_out(*n))
+            .chain(asked.held_note())
+            .collect();
+        said.set((!notes.is_empty()).then(|| notes.join(" ")));
         made.set(Vec::new());
         if asked.asks.is_empty() {
             return;
@@ -877,9 +876,18 @@ fn Items(
                 .unwrap_or_default()
                 .into(),
         );
-        // The picks acted on are done with.
-        let acted: Vec<i64> = chosen.iter().map(|(id, _)| *id).collect();
-        picks.update(|p| p.retain(|id, _| !acted.contains(id)));
+        // The picks acted on are done with; a held decision stays picked, to plan once this plan is settled.
+        let held: Vec<(i64, Decision)> = (asked.held.iter())
+            .flat_map(|(_, d, items)| items.iter().map(move |id| (*id, *d)))
+            .collect();
+        let acted: Vec<i64> = (chosen.iter())
+            .map(|(id, _)| *id)
+            .filter(|id| !held.iter().any(|(h, _)| h == id))
+            .collect();
+        picks.update(|p| {
+            p.retain(|id, _| !acted.contains(id));
+            p.extend(held.iter().copied());
+        });
         let named = rows
             .iter()
             .filter(|r| acted.contains(&r.item.id))
@@ -906,13 +914,13 @@ fn Items(
                 .filter_map(|r| p.get(&r.item.id).map(|d| (r.item.id, *d)))
                 .collect()
         });
-        // Picks on items still listed in any folder, the folder filter's hidden ones included.
+        // Picks on items listed in any folder, the folder filter's hidden ones included: a gone item isn't listed.
         let listed = latest.with(|l| {
             l.as_ref().map_or(0, |l| {
                 l.items
                     .iter()
                     .flat_map(|(_, items)| items)
-                    .filter(|i| p.contains_key(&i.id))
+                    .filter(|i| p.contains_key(&i.id) && ingest_model::status(i).is_some())
                     .count()
             })
         });
@@ -1092,7 +1100,7 @@ fn Items(
                     if picked.with(Vec::is_empty) {
                         "Pick a decision for an item first, in its Your choice column".to_string()
                     } else {
-                        "Plans each decision you picked: one plan per folder and decision".to_string()
+                        "Plans the decisions you picked: one plan per folder at a time".to_string()
                     }
                 })>
                     <button

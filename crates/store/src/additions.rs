@@ -2776,7 +2776,6 @@ fn kept_untrusted(c: &Connection, id: i64) -> Result<bool> {
     Ok(kept_of(c, id, "kept")?.is_none_or(|k| k.sha256.is_none()))
 }
 
-/// The latest kept file of addition `id` in `state`.
 /// `name` when it is one plain file name in its folder, never a path out of it.
 fn one_name(name: &str) -> Option<&str> {
     (!name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', '\0']))
@@ -2790,6 +2789,7 @@ fn rewound(mut file: std::fs::File) -> Result<std::fs::File> {
     Ok(file)
 }
 
+/// The latest kept file of addition `id` in `state`.
 fn kept_of(c: &Connection, id: i64, state: &str) -> Result<Option<KeptRec>> {
     Ok(c.query_row(
         "SELECT id, generation, kept_name, dev, ino, size, mtime_ns, sha256 FROM additions_kept

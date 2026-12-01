@@ -663,7 +663,8 @@ lens's own filter). Its pure logic is `ingest_model` and `additions_model`.
   the items as one list (`ingest_model::merged`), filtered by `folder`. The folder filter carries that folder's own
   actions (register, Scan now, its kept files in Activity, and its own kept files at `view=kept`, where restoring
   lives until it moves to Activity). A plan is one folder's: every decision, from the strip, the bar, a row or the
-  staged **Your choice** column, goes through `ingest_model::asks`, which makes one request per folder and decision;
+  staged **Your choice** column, goes through `ingest_model::asks`, which makes at most one plan per folder per press (approving one makes the
+  folder's others stale), holding the folder's other planned decisions staged with a note, plus its dismissals;
   one plan alone opens at `?folder=<root>&view=plan&plan=<id>`, in the list's place, and several are listed with
   what each came to (`ingest_model::Made`); a refused request names its items, which keep the decision staged. **Plan
   N decisions** plans only the picks on rows the folder, status and text filters show, and counts the hidden ones
