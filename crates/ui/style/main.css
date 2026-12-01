@@ -2958,6 +2958,11 @@ body:has(.shell) .footer {
   overflow-wrap: anywhere;
 }
 
+/* A link to a setting lands below the column's sticky title. */
+.settings-column .set[id] {
+  scroll-margin-top: 3rem;
+}
+
 .settings-column > h2 {
   position: sticky;
   top: 0;

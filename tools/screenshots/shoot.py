@@ -112,7 +112,7 @@ None of them approves.
 system-repair asserts the plan's per-item choice shows without scrolling sideways at 1440 with the systems panel open,
 and its columns read kind, your choice, current → proposed, why, outcome; system-repair-none (the Mega Drive source set,
 no repair proposed) says why no repair is open and offers to propose one; and system-repair-read-only (the PC Engine
-source set, which Stage Select may not change) says so, points to that setting and offers no proposal. Later slices
+source set, which Stage Select may not change) says so, points to that setting in the settings column and offers no proposal. Later slices
 add theirs to LAYOUT_SCREENS and `layout`.
 """
 
@@ -367,7 +367,11 @@ REPAIR_MEASURE = """
     header,
     text: pane?.textContent ?? '',
     propose: [...(pane?.querySelectorAll('button') ?? [])].some((b) => b.textContent.trim() === 'Propose a repair'),
-    setting: pane?.querySelector('a[href$="/source"]')?.textContent ?? null,
+    // The link to that setting, and whether its target is the settings column's control.
+    setting: (() => {
+      const a = pane?.querySelector('a[href$="#may-change"]');
+      return a && document.querySelector('.settings-column #may-change') ? a.textContent : null;
+    })(),
   };
 }
 """

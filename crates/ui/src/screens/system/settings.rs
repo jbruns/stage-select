@@ -46,6 +46,7 @@ use crate::storage_model::{
     self as storage, Against, DEFAULT_KEY, Setting, Value, against, against_line, choices,
     default_of, default_option, own_of, saved_line, set_own, value_of,
 };
+use crate::system_model::repair::MAY_CHANGE_ID;
 use crate::system_model::settings::{
     FolderProfile, Rare, additions_line, folder_profiles, others_of_dat, profile_choices,
     profile_system, reach_line, set_aside_href, uses_line,
@@ -213,7 +214,7 @@ fn SourceSetSettings(cx: SystemContext) -> impl IntoView {
                 "Follow its DAT"
             </Choice>
         </div>
-        <div class="set">
+        <div class="set" id=MAY_CHANGE_ID>
             <Choice checked=may_change on_change=let_change note=|| MAY_CHANGE_NOTE>
                 {MAY_CHANGE}
             </Choice>
