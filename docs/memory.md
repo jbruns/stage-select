@@ -87,6 +87,36 @@ DAT is much larger than PlayStation's, and raise the limit if its selection need
 The image has no shell, so read `memory.peak` from the Host. If you can't reach Docker there, find the cgroup folder
 from the service's process: `/sys/fs/cgroup` followed by the path in `/proc/<pid>/cgroup`.
 
+### MAME ListXML, 0.16.1
+
+A MAME 0.289 ListXML is 326,688,140 bytes and describes about 50,000 machines, far larger than any Redump or No-Intro
+DAT. Dropped into an Ingest Folder on the Host under the 400M limit, the scan that assessed it was killed for memory.
+
+These peaks were measured off the Host: a release build on macOS, with peak RSS from `/usr/bin/time -l` or from
+sampling `ps`, each step in its own process. They are not `memory.peak` readings. The source set was registered
+read-only against `MAME/MAME` and held 31 fake ZIPs named for real machines.
+
+| Job or request                                                     | Peak RSS | Time   |
+|--------------------------------------------------------------------|---------:|-------:|
+| Ingest scan that assesses the ListXML                              | 534 MiB  | 1.9 s  |
+| `dat import`                                                       | 558 MiB  | 1.5 s  |
+| Audit: quick, full or incremental (empty folder or 31 ZIPs)        | 636–642 MiB | 1.8 s |
+| `select`, with or without the curated list                         | 635–639 MiB | 1.4 s |
+| Service: selection profile preview                                 | 516 MiB  | 1.5 s  |
+| Service: selection job                                             | 651 MiB  | 1.6 s  |
+| Service: plan a build, then run it (no game written)               | 876 MiB  | 5.2 s  |
+| Ingest scan of a small file, with a source set following `MAME/MAME` | 608 MiB | 1.4 s |
+| Service at rest                                                    | 22 MiB   |        |
+
+Each peak follows the DAT, not the source set: the empty folder and the 31 ZIPs peak the same. Every job holds the
+ListXML's raw bytes and the parsed DAT at once, and every Ingest scan parses every source set's DAT revision, so with
+a MAME source set registered, even a scan of a 6-byte file needs about 600 MiB.
+
+These are lower bounds for the Host. Its `memory.peak` counts page cache too, the image uses musl's allocator, a real
+set adds per-file audit and build state, and CHD verification, repair planning and support files weren't measured.
+By the rule above, a MAME source set needs a limit of about 2G: twice the largest peak, 876 MiB, plus the 7z term
+below. Measure on the Host with `memory.peak` at the MAME acceptance.
+
 ## 7z in Ingest Folders
 
 Decoding a 7z (ADR 0018) needs its dictionary in memory: LZMA and LZMA2 allocate it whole, and zstd allocates its
