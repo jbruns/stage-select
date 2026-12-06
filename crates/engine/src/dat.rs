@@ -7,7 +7,7 @@ use std::path::Path;
 
 use quick_xml::events::{BytesStart, Event};
 use stage_select_api::HeaderRule;
-use stage_select_api::dat::{DatFormat, HeaderClaims, is_hbmame_build, recognise_provider};
+use stage_select_api::dat::{DatFormat, HeaderClaims, hbmame_version, recognise_provider};
 pub use stage_select_api::storage::SetLayout;
 
 use crate::Error;
@@ -583,11 +583,13 @@ impl Dat {
     /// name, and HBMAME's ListXML, which shares MAME's `<mame>` root but is never a revision of MAME's DAT (ADR 0027,
     /// amendment of 2026-12-05).
     pub fn check_importable(&self, path: &Path) -> Result<(), Error> {
-        if self.format == DatFormat::Listxml && is_hbmame_build(&self.version) {
+        if self.format == DatFormat::Listxml
+            && let Some(version) = hbmame_version(&self.version)
+        {
             return Err(Error::Dat(format!(
-                "{}: this is HBMAME's ListXML (build {}), not MAME's. HBMAME isn't supported yet, so it isn't imported.",
-                path.display(),
-                self.version.split_whitespace().next().unwrap_or_default()
+                "{}: this is HBMAME's ListXML (build {version}), not MAME's. HBMAME isn't supported yet, so it isn't \
+                 imported.",
+                path.display()
             )));
         }
         if !self.name.trim().is_empty() {

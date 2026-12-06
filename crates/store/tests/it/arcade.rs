@@ -307,7 +307,7 @@ fn an_hbmame_listxml_is_refused_and_never_a_revision_of_mames_dat() {
         .to_string();
 
     assert!(
-        refused.contains("hbmame.xml") && refused.contains("HBMAME isn't supported yet"),
+        refused.contains("hbmame.xml") && refused.contains("HBMAME"),
         "{refused}"
     );
     let revisions = env.store.dat_revisions().unwrap();

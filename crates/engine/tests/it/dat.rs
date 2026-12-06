@@ -5,6 +5,8 @@ use std::path::Path;
 use stage_select_api::DatFormat;
 use stage_select_engine::dat::{Dat, DumpStatus, SetLayout, Signal};
 
+use crate::common::listxml_built;
+
 /// The synthetic ListXML of `tests/data/listxml-family.xml`: a BIOS, a device chain, a parent and its clone, and a
 /// mechanical non-clone, with nodump, baddump and optional ROMs and Disks.
 fn family() -> Dat {
@@ -1077,11 +1079,7 @@ fn a_text_dats_format_is_known_from_a_bounded_prefix() {
 
 #[test]
 fn an_hbmame_listxml_is_refused_naming_the_file_and_hbmame() {
-    let xml = |build: &str| {
-        format!(
-            r#"<?xml version="1.0"?><mame build="{build}"><machine name="sf2hack"><description>hack</description></machine></mame>"#
-        )
-    };
+    let xml = |build| listxml_built(build, &[("sf2hack", "", "")]);
     let hbmame = Dat::parse(
         xml("0.289.6x (tag24532)").as_bytes(),
         Path::new("hbmame.xml"),
@@ -1092,7 +1090,9 @@ fn an_hbmame_listxml_is_refused_naming_the_file_and_hbmame() {
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("hbmame.xml") && err.contains("HBMAME") && err.contains("isn't supported yet"),
+        err.contains("hbmame.xml")
+            && err.contains("HBMAME's ListXML (build 0.289.6x)")
+            && err.contains("HBMAME isn't supported yet"),
         "{err}"
     );
 

@@ -1123,14 +1123,18 @@ fn a_dat_with_no_name_is_never_imported_or_proposed_as_an_addition_and_says_why(
 #[test]
 fn an_hbmame_listxml_is_assessed_as_refused_and_never_planned_for_import_and_says_why() {
     let env = Env::new();
-    let listxml = |build: &str| {
-        format!(
-            r#"<?xml version="1.0"?><mame build="{build}"><machine name="pong"><description>Pong</description>
-            <rom name="pong.bin" size="4" crc="00000000"/></machine></mame>"#
+    let built = |build| {
+        listxml_built(
+            build,
+            &[(
+                "pong",
+                "",
+                r#"<rom name="pong.bin" size="4" crc="00000000"/>"#,
+            )],
         )
     };
-    env.put("hbmame.xml", listxml("0.289.6x (tag24532)").as_bytes());
-    env.put("mame.xml", listxml("0.289 (mame0289)").as_bytes());
+    env.put("hbmame.xml", built("0.289.6x (tag24532)").as_bytes());
+    env.put("mame.xml", built("0.289 (mame0289)").as_bytes());
     env.scan();
     env.scan();
 
@@ -1138,7 +1142,8 @@ fn an_hbmame_listxml_is_assessed_as_refused_and_never_planned_for_import_and_say
     assert_eq!(item.state, ItemState::Unsupported);
     assert_eq!(item.assessment.proposal, None);
     let reason = item.reason.unwrap_or_default();
-    assert!(reason.contains("HBMAME isn't supported yet"), "{reason}");
+    assert!(reason.contains("HBMAME"), "{reason}");
+    let jobs = env.store.jobs(100).unwrap().len();
     let refused = env.store.plan_ingest(
         "in",
         &PlanIngest {
@@ -1148,9 +1153,14 @@ fn an_hbmame_listxml_is_assessed_as_refused_and_never_planned_for_import_and_say
         },
     );
     match refused {
-        Err(Error::Refused(why)) => assert!(why.contains("HBMAME isn't supported yet"), "{why}"),
+        Err(Error::Refused(why)) => assert!(why.contains("HBMAME"), "{why}"),
         other => panic!("{other:?}"),
     }
+    assert_eq!(
+        env.store.jobs(100).unwrap().len(),
+        jobs,
+        "no Audit is queued"
+    );
 
     let mame = env.item("mame.xml");
     assert_eq!(mame.assessment.proposal, Some(Proposal::DatImport));
