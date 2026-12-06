@@ -117,6 +117,39 @@ set adds per-file audit and build state, and CHD verification, repair planning a
 By the rule above, a MAME source set needs a limit of about 2G: twice the largest peak, 876 MiB, plus the 7z term
 below. Measure on the Host with `memory.peak` at the MAME acceptance.
 
+### MAME ListXML, after #487
+
+A DAT is now parsed as it is read and hashed as it streams, so no job holds its raw bytes beside the parsed DAT, and
+an Ingest scan matches against each DAT Revision's Ingest index in the store instead of parsing a DAT. A fetched DAT
+is decompressed to a scratch file rather than into memory. A DAT uploaded through the workbench is still held whole,
+as the upload is.
+
+Measured as above: a release build on macOS, peak RSS from `/usr/bin/time -l` for a command and from sampling `ps`
+every 20 ms for the service, each step in its own process (a fresh service for each service step), with a local copy
+of the same 0.289 ListXML (319,966,163 bytes on disk) and a read-only source set following `MAME/MAME` holding 31
+fake ZIPs named for real machines.
+
+| Job or request                                                     | 0.16.1   | After #487 | Time  |
+|--------------------------------------------------------------------|---------:|-----------:|------:|
+| Ingest scan that assesses the ListXML                              | 534 MiB  | 229 MiB    | 2.1 s |
+| `dat import`, which now also builds the Ingest index               | 558 MiB  | 275 MiB    | 2.6 s |
+| Audit: quick, full or incremental (31 ZIPs)                        | 636–642 MiB | 336–342 MiB | 2.0 s |
+| `select`, with or without the curated list                         | 635–639 MiB | 324 MiB  | 1.5 s |
+| Service: selection profile preview                                 | 516 MiB  | 332 MiB    | 1.6 s |
+| Service: selection job                                             | 651 MiB  | 323 MiB    | 1.9 s |
+| Service: plan a build, then run it (no game written)               | 876 MiB  | 567 MiB    | 6.1 s |
+| Ingest scan of a small file, with a source set following `MAME/MAME` | 608 MiB | 54 MiB    | 0.1 s |
+| Service at rest                                                    | 22 MiB   | 21 MiB     |       |
+
+What is left follows the parsed DAT, about 210 MiB for this ListXML, and what each job builds from it; planning a
+build still adds about 240 MiB beyond that. #490 holds the work to bring every job under about 400 MiB. By the rule
+above, a MAME source set now needs a limit of about 1.2G: twice the largest peak, 567 MiB, plus the 7z term below.
+The same caveats apply: these are lower bounds for the Host, to be confirmed with `memory.peak` at the MAME
+acceptance.
+
+The Ingest index of this ListXML holds 366,360 ROMs and Disks and 50,368 Games, and takes about 49 MiB of the store's
+database, its indexes included. It is on disk, not in memory, and a revision's index is dropped with its file.
+
 ## 7z in Ingest Folders
 
 Decoding a 7z (ADR 0018) needs its dictionary in memory: LZMA and LZMA2 allocate it whole, and zstd allocates its

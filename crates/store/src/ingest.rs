@@ -917,6 +917,9 @@ impl<'s> Matcher<'s> {
         archive: bool,
     ) -> Result<std::result::Result<Vec<ItemMatch>, String>> {
         self.store.read(|c| {
+            // One read transaction, so that every index is read as it was at one moment.
+            let tx = c.unchecked_transaction()?;
+            let c: &Connection = &tx;
             let mut found = Vec::new();
             for set in &self.sets {
                 let index = &self.dats[set.index];
@@ -924,14 +927,14 @@ impl<'s> Matcher<'s> {
                     BTreeMap::new();
                 for (at, payload) in payloads.iter().enumerate() {
                     let sums = payload.checksums();
-                    for listed in index.candidates(c, payload.size, &payload.crc)? {
-                        if !sums.matches(&listed.rom) {
+                    for rom in index.candidates(c, payload.size, &payload.crc)? {
+                        if !sums.matches(&rom) {
                             continue;
                         }
-                        let (roms, used) = games.entry(listed.game).or_default();
-                        if roms.iter().all(|r| r.rom != listed.rom.name) {
+                        let (roms, used) = games.entry(rom.game).or_default();
+                        if roms.iter().all(|r| r.rom != rom.name) {
                             roms.push(MatchedRom {
-                                rom: listed.rom.name,
+                                rom: rom.name,
                                 member: payload.name.clone(),
                             });
                         }
@@ -951,7 +954,10 @@ impl<'s> Matcher<'s> {
                     }
                 }
                 for (game, (roms, used)) in games {
-                    let name = index.game_name(c, game)?;
+                    // None once its index is dropped mid-scan, as its file was: nothing matches it then.
+                    let Some(name) = index.game_name(c, game)? else {
+                        continue;
+                    };
                     let need = match set.need(&name, &roms) {
                         Need::Held => Need::Held,
                         need => match &set.covering {
@@ -997,6 +1003,9 @@ impl<'s> Matcher<'s> {
     fn disk_matches(&self, name: &str, sha1: &str) -> Result<Vec<ItemMatch>> {
         let folder = name.split_once('/').map_or(name, |(folder, _)| folder);
         self.store.read(|c| {
+            // One read transaction, so that every index is read as it was at one moment.
+            let tx = c.unchecked_transaction()?;
+            let c: &Connection = &tx;
             let mut found = Vec::new();
             for set in &self.sets {
                 let index = &self.dats[set.index];
@@ -1010,13 +1019,15 @@ impl<'s> Matcher<'s> {
                         || family_ancestors.contains(&disk.game)
                     {
                         games.entry(disk.game).or_default().push(MatchedRom {
-                            rom: disk.rom.name,
+                            rom: disk.name,
                             member: None,
                         });
                     }
                 }
                 for (game, roms) in games {
-                    let name = index.game_name(c, game)?;
+                    let Some(name) = index.game_name(c, game)? else {
+                        continue;
+                    };
                     found.push(ItemMatch {
                         source_set: set.name.clone(),
                         dat_revision: set.revision.clone(),
@@ -1046,10 +1057,14 @@ impl<'s> Matcher<'s> {
             ));
         }
         self.store.read(|c| {
+            let tx = c.unchecked_transaction()?;
+            let c: &Connection = &tx;
             for set in &self.sets {
                 let index = &self.dats[set.index];
-                if let Some(disk) = index.disks_with_sha1(c, parent)?.into_iter().next() {
-                    let named = format!("{} of {}", disk.rom.name, index.game_name(c, disk.game)?);
+                if let Some(disk) = index.disks_with_sha1(c, parent)?.into_iter().next()
+                    && let Some(game) = index.game_name(c, disk.game)?
+                {
+                    let named = format!("{} of {game}", disk.name);
                     return Ok(stage_select_engine::needs_parent_named(
                         Some(named.as_str()),
                         parent,
@@ -1417,6 +1432,24 @@ fn still_planned(file: &std::fs::File, item: &IngestPlanItem, sha256: &str) -> R
         return Err(planned_changed(item));
     }
     Ok(())
+}
+
+/// The SHA-256 of `file`'s first `limit` + 1 bytes, read from its start a piece at a time.
+fn sha256_from_start(mut file: &std::fs::File, limit: u64) -> Result<String> {
+    use sha2::Digest;
+    let io = |e: std::io::Error| Error::Io(e.to_string());
+    file.seek(SeekFrom::Start(0)).map_err(io)?;
+    let mut hasher = sha2::Sha256::new();
+    let mut from = file.take(limit + 1);
+    let mut buf = vec![0; 64 << 10];
+    loop {
+        let n = from.read(&mut buf).map_err(io)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(stage_select_engine::hex(&hasher.finalize()))
 }
 
 fn planned_seen(item: &IngestPlanItem) -> Seen {
@@ -2535,11 +2568,12 @@ impl Store {
         let sha = item.sha256.clone().unwrap_or_default();
         // Parsed as it is read, so that only the parsed DAT is held, and found to be the file planned once read.
         let parsed = Dat::parse((&file).take(DAT_LIMIT + 1), Path::new(&item.name));
-        still_planned(
-            &file,
-            item,
-            parsed.as_ref().map_or(sha.as_str(), |p| &p.sha256),
-        )?;
+        // A file that doesn't parse is hashed apart, so that one changed since the plan says so.
+        let read = match &parsed {
+            Ok(parsed) => parsed.sha256.clone(),
+            Err(_) => sha256_from_start(&file, DAT_LIMIT)?,
+        };
+        still_planned(&file, item, &read)?;
         let parsed = parsed?;
         parsed.check_importable(Path::new(&item.name))?;
         let name = parsed.name.clone();

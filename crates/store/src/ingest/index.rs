@@ -136,32 +136,23 @@ pub(super) struct Index {
     pub extensions: HashSet<String>,
 }
 
-/// A ROM or Disk of an Ingest index, as a DAT lists it.
-pub(super) struct Listed {
-    pub game: usize,
-    pub rom: Rom,
-}
-
 const ROM_COLUMNS: &str = "game, name, size, crc, md5, sha1, sha256, needed, disk";
 
-fn listed_from_row(r: &rusqlite::Row) -> rusqlite::Result<Listed> {
-    let game = r.get::<_, i64>(0)? as usize;
-    Ok(Listed {
-        game,
-        rom: Rom {
-            game,
-            name: r.get(1)?,
-            size: r.get::<_, i64>(2)? as u64,
-            crc: r.get(3)?,
-            md5: r.get(4)?,
-            sha1: r.get(5)?,
-            sha256: r.get(6)?,
-            merge: None,
-            // A nodump ROM is never indexed; a bad dump matches as a good one does.
-            status: DumpStatus::Good,
-            optional: !r.get::<_, bool>(7)?,
-            disk: r.get(8)?,
-        },
+/// A ROM or Disk of an Ingest index, as its DAT lists it, beside what the index leaves out: its `merge=` and status.
+fn rom_from_row(r: &rusqlite::Row) -> rusqlite::Result<Rom> {
+    Ok(Rom {
+        game: r.get::<_, i64>(0)? as usize,
+        name: r.get(1)?,
+        size: r.get::<_, i64>(2)? as u64,
+        crc: r.get(3)?,
+        md5: r.get(4)?,
+        sha1: r.get(5)?,
+        sha256: r.get(6)?,
+        merge: None,
+        // A nodump ROM is never indexed; a bad dump matches as a good one does.
+        status: DumpStatus::Good,
+        optional: !r.get::<_, bool>(7)?,
+        disk: r.get(8)?,
     })
 }
 
@@ -192,23 +183,23 @@ impl Index {
 
     /// The ROMs a payload of this size and CRC32 could match, those listed with that CRC first, then those listed
     /// without one, each in DAT order, never a Disk; each must still be compared in full.
-    pub fn candidates(&self, c: &Connection, size: u64, crc: &str) -> Result<Vec<Listed>> {
+    pub fn candidates(&self, c: &Connection, size: u64, crc: &str) -> Result<Vec<Rom>> {
         let mut stmt = c.prepare_cached(&format!(
             "SELECT {ROM_COLUMNS} FROM ingest_index_roms
              WHERE revision_id = ?1 AND disk = 0 AND size = ?2 AND (crc = ?3 OR crc IS NULL)
              ORDER BY crc IS NULL, rom"
         ))?;
-        let rows = stmt.query_map(params![self.revision, size as i64, crc], listed_from_row)?;
+        let rows = stmt.query_map(params![self.revision, size as i64, crc], rom_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The Disks a CHD whose header records `sha1`, as lowercase hex, matches, in DAT order.
-    pub fn disks_with_sha1(&self, c: &Connection, sha1: &str) -> Result<Vec<Listed>> {
+    pub fn disks_with_sha1(&self, c: &Connection, sha1: &str) -> Result<Vec<Rom>> {
         let mut stmt = c.prepare_cached(&format!(
             "SELECT {ROM_COLUMNS} FROM ingest_index_roms
              WHERE revision_id = ?1 AND disk = 1 AND sha1 = ?2 ORDER BY rom"
         ))?;
-        let rows = stmt.query_map(params![self.revision, sha1], listed_from_row)?;
+        let rows = stmt.query_map(params![self.revision, sha1], rom_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -231,12 +222,14 @@ impl Index {
         Ok(game.map(|g| g as usize))
     }
 
-    /// The name of Game `game`.
-    pub fn game_name(&self, c: &Connection, game: usize) -> Result<String> {
+    /// The name of Game `game`; none once the index is dropped, as when its revision's file is dropped mid-scan.
+    pub fn game_name(&self, c: &Connection, game: usize) -> Result<Option<String>> {
         let mut stmt = c.prepare_cached(
             "SELECT name FROM ingest_index_games WHERE revision_id = ?1 AND game = ?2",
         )?;
-        Ok(stmt.query_row(params![self.revision, game as i64], |r| r.get(0))?)
+        Ok(stmt
+            .query_row(params![self.revision, game as i64], |r| r.get(0))
+            .optional()?)
     }
 
     /// The Games whose ZIPs and folders count as Game `game`'s own (ADR 0025), as `Dat::ancestors` walks them:
