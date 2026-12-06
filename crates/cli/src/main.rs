@@ -1188,12 +1188,19 @@ fn run(cli: Cli) -> Result<(), String> {
                 "{}: now bound to {}, was {}. Audit it to check it against its new DAT.",
                 changed.source_set.name, changed.to, changed.from
             );
-            if let Some(regions) = changed.cleared_coverage {
-                println!(
-                    "coverage cleared: no game of {} is in {}; it covers every game",
-                    changed.to,
-                    regions.join(", ")
-                );
+            if let Some(regions) = &changed.cleared_coverage {
+                if changed.into_arcade() {
+                    println!(
+                        "coverage of {} cleared: arcade source sets have no coverage; it covers every game",
+                        regions.join(", ")
+                    );
+                } else {
+                    println!(
+                        "coverage cleared: no game of {} is in {}; it covers every game",
+                        changed.to,
+                        regions.join(", ")
+                    );
+                }
             }
             for voided in changed.voided {
                 println!(

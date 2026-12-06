@@ -80,11 +80,18 @@ pub fn dat_change_lines(change: &DatChange) -> Vec<String> {
         change.to
     )];
     if let Some(regions) = &change.cleared_coverage {
-        lines.push(format!(
-            "Its coverage is cleared, as no game of {} is in {}: it covers every game.",
-            change.to,
-            regions.join(", ")
-        ));
+        lines.push(if change.into_arcade() {
+            format!(
+                "Its coverage of {} is cleared, as arcade source sets have no coverage: it covers every game.",
+                regions.join(", ")
+            )
+        } else {
+            format!(
+                "Its coverage is cleared, as no game of {} is in {}: it covers every game.",
+                change.to,
+                regions.join(", ")
+            )
+        });
     }
     for v in &change.voided {
         let kind = match v.kind {
@@ -112,8 +119,13 @@ pub fn dat_changed_said(change: &DatChange) -> String {
         change.source_set.name, change.to, change.from
     );
     if let Some(regions) = &change.cleared_coverage {
+        let why = if change.into_arcade() {
+            ", as arcade source sets have no coverage"
+        } else {
+            ""
+        };
         said.push_str(&format!(
-            " Its coverage of {} was cleared: it covers every game.",
+            " Its coverage of {} was cleared{why}: it covers every game.",
             regions.join(", ")
         ));
     }
@@ -751,6 +763,27 @@ mod tests {
              These approved plans were made from its old DAT, so they were voided: The build plan #3, writing to \
              play library folder play/A7800: its job #9 failed, having changed nothing. Play library folder \
              play/A7800 is stale until you build a selection of the new DAT there."
+        );
+    }
+
+    #[test]
+    fn binding_a_source_set_to_an_arcade_dat_says_its_coverage_is_cleared_because_arcade_sets_have_none()
+     {
+        let mut change = change();
+        change.to = "FinalBurn Neo/FinalBurn Neo - Arcade Games".into();
+        change.voided.clear();
+        change.library_folders.clear();
+        assert_eq!(
+            dat_change_lines(&change)[1],
+            "Its coverage of USA, Canada is cleared, as arcade source sets have no coverage: it covers every game."
+        );
+        assert!(
+            dat_changed_said(&change).ends_with(
+                " Its coverage of USA, Canada was cleared, as arcade source sets have no coverage: it covers every \
+                 game."
+            ),
+            "{}",
+            dat_changed_said(&change)
         );
     }
 

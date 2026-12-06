@@ -77,7 +77,9 @@ pub(crate) fn policy(c: &Connection, scope: StorageScope, system: &str) -> Resul
 /// first by name, unless it sets none; and so the layout, SBI choice and set layout.
 pub(crate) fn respell_overrides(c: &Connection) -> Result<()> {
     let rows = c
-        .prepare("SELECT scope, system FROM storage_policy WHERE system <> '' ORDER BY scope, system")?
+        .prepare(
+            "SELECT scope, system FROM storage_policy WHERE system <> '' ORDER BY scope, system",
+        )?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (scope, system) in rows {

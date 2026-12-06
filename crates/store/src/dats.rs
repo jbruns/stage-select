@@ -375,12 +375,16 @@ pub(crate) fn recognise_unknown(c: &Connection) -> Result<()> {
     let unknown = DatFormat::Logiqx.unknown_provider();
     let dats = c
         .prepare("SELECT id, name FROM dats WHERE provider = ?1 ORDER BY id")?
-        .query_map([unknown], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .query_map([unknown], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (id, name) in dats {
         type Claims = (String, Option<String>, Option<String>, Option<String>);
         let headers = c
-            .prepare("SELECT format, author, homepage, header_url FROM dat_revisions WHERE dat_id = ?1")?
+            .prepare(
+                "SELECT format, author, homepage, header_url FROM dat_revisions WHERE dat_id = ?1",
+            )?
             .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
             .collect::<rusqlite::Result<Vec<Claims>>>()?;
         let providers: BTreeSet<Option<&str>> = headers

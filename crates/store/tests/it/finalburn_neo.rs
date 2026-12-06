@@ -528,6 +528,36 @@ fn its_source_set_takes_no_coverage() {
 }
 
 #[test]
+fn a_source_set_moved_onto_it_from_an_ordinary_dat_loses_its_coverage_and_says_so() {
+    let env = Env::new(&arcade(None), None);
+    let (console, _) = env
+        .store
+        .import_dat_bytes(
+            finalburn_neo(
+                "FinalBurn Neo - NES Games",
+                &[("nes_pong", "", rom("201-p1.p1", None))],
+            )
+            .as_bytes(),
+            "nes.dat",
+            None,
+        )
+        .unwrap();
+    std::fs::create_dir_all(env.tmp.path().join("sets").join("nes")).unwrap();
+    env.store
+        .add_source_set_covering("sets", "nes", &console.dat, Some(&["USA".to_owned()]))
+        .unwrap();
+
+    let previewed = env.store.dat_change("nes", ARCADE).unwrap();
+    assert_eq!(previewed.cleared_coverage, Some(vec!["USA".to_owned()]));
+    let changed = env
+        .store
+        .change_source_set_dat("nes", ARCADE, "Operator")
+        .unwrap();
+    assert_eq!(changed.cleared_coverage, Some(vec!["USA".to_owned()]));
+    assert_eq!(changed.source_set.coverage, None);
+}
+
+#[test]
 fn a_build_lays_out_each_selected_game_self_contained_with_its_bios_roms_and_its_disk_in_its_folder()
  {
     let Some(chdman) = chdman() else { return };
@@ -609,7 +639,8 @@ fn a_missing_disk_leaves_its_game_incomplete_until_an_ingest_folder_fills_it() {
 }
 
 #[test]
-fn an_arcade_dat_imported_before_finalburn_neo_was_recognised_moves_to_its_provider_when_the_store_opens() {
+fn an_arcade_dat_imported_before_finalburn_neo_was_recognised_moves_to_its_provider_when_the_store_opens()
+ {
     let env = Env::new(&arcade(None), None);
     let mut policy = env.store.storage_policy().unwrap();
     policy.source_sets.systems.insert(
@@ -631,10 +662,9 @@ fn an_arcade_dat_imported_before_finalburn_neo_was_recognised_moves_to_its_provi
     assert_eq!(other.dat, "unknown-logiqx/Someone's arcade");
     let Env { tmp, store, .. } = env;
     drop(store);
-    let conn = rusqlite::Connection::open(
-        tmp.path().join("store").join(stage_select_store::DATABASE),
-    )
-    .unwrap();
+    let conn =
+        rusqlite::Connection::open(tmp.path().join("store").join(stage_select_store::DATABASE))
+            .unwrap();
     conn.execute(
         "UPDATE dats SET provider = 'unknown-logiqx' WHERE name = 'FinalBurn Neo - Arcade Games'",
         [],
@@ -688,10 +718,9 @@ fn an_earlier_import_kept_apart_from_a_newer_revision_joins_it_when_the_store_op
     } = env;
     drop(store);
     // As an earlier release kept the first import: a DAT of its own, whose provider is unknown, with the source set.
-    let conn = rusqlite::Connection::open(
-        tmp.path().join("store").join(stage_select_store::DATABASE),
-    )
-    .unwrap();
+    let conn =
+        rusqlite::Connection::open(tmp.path().join("store").join(stage_select_store::DATABASE))
+            .unwrap();
     conn.execute(
         "INSERT INTO dats (provider, name) VALUES ('unknown-logiqx', 'FinalBurn Neo - Arcade Games')",
         [],
@@ -703,17 +732,15 @@ fn an_earlier_import_kept_apart_from_a_newer_revision_joins_it_when_the_store_op
         rusqlite::params![old, sha256],
     )
     .unwrap();
-    conn.execute("UPDATE source_sets SET dat_id = ?1", [old]).unwrap();
+    conn.execute("UPDATE source_sets SET dat_id = ?1", [old])
+        .unwrap();
     drop(conn);
 
     let store = Store::open(&tmp.path().join("store")).unwrap();
 
     assert_eq!(store.source_set(SET).unwrap().dat, ARCADE);
     let revisions = store.dat_revisions().unwrap();
-    assert!(
-        revisions.iter().all(|r| r.dat == ARCADE),
-        "{revisions:#?}"
-    );
+    assert!(revisions.iter().all(|r| r.dat == ARCADE), "{revisions:#?}");
     assert_eq!(revisions.len(), 2);
     assert_eq!(newer.dat, ARCADE);
 }
