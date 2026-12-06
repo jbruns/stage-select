@@ -13,7 +13,7 @@
 mod http;
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -31,6 +31,7 @@ use stage_select_engine::dat::Dat;
 
 pub use http::{Allowed, FetchError, Fetched, Http, Method, USER_AGENT, refusal, refusal_unnamed};
 
+use crate::dats::DatFile;
 use crate::{Error, Result, Store, now};
 
 /// The least time between two requests to one provider, redirects included.
@@ -585,12 +586,15 @@ fn support_next_at(c: &Connection) -> Result<Option<jiff::Timestamp>> {
     Ok(latest)
 }
 
-/// The one member of the ZIP `bytes` whose name ends with `ext`, read whole up to `limit` bytes.
+/// The one member of the ZIP `bytes` whose name ends with `ext`, decompressed up to `limit` bytes into a scratch file
+/// in `tmp`, so that a DAT as large as a MAME ListXML is never held whole beside its parsed DAT. The file has no name:
+/// the system frees it once its handle is dropped.
 fn zip_member(
     bytes: &[u8],
     ext: &str,
     limit: u64,
-) -> std::result::Result<(String, Vec<u8>), String> {
+    tmp: &Path,
+) -> std::result::Result<(String, std::fs::File), String> {
     let mut archive =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("not a ZIP: {e}"))?;
     let matching: Vec<usize> = (0..archive.len())
@@ -619,12 +623,11 @@ fn zip_member(
     if member.size() > limit {
         return Err(format!("{name} is larger than {limit} bytes"));
     }
-    let mut out = Vec::new();
-    member
-        .take(limit + 1)
-        .read_to_end(&mut out)
+    let mut out = crate::blobs::scratch_file(tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let written = std::io::copy(&mut member.take(limit + 1), &mut out)
+        .and_then(|n| out.seek(SeekFrom::Start(0)).map(|_| n))
         .map_err(|e| format!("{name}: {e}"))?;
-    if out.len() as u64 > limit {
+    if written > limit {
         return Err(format!("{name} is larger than {limit} bytes"));
     }
     Ok((name, out))
@@ -836,17 +839,20 @@ impl Store {
                         FetchArtifact::Dat
                             if provider == FetchProvider::Mame && step.system == "mame" =>
                         {
-                            let (file, bytes) = zip_member(&f.bytes, ".xml", MAX_DAT)?;
-                            s.import_fetched(&step, &file, &bytes, &f.url, None)?
+                            let tmp = s.dir().join(crate::TMP);
+                            let (file, dat) = zip_member(&f.bytes, ".xml", MAX_DAT, &tmp)?;
+                            s.import_fetched(&step, &file, DatFile::Open(&dat), &f.url, None)?
                         }
                         FetchArtifact::Dat if provider == FetchProvider::Mame => {
                             // A software list's header has no version: it is its release's.
                             let file = format!("{}.xml", step.system);
-                            s.import_fetched(&step, &file, &f.bytes, &f.url, tag.as_deref())?
+                            let dat = DatFile::Held(&f.bytes);
+                            s.import_fetched(&step, &file, dat, &f.url, tag.as_deref())?
                         }
                         FetchArtifact::Dat => {
-                            let (file, bytes) = zip_member(&f.bytes, ".dat", MAX_DAT)?;
-                            s.import_fetched(&step, &file, &bytes, &f.url, None)?
+                            let tmp = s.dir().join(crate::TMP);
+                            let (file, dat) = zip_member(&f.bytes, ".dat", MAX_DAT, &tmp)?;
+                            s.import_fetched(&step, &file, DatFile::Open(&dat), &f.url, None)?
                         }
                         artifact => s.keep_pack(&step, artifact, fetch, f)?,
                     };
@@ -1143,12 +1149,16 @@ impl Store {
         &self,
         step: &Step,
         file: &str,
-        bytes: &[u8],
+        kept: DatFile,
         url: &str,
         version: Option<&str>,
     ) -> std::result::Result<Brought, String> {
         let expected = &step.dat;
-        let mut dat = Dat::parse(bytes, Path::new(file)).map_err(|e| e.to_string())?;
+        let parsed = match &kept {
+            DatFile::Held(bytes) => Dat::parse(*bytes, Path::new(file)),
+            DatFile::Open(open) => Dat::parse(*open, Path::new(file)),
+        };
+        let mut dat = parsed.map_err(|e| e.to_string())?;
         if let Some(version) = version {
             dat.version = version.to_owned();
         }
@@ -1159,7 +1169,7 @@ impl Store {
             ));
         }
         let (record, outcome) = self
-            .import_parsed_dat(&dat, bytes, file, Some(&step.provider), Some(url))
+            .import_parsed_dat(&dat, kept, file, Some(&step.provider), Some(url))
             .map_err(|e| e.to_string())?;
         let id = self
             .read(|c| {

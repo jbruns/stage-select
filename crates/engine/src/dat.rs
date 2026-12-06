@@ -3,6 +3,7 @@
 //! gives the machine model the arcade selector and family counting read (ADRs 0025 to 0027), and its Disks.
 
 use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::Path;
 
 use quick_xml::events::{BytesStart, Event};
@@ -371,20 +372,55 @@ fn yes(a: &HashMap<String, String>, key: &str) -> Option<bool> {
     }
 }
 
+/// A reader that hashes every byte it reads with SHA-256, so a DAT is hashed as it is parsed, never held whole.
+struct Hashing<R> {
+    inner: R,
+    hasher: sha2::Sha256,
+}
+
+impl<R: Read> Read for Hashing<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use sha2::Digest;
+        let n = self.inner.read(buf)?;
+        self.hasher.update(&buf[..n]);
+        Ok(n)
+    }
+}
+
+/// How much of a DAT is read at once.
+const READ_BUFFER: usize = 64 << 10;
+
 impl Dat {
+    /// Reads the DAT file at `path`, as [`Dat::parse`] does, streamed from the file.
     pub fn read(path: &Path) -> Result<Dat, Error> {
-        let bytes =
-            std::fs::read(path).map_err(|err| Error::Dat(format!("{}: {err}", path.display())))?;
-        Dat::parse(&bytes, path)
+        let file = std::fs::File::open(path)
+            .map_err(|err| Error::Dat(format!("{}: {err}", path.display())))?;
+        Dat::parse(file, path)
     }
 
-    /// Parses the bytes of the DAT file at `path`; the path only labels errors.
-    pub fn parse(bytes: &[u8], path: &Path) -> Result<Dat, Error> {
-        let sha256 = crate::sha256_hex(bytes);
+    /// Parses the DAT file `reader` reads, to its end, hashing it as it goes; the path only labels errors. Only the
+    /// parsed DAT is held, never the file's bytes.
+    pub fn parse(reader: impl Read, path: &Path) -> Result<Dat, Error> {
+        let io = |err: std::io::Error| Error::DatUnread(format!("{}: {err}", path.display()));
+        let mut hashing = Hashing {
+            inner: reader,
+            hasher: sha2::Sha256::default(),
+        };
+        let unknown = || {
+            Error::Dat(format!(
+                "{}: not a Logiqx XML DAT, MAME ListXML or MAME software list",
+                path.display()
+            ))
+        };
+        let (head, markup) = Dat::opening(&mut hashing).map_err(io)?;
+        if !markup {
+            return Err(unknown());
+        }
+        let bytes = BufReader::with_capacity(READ_BUFFER, Cursor::new(head).chain(hashing));
         let mut reader = quick_xml::Reader::from_reader(bytes);
         let mut buf = Vec::new();
         let mut dat = Dat {
-            sha256,
+            sha256: String::new(),
             format: DatFormat::Logiqx,
             name: String::new(),
             description: None,
@@ -408,24 +444,11 @@ impl Dat {
         };
         let mut stack: Vec<String> = Vec::new();
         let mut root = None;
-        let unknown = || {
-            Error::Dat(format!(
-                "{}: not a Logiqx XML DAT, MAME ListXML or MAME software list",
-                path.display()
-            ))
-        };
-        let content = &bytes[bom_len(bytes)..];
-        if !content
-            .get(space_len(content))
-            .copied()
-            .is_some_and(opens_markup)
-        {
-            return Err(unknown());
-        }
         loop {
-            let event = reader
-                .read_event_into(&mut buf)
-                .map_err(|err| Error::Dat(format!("{}: {err}", path.display())))?;
+            let event = reader.read_event_into(&mut buf).map_err(|err| match err {
+                quick_xml::Error::Io(err) => io(std::io::Error::new(err.kind(), err.to_string())),
+                err => Error::Dat(format!("{}: {err}", path.display())),
+            })?;
             match event {
                 Event::Start(e) if stack.is_empty() => {
                     let tag = e.local_name().as_ref().to_string();
@@ -513,6 +536,11 @@ impl Dat {
         let Some(format) = root else {
             return Err(unknown());
         };
+        // The XML ends where its reader says so; anything after it is still the file's, and hashed.
+        let mut rest = reader.into_inner();
+        std::io::copy(&mut rest, &mut std::io::sink()).map_err(io)?;
+        let (_, hashing) = rest.into_inner().into_inner();
+        dat.sha256 = crate::hex(&sha2::Digest::finalize(hashing.hasher));
         dat.format = format;
         for claim in [
             &mut dat.description,
@@ -530,23 +558,15 @@ impl Dat {
     /// The format of the DAT `reader` reads, by its root element as [`Dat::parse`] finds it: the first element at the
     /// top level, however long the prologue before it. `None` when that root is no element this reader knows, when
     /// there is none, when the DAT doesn't open with markup, as a ClrMamePro DAT doesn't, or when the XML breaks
-    /// before it. A DAT that doesn't open with markup is read no further than its first buffer. Only an I/O error is an
+    /// before it. A DAT that doesn't open with markup is read no further than the piece that shows it. Only an I/O error is an
     /// error.
-    pub fn format_of(mut reader: impl std::io::BufRead) -> Result<Option<DatFormat>, Error> {
-        let io = |err: std::io::Error| Error::Dat(err.to_string());
-        let skip = bom_len(reader.fill_buf().map_err(io)?);
-        reader.consume(skip);
-        loop {
-            let buf = reader.fill_buf().map_err(io)?;
-            let skip = space_len(buf);
-            match buf.get(skip) {
-                Some(&first) if opens_markup(first) => break,
-                Some(_) => return Ok(None),
-                None if buf.is_empty() => return Ok(None),
-                None => reader.consume(skip),
-            }
+    pub fn format_of(mut reader: impl BufRead) -> Result<Option<DatFormat>, Error> {
+        let (head, markup) =
+            Dat::opening(&mut reader).map_err(|err| Error::Dat(err.to_string()))?;
+        if !markup {
+            return Ok(None);
         }
-        let mut reader = quick_xml::Reader::from_reader(reader);
+        let mut reader = quick_xml::Reader::from_reader(Cursor::new(head).chain(reader));
         let mut buf = Vec::new();
         loop {
             match reader.read_event_into(&mut buf) {
@@ -557,6 +577,36 @@ impl Dat {
                 Ok(_) => {}
             }
             buf.clear();
+        }
+    }
+
+    /// How the DAT `reader` reads opens: the bytes read past its BOM and any whitespace, to be read before the rest,
+    /// and whether they open with markup. It reads until it has seen the whole BOM, if any, and the first other byte,
+    /// or the end, however few bytes each read gives, and no further than the piece that holds that byte.
+    fn opening(reader: &mut impl Read) -> std::io::Result<(Vec<u8>, bool)> {
+        let mut head = Vec::new();
+        let mut piece = [0; 4 << 10];
+        let (mut past_bom, mut ended) = (false, false);
+        loop {
+            if !past_bom && (head.len() >= 3 || ended) {
+                head.drain(..bom_len(&head));
+                past_bom = true;
+            }
+            if past_bom {
+                head.drain(..space_len(&head));
+                if let Some(&first) = head.first() {
+                    return Ok((head, opens_markup(first)));
+                }
+            }
+            if ended {
+                return Ok((head, false));
+            }
+            match reader.read(&mut piece) {
+                Ok(0) => ended = true,
+                Ok(n) => head.extend_from_slice(&piece[..n]),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(err) => return Err(err),
+            }
         }
     }
 

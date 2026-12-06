@@ -415,7 +415,7 @@ mod tests {
   <game name="alone"><rom name="d.bin" size="4" crc="44444444"/><rom name="e.bin" size="0" status="nodump"/></game>
   <game name="nodumps"><rom name="f.bin" size="0" status="nodump"/></game>
 </datafile>"#;
-        let dat = Dat::parse(xml, std::path::Path::new("arcade.dat")).unwrap();
+        let dat = Dat::parse(&xml[..], std::path::Path::new("arcade.dat")).unwrap();
         // A clone that lists none of its parent's ROMs doesn't need them.
         assert_eq!(sharing(&dat, "parent"), ["clone", "sharer"]);
         assert_eq!(sharing(&dat, "sharer"), ["parent"]);
@@ -474,7 +474,7 @@ mod tests {
     <disk name="shared" sha1="d15c000000000000000000000000000000000001"/>
   </machine>
 </mame>"#;
-        let dat = Dat::parse(xml, std::path::Path::new("mame.xml")).unwrap();
+        let dat = Dat::parse(&xml[..], std::path::Path::new("mame.xml")).unwrap();
         // Solo's file holds its sound chip's ROM, the only copy of what Other needs.
         assert_eq!(sharing(&dat, "solo"), ["other", "sndchip"]);
         // The disk they both list is copied, never placed.

@@ -5,6 +5,7 @@
 //! each item, where it goes and why; the plan binds the whole folder as it was seen, and every write first checks
 //! the folder's marker (ADR 0008).
 
+pub(crate) mod index;
 pub(crate) mod moves;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -27,6 +28,7 @@ use stage_select_engine::dat::Dat;
 use stage_select_engine::sevenz::{self, Decoding};
 use stage_select_engine::{ChdAudit, FileStamp};
 
+use self::index::Index;
 use self::moves::{Destination, Move};
 use super::audits::choose_revision;
 use super::checks::Seen;
@@ -38,6 +40,7 @@ use super::plans::{json, to_json};
 use super::sets::set_by_name;
 use super::support_files::SUPPORT_FILE_LIMIT;
 use super::{Error, Fault, Result, Store, now};
+use crate::dats::DatFile;
 use crate::roots::Root;
 
 /// Endings of names a download is written under until it finishes.
@@ -383,10 +386,15 @@ enum Folder {
 /// What the folder `name` of `dir` is (ADR 0026): one named for a Game of a registered Source Set's DAT that lists
 /// Disks and holding only `.chd` files, or nothing, hidden files and partial downloads aside, is a family's Disks, each
 /// read as an item of its own; any other is Unsupported.
-fn disk_folder(dir: &FolderDir, name: &str, matcher: &Matcher) -> std::io::Result<Folder> {
-    if !matcher.names_disk_family(name) {
+fn disk_folder(dir: &FolderDir, name: &str, matcher: &Matcher) -> Result<Folder> {
+    if !matcher.names_disk_family(name)? {
         return Ok(Folder::Other);
     }
+    disk_folder_files(dir, name).map_err(|e| Error::Io(e.to_string()))
+}
+
+/// What the folder `name` of `dir`, named for a Game of a DAT that lists Disks, is, by the files it holds.
+fn disk_folder_files(dir: &FolderDir, name: &str) -> std::io::Result<Folder> {
     let folder = dir.sub(name)?;
     let mut chds = Vec::new();
     for (child, _) in folder.entries()? {
@@ -818,22 +826,11 @@ struct AuditIndex {
     bad: HashMap<String, Need>,
 }
 
-struct DatIndex {
-    dat: Dat,
-    /// The names of the ROMs each Game needs, as [`stage_select_engine::dat::Rom::needed`] says: neither optional nor
-    /// nodump. A Disk is not one: it is a CHD of its own, which no ZIP or loose file holds (ADR 0026).
-    needed: Vec<Vec<String>>,
-    /// The names of the Disks each Game needs, as `needed` has its other ROMs.
-    needed_disks: Vec<Vec<String>>,
-    /// Whether it lists Disks, so that a folder named for one of its Games may hold a family's CHDs.
-    has_disks: bool,
-    extensions: HashSet<String>,
-}
-
-/// Every Source Set's current DAT Revision, parsed once per scan.
-struct Matcher {
+/// Every Source Set's current DAT Revision, by its Ingest index, read from the store as a scan matches, never parsed.
+struct Matcher<'s> {
+    store: &'s Store,
     sets: Vec<SetIndex>,
-    dats: Vec<DatIndex>,
+    dats: Vec<Index>,
 }
 
 impl SetIndex {
@@ -857,8 +854,8 @@ impl SetIndex {
     }
 }
 
-impl Matcher {
-    fn load(store: &Store) -> Result<Matcher> {
+impl<'s> Matcher<'s> {
+    fn load(store: &'s Store) -> Result<Matcher<'s>> {
         let chosen = store.read(|c| {
             let mut stmt = c.prepare(
                 "SELECT name FROM source_sets WHERE unregistered_at IS NULL ORDER BY name",
@@ -871,51 +868,31 @@ impl Matcher {
                 let set = set_by_name(c, &name)?;
                 let (revision_id, revision) = choose_revision(c, &set, None)?;
                 let audit = audit_index(c, set.id, revision_id)?;
-                chosen.push((set.record, revision, audit));
+                chosen.push((set.record, revision_id, revision, audit));
             }
             Ok(chosen)
         })?;
         let mut matcher = Matcher {
+            store,
             sets: Vec::new(),
             dats: Vec::new(),
         };
-        let mut parsed: HashMap<String, usize> = HashMap::new();
-        for (set, revision, audit) in chosen {
-            if !revision.blob_present {
-                continue;
-            }
+        let mut loaded: HashMap<i64, usize> = HashMap::new();
+        for (set, revision_id, revision, audit) in chosen {
             let covering = match store.covering(&set) {
                 Ok(covering) => Some(covering),
                 Err(Error::RegionsUnavailable(_)) => None,
                 Err(e) => return Err(e),
             };
-            let index = match parsed.get(&revision.sha256) {
+            let index = match loaded.get(&revision_id) {
                 Some(index) => *index,
                 None => {
-                    let path = store.blob_path(&revision.sha256);
-                    let Ok(bytes) = std::fs::read(&path) else {
+                    // A revision whose file was dropped has no index, and nothing matches against it.
+                    let Some(index) = store.read(|c| Index::load(c, revision_id))? else {
                         continue;
                     };
-                    let Ok(dat) = Dat::parse(&bytes, &path) else {
-                        continue;
-                    };
-                    let mut needed = vec![Vec::new(); dat.games.len()];
-                    let mut needed_disks = vec![Vec::new(); dat.games.len()];
-                    for rom in dat.roms.iter().filter(|r| r.needed()) {
-                        match rom.disk {
-                            true => needed_disks[rom.game].push(rom.name.clone()),
-                            false => needed[rom.game].push(rom.name.clone()),
-                        }
-                    }
-                    let extensions = dat.roms.iter().filter_map(|r| extension(&r.name)).collect();
-                    matcher.dats.push(DatIndex {
-                        has_disks: dat.has_disks(),
-                        dat,
-                        needed,
-                        needed_disks,
-                        extensions,
-                    });
-                    parsed.insert(revision.sha256.clone(), matcher.dats.len() - 1);
+                    matcher.dats.push(index);
+                    loaded.insert(revision_id, matcher.dats.len() - 1);
                     matcher.dats.len() - 1
                 }
             };
@@ -938,132 +915,164 @@ impl Matcher {
         &self,
         payloads: &[Payload],
         archive: bool,
-    ) -> std::result::Result<Vec<ItemMatch>, String> {
-        let mut found = Vec::new();
-        for set in &self.sets {
-            let index = &self.dats[set.index];
-            let mut games: BTreeMap<usize, (Vec<MatchedRom>, BTreeSet<usize>)> = BTreeMap::new();
-            for (at, payload) in payloads.iter().enumerate() {
-                let sums = payload.checksums();
-                for rom in index.dat.candidates(payload.size, &payload.crc) {
-                    let rom = &index.dat.roms[rom];
-                    if !sums.matches(rom) {
+    ) -> Result<std::result::Result<Vec<ItemMatch>, String>> {
+        self.store.read(|c| {
+            // One read transaction, so that every index is read as it was at one moment.
+            let tx = c.unchecked_transaction()?;
+            let c: &Connection = &tx;
+            let mut found = Vec::new();
+            for set in &self.sets {
+                let index = &self.dats[set.index];
+                let mut games: BTreeMap<usize, (Vec<MatchedRom>, BTreeSet<usize>)> =
+                    BTreeMap::new();
+                for (at, payload) in payloads.iter().enumerate() {
+                    let sums = payload.checksums();
+                    for rom in index.candidates(c, payload.size, &payload.crc)? {
+                        if !sums.matches(&rom) {
+                            continue;
+                        }
+                        let (roms, used) = games.entry(rom.game).or_default();
+                        if roms.iter().all(|r| r.rom != rom.name) {
+                            roms.push(MatchedRom {
+                                rom: rom.name,
+                                member: payload.name.clone(),
+                            });
+                        }
+                        used.insert(at);
+                    }
+                }
+                if archive && games.len() > 1 {
+                    let matched: BTreeSet<usize> =
+                        games.values().flat_map(|(_, used)| used).copied().collect();
+                    games.retain(|_, (_, used)| *used == matched);
+                    if games.is_empty() {
+                        return Ok(Err(format!(
+                            "it holds ROMs of more than one game of {} and no one game accounts for them; \
+                             whole-set archives are not opened, only one game's archive",
+                            set.name
+                        )));
+                    }
+                }
+                for (game, (roms, used)) in games {
+                    // None once its index is dropped mid-scan, as its file was: nothing matches it then.
+                    let Some(name) = index.game_name(c, game)? else {
                         continue;
-                    }
-                    let (roms, used) = games.entry(rom.game).or_default();
-                    if roms.iter().all(|r| r.rom != rom.name) {
-                        roms.push(MatchedRom {
-                            rom: rom.name.clone(),
-                            member: payload.name.clone(),
-                        });
-                    }
-                    used.insert(at);
+                    };
+                    let need = match set.need(&name, &roms) {
+                        Need::Held => Need::Held,
+                        need => match &set.covering {
+                            None => Need::CoverageUnavailable,
+                            Some(covering) if !covering.covers(&name) => Need::OutsideCoverage,
+                            Some(_) => need,
+                        },
+                    };
+                    found.push(ItemMatch {
+                        source_set: set.name.clone(),
+                        dat_revision: set.revision.clone(),
+                        complete: index
+                            .needed(c, game, false)?
+                            .iter()
+                            .all(|n| roms.iter().any(|r| r.rom == *n)),
+                        extra: used.len() < payloads.len(),
+                        game: name,
+                        roms,
+                        need,
+                    });
                 }
             }
-            if archive && games.len() > 1 {
-                let matched: BTreeSet<usize> =
-                    games.values().flat_map(|(_, used)| used).copied().collect();
-                games.retain(|_, (_, used)| *used == matched);
-                if games.is_empty() {
-                    return Err(format!(
-                        "it holds ROMs of more than one game of {} and no one game accounts for them; whole-set \
-                         archives are not opened, only one game's archive",
-                        set.name
-                    ));
-                }
-            }
-            for (game, (roms, used)) in games {
-                let name = index.dat.games[game].clone();
-                let need = match set.need(&name, &roms) {
-                    Need::Held => Need::Held,
-                    need => match &set.covering {
-                        None => Need::CoverageUnavailable,
-                        Some(covering) if !covering.covers(&name) => Need::OutsideCoverage,
-                        Some(_) => need,
-                    },
-                };
-                found.push(ItemMatch {
-                    source_set: set.name.clone(),
-                    dat_revision: set.revision.clone(),
-                    complete: index.needed[game]
-                        .iter()
-                        .all(|n| roms.iter().any(|r| r.rom == *n)),
-                    extra: used.len() < payloads.len(),
-                    game: name,
-                    roms,
-                    need,
-                });
-            }
-        }
-        Ok(found)
+            Ok(Ok(found))
+        })
     }
 
     /// Whether `name` is a Game of a registered Source Set's DAT that lists Disks.
-    fn names_disk_family(&self, name: &str) -> bool {
-        self.sets.iter().any(|set| {
-            let index = &self.dats[set.index];
-            index.has_disks && index.dat.game_index(name).is_some()
+    fn names_disk_family(&self, name: &str) -> Result<bool> {
+        self.store.read(|c| {
+            for set in &self.sets {
+                let index = &self.dats[set.index];
+                if index.has_disks && index.game_index(c, name)?.is_some() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })
     }
 
     /// Each Source Set Game a CHD whose verified combined SHA-1 is `sha1`, at `name` (`<folder>/<file>`), is a Disk
     /// of: the folder's Game, a Game whose ancestors' folders hold its files (ADR 0025), or one of the folder's Game's
     /// ancestors, as a folder named for a clone may hold its parent's Disks.
-    fn disk_matches(&self, name: &str, sha1: &str) -> Vec<ItemMatch> {
+    fn disk_matches(&self, name: &str, sha1: &str) -> Result<Vec<ItemMatch>> {
         let folder = name.split_once('/').map_or(name, |(folder, _)| folder);
-        let mut found = Vec::new();
-        for set in &self.sets {
-            let index = &self.dats[set.index];
-            let dat = &index.dat;
-            let Some(family) = dat.game_index(folder) else {
-                continue;
-            };
-            let mut games: BTreeMap<usize, Vec<MatchedRom>> = BTreeMap::new();
-            for rom in dat.disks_with_sha1(sha1).iter().map(|r| &dat.roms[*r]) {
-                if dat.ancestors(rom.game).contains(&family)
-                    || dat.ancestors(family).contains(&rom.game)
-                {
-                    games.entry(rom.game).or_default().push(MatchedRom {
-                        rom: rom.name.clone(),
-                        member: None,
+        self.store.read(|c| {
+            // One read transaction, so that every index is read as it was at one moment.
+            let tx = c.unchecked_transaction()?;
+            let c: &Connection = &tx;
+            let mut found = Vec::new();
+            for set in &self.sets {
+                let index = &self.dats[set.index];
+                let Some(family) = index.game_index(c, folder)? else {
+                    continue;
+                };
+                let family_ancestors = index.ancestors(c, family)?;
+                let mut games: BTreeMap<usize, Vec<MatchedRom>> = BTreeMap::new();
+                for disk in index.disks_with_sha1(c, sha1)? {
+                    if index.ancestors(c, disk.game)?.contains(&family)
+                        || family_ancestors.contains(&disk.game)
+                    {
+                        games.entry(disk.game).or_default().push(MatchedRom {
+                            rom: disk.name,
+                            member: None,
+                        });
+                    }
+                }
+                for (game, roms) in games {
+                    let Some(name) = index.game_name(c, game)? else {
+                        continue;
+                    };
+                    found.push(ItemMatch {
+                        source_set: set.name.clone(),
+                        dat_revision: set.revision.clone(),
+                        complete: index
+                            .needed(c, game, true)?
+                            .iter()
+                            .all(|n| roms.iter().any(|r| r.rom == *n)),
+                        extra: false,
+                        need: set.need(&name, &roms),
+                        game: name,
+                        roms,
                     });
                 }
             }
-            for (game, roms) in games {
-                let name = dat.games[game].clone();
-                found.push(ItemMatch {
-                    source_set: set.name.clone(),
-                    dat_revision: set.revision.clone(),
-                    complete: index.needed_disks[game]
-                        .iter()
-                        .all(|n| roms.iter().any(|r| r.rom == *n)),
-                    extra: false,
-                    need: set.need(&name, &roms),
-                    game: name,
-                    roms,
-                });
-            }
-        }
-        found
+            Ok(found)
+        })
     }
 
     /// Why a delta CHD whose parent's combined SHA-1 is `parent` stays put, naming the Disk that parent is in the first
     /// DAT that lists it.
-    fn needs_parent(&self, parent: &str) -> String {
-        let dat = self
-            .sets
-            .iter()
-            .map(|set| &self.dats[set.index].dat)
-            .find(|dat| !dat.disks_with_sha1(parent).is_empty())
-            .or_else(|| self.sets.first().map(|set| &self.dats[set.index].dat));
-        match dat {
-            Some(dat) => stage_select_engine::needs_parent(dat, parent),
-            None => format!(
+    fn needs_parent(&self, parent: &str) -> Result<String> {
+        if self.sets.is_empty() {
+            return Ok(format!(
                 "{}, which can't be read without its parent CHD, SHA-1 {parent}; replace it with a self-contained \
                  CHD",
                 stage_select_api::report::DELTA_CHD
-            ),
+            ));
         }
+        self.store.read(|c| {
+            let tx = c.unchecked_transaction()?;
+            let c: &Connection = &tx;
+            for set in &self.sets {
+                let index = &self.dats[set.index];
+                if let Some(disk) = index.disks_with_sha1(c, parent)?.into_iter().next()
+                    && let Some(game) = index.game_name(c, disk.game)?
+                {
+                    let named = format!("{} of {game}", disk.name);
+                    return Ok(stage_select_engine::needs_parent_named(
+                        Some(named.as_str()),
+                        parent,
+                    ));
+                }
+            }
+            Ok(stage_select_engine::needs_parent_named(None, parent))
+        })
     }
 
     /// The one DAT, as `<provider>/<name>`, of a registered Source Set with a ROM ending `.ext`, if exactly one has.
@@ -1228,9 +1237,9 @@ fn assess(store: &Store, matcher: &Matcher, name: &str, read: &ItemRead) -> Resu
     // A CHD of a folder of Disks matches only by the combined SHA-1 chdman verified, and only its family's Disks; one
     // that wasn't verified, or can match none, stays put with why.
     let matches = match &read.disk {
-        Some(DiskRead::Verified { sha1 }) => matcher.disk_matches(name, sha1),
+        Some(DiskRead::Verified { sha1 }) => matcher.disk_matches(name, sha1)?,
         Some(DiskRead::Delta { parent }) => {
-            let why = matcher.needs_parent(parent);
+            let why = matcher.needs_parent(parent)?;
             return Ok(found(ItemState::Unsupported, assessment, Some(why)));
         }
         Some(DiskRead::NoDisk { why }) => {
@@ -1239,7 +1248,7 @@ fn assess(store: &Store, matcher: &Matcher, name: &str, read: &ItemRead) -> Resu
         Some(DiskRead::Unverified { why } | DiskRead::Unchecked { why }) => {
             return Ok(found(ItemState::Unreadable, assessment, Some(why.clone())));
         }
-        None => match matcher.matches(&probe.payloads, archive) {
+        None => match matcher.matches(&probe.payloads, archive)? {
             Ok(matches) => matches,
             Err(why) => return Ok(Found::unsupported(why)),
         },
@@ -1369,11 +1378,13 @@ fn read_item(
         && probe.size <= DAT_LIMIT
         && matches!(extension(name).as_deref(), Some("dat" | "xml"))
     {
-        let mut bytes = Vec::new();
-        file.seek(SeekFrom::Start(0))
-            .and_then(|_| (&file).take(DAT_LIMIT + 1).read_to_end(&mut bytes))
-            .map_err(|e| e.to_string())?;
-        if let Ok(parsed) = Dat::parse(&bytes, Path::new(name)) {
+        file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        // A file that can't be read to its end fails, to be read again, rather than being taken for no DAT.
+        let parsed = match Dat::parse((&file).take(DAT_LIMIT + 1), Path::new(name)) {
+            Err(stage_select_engine::Error::DatUnread(why)) => return Err(why),
+            parsed => parsed,
+        };
+        if let Ok(parsed) = parsed {
             match parsed.check_importable(Path::new(name)) {
                 Ok(()) => {
                     dat = Some(ReadDat {
@@ -1405,32 +1416,69 @@ fn read_item(
     }
 }
 
-/// Reads the file `item` of a plan through `dir`, up to `limit` bytes, while it is still the file planned: its
-/// identity, stat and SHA-256 as the plan bound them, with no other link to it.
-fn read_planned(dir: &FolderDir, item: &IngestPlanItem, limit: u64) -> Result<Vec<u8>> {
-    let changed = || Error::Conflict(format!("{} changed since the plan was made", item.name));
+/// The file `item` of a plan, opened through `dir` while it is still the file planned: its identity and stat as the
+/// plan bound them, with no other link to it. What is read from it is checked against the plan with [`still_planned`].
+fn open_planned(dir: &FolderDir, item: &IngestPlanItem) -> Result<std::fs::File> {
     let file = dir
         .open_file(&item.name)
         .map_err(|e| Error::Io(e.to_string()))?;
-    let planned = Seen {
+    let st = rustix::fs::fstat(&file).map_err(|e| Error::Io(e.to_string()))?;
+    if Seen::of(&st) != planned_seen(item) || st.st_nlink != 1 {
+        return Err(planned_changed(item));
+    }
+    Ok(file)
+}
+
+/// Refuses unless `file`, opened by [`open_planned`], still has the stat the plan bound and `sha256`, what was read
+/// from it, is the SHA-256 the plan bound.
+fn still_planned(file: &std::fs::File, item: &IngestPlanItem, sha256: &str) -> Result<()> {
+    let after = rustix::fs::fstat(file).map_err(|e| Error::Io(e.to_string()))?;
+    if item.sha256.as_deref() != Some(sha256) || Seen::of(&after) != planned_seen(item) {
+        return Err(planned_changed(item));
+    }
+    Ok(())
+}
+
+/// The SHA-256 of `file`'s first `limit` + 1 bytes, read from its start a piece at a time.
+fn sha256_from_start(mut file: &std::fs::File, limit: u64) -> Result<String> {
+    use sha2::Digest;
+    let io = |e: std::io::Error| Error::Io(e.to_string());
+    file.seek(SeekFrom::Start(0)).map_err(io)?;
+    let mut hasher = sha2::Sha256::new();
+    let mut from = file.take(limit + 1);
+    let mut buf = vec![0; 64 << 10];
+    loop {
+        let n = from.read(&mut buf).map_err(io)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(stage_select_engine::hex(&hasher.finalize()))
+}
+
+fn planned_seen(item: &IngestPlanItem) -> Seen {
+    Seen {
         identity: item.identity.into(),
         file: item.file.clone(),
         ctime_ns: item.ctime_ns,
-    };
-    let st = rustix::fs::fstat(&file).map_err(|e| Error::Io(e.to_string()))?;
-    if Seen::of(&st) != planned || st.st_nlink != 1 {
-        return Err(changed());
     }
+}
+
+fn planned_changed(item: &IngestPlanItem) -> Error {
+    Error::Conflict(format!("{} changed since the plan was made", item.name))
+}
+
+/// Reads the file `item` of a plan through `dir`, up to `limit` bytes, while it is still the file planned: its
+/// identity, stat and SHA-256 as the plan bound them, with no other link to it.
+fn read_planned(dir: &FolderDir, item: &IngestPlanItem, limit: u64) -> Result<Vec<u8>> {
+    let file = open_planned(dir, item)?;
     let mut bytes = Vec::new();
     (&file)
         .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| Error::Io(e.to_string()))?;
-    let sha = stage_select_engine::sha256_hex(&bytes);
-    let after = rustix::fs::fstat(&file).map_err(|e| Error::Io(e.to_string()))?;
-    if item.sha256.as_deref() != Some(sha.as_str()) || Seen::of(&after) != planned {
-        return Err(changed());
-    }
+    still_planned(&file, item, &stage_select_engine::sha256_hex(&bytes))?;
     Ok(bytes)
 }
 
@@ -1779,7 +1827,7 @@ impl Store {
                 Some(matcher) => matcher,
                 None => matcher.insert(Matcher::load(self)?),
             };
-            match disk_folder(&dir, &top, matcher).map_err(|e| Error::Io(e.to_string()))? {
+            match disk_folder(&dir, &top, matcher)? {
                 Folder::Disks(chds) => found.extend(chds.into_iter().map(|(n, st)| (n, st, None))),
                 Folder::Mixed(why) => found.push((top, st, Some(why))),
                 Folder::Other => found.push((top, st, None)),
@@ -2521,9 +2569,17 @@ impl Store {
         actor: &str,
         workers: Workers,
     ) -> Result<Vec<String>> {
-        let bytes = read_planned(dir, item, DAT_LIMIT)?;
+        let file = open_planned(dir, item)?;
         let sha = item.sha256.clone().unwrap_or_default();
-        let parsed = Dat::parse(&bytes, Path::new(&item.name))?;
+        // Parsed as it is read, so that only the parsed DAT is held, and found to be the file planned once read.
+        let parsed = Dat::parse((&file).take(DAT_LIMIT + 1), Path::new(&item.name));
+        // A file that doesn't parse is hashed apart, so that one changed since the plan says so.
+        let read = match &parsed {
+            Ok(parsed) => parsed.sha256.clone(),
+            Err(_) => sha256_from_start(&file, DAT_LIMIT)?,
+        };
+        still_planned(&file, item, &read)?;
+        let parsed = parsed?;
         parsed.check_importable(Path::new(&item.name))?;
         let name = parsed.name.clone();
         self.write(|tx| {
@@ -2561,7 +2617,8 @@ impl Store {
             Ok(())
         })?;
         self.fault_point(crate::Fault::IngestDatOwed);
-        let imported = self.import_parsed_dat(&parsed, &bytes, &item.name, None, None);
+        let imported =
+            self.import_parsed_dat(&parsed, DatFile::Open(&file), &item.name, None, None);
         if let Err(err) = &imported {
             let why = format!("the import failed: {err}");
             self.write(|tx| {

@@ -27,8 +27,12 @@ use read::{FileRead, Known, Origin, ToRead};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// What was read isn't a DAT this reader knows, or isn't well formed.
     #[error("cannot read DAT: {0}")]
     Dat(String),
+    /// The DAT's file couldn't be read to its end, whatever it holds: reading it again may succeed.
+    #[error("cannot read DAT: {0}")]
+    DatUnread(String),
     #[error("cannot read source set: {0}")]
     SourceSet(String),
     /// The read stopped because a worker it needed couldn't start.
@@ -1278,6 +1282,11 @@ pub fn needs_parent(dat: &Dat, parent: &str) -> String {
         let rom = &dat.roms[*r];
         format!("{} of {}", rom.name, dat.games[rom.game])
     });
+    needs_parent_named(named.as_deref(), parent)
+}
+
+/// As [`needs_parent`], with the Disk the parent is, `<disk> of <game>`, as a DAT names it; none when no Disk is.
+pub fn needs_parent_named(named: Option<&str>, parent: &str) -> String {
     match named {
         Some(named) => format!(
             "{DELTA_CHD}, which can't be read without its parent CHD, {named} (SHA-1 {parent}); replace it \

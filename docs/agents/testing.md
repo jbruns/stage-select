@@ -62,8 +62,8 @@ with no commits and no PR counts as done once idle for an hour: removing it lose
 Each crate's integration tests build into one test binary, `tests/it/`, as each binary links the crate and its
 dependencies again. A new integration test goes in a module under `tests/it/`, declared in `tests/it/main.rs`, not in a
 new file under `tests/`. Under `cargo test` the modules share one process, so a test that changes process-wide state
-gets a binary of its own: the engine's `sevenz_memory` installs a global allocator, and the store's `fetch_proxy` sets
-the environment. Selection's `fixtures` is a binary of its own too, as CI runs it alone in release.
+gets a binary of its own: the engine's `sevenz_memory` and `dat_memory` and the store's `ingest_memory` install a
+global allocator, and the store's `fetch_proxy` sets the environment. Selection's `fixtures` is a binary of its own too, as CI runs it alone in release.
 
 ## Shared fixture writers
 

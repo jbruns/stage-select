@@ -11,7 +11,7 @@ use crate::common::listxml_built;
 /// mechanical non-clone, with nodump, baddump and optional ROMs and Disks.
 fn family() -> Dat {
     let xml = include_bytes!("../data/listxml-family.xml");
-    Dat::parse(xml, Path::new("listxml-family.xml")).unwrap()
+    Dat::parse(&xml[..], Path::new("listxml-family.xml")).unwrap()
 }
 
 /// The signals `dat` carries, in [`Signal::ALL`]'s order.
@@ -219,7 +219,7 @@ fn a_zip_holds_one_rom_of_a_name_and_says_which_it_left_out() {
     <rom name="a.u1" size="4" crc="00000001"/><device_ref name="snd"/></machine>
 </mame>
 "#;
-    let dat = Dat::parse(xml, Path::new("mame.xml")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("mame.xml")).unwrap();
 
     let laid = dat.laid_out(Some(SetLayout::NonMerged));
 
@@ -237,7 +237,7 @@ fn a_zip_holds_a_dumped_rom_over_a_nodump_one_of_its_name() {
     <rom name="a.u1" size="4" status="nodump"/><device_ref name="snd"/></machine>
 </mame>
 "#;
-    let dat = Dat::parse(xml, Path::new("mame.xml")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("mame.xml")).unwrap();
 
     let laid = dat.laid_out(Some(SetLayout::NonMerged));
 
@@ -255,7 +255,7 @@ fn a_logiqx_game_whose_entry_doesnt_say_it_is_a_bios_is_no_dependency() {
   <game name="game" romof="bios"><description>Game</description></game>
 </datafile>
 "#;
-    let dat = Dat::parse(xml, Path::new("test.dat")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("test.dat")).unwrap();
 
     assert_eq!(dat.ancestors(1), [1, 0]);
     assert_eq!(dat.dependencies(1), Vec::<usize>::new());
@@ -270,7 +270,7 @@ fn a_romof_or_device_ref_cycle_reaches_each_game_once() {
   <machine name="c" isdevice="yes"><description>C</description><device_ref name="c"/><device_ref name="a"/></machine>
 </mame>
 "#;
-    let dat = Dat::parse(xml, Path::new("mame.xml")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("mame.xml")).unwrap();
 
     assert_eq!(dat.ancestors(0), [0, 1]);
     assert_eq!(dat.dependencies(0), [1, 2]);
@@ -291,7 +291,7 @@ fn mame_listxml_is_the_mame_dat_versioned_by_its_build() {
   <machine name="z80" isdevice="yes"/>
 </mame>
 "#;
-    let dat = Dat::parse(xml, Path::new("mame0262.xml")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("mame0262.xml")).unwrap();
     assert_eq!(dat.name, "MAME");
     assert_eq!(dat.version, "0.262 (mame0262)");
     assert_eq!(dat.games, ["pong", "z80"]);
@@ -315,7 +315,7 @@ fn a_mame_software_list_is_named_by_its_list_and_skips_unnamed_reloaded_roms() {
   </software>
 </softwarelist>
 "#;
-    let dat = Dat::parse(xml, Path::new("nes.xml")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("nes.xml")).unwrap();
     assert_eq!(dat.name, "nes");
     assert_eq!(dat.version, "");
     assert_eq!(dat.games, ["smb"]);
@@ -343,7 +343,7 @@ fn a_software_list_rom_that_continues_or_skips_in_its_file_adds_to_that_files_si
   </software>
 </softwarelist>
 "#;
-    let dat = Dat::parse(xml, Path::new("megadriv.xml")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("megadriv.xml")).unwrap();
     let sizes: Vec<(&str, u64)> = dat.roms.iter().map(|r| (r.name.as_str(), r.size)).collect();
     assert_eq!(
         sizes,
@@ -372,7 +372,7 @@ fn a_software_list_rom_is_as_large_as_its_furthest_read_counting_from_each_reloa
   </software>
 </softwarelist>
 "#;
-    let dat = Dat::parse(xml, Path::new("nes.xml")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("nes.xml")).unwrap();
     let sizes: Vec<(&str, u64)> = dat.roms.iter().map(|r| (r.name.as_str(), r.size)).collect();
     assert_eq!(sizes, [("game.bin", 4)]);
     assert_eq!(dat.candidates(4, "11111111").collect::<Vec<_>>(), [0]);
@@ -418,7 +418,7 @@ fn no_payload_size_finds_a_nodump_rom_in_any_dat_format() {
 
 #[test]
 fn xml_that_is_no_dat_is_refused() {
-    let err = Dat::parse(b"<html><body/></html>", Path::new("page.xml"))
+    let err = Dat::parse(&b"<html><body/></html>"[..], Path::new("page.xml"))
         .err()
         .expect("not a DAT");
     assert!(err.to_string().contains("not a"), "{err}");
@@ -444,7 +444,7 @@ fn a_logiqx_header_gives_its_format_description_author_homepage_and_url() {
   </game>
 </datafile>
 "#;
-    let dat = Dat::parse(xml, Path::new("a2600.dat")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("a2600.dat")).unwrap();
     assert_eq!(dat.format, DatFormat::Logiqx);
     assert_eq!(dat.name, "Atari - Atari 2600");
     assert_eq!(
@@ -463,7 +463,7 @@ fn a_logiqx_header_gives_its_format_description_author_homepage_and_url() {
 #[test]
 fn a_logiqx_header_without_claims_invents_none() {
     let xml = br#"<datafile><header><name>Mine</name></header></datafile>"#;
-    let dat = Dat::parse(xml, Path::new("mine.dat")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("mine.dat")).unwrap();
     assert_eq!(
         (&dat.description, &dat.author, &dat.homepage, &dat.url),
         (&None, &None, &None, &None)
@@ -474,7 +474,7 @@ fn a_logiqx_header_without_claims_invents_none() {
 #[test]
 fn mame_formats_keep_their_native_identity_and_only_the_fields_they_carry() {
     let listxml = br#"<mame build="0.262 (mame0262)"><machine name="pong"/></mame>"#;
-    let dat = Dat::parse(listxml, Path::new("mame.xml")).unwrap();
+    let dat = Dat::parse(&listxml[..], Path::new("mame.xml")).unwrap();
     assert_eq!(
         (dat.format, dat.name.as_str(), dat.version.as_str()),
         (DatFormat::Listxml, "MAME", "0.262 (mame0262)")
@@ -483,7 +483,7 @@ fn mame_formats_keep_their_native_identity_and_only_the_fields_they_carry() {
     assert_eq!(dat.provider(), Some("MAME"));
 
     let list = br#"<softwarelist name="nes" description="Nintendo NES cartridges"><software name="smb"/></softwarelist>"#;
-    let dat = Dat::parse(list, Path::new("nes.xml")).unwrap();
+    let dat = Dat::parse(&list[..], Path::new("nes.xml")).unwrap();
     assert_eq!(
         (dat.format, dat.name.as_str(), dat.description.as_deref()),
         (
@@ -499,7 +499,7 @@ fn mame_formats_keep_their_native_identity_and_only_the_fields_they_carry() {
 #[test]
 fn a_dat_with_no_native_name_is_refused_naming_the_file_and_the_missing_name() {
     let logiqx = Dat::parse(
-        b"<datafile><header><version>1</version></header></datafile>",
+        &b"<datafile><header><version>1</version></header></datafile>"[..],
         Path::new("nameless.dat"),
     )
     .unwrap();
@@ -512,7 +512,7 @@ fn a_dat_with_no_native_name_is_refused_naming_the_file_and_the_missing_name() {
         "{err}"
     );
 
-    let list = Dat::parse(b"<softwarelist></softwarelist>", Path::new("list.xml")).unwrap();
+    let list = Dat::parse(&b"<softwarelist></softwarelist>"[..], Path::new("list.xml")).unwrap();
     let err = list
         .check_importable(Path::new("list.xml"))
         .unwrap_err()
@@ -523,7 +523,7 @@ fn a_dat_with_no_native_name_is_refused_naming_the_file_and_the_missing_name() {
 #[test]
 fn header_fields_in_cdata_are_read_like_text_without_unescaping() {
     let xml = br#"<datafile><header><name><![CDATA[Atari - 2600]]></name><version>2026<![CDATA[1107]]></version><homepage><![CDATA[No-Intro]]></homepage><author>a &amp; <![CDATA[b &amp; c]]></author></header></datafile>"#;
-    let dat = Dat::parse(xml, Path::new("a2600.dat")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("a2600.dat")).unwrap();
     assert_eq!(dat.name, "Atari - 2600");
     assert_eq!(dat.version, "20261107");
     assert_eq!(dat.homepage.as_deref(), Some("No-Intro"));
@@ -735,7 +735,7 @@ fn a_logiqx_dat_without_machine_fields_gives_machines_that_know_nothing_and_good
   </game>
 </datafile>
 "#;
-    let dat = Dat::parse(xml, Path::new("a2600.dat")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("a2600.dat")).unwrap();
     assert_eq!(dat.games, ["Game (USA)", "Game (Europe)"]);
     assert_eq!(dat.cloneof, [None, Some("Game (USA)".into())]);
     assert_eq!(
@@ -766,7 +766,7 @@ fn a_listxml_machine_knows_every_flag_list_and_count_even_where_it_leaves_them_t
   </machine>
 </mame>
 "#;
-    let dat = Dat::parse(xml, Path::new("mame.xml")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("mame.xml")).unwrap();
     use Signal::*;
     assert_eq!(
         carried(&dat),
@@ -820,7 +820,7 @@ fn a_logiqx_dat_carries_only_the_signals_some_game_of_it_writes() {
   </game>
 </datafile>
 "#;
-    let dat = Dat::parse(xml, Path::new("fbneo.dat")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("fbneo.dat")).unwrap();
     assert_eq!(
         carried(&dat),
         [Signal::Romof, Signal::Bios, Signal::Year, Signal::Driver]
@@ -892,7 +892,7 @@ fn a_logiqx_input_gives_only_the_counts_and_controls_it_writes() {
   </game>
 </datafile>
 "#;
-    let dat = Dat::parse(xml, Path::new("fbneo.dat")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("fbneo.dat")).unwrap();
     let duo = &dat.machines[0];
     assert_eq!(
         (duo.players, duo.coins, &duo.controls),
@@ -929,7 +929,7 @@ fn a_logiqx_dat_fills_the_machine_fields_it_carries_but_lists_no_disks() {
   </game>
 </datafile>
 "#;
-    let dat = Dat::parse(xml, Path::new("fbneo.dat")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("fbneo.dat")).unwrap();
     assert_eq!(dat.machines[0].is_bios, Some(true));
     assert_eq!(dat.machines[0].year.as_deref(), Some("1990"));
     assert_eq!(dat.machines[0].manufacturer.as_deref(), Some("SNK"));
@@ -957,7 +957,7 @@ fn a_software_list_gives_machines_that_know_nothing_and_no_disks() {
   </software>
 </softwarelist>
 "#;
-    let dat = Dat::parse(xml, Path::new("cdi.xml")).unwrap();
+    let dat = Dat::parse(&xml[..], Path::new("cdi.xml")).unwrap();
     assert_eq!(dat.games, ["game"]);
     assert_eq!(dat.cloneof, [Some("parent".into())]);
     assert_eq!(dat.machines, [Machine::default()]);
@@ -1105,4 +1105,73 @@ fn an_hbmame_listxml_is_refused_naming_the_file_and_hbmame() {
 
     let mame = Dat::parse(xml("0.289 (mame0289)").as_bytes(), Path::new("mame.xml")).unwrap();
     mame.check_importable(Path::new("mame.xml")).unwrap();
+}
+
+/// A reader that gives `good`, then fails.
+struct FailsAfter<'a> {
+    good: &'a [u8],
+}
+
+impl std::io::Read for FailsAfter<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.good.read(buf)? {
+            0 => Err(std::io::Error::other("the disk went away")),
+            n => Ok(n),
+        }
+    }
+}
+
+/// A DAT that can't be read to its end is unread, apart from one that isn't a DAT, so that a caller can read it
+/// again rather than take it for some other file.
+#[test]
+fn a_dat_whose_read_fails_partway_is_unread_and_not_taken_for_no_dat() {
+    let xml = listxml_built("0.289 (mame0289)", &[("pacman", "", "")]);
+    let half = &xml.as_bytes()[..xml.len() / 2];
+
+    let unread = Dat::parse(FailsAfter { good: half }, Path::new("mame.xml"));
+    let broken = Dat::parse(half, Path::new("mame.xml"));
+
+    assert!(
+        matches!(&unread, Err(stage_select_engine::Error::DatUnread(why)) if why.contains("the disk went away")),
+        "{:?}",
+        unread.err()
+    );
+    assert!(
+        matches!(broken, Err(stage_select_engine::Error::Dat(_))),
+        "{:?}",
+        broken.err()
+    );
+}
+
+/// A reader that gives one byte at a time, as a pipe or a decompressing reader may.
+struct OneByte<'a>(&'a [u8]);
+
+impl std::io::Read for OneByte<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(1).min(self.0.len());
+        buf[..n].copy_from_slice(&self.0[..n]);
+        self.0 = &self.0[n..];
+        Ok(n)
+    }
+}
+
+/// What a DAT opens with is read whole before it is judged, however few bytes each read gives.
+#[test]
+fn a_dat_read_a_byte_at_a_time_is_read_as_it_is_whole() {
+    let xml = format!(
+        "\u{feff}  \n{}",
+        listxml_built("0.289 (mame0289)", &[("pacman", "", "")])
+    );
+
+    let whole = Dat::parse(xml.as_bytes(), Path::new("mame.xml")).unwrap();
+    let parsed = Dat::parse(OneByte(xml.as_bytes()), Path::new("mame.xml")).unwrap();
+    let format = Dat::format_of(std::io::BufReader::with_capacity(
+        1,
+        OneByte(xml.as_bytes()),
+    ));
+
+    assert_eq!(parsed.format, DatFormat::Listxml);
+    assert_eq!(parsed.games, ["pacman"]);
+    assert_eq!(parsed.sha256, whole.sha256);
+    assert_eq!(format.unwrap(), Some(DatFormat::Listxml));
 }

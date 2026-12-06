@@ -206,6 +206,100 @@ fn mame_built(build: &str, machines: &[(&str, &str, String)]) -> String {
     xml
 }
 
+/// Writes a MAME ListXML of `machines` machines shaped like MAME's own to `path`, streamed as it is generated, and
+/// returns how many bytes it wrote. Families of four (a parent `mNNNNN` and three clones, each `romof` its parent and
+/// sharing one ROM with it by `merge=`), three ROMs each, a BIOS and a device every parent names, a Disk on every
+/// 25th parent, and, as MAME writes far more than a DAT reader keeps, a few KiB per machine of chips, displays,
+/// inputs, DIP switches and ports. Its payloads are no file a test writes.
+pub fn write_large_listxml(path: &Path, machines: usize) -> u64 {
+    let file = fs::File::create(path).unwrap();
+    let mut out = std::io::BufWriter::new(file);
+    let rom = |name: &str, merge: Option<&str>, seed: &str| {
+        let merge = merge
+            .map(|m| format!(r#" merge="{m}""#))
+            .unwrap_or_default();
+        format!(
+            r#"    <rom name="{name}"{merge} size="{}" crc="{:08x}" sha1="{}" region="maincpu" offset="0"/>"#,
+            0x10000 + seed.len(),
+            crc32fast::hash(seed.as_bytes()),
+            hex(&sha1::Sha1::digest(seed.as_bytes()))
+        )
+    };
+    let mut filler = String::new();
+    filler += "    <chip type=\"cpu\" tag=\"maincpu\" name=\"Zilog Z80\" clock=\"3072000\"/>\n";
+    filler += "    <chip type=\"audio\" tag=\"speaker\" name=\"Speaker\"/>\n";
+    filler += "    <display tag=\"screen\" type=\"raster\" rotate=\"90\" width=\"224\" height=\"256\" \
+               refresh=\"60.606061\" pixclock=\"6144000\" htotal=\"384\" hbend=\"0\" hbstart=\"256\" \
+               vtotal=\"264\" vbend=\"16\" vbstart=\"240\"/>\n";
+    filler += "    <sound channels=\"1\"/>\n";
+    filler += "    <input players=\"2\" coins=\"2\">\n      <control type=\"joy\" player=\"1\" buttons=\"2\" \
+               ways=\"8\"/>\n      <control type=\"joy\" player=\"2\" buttons=\"2\" ways=\"8\"/>\n    </input>\n";
+    for d in 0..8 {
+        filler += &format!(
+            "    <dipswitch name=\"Switch {d}\" tag=\"DSW{d}\" mask=\"3\">\n      <diplocation name=\"SW1\" \
+             number=\"{d}\"/>\n      <dipvalue name=\"Off\" value=\"0\" default=\"yes\"/>\n      <dipvalue \
+             name=\"On\" value=\"1\"/>\n    </dipswitch>\n"
+        );
+    }
+    for p in 0..4 {
+        filler +=
+            &format!("    <port tag=\":IN{p}\">\n      <analog mask=\"255\"/>\n    </port>\n");
+    }
+    filler += "    <driver status=\"good\" emulation=\"good\" savestate=\"supported\"/>\n";
+    let mut written = 0u64;
+    let mut put = |text: &str| {
+        out.write_all(text.as_bytes()).unwrap();
+        written += text.len() as u64;
+    };
+    put(
+        "<?xml version=\"1.0\"?>\n<mame build=\"0.289 (mame0289)\" debug=\"no\" mameconfig=\"10\">\n",
+    );
+    put("  <machine name=\"bios0\" isbios=\"yes\">\n    <description>BIOS</description>\n");
+    put(&format!(
+        "{}\n  </machine>\n",
+        rom("bios0.bin", None, "bios0")
+    ));
+    put(
+        "  <machine name=\"dev0\" isdevice=\"yes\" runnable=\"no\">\n    <description>Device</description>\n",
+    );
+    put(&format!(
+        "{}\n  </machine>\n",
+        rom("dev0.bin", None, "dev0")
+    ));
+    for m in 0..machines {
+        let parent = m - m % 4;
+        let name = format!("m{m:05}");
+        let family = format!("m{parent:05}");
+        let attrs = match m == parent {
+            true => r#" romof="bios0""#.to_owned(),
+            false => format!(r#" cloneof="{family}" romof="{family}""#),
+        };
+        put(&format!(
+            "  <machine name=\"{name}\" sourcefile=\"src/{family}.cpp\"{attrs}>\n    <description>Machine \
+             {name}</description>\n    <year>1981</year>\n    <manufacturer>Maker</manufacturer>\n"
+        ));
+        let shared = format!("{family}.u1");
+        let merge = (m != parent).then_some(shared.as_str());
+        put(&format!("{}\n", rom(&shared, merge, &shared)));
+        for r in 2..=3 {
+            let own = format!("{name}.u{r}");
+            put(&format!("{}\n", rom(&own, None, &own)));
+        }
+        if m == parent && m % 100 == 0 {
+            let sha1 = hex(&sha1::Sha1::digest(name.as_bytes()));
+            put(&format!(
+                "    <disk name=\"{name}\" sha1=\"{sha1}\" region=\"ide:0:hdd\" index=\"0\" writable=\"no\"/>\n"
+            ));
+        }
+        put("    <device_ref name=\"dev0\"/>\n");
+        put(&filler);
+        put("  </machine>\n");
+    }
+    put("</mame>\n");
+    out.flush().unwrap();
+    written
+}
+
 /// A ZIP of `members`, deflated, in memory.
 pub fn zip_bytes(members: &[(&str, &[u8])]) -> Vec<u8> {
     zip_into(
