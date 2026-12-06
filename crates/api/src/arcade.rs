@@ -217,14 +217,18 @@ pub const LANGUAGES: &[&str] = &[
     "Chinese",
 ];
 
-/// Whether `system` is the one an Arcade DAT's machines are filed under, MAME, the only system an `arcade` block of
-/// its own can apply to.
+/// The systems an Arcade DAT's machines are filed under, by its native name: MAME's ListXML's and FinalBurn Neo's
+/// arcade DAT's. Only these can have an `arcade` block of their own.
+pub const ARCADE_SYSTEMS: [&str; 2] = [crate::dat::MAME, crate::dat::FINALBURN_NEO_ARCADE];
+
+/// Whether `system` is one an Arcade DAT's machines are filed under ([`ARCADE_SYSTEMS`]), the only systems an
+/// `arcade` block of their own can apply to.
 pub fn is_arcade_system(system: &str) -> bool {
-    system == crate::dat::MAME
+    ARCADE_SYSTEMS.contains(&system)
 }
 
 /// Whether `system`'s own `arcade` block can apply, by the kind of each registered DAT for it in `registered`: it is
-/// MAME (`is_arcade_system`), and some DAT registered for it is an Arcade DAT, or none is registered for it yet (a
+/// an arcade system (`is_arcade_system`), and some DAT registered for it is an Arcade DAT, or none is registered for it yet (a
 /// Source Set whose system isn't known counts as none). A Logiqx DAT may name itself MAME too, and the Retool port
 /// selects it under the Retool settings.
 pub fn takes_arcade_settings(system: &str, registered: &[crate::SourceSetSystem]) -> bool {

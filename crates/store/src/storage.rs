@@ -5,7 +5,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use stage_select_api::DatFormat;
 use stage_select_api::storage::{
     DiscLayout, ScopePolicy, SetLayout, Storage, StorageFormat, StoragePolicy, StorageScope,
-    SystemStorage, is_disc_system, is_mame_system,
+    SystemStorage, has_set_layout, is_disc_system,
 };
 
 use crate::{Error, Result, Store, now};
@@ -212,10 +212,10 @@ fn check(policy: &StoragePolicy) -> Result<()> {
     if let Some((system, _)) = sources
         .systems
         .iter()
-        .find(|(system, s)| s.set_layout.is_some() && !is_mame_system(system))
+        .find(|(system, s)| s.set_layout.is_some() && !has_set_layout(system))
     {
         return Err(Error::Refused(format!(
-            "{system} is not a MAME system, so its source sets have no set layout"
+            "{system} is not an arcade system, so its source sets have no set layout"
         )));
     }
     if let Some((system, _)) = play

@@ -12,6 +12,27 @@ pub const NO_INTRO: &str = "No-Intro";
 pub const REDUMP: &str = "Redump";
 /// The MAME family: a grouping of ListXML and software lists by their format, not proof of who published them.
 pub const MAME: &str = "MAME";
+/// The DAT Provider FinalBurn Neo, as its DATs' headers name their author.
+pub const FINALBURN_NEO: &str = "FinalBurn Neo";
+/// The name of FinalBurn Neo's arcade DAT, its one Arcade DAT; its console DATs are named for their systems.
+pub const FINALBURN_NEO_ARCADE: &str = "FinalBurn Neo - Arcade Games";
+
+/// Whether the DAT of `format` from `provider` named `name` is an Arcade DAT (ADR 0027, amendment of 2026-12-05):
+/// MAME's ListXML, or FinalBurn Neo's arcade DAT. Which DAT it is decides, never its format alone: FinalBurn Neo's
+/// console DATs and every other Logiqx DAT are not, whatever their entries look like.
+pub fn is_arcade_dat(format: DatFormat, provider: Option<&str>, name: &str) -> bool {
+    match format {
+        DatFormat::Listxml => true,
+        DatFormat::Logiqx => provider == Some(FINALBURN_NEO) && name == FINALBURN_NEO_ARCADE,
+        DatFormat::SoftwareList => false,
+    }
+}
+
+/// As [`is_arcade_dat`], for the DAT of `format` whose key is `dat`, `<provider>/<name>`.
+pub fn is_arcade_key(format: DatFormat, dat: &str) -> bool {
+    dat.split_once('/')
+        .is_some_and(|(provider, name)| is_arcade_dat(format, known_provider(provider), name))
+}
 
 /// How a DAT file is written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -76,7 +97,9 @@ pub struct HeaderClaims<'a> {
 ///
 /// A Logiqx DAT is No-Intro when its homepage is `No-Intro` or its URL is on `no-intro.org`, and Redump when its
 /// homepage, URL or author names `redump.org`; signals for both, or neither, leave it unknown. An author never names
-/// No-Intro: its DATs list their contributors there. ListXML and software lists are the MAME family.
+/// No-Intro: its DATs list their contributors there. FinalBurn Neo's is author `FinalBurn Neo` with a homepage or URL
+/// on `neo-source.com`, wherever the file came from; a republisher's own DAT of its sets says neither. ListXML and
+/// software lists are the MAME family.
 pub fn recognise_provider(format: DatFormat, claims: HeaderClaims) -> Option<&'static str> {
     match format {
         DatFormat::Listxml | DatFormat::SoftwareList => Some(MAME),
@@ -89,9 +112,17 @@ pub fn recognise_provider(format: DatFormat, claims: HeaderClaims) -> Option<&'s
                 .into_iter()
                 .flatten()
                 .any(|text| names_host(text, "redump.org"));
-            match (no_intro, redump) {
-                (true, false) => Some(NO_INTRO),
-                (false, true) => Some(REDUMP),
+            let finalburn_neo = claims
+                .author
+                .is_some_and(|a| a.trim().eq_ignore_ascii_case(FINALBURN_NEO))
+                && [claims.homepage, claims.url]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| names_host(text, "neo-source.com"));
+            match (no_intro, redump, finalburn_neo) {
+                (true, false, false) => Some(NO_INTRO),
+                (false, true, false) => Some(REDUMP),
+                (false, false, true) => Some(FINALBURN_NEO),
                 _ => None,
             }
         }
@@ -237,6 +268,95 @@ mod tests {
             recognise_provider(DatFormat::SoftwareList, HeaderClaims::default()),
             Some(MAME)
         );
+    }
+
+    #[test]
+    fn a_finalburn_neo_header_is_finalburn_neo_by_its_author_and_neo_source_com() {
+        let fbneo = Some(FINALBURN_NEO);
+        assert_eq!(
+            logiqx(
+                Some("https://neo-source.com/"),
+                Some("https://neo-source.com/"),
+                Some("FinalBurn Neo")
+            ),
+            fbneo
+        );
+        assert_eq!(
+            logiqx(
+                None,
+                Some("https://www.neo-source.com/"),
+                Some("FinalBurn Neo")
+            ),
+            fbneo
+        );
+        assert_eq!(
+            logiqx(Some("neo-source.com"), None, Some(" finalburn neo ")),
+            fbneo
+        );
+        // The author alone, or the site alone, names no provider.
+        assert_eq!(logiqx(None, None, Some("FinalBurn Neo")), None);
+        assert_eq!(
+            logiqx(
+                Some("https://github.com/libretro/FBNeo"),
+                None,
+                Some("FinalBurn Neo")
+            ),
+            None
+        );
+        assert_eq!(logiqx(Some("https://neo-source.com/"), None, None), None);
+        // A republisher's own DAT of FinalBurn Neo's sets says neither.
+        assert_eq!(
+            logiqx(
+                Some("https://republisher.example"),
+                None,
+                Some("Pleasuredome")
+            ),
+            None
+        );
+        // Signals for two providers leave it unknown.
+        assert_eq!(
+            logiqx(
+                Some("No-Intro"),
+                Some("https://neo-source.com/"),
+                Some("FinalBurn Neo")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn which_dat_it_is_makes_a_dat_an_arcade_dat_never_its_format() {
+        assert!(is_arcade_dat(DatFormat::Listxml, Some(MAME), "MAME"));
+        assert!(is_arcade_dat(
+            DatFormat::Logiqx,
+            Some(FINALBURN_NEO),
+            FINALBURN_NEO_ARCADE
+        ));
+        // FinalBurn Neo's console DATs, and the arcade DAT's name under any other provider, are not.
+        assert!(!is_arcade_dat(
+            DatFormat::Logiqx,
+            Some(FINALBURN_NEO),
+            "FinalBurn Neo - NES Games"
+        ));
+        assert!(!is_arcade_dat(
+            DatFormat::Logiqx,
+            None,
+            FINALBURN_NEO_ARCADE
+        ));
+        assert!(!is_arcade_dat(DatFormat::Logiqx, None, "arcade"));
+        assert!(!is_arcade_dat(DatFormat::Logiqx, Some(MAME), "MAME"));
+        assert!(!is_arcade_dat(DatFormat::SoftwareList, Some(MAME), "nes"));
+        // As a DAT's key, `<provider>/<name>`, says it.
+        assert!(is_arcade_key(DatFormat::Listxml, "MAME/MAME"));
+        assert!(is_arcade_key(
+            DatFormat::Logiqx,
+            "FinalBurn Neo/FinalBurn Neo - Arcade Games"
+        ));
+        assert!(!is_arcade_key(
+            DatFormat::Logiqx,
+            "unknown-logiqx/FinalBurn Neo - Arcade Games"
+        ));
+        assert!(!is_arcade_key(DatFormat::SoftwareList, "MAME/nes"));
     }
 
     #[test]

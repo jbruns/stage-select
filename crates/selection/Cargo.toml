@@ -22,3 +22,4 @@ quick-xml.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 flate2.workspace = true
+stage-select-test-fixtures.workspace = true

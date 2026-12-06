@@ -1313,8 +1313,8 @@ fn DiskFolders(folders: Vec<String>) -> impl IntoView {
             <summary>{summary}</summary>
             <p>
                 {match folders.len() {
-                    1 => "1 folder holds the CHDs of the game it is named for. MAME finds them there.".to_owned(),
-                    n => format!("{n} folders: each holds the CHDs of the game it is named for. MAME finds them there."),
+                    1 => "1 folder holds the CHDs of the game it is named for. Your emulator finds them there.".to_owned(),
+                    n => format!("{n} folders: each holds the CHDs of the game it is named for. Your emulator finds them there."),
                 }}
             </p>
             <Help summary="Using RomM? Leave these folders out">

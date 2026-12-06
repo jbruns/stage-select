@@ -6,9 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use stage_select_api::GameStatus;
 use stage_select_api::arcade::{
-    ArcadeSettings, Category, DriverStatus, ElectionStep, Variant, is_arcade_system,
+    ARCADE_SYSTEMS, ArcadeSettings, Category, DriverStatus, ElectionStep, Variant, is_arcade_system,
 };
-use stage_select_api::dat::MAME;
 use stage_select_api::selection::{
     ArcadePins, CategorySource, CuratedPin, DEPENDENCY_STAGE, Dependency, Selection,
     SelectionProfile, SupportFilePin,
@@ -69,16 +68,27 @@ pub fn filter_label(filter: &str) -> &str {
 pub fn notices(pins: &ArcadePins) -> Vec<String> {
     const SIGNALS: &str = "its driver's folder, software lists and controls";
     let mut out = Vec::new();
+    // catver.ini lists machines by MAME's short names: how many it matched says how far it reached into another
+    // emulator's arcade DAT. A Selection made before it was counted says nothing of it.
+    match (pins.category, pins.category_matches) {
+        (Some(CategorySource::Catver), 1) => {
+            out.push("catver.ini matched 1 machine by its short name.".to_owned())
+        }
+        (Some(CategorySource::Catver), n) if n > 1 => out.push(format!(
+            "catver.ini matched {n} machines by their short names."
+        )),
+        _ => {}
+    }
     match (pins.category, pins.category_fallbacks) {
         (Some(CategorySource::ListxmlHeuristic), _) => out.push(format!(
-            "No catver.ini was read, so categories come from what the ListXML says about each machine: {SIGNALS}. \
+            "No catver.ini was read, so categories come from what the DAT says about each machine: {SIGNALS}. \
              It can miss quiz, mature and most tabletop machines."
         )),
         (Some(CategorySource::Catver), 1) => out.push(format!(
-            "catver.ini doesn't list 1 machine, so its category comes from what the ListXML says about it: {SIGNALS}."
+            "catver.ini doesn't list 1 machine, so its category comes from what the DAT says about it: {SIGNALS}."
         )),
         (Some(CategorySource::Catver), n) if n > 1 => out.push(format!(
-            "catver.ini doesn't list {n} machines, so their categories come from what the ListXML says about each: \
+            "catver.ini doesn't list {n} machines, so their categories come from what the DAT says about each: \
              {SIGNALS}."
         )),
         _ => {}
@@ -345,7 +355,8 @@ pub fn stray_arcade_problem(system: &str) -> String {
             "Your {system} DATs aren't arcade DATs, so your arcade settings for {system} never apply. Remove them to save."
         ),
         false => format!(
-            "Only {MAME} uses arcade settings, so your arcade settings for {system} never apply. Remove them to save."
+            "Only {} use arcade settings, so your arcade settings for {system} never apply. Remove them to save.",
+            ARCADE_SYSTEMS.join(" and ")
         ),
     }
 }
@@ -392,6 +403,11 @@ mod tests {
         assert_eq!(
             stray_arcade_problem("MAME"),
             "Your MAME DATs aren't arcade DATs, so your arcade settings for MAME never apply. Remove them to save."
+        );
+        assert_eq!(
+            stray_arcade_problem("Nintendo - Game Boy"),
+            "Only MAME and FinalBurn Neo - Arcade Games use arcade settings, so your arcade settings for Nintendo - Game \
+             Boy never apply. Remove them to save."
         );
     }
 
@@ -544,15 +560,15 @@ mod tests {
             build: "0.289".into(),
             category: Some(CategorySource::ListxmlHeuristic),
             unavailable: vec!["year".into(), "rating".into()],
+            category_matches: 0,
             category_fallbacks: 0,
             support_files: Vec::new(),
             curated: None,
         };
         let said = notices(&pins);
         assert!(
-            said[0].starts_with(
-                "No catver.ini was read, so categories come from what the ListXML says"
-            )
+            said[0]
+                .starts_with("No catver.ini was read, so categories come from what the DAT says")
         );
         assert_eq!(
             said[1..],
@@ -564,6 +580,7 @@ mod tests {
         // Where catver lacks some machines, the notice counts those the heuristic decided.
         let partial = ArcadePins {
             category: Some(CategorySource::Catver),
+            category_matches: 0,
             category_fallbacks: 2,
             unavailable: Vec::new(),
             ..pins.clone()
@@ -571,11 +588,35 @@ mod tests {
         assert_eq!(
             notices(&partial),
             [
-                "catver.ini doesn't list 2 machines, so their categories come from what the ListXML says about each: \
+                "catver.ini doesn't list 2 machines, so their categories come from what the DAT says about each: \
                  its driver's folder, software lists and controls."
             ]
         );
+        // It says how many machines catver matched by short name, as another emulator's arcade DAT shares only some.
+        let counted = ArcadePins {
+            category_matches: 4180,
+            ..partial.clone()
+        };
+        assert_eq!(
+            notices(&counted),
+            [
+                "catver.ini matched 4180 machines by their short names.",
+                "catver.ini doesn't list 2 machines, so their categories come from what the DAT says about each: its \
+                 driver's folder, software lists and controls."
+            ]
+        );
+        // Where catver lists every machine, it still says how many it matched.
+        let every = ArcadePins {
+            category_matches: 1,
+            category_fallbacks: 0,
+            ..partial.clone()
+        };
+        assert_eq!(
+            notices(&every),
+            ["catver.ini matched 1 machine by its short name."]
+        );
         let one = ArcadePins {
+            category_matches: 0,
             category_fallbacks: 1,
             ..partial
         };
@@ -633,6 +674,7 @@ mod tests {
             build: "0.289 (mame0289)".into(),
             category: Some(CategorySource::Catver),
             unavailable: Vec::new(),
+            category_matches: 0,
             category_fallbacks: 0,
             support_files: vec![SupportFilePin {
                 kind: SupportFileKind::Catver,
@@ -653,6 +695,7 @@ mod tests {
             build: build.into(),
             category: Some(CategorySource::Catver),
             unavailable: Vec::new(),
+            category_matches: 0,
             category_fallbacks: 0,
             support_files: vec![SupportFilePin {
                 kind: SupportFileKind::Catver,
@@ -674,6 +717,7 @@ mod tests {
             build: "0.289 (mame0289)".into(),
             category: Some(CategorySource::Catver),
             unavailable: Vec::new(),
+            category_matches: 0,
             category_fallbacks: 0,
             support_files: vec![
                 SupportFilePin {

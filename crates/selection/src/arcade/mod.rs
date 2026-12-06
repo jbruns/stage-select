@@ -21,6 +21,7 @@ mod support;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::json;
+use stage_select_api::DatFormat;
 use stage_select_api::selection::{
     ArcadePins, CategorySource, CloneGame, CuratedPin, DEPENDENCY_STAGE, Dependency, KeptGame,
     LeftOutGame, Rule, Selection, SelectionGroup,
@@ -249,7 +250,7 @@ pub(crate) fn elect(
     };
 
     let mut trace = Vec::new();
-    let mut category_fallbacks = 0;
+    let (mut category_matches, mut category_fallbacks) = (0, 0);
     let category = match (&support.catver, support.version(SupportFileKind::Catver)) {
         _ if settings.drop_categories.is_empty() => None,
         (Some(catver), Some(version)) => {
@@ -267,6 +268,11 @@ pub(crate) fn elect(
                     || c.machine.is_device == Some(true)
                     || c.machine.runnable == Some(false)
             };
+            // catver lists machines by MAME's short names, which another emulator's arcade DAT may share or not.
+            category_matches = candidates
+                .iter()
+                .filter(|c| catver.contains_key(c.name) && !structural(c))
+                .count();
             for candidate in candidates
                 .iter()
                 .filter(|c| !catver.contains_key(c.name) && !structural(c))
@@ -293,7 +299,9 @@ pub(crate) fn elect(
     let build = version_number(&dat.version);
     let mut support_pins = support.pins.clone();
     for pin in &mut support_pins {
-        pin.drift = version_number(&pin.mame_version) < build;
+        // Only MAME's ListXML names a MAME build that a Support File can be behind; another emulator's version is
+        // no MAME version.
+        pin.drift = dat.format == DatFormat::Listxml && version_number(&pin.mame_version) < build;
         if pin.drift {
             trace.push(json!({
                 "type": "drift",
@@ -438,6 +446,7 @@ pub(crate) fn elect(
             build: dat.version.clone(),
             category,
             unavailable,
+            category_matches,
             category_fallbacks,
             support_files: support_pins,
             curated: curated.map(|list| CuratedPin {

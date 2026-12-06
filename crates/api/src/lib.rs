@@ -88,6 +88,13 @@ pub struct Dat {
     pub revisions: Vec<DatRevisionRecord>,
 }
 
+impl Dat {
+    /// Whether it is an Arcade DAT, by which DAT it is (ADR 0027, amendment of 2026-12-05).
+    pub fn is_arcade(&self) -> bool {
+        dat::is_arcade_key(self.format, &self.dat)
+    }
+}
+
 /// A DAT Revision as the store records it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatRevisionRecord {
@@ -136,6 +143,13 @@ pub struct DatRevisionRecord {
     /// it. Absent where a record names a revision for another purpose, such as an audit's report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blockers: Option<Vec<DeletionBlocker>>,
+}
+
+impl DatRevisionRecord {
+    /// Whether it is a revision of an Arcade DAT, by which DAT it is (ADR 0027, amendment of 2026-12-05).
+    pub fn is_arcade(&self) -> bool {
+        dat::is_arcade_key(self.format, &self.dat)
+    }
 }
 
 /// What still depends on a DAT Revision, so that it can't be deleted.

@@ -302,13 +302,31 @@ pub(crate) fn check_selectable(c: &Connection, dat_id: i64) -> Result<()> {
     }
 }
 
-/// Refuses Coverage for the DAT `dat_id` when it is a MAME ListXML (ADR 0027).
+/// Whether the DAT `dat_id` is an Arcade DAT, by which DAT it is and its newest revision's format (ADR 0027,
+/// amendment of 2026-12-05).
+pub(crate) fn is_arcade(c: &Connection, dat_id: i64) -> Result<bool> {
+    let Some(format) = dat_format(c, dat_id)? else {
+        return Ok(false);
+    };
+    let (provider, name): (String, String) = c.query_row(
+        "SELECT provider, name FROM dats WHERE id = ?1",
+        [dat_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(stage_select_api::dat::is_arcade_dat(
+        format,
+        stage_select_api::dat::known_provider(&provider),
+        &name,
+    ))
+}
+
+/// Refuses Coverage for the DAT `dat_id` when it is an Arcade DAT (ADR 0027).
 pub(crate) fn check_coverable(c: &Connection, dat_id: i64, coverage: Option<&str>) -> Result<()> {
-    match (coverage, dat_format(c, dat_id)?) {
-        (Some(_), Some(DatFormat::Listxml)) => Err(Error::Refused(
+    match coverage.is_some() && is_arcade(c, dat_id)? {
+        true => Err(Error::Refused(
             stage_select_api::selection::ARCADE_COVERAGE_REFUSAL.to_owned(),
         )),
-        _ => Ok(()),
+        false => Ok(()),
     }
 }
 

@@ -192,8 +192,8 @@ enum Command {
         /// Write the selection to this file instead of stdout.
         #[arg(long)]
         output: Option<PathBuf>,
-        /// A MAME support file, catver.ini, languages.ini or bestgames.ini, for selecting from a MAME ListXML.
-        /// Repeat it for each file you have, one of each kind; without them, category comes from the ListXML alone.
+        /// A MAME support file, catver.ini, languages.ini or bestgames.ini, for selecting from an arcade DAT.
+        /// Repeat it for each file you have, one of each kind; without them, category comes from the DAT alone.
         #[arg(long = "support-file")]
         support_files: Vec<PathBuf>,
     },

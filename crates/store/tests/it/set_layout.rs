@@ -567,7 +567,7 @@ fn a_non_merged_family_stays_zips_whatever_format_the_storage_policy_gives_sourc
         assert_eq!(
             plan.content.notes,
             [
-                "4 MAME games stay TorrentZip, whatever format you give source sets: MAME reads each game from a ZIP"
+                "4 arcade games stay TorrentZip, whatever format you give source sets: arcade emulators read each game from a ZIP"
             ]
         );
     }

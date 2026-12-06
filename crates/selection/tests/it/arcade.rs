@@ -868,8 +868,8 @@ fn an_arcade_block_for_a_system_that_isnt_arcade_is_refused() {
     let problem = engine().check(&profile, &[]).unwrap_err().to_string();
     assert_eq!(
         problem,
-        "Your Nintendo - Game Boy settings: arcade settings apply only to MAME, whose DATs are arcade DATs. Remove \
-         them from Nintendo - Game Boy."
+        "Your Nintendo - Game Boy settings: arcade settings apply only to MAME and FinalBurn Neo - Arcade Games, whose \
+         DATs are arcade DATs. Remove them from Nintendo - Game Boy."
     );
 }
 
@@ -1197,4 +1197,142 @@ fn a_profiles_curated_switch_reaches_the_selector_and_is_off_by_default() {
         .selection;
     assert!(kept(&off).len() > 1);
     assert_eq!(off.pins.arcade.unwrap().curated, None);
+}
+
+/// A FinalBurn Neo arcade DAT, written to `dir`: a fighter family on the Neo Geo BIOS, a racer family whose parent's
+/// driver is preliminary, a card game, a game catver.ini doesn't list, and the BIOS, last, as FinalBurn Neo writes it.
+/// Its ROMs carry CRCs alone, and its games no source file, controls or software lists.
+fn finalburn_neo_arcade(dir: &Path, name: &str) -> PathBuf {
+    let rom = |n: &str| {
+        format!(
+            r#"		<rom name="{n}.bin" size="4" crc="0000000{}"/>"#,
+            n.len() % 10
+        )
+    };
+    let good = "\t\t<driver status=\"good\"/>";
+    let games = [
+        (
+            "fighter",
+            r#"romof="neogeo""#,
+            format!("{}\n{good}", rom("fighter")),
+        ),
+        (
+            "fighteru",
+            r#"cloneof="fighter" romof="fighter""#,
+            format!("{}\n{good}", rom("fighteru")),
+        ),
+        (
+            "racer",
+            "",
+            format!("{}\n\t\t<driver status=\"preliminary\"/>", rom("racer")),
+        ),
+        (
+            "racera",
+            r#"cloneof="racer" romof="racer""#,
+            format!("{}\n{good}", rom("racera")),
+        ),
+        ("pokerace", "", format!("{}\n{good}", rom("pokerace"))),
+        ("fbonly", "", format!("{}\n{good}", rom("fbonly"))),
+        ("neogeo", r#"isbios="yes""#, rom("neogeo")),
+    ];
+    let path = dir.join(format!("{name}.dat"));
+    std::fs::write(
+        &path,
+        stage_select_test_fixtures::finalburn_neo(name, &games),
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn finalburn_neos_arcade_dat_goes_to_the_arcade_selector_under_its_own_name_and_its_console_dats_dont()
+ {
+    let work = tempfile::tempdir().unwrap();
+    let arcade = finalburn_neo_arcade(work.path(), "FinalBurn Neo - Arcade Games");
+    let console = finalburn_neo_arcade(work.path(), "FinalBurn Neo - NES Games");
+    let systems = engine().systems(&[&arcade, &console]).unwrap();
+    assert_eq!(
+        systems[0],
+        Some(DatSystem {
+            name: "FinalBurn Neo - Arcade Games".to_owned(),
+            arcade: true
+        })
+    );
+    assert!(
+        !systems[1].as_ref().is_some_and(|s| s.arcade),
+        "{systems:?}"
+    );
+
+    let options = stage_select_selection::RunOptions {
+        support_files: support_files(&["catver"]),
+        ..support::options()
+    };
+    let outcome = engine()
+        .run(&arcade, &SelectionProfile::default(), &options)
+        .unwrap();
+    let selection = &outcome.selection;
+    assert_eq!(selection.system, "FinalBurn Neo - Arcade Games");
+    // One Game per family: a good clone beats a preliminary parent; catver drops the card game.
+    assert_eq!(kept(selection), set(&["fbonly", "fighter", "racera"]));
+    assert_eq!(left_out(selection)["pokerace"], "category");
+    assert_eq!(left_out(selection)["racer"], "quality");
+    assert_eq!(
+        group(selection, "neogeo").dependencies[0].needed_by,
+        ["fighter"]
+    );
+    let pins = selection.pins.arcade.as_ref().unwrap();
+    assert_eq!(pins.build, "1.0.0.02");
+    assert_eq!(pins.category, Some(CategorySource::Catver));
+    // catver.ini matches FinalBurn Neo's short names it lists; the heuristic decides the one it doesn't.
+    assert_eq!((pins.category_matches, pins.category_fallbacks), (5, 1));
+    // A MAME version is never behind FinalBurn Neo's: drift is MAME's ListXML's alone.
+    assert!(pins.support_files.iter().all(|p| !p.drift), "{pins:?}");
+
+    let error = engine()
+        .run(&console, &SelectionProfile::default(), &support::options())
+        .err();
+    assert!(
+        error
+            .as_ref()
+            .is_none_or(|e| !e.to_string().contains("ListXML")),
+        "a console DAT goes to the Retool port: {error:?}"
+    );
+}
+
+#[test]
+fn the_curated_list_applies_to_finalburn_neos_arcade_dat_by_short_name() {
+    let work = tempfile::tempdir().unwrap();
+    let arcade = finalburn_neo_arcade(work.path(), "FinalBurn Neo - Arcade Games");
+    let list = curated_list(&["fighteru", "racer"]);
+    let settings = ArcadeSettings {
+        curated: true,
+        ..ArcadeSettings::default()
+    };
+    let outcome = engine()
+        .with_curated_list(list.path())
+        .run(&arcade, &arcade_profile(&settings), &support::options())
+        .unwrap();
+    assert_eq!(kept(&outcome.selection), set(&["fighteru", "racera"]));
+    assert_eq!(
+        group(&outcome.selection, "fighter").kept[0].rule.stage,
+        "election:curated"
+    );
+}
+
+#[test]
+fn an_arcade_block_for_finalburn_neos_arcade_dat_applies() {
+    let mut profile = SelectionProfile::default();
+    profile.systems.insert(
+        "FinalBurn Neo - Arcade Games".into(),
+        SystemSettings {
+            arcade: Some(ArcadeSettings::default()),
+            ..SystemSettings::default()
+        },
+    );
+    let registered = SourceSetSystem {
+        source_set: "fbneo".into(),
+        system: Some("FinalBurn Neo - Arcade Games".into()),
+        arcade: true,
+    };
+    engine().check(&profile, &[registered]).unwrap();
 }

@@ -310,8 +310,8 @@ fn one<'a>(
     let mut games: Vec<&str> = found.iter().map(|f| f.placed.game.as_str()).collect();
     games.sort_unstable();
     games.dedup();
-    let storage = inputs.set_storage.of_dat(inputs.revision.format);
-    let mame = storage.set_layout.is_some();
+    let storage = inputs.set_storage.of_dat(inputs.revision.is_arcade());
+    let arcade = storage.set_layout.is_some();
     let mut files = Vec::new();
     for game in games {
         let of_game: Vec<&Found> = found.iter().filter(|f| f.placed.game == game).collect();
@@ -352,7 +352,7 @@ fn one<'a>(
                 .find(|f| {
                     !f.built.chd
                         && f.built.loose == loose
-                        && (loose || f.built.torrentzip || mame)
+                        && (loose || f.built.torrentzip || arcade)
                         && same_roms(&f.built.roms, &roms)
                 })
                 .map(|f| f.placed.path.clone());

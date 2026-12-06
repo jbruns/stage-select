@@ -11,7 +11,7 @@ use stage_select_api::repair::{
     SeenFile,
 };
 use stage_select_api::storage::{
-    MAME_STAYS_ZIP, MULTI_ROM_STAYS_ZIP, Placement, RELEASE_STAYS_ZIP, Storage, StorageFormat,
+    ARCADE_STAYS_ZIP, MULTI_ROM_STAYS_ZIP, Placement, RELEASE_STAYS_ZIP, Storage, StorageFormat,
     is_reserved_name, placed_path, placement_writing, release_of, split_placed,
 };
 use stage_select_api::{Entry, EvidenceLevel, Finding, NOT_DUMPED, Report};
@@ -270,7 +270,7 @@ struct LayoutIndex<'a> {
 
 impl<'a> LayoutIndex<'a> {
     fn of(dat: &'a Dat, storage: Storage, placed: &HashMap<String, Located>) -> Self {
-        let layout = storage.of_dat(dat.format).set_layout;
+        let layout = storage.of_dat(dat.is_arcade()).set_layout;
         LayoutIndex {
             dat,
             layout,
@@ -960,7 +960,7 @@ fn placements_of(
     layout_index: &LayoutIndex,
     wanted: &[Vec<ExpectedRom>],
 ) -> Vec<Option<(Placement, Option<&'static str>)>> {
-    let storage = storage.of_dat(dat.format);
+    let storage = storage.of_dat(dat.is_arcade());
     let mut placed: Vec<Option<(Placement, Option<&'static str>)>> = (0..dat.games.len())
         .map(|index| {
             let roms = &wanted[index];
@@ -2125,7 +2125,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
         }
     }
 
-    let (mut stays_zip, mut mame_zip) = (0, 0);
+    let (mut stays_zip, mut arcade_zip) = (0, 0);
     let mut used_candidates: BTreeSet<i64> = BTreeSet::new();
     // A file holding a Disk stays where it is, whatever else a repair does: it is never kept aside as holding nothing a
     // Game needs, since no repair writes a Disk anywhere else (ADR 0026).
@@ -2257,7 +2257,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
         };
         match why_zip {
             Some(MULTI_ROM_STAYS_ZIP) => stays_zip += 1,
-            Some(MAME_STAYS_ZIP) => mame_zip += 1,
+            Some(ARCADE_STAYS_ZIP) => arcade_zip += 1,
             Some(why) => notes.push(format!("{game}: {why}")),
             None => {}
         }
@@ -3621,12 +3621,12 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             if stays_zip == 1 { "s" } else { "" },
         ));
     }
-    if mame_zip > 0 {
+    if arcade_zip > 0 {
         notes.push(format!(
-            "{mame_zip} MAME game{} stay{} TorrentZip, whatever format you give source sets: MAME reads each game \
-             from a ZIP",
-            if mame_zip == 1 { "" } else { "s" },
-            if mame_zip == 1 { "s" } else { "" },
+            "{arcade_zip} arcade game{} stay{} TorrentZip, whatever format you give source sets: arcade emulators \
+             read each game from a ZIP",
+            if arcade_zip == 1 { "" } else { "s" },
+            if arcade_zip == 1 { "s" } else { "" },
         ));
     }
     let (steps, ungated) = steps_of(i, &proposed);

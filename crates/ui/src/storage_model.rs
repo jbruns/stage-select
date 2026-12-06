@@ -4,7 +4,7 @@
 
 use stage_select_api::storage::{
     DiscLayout, ScopePolicy, SetLayout, StorageFormat, StoragePolicy, StorageScope, SystemStorage,
-    is_disc_system, is_mame_system,
+    has_set_layout, is_disc_system,
 };
 
 /// One setting of the Storage Policy, in the order the column shows them.
@@ -311,9 +311,10 @@ pub fn settings(scope: StorageScope, system: &str, arcade: bool) -> Vec<Setting>
     all
 }
 
-/// Whether `system`'s Source Sets have a set layout: it is a MAME System and its DAT is an arcade DAT.
-pub fn is_arcade(system: &str, listxml: bool) -> bool {
-    listxml && is_mame_system(system)
+/// Whether `system`'s Source Sets have a set layout: its DAT, `arcade_dat` says, is an Arcade DAT, and the system
+/// takes one.
+pub fn is_arcade(system: &str, arcade_dat: bool) -> bool {
+    arcade_dat && has_set_layout(system)
 }
 
 /// The values you can choose for `setting` of `system`'s folders of `scope`: only a disc System's Play Libraries
@@ -520,6 +521,15 @@ mod tests {
             Against::Yours
         );
         assert!(policy.source_sets.systems.is_empty(), "{policy:?}");
+    }
+
+    #[test]
+    fn finalburn_neos_arcade_system_has_a_set_layout_and_its_console_systems_dont() {
+        let fbneo = "FinalBurn Neo/FinalBurn Neo - Arcade Games";
+        assert!(is_arcade(fbneo, true));
+        assert!(is_arcade("MAME/MAME", true));
+        assert!(!is_arcade("FinalBurn Neo/FinalBurn Neo - NES Games", false));
+        assert!(!is_arcade("MAME/MAME", false), "a Logiqx DAT named MAME");
     }
 
     /// Each scope shows the settings that apply to the System: set layout for an arcade System's Source Sets; disc

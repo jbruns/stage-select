@@ -31,12 +31,12 @@ pub fn preview(root_path: &str, path: &str) -> Result<String, String> {
     Ok(format!("{}/{rel}", root_path.trim_end_matches('/')))
 }
 
-/// Why a Source Set of the chosen `dat` takes no Coverage, as [`crate::source_set_model::no_coverage`] says from its
-/// revisions' DAT Formats; `None` while none is chosen.
+/// Why a Source Set of the chosen `dat` takes no Coverage, as [`crate::source_set_model::no_coverage`] says from
+/// whether it and its revisions are an Arcade DAT's; `None` while none is chosen.
 pub fn no_coverage(dat: Option<&Dat>) -> Option<&'static str> {
     let dat = dat?;
     crate::source_set_model::no_coverage(
-        std::iter::once(dat.format).chain(dat.revisions.iter().map(|r| r.format)),
+        std::iter::once(dat.is_arcade()).chain(dat.revisions.iter().map(|r| r.is_arcade())),
     )
 }
 
@@ -155,6 +155,11 @@ mod tests {
             coverage_for(Some(&mame), Err("Choose a region.".into())),
             Ok(None)
         );
+
+        let fbneo = dat("FinalBurn Neo", "FinalBurn Neo - Arcade Games");
+        assert_eq!(no_coverage(Some(&fbneo)), Some(ARCADE_COVERAGE_REFUSAL));
+        let nes = dat("FinalBurn Neo", "FinalBurn Neo - NES Games");
+        assert_eq!(no_coverage(Some(&nes)), None);
 
         let atari = dat("No-Intro", "Atari - Atari 2600");
         assert_eq!(no_coverage(Some(&atari)), None);

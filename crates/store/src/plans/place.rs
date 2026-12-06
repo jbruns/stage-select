@@ -6,7 +6,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use stage_select_api::DatFormat;
 use stage_select_api::build::{
     FileIdentity, FileOutcome, ItemKind, PlaceHow, PlacedOriginal, PlanItem, PlanPlace, PlanSource,
 };
@@ -91,7 +90,7 @@ pub(super) fn place(
     }
     // An Arcade DAT's Game is placed only as a non-merged ZIP, its Source Set's own, which holds that Game alone (ADR
     // 0026).
-    let arcade = inputs.revision.format == DatFormat::Listxml;
+    let arcade = inputs.revision.is_arcade();
     let layout = inputs
         .set_storage
         .set_layout

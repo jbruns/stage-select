@@ -911,7 +911,7 @@ fn a_logiqx_input_gives_only_the_counts_and_controls_it_writes() {
 }
 
 #[test]
-fn a_logiqx_dat_fills_the_machine_fields_it_carries_but_lists_no_disks() {
+fn a_logiqx_dat_other_than_an_arcade_dat_fills_the_machine_fields_it_carries_but_lists_no_disks() {
     let xml = br#"<?xml version="1.0"?>
 <datafile>
   <header><name>FinalBurn Neo - Arcade Games</name></header>
@@ -937,7 +937,98 @@ fn a_logiqx_dat_fills_the_machine_fields_it_carries_but_lists_no_disks() {
     assert_eq!(dat.machines[1].driver, None);
     assert_eq!(dat.roms[1].merge.as_deref(), Some("sp-s2.sp1"));
     assert_eq!(dat.roms[2].status, DumpStatus::NoDump);
-    assert_eq!(dat.roms.len(), 3, "disks come only from ListXML");
+    assert_eq!(
+        dat.roms.len(),
+        3,
+        "disks come only from an arcade DAT, and a header without FinalBurn Neo's author and site is none"
+    );
+    assert!(!dat.is_arcade());
+}
+
+/// FinalBurn Neo's arcade DAT as its 1.0.0.02 release writes it: a game on the Neo Geo BIOS, with a Disk, a sample and
+/// a preliminary driver, and the BIOS, last.
+fn finalburn_neo_arcade() -> String {
+    crate::common::finalburn_neo(
+        "FinalBurn Neo - Arcade Games",
+        &[
+            (
+                "kof98",
+                r#"romof="neogeo""#,
+                r#"		<rom name="242-p1.p1" size="4" crc="00000001"/>
+		<disk name="kof98" sha1="ABCDEF0123456789ABCDEF0123456789ABCDEF01" merge="kof98"/>
+		<sample name="boom"/>
+		<driver status="preliminary"/>"#,
+            ),
+            (
+                "neogeo",
+                r#"isbios="yes""#,
+                r#"		<rom name="sp-s2.sp1" size="4" crc="9036d879"/>"#,
+            ),
+        ],
+    )
+}
+
+#[test]
+fn finalburn_neos_arcade_dat_is_an_arcade_dat_whose_disks_are_read() {
+    let xml = finalburn_neo_arcade();
+    let dat = Dat::parse(xml.as_bytes(), Path::new("arcade.dat")).unwrap();
+    assert_eq!(dat.provider(), Some("FinalBurn Neo"));
+    assert!(dat.is_arcade());
+    let disk = dat.roms.iter().find(|r| r.disk).expect("its disk is read");
+    assert_eq!(
+        (disk.name.as_str(), disk.game, disk.sha1.as_deref()),
+        (
+            "kof98.chd",
+            0,
+            Some("abcdef0123456789abcdef0123456789abcdef01")
+        )
+    );
+    assert_eq!(dat.roms.iter().filter(|r| !r.disk).count(), 2);
+    assert_eq!(
+        dat.machines[0].driver.as_ref().and_then(|d| d.status),
+        Some(stage_select_engine::dat::DriverStatus::Preliminary)
+    );
+    assert_eq!(dat.dependencies(0), [1], "its BIOS is its Dependency");
+
+    // Its console DATs are FinalBurn Neo's, and no Arcade DATs: a disk in one is no file of its own.
+    let console = xml.replace("Arcade Games", "NES Games");
+    let console = Dat::parse(console.as_bytes(), Path::new("nes.dat")).unwrap();
+    assert_eq!(console.provider(), Some("FinalBurn Neo"));
+    assert!(!console.is_arcade());
+    assert!(console.roms.iter().all(|r| !r.disk));
+}
+
+#[test]
+fn a_dats_identity_is_read_from_its_header_alone() {
+    use stage_select_engine::dat::DatIdentity;
+    let identity = |text: &str| Dat::identity_of(text.as_bytes()).unwrap();
+    // Read no further than its header: what follows can be cut short.
+    let whole = finalburn_neo_arcade();
+    let arcade = format!(
+        "{}\t<game name=\"a\"",
+        &whole[..whole.find("\t<game").unwrap()]
+    );
+    assert_eq!(
+        identity(&arcade),
+        Some(DatIdentity {
+            format: DatFormat::Logiqx,
+            provider: Some("FinalBurn Neo"),
+            name: "FinalBurn Neo - Arcade Games".into(),
+        })
+    );
+    assert!(identity(&arcade).unwrap().is_arcade());
+    let console = arcade.replace("Arcade Games", "NES Games");
+    assert!(!identity(&console).unwrap().is_arcade());
+    let listxml = identity("<mame build=\"0.289 (mame0289)\"><machine name=\"a\">").unwrap();
+    assert_eq!(listxml.name, "MAME");
+    assert!(listxml.is_arcade());
+    assert!(!identity("<softwarelist name=\"nes\">").unwrap().is_arcade());
+    let unknown =
+        identity("<datafile><header><name>arcade</name><author>Pleasuredome</author></header>")
+            .unwrap();
+    assert_eq!((unknown.provider, unknown.name.as_str()), (None, "arcade"));
+    assert!(!unknown.is_arcade());
+    assert_eq!(identity("clrmamepro ("), None);
 }
 
 #[test]

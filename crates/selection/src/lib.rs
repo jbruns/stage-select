@@ -281,9 +281,10 @@ impl Engine {
     }
 
     /// Checks that the engine can read `profile`: every name is known and every override and post filter is
-    /// well formed, and so is every `arcade` block. Only `MAME`, the system of every Arcade DAT, may have an `arcade`
-    /// block of its own, and only while some DAT `registered` for it is an Arcade DAT or none is registered for it
-    /// (`takes_arcade_settings`): another system's would never apply, nor would one for a Logiqx DAT named MAME.
+    /// well formed, and so is every `arcade` block. Only an arcade system, `MAME` or `FinalBurn Neo - Arcade Games`,
+    /// may have an `arcade` block of its own, and only while some DAT `registered` for it is an Arcade DAT or none is
+    /// registered for it (`takes_arcade_settings`): another system's would never apply, nor would one for a Logiqx DAT
+    /// named MAME.
     pub fn check(
         &self,
         profile: &SelectionProfile,
@@ -311,7 +312,7 @@ impl Engine {
                 problems.push(format!(
                     "Your {system} settings: arcade settings apply only to {}, whose DATs are arcade DATs. Remove \
                      them from {system}.",
-                    stage_select_api::dat::MAME
+                    stage_select_api::arcade::ARCADE_SYSTEMS.join(" and ")
                 ));
             }
         }
@@ -327,38 +328,40 @@ impl Engine {
     }
 
     /// The system each of `dats` is for, as its header names it and as a Profile files its system settings and
-    /// choices under, or `None` for a DAT the engine can't read or select. Every ListXML is `MAME`, an Arcade DAT.
+    /// choices under, or `None` for a DAT the engine can't read or select. An Arcade DAT's system is its native name:
+    /// `MAME` for every ListXML, `FinalBurn Neo - Arcade Games` for FinalBurn Neo's arcade DAT.
     pub fn systems(&self, dats: &[&Path]) -> Result<Vec<Option<DatSystem>>, Error> {
         let internal = self.internal_config()?;
         Ok(dats
             .iter()
-            .map(|dat| match format_of(dat) {
-                Ok(Some(DatFormat::Listxml)) => Some(DatSystem {
-                    name: stage_select_api::dat::MAME.to_owned(),
+            .map(|dat| match identity_of(dat) {
+                Ok(Some(identity)) if identity.is_arcade() => Some(DatSystem {
+                    name: identity.name,
                     arcade: true,
                 }),
-                Ok(Some(DatFormat::SoftwareList)) => None,
+                Ok(Some(identity)) if identity.format == DatFormat::SoftwareList => None,
                 _ => native::system_name(dat, &internal).map(DatSystem::retool),
             })
             .collect())
     }
 
-    /// Selects from `dat` with `profile`, applies the Profile's choices for the DAT's system, and keeps the trace. A
-    /// ListXML goes to the arcade selector with the Profile's arcade settings for `MAME`; a software list is refused.
+    /// Selects from `dat` with `profile`, applies the Profile's choices for the DAT's system, and keeps the trace. An
+    /// Arcade DAT, by which DAT it is, goes to the arcade selector with the Profile's arcade settings for its system; a
+    /// software list is refused; any other goes to the Retool port.
     pub fn run(
         &self,
         dat: &Path,
         profile: &SelectionProfile,
         options: &RunOptions,
     ) -> Result<Outcome, Error> {
-        match format_of(dat)? {
-            Some(DatFormat::Listxml) => {
-                return self.run_arcade(dat, profile, options);
+        match identity_of(dat)? {
+            Some(identity) if identity.is_arcade() => {
+                return self.run_arcade(dat, &identity.name, profile, options);
             }
-            Some(DatFormat::SoftwareList) => {
+            Some(identity) if identity.format == DatFormat::SoftwareList => {
                 return Err(Error::Refused(SOFTWARE_LIST_REFUSAL.to_owned()));
             }
-            Some(DatFormat::Logiqx) | None => {}
+            _ => {}
         }
         self.vocabulary()?.check(profile)?;
         patterns::check(profile)?;
@@ -388,19 +391,19 @@ impl Engine {
         )
     }
 
-    /// Selects from the ListXML `dat` with the arcade selector under the Profile's arcade settings for `MAME`,
-    /// applies the Profile's choices for it, and lists the winners' Dependencies. An arcade Selection takes no
-    /// Coverage.
+    /// Selects from the Arcade DAT `dat`, whose system is `system`, with the arcade selector under the Profile's arcade
+    /// settings for that system, applies the Profile's choices for it, and lists the winners' Dependencies. An arcade
+    /// Selection takes no Coverage.
     fn run_arcade(
         &self,
         dat: &Path,
+        system: &str,
         profile: &SelectionProfile,
         options: &RunOptions,
     ) -> Result<Outcome, Error> {
         if options.coverage.is_some() {
             return Err(Error::Refused(ARCADE_COVERAGE_REFUSAL.to_owned()));
         }
-        let system = stage_select_api::dat::MAME;
         let scope = match profile
             .systems
             .get(system)
@@ -431,9 +434,9 @@ impl Engine {
         };
         let parsed =
             stage_select_engine::dat::Dat::read(dat).map_err(|e| Error::Dat(e.to_string()))?;
-        if parsed.format != DatFormat::Listxml {
+        if !parsed.is_arcade() {
             return Err(Error::Dat(format!(
-                "{} is not a MAME ListXML",
+                "{} is not an arcade DAT",
                 dat.display()
             )));
         }
@@ -587,11 +590,11 @@ fn expected_pins() -> Result<RetoolPins, Error> {
     })
 }
 
-/// The format of the DAT at `path`, by its root element as `Dat::read` finds it, or `None` for one this reader doesn't
-/// know, such as a ClrMamePro DAT, which the Retool port reads.
-fn format_of(path: &Path) -> Result<Option<DatFormat>, Error> {
+/// Which DAT the DAT at `path` is, by its root element and header as `Dat::read` finds them, or `None` for one this
+/// reader doesn't know, such as a ClrMamePro DAT, which the Retool port reads.
+fn identity_of(path: &Path) -> Result<Option<stage_select_engine::dat::DatIdentity>, Error> {
     let file = File::open(path).map_err(io(path.display().to_string()))?;
-    stage_select_engine::dat::Dat::format_of(std::io::BufReader::new(file))
+    stage_select_engine::dat::Dat::identity_of(std::io::BufReader::new(file))
         .map_err(|e| Error::Dat(format!("{}: {e}", path.display())))
 }
 

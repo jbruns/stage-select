@@ -8,7 +8,9 @@ use std::path::Path;
 
 use quick_xml::events::{BytesStart, Event};
 use stage_select_api::HeaderRule;
-use stage_select_api::dat::{DatFormat, HeaderClaims, hbmame_version, recognise_provider};
+use stage_select_api::dat::{
+    DatFormat, HeaderClaims, hbmame_version, is_arcade_dat, recognise_provider,
+};
 pub use stage_select_api::storage::SetLayout;
 
 use crate::Error;
@@ -348,6 +350,42 @@ fn opens_markup(first: u8) -> bool {
     first == b'<'
 }
 
+/// The text `event` carries, with a reference resolved; `None` for an event that carries none.
+fn text_of(event: &Event) -> Option<String> {
+    Some(match event {
+        Event::Text(t) => t.xml10_content().into_owned(),
+        Event::CData(c) => AsRef::<str>::as_ref(c).to_owned(),
+        Event::GeneralRef(r) => match r.resolve_char_ref() {
+            Ok(Some(c)) => c.to_string(),
+            _ => quick_xml::escape::resolve_predefined_entity(&r.xml10_content())
+                .unwrap_or_default()
+                .to_string(),
+        },
+        _ => return None,
+    })
+}
+
+/// A header claim as a DAT Provider is recognised by: `None` when it is absent or blank, as [`Dat::parse`] keeps it.
+fn claim(text: Option<&str>) -> Option<&str> {
+    text.filter(|t| !t.trim().is_empty())
+}
+
+/// Which DAT a DAT file is, as its header says: its DAT Format, the DAT Provider its header signals, and its native
+/// name, as [`Dat::parse`] reads them. It decides whether the DAT is an Arcade DAT.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatIdentity {
+    pub format: DatFormat,
+    pub provider: Option<&'static str>,
+    pub name: String,
+}
+
+impl DatIdentity {
+    /// Whether it is an Arcade DAT (ADR 0027, amendment of 2026-12-05).
+    pub fn is_arcade(&self) -> bool {
+        is_arcade_dat(self.format, self.provider, &self.name)
+    }
+}
+
 /// The format a DAT's root element names, or `None` for one this reader doesn't know.
 fn root_format(root: &BytesStart) -> Option<DatFormat> {
     match root.local_name().as_ref() {
@@ -475,17 +513,7 @@ impl Dat {
                     dat.open(&e, root)?;
                 }
                 Event::Text(_) | Event::GeneralRef(_) | Event::CData(_) => {
-                    let text = match &event {
-                        Event::Text(t) => t.xml10_content().into_owned(),
-                        Event::CData(c) => AsRef::<str>::as_ref(c).to_owned(),
-                        Event::GeneralRef(r) => match r.resolve_char_ref() {
-                            Ok(Some(c)) => c.to_string(),
-                            _ => quick_xml::escape::resolve_predefined_entity(&r.xml10_content())
-                                .unwrap_or_default()
-                                .to_string(),
-                        },
-                        _ => unreachable!("matched above"),
-                    };
+                    let text = text_of(&event).unwrap_or_default();
                     let in_header = root == Some(DatFormat::Logiqx)
                         && stack.len() >= 2
                         && stack[stack.len() - 2] == "header";
@@ -560,24 +588,8 @@ impl Dat {
     /// there is none, when the DAT doesn't open with markup, as a ClrMamePro DAT doesn't, or when the XML breaks
     /// before it. A DAT that doesn't open with markup is read no further than the piece that shows it. Only an I/O error is an
     /// error.
-    pub fn format_of(mut reader: impl BufRead) -> Result<Option<DatFormat>, Error> {
-        let (head, markup) =
-            Dat::opening(&mut reader).map_err(|err| Error::Dat(err.to_string()))?;
-        if !markup {
-            return Ok(None);
-        }
-        let mut reader = quick_xml::Reader::from_reader(Cursor::new(head).chain(reader));
-        let mut buf = Vec::new();
-        loop {
-            match reader.read_event_into(&mut buf) {
-                Ok(Event::Start(e)) => return Ok(root_format(&e)),
-                Ok(Event::Eof) => return Ok(None),
-                Err(quick_xml::Error::Io(err)) => return Err(Error::Dat(err.to_string())),
-                Err(_) => return Ok(None),
-                Ok(_) => {}
-            }
-            buf.clear();
-        }
+    pub fn format_of(reader: impl BufRead) -> Result<Option<DatFormat>, Error> {
+        Ok(Dat::identity_of(reader)?.map(|identity| identity.format))
     }
 
     /// How the DAT `reader` reads opens: the bytes read past its BOM and any whitespace, to be read before the rest,
@@ -612,14 +624,109 @@ impl Dat {
 
     /// The DAT Provider its format and header signal, or `None` when unknown.
     pub fn provider(&self) -> Option<&'static str> {
+        self.provider_as(self.format)
+    }
+
+    /// The DAT Provider its header signals for a DAT of `format`.
+    fn provider_as(&self, format: DatFormat) -> Option<&'static str> {
         recognise_provider(
-            self.format,
+            format,
             HeaderClaims {
-                homepage: self.homepage.as_deref(),
-                url: self.url.as_deref(),
-                author: self.author.as_deref(),
+                homepage: claim(self.homepage.as_deref()),
+                url: claim(self.url.as_deref()),
+                author: claim(self.author.as_deref()),
             },
         )
+    }
+
+    /// Whether it is an Arcade DAT, by which DAT it is (ADR 0027, amendment of 2026-12-05): MAME's ListXML, or
+    /// FinalBurn Neo's arcade DAT, never another Logiqx DAT, whatever its entries look like.
+    pub fn is_arcade(&self) -> bool {
+        is_arcade_dat(self.format, self.provider(), &self.name)
+    }
+
+    /// Which DAT the DAT `reader` reads is, by its root element and, for Logiqx, its header, read no further than the
+    /// header; `None` where [`Dat::format_of`] finds no format. Only an I/O error is an error.
+    pub fn identity_of(mut reader: impl BufRead) -> Result<Option<DatIdentity>, Error> {
+        let (head, markup) =
+            Dat::opening(&mut reader).map_err(|err| Error::Dat(err.to_string()))?;
+        if !markup {
+            return Ok(None);
+        }
+        let mut reader = quick_xml::Reader::from_reader(Cursor::new(head).chain(reader));
+        let mut buf = Vec::new();
+        let mut stack: Vec<String> = Vec::new();
+        let (mut name, mut author, mut homepage, mut url) =
+            (String::new(), String::new(), String::new(), String::new());
+        let logiqx = |name: String, author: &str, homepage: &str, url: &str| {
+            let claims = HeaderClaims {
+                homepage: claim(Some(homepage)),
+                url: claim(Some(url)),
+                author: claim(Some(author)),
+            };
+            Some(DatIdentity {
+                format: DatFormat::Logiqx,
+                provider: recognise_provider(DatFormat::Logiqx, claims),
+                name,
+            })
+        };
+        loop {
+            let event = match reader.read_event_into(&mut buf) {
+                Ok(event) => event,
+                Err(quick_xml::Error::Io(err)) => return Err(Error::Dat(err.to_string())),
+                Err(_) if stack.is_empty() => return Ok(None),
+                Err(_) => break,
+            };
+            match &event {
+                Event::Start(e) | Event::Empty(e) if stack.is_empty() => {
+                    let a = attrs(e)?;
+                    let format = root_format(e);
+                    let other = |name: String| {
+                        format.map(|format| DatIdentity {
+                            format,
+                            provider: recognise_provider(format, HeaderClaims::default()),
+                            name,
+                        })
+                    };
+                    match format {
+                        Some(DatFormat::Logiqx) if matches!(event, Event::Start(_)) => {}
+                        Some(DatFormat::Logiqx) => return Ok(logiqx(name, "", "", "")),
+                        Some(DatFormat::Listxml) => return Ok(other("MAME".into())),
+                        _ => return Ok(other(a.get("name").cloned().unwrap_or_default())),
+                    }
+                    stack.push(e.local_name().as_ref().to_string());
+                }
+                Event::Start(e) => {
+                    let tag = e.local_name().as_ref().to_string();
+                    if matches!(tag.as_str(), "game" | "machine") {
+                        break;
+                    }
+                    stack.push(tag);
+                }
+                Event::End(_) => {
+                    if stack.pop().as_deref() == Some("header") || stack.is_empty() {
+                        break;
+                    }
+                }
+                Event::Eof => break,
+                event => {
+                    let in_header = stack.len() >= 2 && stack[stack.len() - 2] == "header";
+                    let field = match stack.last().map(String::as_str) {
+                        Some("name") if in_header => &mut name,
+                        Some("author") if in_header => &mut author,
+                        Some("homepage") if in_header => &mut homepage,
+                        Some("url") if in_header => &mut url,
+                        _ => {
+                            buf.clear();
+                            continue;
+                        }
+                    };
+                    field.push_str(&text_of(event).unwrap_or_default());
+                }
+            }
+            buf.clear();
+        }
+        Ok(logiqx(name, &author, &homepage, &url))
     }
 
     /// Whether any of its machines says anything of `signal`: if none does, a filter on it is unavailable for this
@@ -710,8 +817,18 @@ impl Dat {
                 }
             }
             (Some(_), "rom") => self.add_rom(e)?,
-            // Disks come only from ListXML machines (ADR 0026's amendment).
+            // Disks come only from an Arcade DAT's machines (ADR 0026's amendment; ADR 0027's of 2026-12-05). A
+            // Logiqx DAT's header comes before its games, so which DAT it is is known by its first disk.
             (Some(DatFormat::Listxml), "disk") => self.add_disk(e)?,
+            (Some(DatFormat::Logiqx), "disk")
+                if is_arcade_dat(
+                    DatFormat::Logiqx,
+                    self.provider_as(DatFormat::Logiqx),
+                    &self.name,
+                ) =>
+            {
+                self.add_disk(e)?
+            }
             (
                 Some(DatFormat::Logiqx | DatFormat::Listxml),
                 "device_ref" | "sample" | "driver" | "display" | "input" | "control"
@@ -993,7 +1110,7 @@ impl Dat {
 
     /// The ROMs each Game's ZIP or folder holds under `layout` (ADR 0026), by the Game's index, each by its index in
     /// DAT order, its own first; none for a Game the layout gives no container of its own, a merged clone. A DAT other
-    /// than ListXML has no Set Layout, so `layout` is none for it and each Game holds the ROMs it lists. Under a
+    /// than an Arcade DAT has no Set Layout, so `layout` is none for it and each Game holds the ROMs it lists. Under a
     /// layout no container holds a Disk, which stays in a folder named for its family's parent whatever the layout,
     /// and no container holds two ROMs under one name: the first wins, and each other is in the second list, with the
     /// Game whose container leaves it out.

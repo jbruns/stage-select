@@ -7,8 +7,8 @@ use stage_select_api::repair::{RepairPlan, RepairStep};
 use stage_select_api::roots::VoidedPlan;
 use stage_select_api::selection::ARCADE_COVERAGE_REFUSAL;
 use stage_select_api::{
-    AuditEvidence, AuditSummary, Dat, DatChange, DatFormat, Finding, FollowedRevision, Job,
-    JobKind, JobState, OpenRepair, SourceSetStale, SourceSetSummary, StatWalk,
+    AuditEvidence, AuditSummary, Dat, DatChange, Finding, FollowedRevision, Job, JobKind, JobState,
+    OpenRepair, SourceSetStale, SourceSetSummary, StatWalk,
 };
 
 use crate::library_model;
@@ -133,12 +133,13 @@ pub fn dat_changed_said(change: &DatChange) -> String {
     said
 }
 
-/// Why a Source Set takes no Coverage, from the DAT Formats of its DAT's revisions: a MAME ListXML's covers every Game,
-/// as the arcade Selection decides what a Play Library keeps (ADR 0027). `None` for any other.
-pub fn no_coverage(formats: impl IntoIterator<Item = DatFormat>) -> Option<&'static str> {
-    formats
+/// Why a Source Set takes no Coverage, from whether each of its DAT's revisions is an Arcade DAT's: an Arcade DAT's
+/// Source Set covers every Game, as the arcade Selection decides what a Play Library keeps (ADR 0027). `None` for any
+/// other.
+pub fn no_coverage(arcade: impl IntoIterator<Item = bool>) -> Option<&'static str> {
+    arcade
         .into_iter()
-        .any(|f| f == DatFormat::Listxml)
+        .any(|a| a)
         .then_some(ARCADE_COVERAGE_REFUSAL)
 }
 
@@ -620,7 +621,7 @@ pub fn folder_lines(summary: &SourceSetSummary, jobs: &[Job]) -> Vec<FolderLine>
 mod tests {
     use std::collections::BTreeMap;
 
-    use stage_select_api::{Finding, SourceSetRecord};
+    use stage_select_api::{DatFormat, Finding, SourceSetRecord};
 
     use stage_select_api::build::LibraryFolderStatus;
     use stage_select_api::roots::VoidedPlanKind;
@@ -1204,18 +1205,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mame_listxml_source_set_takes_no_coverage_and_says_why_in_one_line() {
-        let why = no_coverage([DatFormat::Listxml]).unwrap();
+    fn an_arcade_source_set_takes_no_coverage_and_says_why_in_one_line() {
+        let why = no_coverage([false, true]).unwrap();
         assert!(
-            why.starts_with("MAME source sets have no coverage"),
+            why.starts_with("Arcade source sets have no coverage"),
             "{why}"
         );
         assert!(
             !why.contains('\n') && why.matches(". ").count() == 0,
             "{why}"
         );
-        assert_eq!(no_coverage([DatFormat::Logiqx]), None);
-        assert_eq!(no_coverage([DatFormat::SoftwareList]), None);
+        assert_eq!(no_coverage([false]), None);
         assert_eq!(no_coverage([]), None);
     }
 

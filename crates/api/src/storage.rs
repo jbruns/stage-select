@@ -163,12 +163,14 @@ impl SetLayout {
     }
 }
 
-/// Whether `system`, a DAT as `<provider>/<name>`, is a MAME system, whose Source Sets have a Set Layout. Only those
-/// of a ListXML DAT, an Arcade DAT, are repaired towards it: software lists are out of M6 (ADR 0027).
-pub fn is_mame_system(system: &str) -> bool {
-    system
-        .split_once('/')
-        .is_some_and(|(provider, _)| provider.eq_ignore_ascii_case(crate::dat::MAME))
+/// Whether `system`, a DAT as `<provider>/<name>`, has a Set Layout: a MAME system, or FinalBurn Neo's arcade DAT's.
+/// Only Source Sets of an Arcade DAT are repaired towards it: software lists are out of M6 (ADR 0027).
+pub fn has_set_layout(system: &str) -> bool {
+    // FinalBurn Neo's arcade DAT is the one Logiqx DAT that is an Arcade DAT.
+    crate::dat::is_arcade_key(crate::DatFormat::Logiqx, system)
+        || system
+            .split_once('/')
+            .is_some_and(|(provider, _)| provider.eq_ignore_ascii_case(crate::dat::MAME))
 }
 
 /// The folder, in a disc system's Play Library folder, that holds the `.m3u` and every file of the Multi-disc Game
@@ -274,7 +276,7 @@ impl ScopePolicy {
                 && own
                     .and_then(|s| s.place_converted)
                     .unwrap_or(self.place_converted),
-            set_layout: (scope == StorageScope::SourceSets && is_mame_system(system))
+            set_layout: (scope == StorageScope::SourceSets && has_set_layout(system))
                 .then(|| own.and_then(|s| s.set_layout).unwrap_or(self.set_layout)),
         }
     }
@@ -329,13 +331,12 @@ pub struct Storage {
 }
 
 impl Storage {
-    /// As it applies to a Source Set of a DAT in `format`: only an Arcade DAT's Source Set is laid out by its Set
-    /// Layout and keeps ZIPs; a software list's follows the format, as no Repair lays one out by it (ADR 0027).
-    pub fn of_dat(self, format: crate::DatFormat) -> Storage {
+    /// As it applies to a Source Set of a DAT that is an Arcade DAT or, when `arcade` is false, isn't: only an
+    /// Arcade DAT's Source Set is laid out by its Set Layout and keeps ZIPs; a software list's follows the format, as
+    /// no Repair lays one out by it (ADR 0027).
+    pub fn of_dat(self, arcade: bool) -> Storage {
         Storage {
-            set_layout: self
-                .set_layout
-                .filter(|_| format == crate::DatFormat::Listxml),
+            set_layout: self.set_layout.filter(|_| arcade),
             ..self
         }
     }
@@ -395,8 +396,8 @@ pub const RESERVED_NAME_STAYS_ZIP: &str = "its name or a ROM's name is one Stage
      so it can't be stored loose, and it stays TorrentZip";
 
 /// Why a Game of an Arcade DAT's Source Set is stored as TorrentZip where the policy says loose or loose folder.
-pub const MAME_STAYS_ZIP: &str =
-    "it is a MAME game, which MAME reads from a ZIP, so it stays TorrentZip";
+pub const ARCADE_STAYS_ZIP: &str =
+    "it is an arcade game, which arcade emulators read from a ZIP, so it stays TorrentZip";
 
 /// Why a Game is stored as TorrentZip where the policy says loose folder.
 pub const NOT_FOLDER_NAMES: &str = "its name or a ROM's name is not a plain file name, so it can't be stored as a \
@@ -752,7 +753,7 @@ pub fn placement(storage: Storage, game: &str, roms: &[&str]) -> (Placement, Opt
         );
         return (
             Placement::TorrentZip(format!("{game}.zip")),
-            loose.then_some(MAME_STAYS_ZIP),
+            loose.then_some(ARCADE_STAYS_ZIP),
         );
     }
     if storage.format == StorageFormat::LooseFolder {
@@ -826,7 +827,7 @@ mod tests {
                     placement(mame, "blaster", roms),
                     (
                         Placement::TorrentZip("blaster.zip".into()),
-                        Some(MAME_STAYS_ZIP)
+                        Some(ARCADE_STAYS_ZIP)
                     )
                 );
             }
@@ -1319,7 +1320,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mame_systems_source_sets_have_a_set_layout_non_merged_by_default() {
+    fn only_a_mame_or_arcade_systems_source_sets_have_a_set_layout_non_merged_by_default() {
         let mut policy = StoragePolicy::default();
         let mame = "MAME/MAME";
         assert_eq!(
@@ -1336,6 +1337,22 @@ mod tests {
                 .set_layout,
             None
         );
+        // FinalBurn Neo's arcade DAT is an Arcade DAT; its console DATs, and the same name unrecognised, are not.
+        let fbneo = "FinalBurn Neo/FinalBurn Neo - Arcade Games";
+        assert_eq!(
+            policy.of(StorageScope::SourceSets, fbneo).set_layout,
+            Some(SetLayout::NonMerged)
+        );
+        for other in [
+            "FinalBurn Neo/FinalBurn Neo - NES Games",
+            "unknown-logiqx/FinalBurn Neo - Arcade Games",
+        ] {
+            assert_eq!(
+                policy.of(StorageScope::SourceSets, other).set_layout,
+                None,
+                "{other}"
+            );
+        }
         policy.source_sets.set_layout = SetLayout::Split;
         policy.source_sets.systems.insert(
             mame.into(),
