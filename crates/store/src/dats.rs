@@ -368,9 +368,13 @@ pub(crate) fn canonical_provider(c: &Connection, provider: &str) -> Result<Strin
 /// Moves each DAT kept under the key of a Logiqx DAT whose provider is unknown, every revision of whose header now names
 /// one DAT Provider, to that provider: an import made before Stage Select recognised it, such as FinalBurn Neo's arcade
 /// DAT before 0.17 (ADR 0027, amendment of 2026-12-05). Its revisions, Source Sets and Additions Set go with it, and so
-/// do its Storage Policy overrides, so that its key, which DAT it is and what each step does with it agree. A DAT under
-/// that provider and name already takes its revisions in; otherwise only its key changes. A DAT whose revisions name
-/// different providers, or none, stays.
+/// do its Storage Policy overrides, so that its key, which DAT it is and what each step does with it agree. They join the
+/// DAT under that provider and name, made if there is none; the DAT they leave keeps its row, empty, for the history
+/// that names it. A DAT whose revisions name different providers, or none, stays.
+///
+/// A DAT that becomes an Arcade DAT so is read differently, its Disks among others, so each of its Source Sets changes
+/// DAT as a DAT change by Stage Select records it: it is Stale until an Audit against the Arcade DAT, and Repair refuses
+/// to plan from an earlier Audit; and its Coverage is cleared, as an arcade Source Set has none.
 pub(crate) fn recognise_unknown(c: &Connection) -> Result<()> {
     let unknown = DatFormat::Logiqx.unknown_provider();
     let dats = c
@@ -406,33 +410,45 @@ pub(crate) fn recognise_unknown(c: &Connection) -> Result<()> {
             continue;
         };
         let provider = canonical_provider(c, provider)?;
-        match find_dat(c, &provider, &name)? {
+        let into = match find_dat(c, &provider, &name)? {
+            Some(into) => into,
             None => {
                 c.execute(
-                    "UPDATE dats SET provider = ?2 WHERE id = ?1",
-                    params![id, provider],
+                    "INSERT INTO dats (provider, name) VALUES (?1, ?2)",
+                    params![provider, name],
                 )?;
+                c.last_insert_rowid()
             }
-            Some(into) => {
-                c.execute(
-                    "UPDATE dat_revisions SET dat_id = ?2 WHERE dat_id = ?1",
-                    params![id, into],
-                )?;
-                c.execute(
-                    "UPDATE source_sets SET dat_id = ?2 WHERE dat_id = ?1",
-                    params![id, into],
-                )?;
-                // One Additions Set per DAT: one the DAT already has keeps its place.
-                c.execute(
-                    "UPDATE additions_sets SET dat_id = ?2 WHERE dat_id = ?1
-                       AND (unregistered_at IS NOT NULL OR NOT EXISTS (
-                         SELECT 1 FROM additions_sets WHERE dat_id = ?2 AND unregistered_at IS NULL))",
-                    params![id, into],
-                )?;
-                reorder_revisions(c, into)?;
-            }
-        }
+        };
         let (from, to) = (format!("{unknown}/{name}"), format!("{provider}/{name}"));
+        if stage_select_api::dat::is_arcade_key(DatFormat::Logiqx, &to) {
+            let changed_at = crate::now();
+            c.execute(
+                "INSERT INTO source_set_dat_changes (source_set_id, from_dat_id, to_dat_id, actor, changed_at)
+                 SELECT id, ?1, ?2, 'Stage Select', ?3 FROM source_sets WHERE dat_id = ?1",
+                params![id, into, changed_at],
+            )?;
+            c.execute(
+                "UPDATE source_sets SET coverage = NULL WHERE dat_id = ?1",
+                [id],
+            )?;
+        }
+        c.execute(
+            "UPDATE dat_revisions SET dat_id = ?2 WHERE dat_id = ?1",
+            params![id, into],
+        )?;
+        c.execute(
+            "UPDATE source_sets SET dat_id = ?2 WHERE dat_id = ?1",
+            params![id, into],
+        )?;
+        // One Additions Set per DAT: one the DAT already has keeps its place.
+        c.execute(
+            "UPDATE additions_sets SET dat_id = ?2 WHERE dat_id = ?1
+               AND (unregistered_at IS NOT NULL OR NOT EXISTS (
+                 SELECT 1 FROM additions_sets WHERE dat_id = ?2 AND unregistered_at IS NULL))",
+            params![id, into],
+        )?;
+        reorder_revisions(c, into)?;
         let scopes = c
             .prepare("SELECT scope FROM storage_policy WHERE system = ?1")?
             .query_map([&from], |r| r.get::<_, String>(0))?

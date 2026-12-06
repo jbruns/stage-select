@@ -418,8 +418,8 @@ pub enum SourceSetStale {
         version: String,
         imported_at: String,
     },
-    /// You changed its DAT since its latest Audit, which was against `from`, at `changed_at`: an Audit against its DAT
-    /// now ends this.
+    /// Its DAT changed since its latest Audit, which was against `from`, at `changed_at`: you changed it, or Stage
+    /// Select moved it to the Arcade DAT it recognised, which it reads otherwise. An Audit against its DAT now ends this.
     DatChanged { from: String, changed_at: String },
     /// You restored kept files to it since its latest Audit, through restore `restore`, finished at `restored_at`:
     /// its next Audit reads them and ends this.

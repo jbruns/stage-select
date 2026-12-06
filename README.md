@@ -1385,8 +1385,9 @@ Neo - NES Games`, are ordinary Logiqx DATs, and so is any other arcade Logiqx DA
 - **Samples** aren't kept, as for MAME.
 - **Earlier imports.** If you imported FinalBurn Neo's arcade DAT before Stage Select recognized it, it was kept under
   `unknown-logiqx`. It moves to `FinalBurn Neo/FinalBurn Neo - Arcade Games` the next time the store opens, with its
-  revisions, its source sets and their storage settings. A source set you bind to it with a DAT change loses its
-  coverage, and the change says so.
+  revisions, its source sets and their storage settings. As Stage Select now reads its disks, each of those source sets
+  loses its coverage and is stale, its DAT changed, until you audit it again; until then a repair isn't planned from
+  its earlier audit. A source set you bind to it with a DAT change loses its coverage too, and the change says so.
 - **Fetching.** Stage Select doesn't fetch FinalBurn Neo's DATs: import each revision yourself. Two revisions of one
   version and date are ordered by when you imported them.
 

@@ -17,7 +17,7 @@ use stage_select_api::selection::{
     SelectionPins, SelectionProfile, SelectionSummary,
 };
 use stage_select_api::storage::{SetLayout, StorageScope, SystemStorage};
-use stage_select_api::{AuditEvidence, Finding, GameStatus, JobKind, JobState};
+use stage_select_api::{AuditEvidence, Finding, GameStatus, JobKind, JobState, SourceSetStale};
 use stage_select_store::{Error, Store, Workers};
 use stage_select_test_fixtures::{finalburn_neo, write_torrentzip};
 
@@ -703,6 +703,59 @@ fn an_arcade_dat_imported_before_finalburn_neo_was_recognised_moves_to_its_provi
         .import_dat_bytes(arcade(None).as_bytes(), "arcade.dat", None)
         .unwrap();
     assert_eq!(again.dat, ARCADE);
+}
+
+#[test]
+fn a_source_set_whose_dat_becomes_an_arcade_dat_when_the_store_opens_loses_its_coverage_and_owes_an_audit()
+ {
+    let env = Env::stored(SetLayout::NonMerged);
+    complete(&env.audit());
+    let Env { tmp, store, .. } = env;
+    drop(store);
+    // As an earlier release kept it: an ordinary Logiqx DAT, whose source set may have a coverage, audited by a
+    // parser that read none of its disks.
+    let conn =
+        rusqlite::Connection::open(tmp.path().join("store").join(stage_select_store::DATABASE))
+            .unwrap();
+    conn.execute(
+        "UPDATE dats SET provider = 'unknown-logiqx' WHERE name = 'FinalBurn Neo - Arcade Games'",
+        [],
+    )
+    .unwrap();
+    conn.execute("UPDATE source_sets SET coverage = '[\"USA\"]'", [])
+        .unwrap();
+    drop(conn);
+
+    let store = Store::open(&tmp.path().join("store")).unwrap();
+
+    let set = store.source_set(SET).unwrap();
+    assert_eq!(set.dat, ARCADE);
+    assert_eq!(set.coverage, None, "arcade source sets have no coverage");
+    assert!(
+        matches!(
+            &set.stale[..],
+            [SourceSetStale::DatChanged { from, .. }]
+                if from == "unknown-logiqx/FinalBurn Neo - Arcade Games"
+        ),
+        "{:?}",
+        set.stale
+    );
+    match store.plan_repair(SET, &PlanRepair::default()) {
+        Err(Error::Refused(why)) => assert!(why.contains("audit it against"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    // Opening it again changes nothing more; an audit against its DAT ends it.
+    drop(store);
+    let store = Store::open(&tmp.path().join("store")).unwrap();
+    assert_eq!(store.source_set(SET).unwrap().stale.len(), 1);
+    complete(
+        &store
+            .audit_source_set(SET, None, AuditEvidence::Full)
+            .unwrap()
+            .report,
+    );
+    assert!(store.source_set(SET).unwrap().stale.is_empty());
+    assert!(store.plan_repair(SET, &PlanRepair::default()).is_ok());
 }
 
 #[test]
