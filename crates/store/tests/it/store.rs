@@ -205,6 +205,39 @@ fn an_unheld_blob_is_dropped_and_importing_its_bytes_again_restores_it() {
     );
 }
 
+/// Whether the revision whose SHA-256 is `sha256` has an Ingest index.
+fn indexed(store: &Store, sha256: &str) -> bool {
+    let db = rusqlite::Connection::open(store.dir().join(stage_select_store::DATABASE)).unwrap();
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM ingest_indexes i JOIN dat_revisions r ON r.id = i.revision_id
+                        WHERE r.sha256 = ?1)
+         AND EXISTS (SELECT 1 FROM ingest_index_roms i JOIN dat_revisions r ON r.id = i.revision_id
+                     WHERE r.sha256 = ?1)",
+        [sha256],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_revisions_ingest_index_is_kept_while_its_file_is_and_comes_back_with_it() {
+    let env = Env::new(20);
+    let (old, _) = env.import(1);
+    assert!(indexed(&env.store, &old), "indexed as it is imported");
+    let (new, _) = env.import(2);
+
+    assert!(!env.blob_present(&old));
+    assert!(!indexed(&env.store, &old), "dropped with its file");
+    assert!(indexed(&env.store, &new));
+
+    env.import(1);
+
+    assert!(
+        indexed(&env.store, &old),
+        "built again as its file is restored"
+    );
+}
+
 #[test]
 fn a_blob_without_a_row_is_collected() {
     let env = Env::new(20);

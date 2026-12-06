@@ -1159,7 +1159,13 @@ impl Store {
             ));
         }
         let (record, outcome) = self
-            .import_parsed_dat(&dat, bytes, file, Some(&step.provider), Some(url))
+            .import_parsed_dat(
+                &dat,
+                crate::dats::DatFile::Held(bytes),
+                file,
+                Some(&step.provider),
+                Some(url),
+            )
             .map_err(|e| e.to_string())?;
         let id = self
             .read(|c| {

@@ -28,6 +28,49 @@ pub(super) fn write_blob(dats: &Path, sha256: &str, bytes: &[u8]) -> Result<()> 
     sync_dir(dats)
 }
 
+/// Writes the blob `reader` reads to its end, as [`write_blob`] does, hashing it as it is copied, and refuses with
+/// [`Error::Conflict`], keeping nothing, unless its SHA-256 is `sha256`.
+pub(super) fn write_blob_from(dats: &Path, sha256: &str, reader: impl std::io::Read) -> Result<()> {
+    use sha2::Digest;
+    struct Hashing<W> {
+        inner: W,
+        hasher: sha2::Sha256,
+    }
+    impl<W: Write> Write for Hashing<W> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let n = self.inner.write(buf)?;
+            self.hasher.update(&buf[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.inner.flush()
+        }
+    }
+    let tmp = dats.join(format!(".{sha256}.tmp"));
+    let file = File::create(&tmp).map_err(|e| io_error(&tmp, e))?;
+    let mut out = Hashing {
+        inner: file,
+        hasher: sha2::Sha256::new(),
+    };
+    let copied = std::io::copy(&mut std::io::BufReader::new(reader), &mut out)
+        .and_then(|_| out.inner.sync_all());
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io_error(&tmp, e));
+    }
+    let Hashing { inner, hasher } = out;
+    drop(inner);
+    if stage_select_engine::hex(&hasher.finalize()) != sha256 {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(Error::Conflict(format!(
+            "the DAT file is no longer {sha256}"
+        )));
+    }
+    let path = dats.join(sha256);
+    std::fs::rename(&tmp, &path).map_err(|e| io_error(&path, e))?;
+    sync_dir(dats)
+}
+
 #[cfg(unix)]
 pub(super) fn sync_dir(dir: &Path) -> Result<()> {
     File::open(dir)

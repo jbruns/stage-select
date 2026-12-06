@@ -708,6 +708,8 @@ impl Store {
         store.write(audits::record_content_sha256)?;
         // What a revision imported before migration 12 lists of cue sheets.
         dats::count_cue_sheets(&store)?;
+        // The Ingest index of a revision imported before migration 19.
+        ingest::index::index_unindexed(&store)?;
         store.collect_garbage()?;
         Ok(store)
     }

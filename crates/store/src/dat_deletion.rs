@@ -227,6 +227,7 @@ impl Store {
                  WHERE id = ?1",
                 params![id, at],
             )?;
+            crate::ingest::index::drop_index(&tx, id)?;
             delete_unless_named(&tx, "DELETE FROM dat_revisions WHERE id = ?1", id)?;
             crate::dats::reorder_revisions(&tx, dat_id)?;
             let remaining: i64 = tx.query_row(

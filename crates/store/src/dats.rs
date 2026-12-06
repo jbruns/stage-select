@@ -5,7 +5,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
-use super::blobs::{remove_blob, write_blob};
+use super::blobs::{remove_blob, write_blob, write_blob_from};
 use super::{DATS, Error, Result, Store, io_error, now};
 use stage_select_api::build::ExpectedRom;
 use stage_select_api::dat::{known_provider, provider_part};
@@ -175,10 +175,10 @@ pub(super) fn count_cue_sheets(store: &Store) -> Result<()> {
         Ok(rows.collect::<Result<_, _>>()?)
     })?;
     for (id, sha256, file) in uncounted {
-        let Ok(bytes) = std::fs::read(store.blob_path(&sha256)) else {
+        let Ok(kept) = std::fs::File::open(store.blob_path(&sha256)) else {
             continue;
         };
-        let Ok(dat) = Dat::parse(&bytes, Path::new(&file)) else {
+        let Ok(dat) = Dat::parse(kept, Path::new(&file)) else {
             continue;
         };
         store.write(|tx| record_cue_sheets(tx, id, &dat))?;
@@ -436,21 +436,51 @@ pub(super) fn split_dat(dat: &str) -> Result<(&str, &str)> {
         .ok_or_else(|| Error::Refused(format!("{dat}: a DAT is named as <provider>/<name>")))
 }
 
+/// The unmodified DAT file an import keeps as its revision's blob: its bytes, held already, or a file open for reading,
+/// read again from its start as it is copied in, and refused if it no longer has the SHA-256 it was parsed with.
+pub(crate) enum DatFile<'a> {
+    Held(&'a [u8]),
+    Open(&'a std::fs::File),
+}
+
+impl DatFile<'_> {
+    /// Writes it as the blob of the revision whose SHA-256 is `sha256`, named `file` in errors.
+    fn keep(&self, dats: &Path, sha256: &str, file: &str) -> Result<()> {
+        match self {
+            DatFile::Held(bytes) => write_blob(dats, sha256, bytes),
+            DatFile::Open(open) => {
+                use std::io::{Seek, SeekFrom};
+                let mut open = *open;
+                open.seek(SeekFrom::Start(0))
+                    .map_err(|e| io_error(Path::new(file), e))?;
+                write_blob_from(dats, sha256, open).map_err(|e| match e {
+                    Error::Conflict(_) => Error::Conflict(format!(
+                        "{file} changed while it was imported; import it again"
+                    )),
+                    e => e,
+                })
+            }
+        }
+    }
+}
+
 impl Store {
     /// Imports the DAT file at `path` as a DAT Revision, reading its DAT Format, native name, provider and header
-    /// claims from the file itself. `source_url` records where it was downloaded from. Importing bytes already
-    /// imported returns the existing DAT Revision, restoring its blob if it was dropped.
+    /// claims from the file itself, parsed as it is read so that only the parsed DAT is held. `source_url` records
+    /// where it was downloaded from. Importing bytes already imported returns the existing DAT Revision, restoring its
+    /// blob if it was dropped.
     pub fn import_dat(
         &self,
         path: &Path,
         source_url: Option<&str>,
     ) -> Result<(DatRevisionRecord, ImportOutcome)> {
-        let bytes = std::fs::read(path).map_err(|e| io_error(path, e))?;
+        let open = std::fs::File::open(path).map_err(|e| io_error(path, e))?;
         let file = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        self.import_dat_bytes(&bytes, &file, source_url)
+        let dat = Dat::parse(&open, Path::new(&file))?;
+        self.import_parsed_dat(&dat, DatFile::Open(&open), &file, None, source_url)
     }
 
     /// Imports the unmodified bytes of a DAT file whose original filename is `file`, like [`Store::import_dat`].
@@ -461,15 +491,16 @@ impl Store {
         source_url: Option<&str>,
     ) -> Result<(DatRevisionRecord, ImportOutcome)> {
         let dat = Dat::parse(bytes, Path::new(file))?;
-        self.import_parsed_dat(&dat, bytes, file, None, source_url)
+        self.import_parsed_dat(&dat, DatFile::Held(bytes), file, None, source_url)
     }
 
-    /// As [`Store::import_dat_bytes`], for `bytes` already parsed as `dat`. A revision fetched from a DAT Provider
-    /// (ADR 0012) passes it as `fetched`, and takes that provider rather than its header's.
+    /// As [`Store::import_dat_bytes`], for the DAT file `kept` already parsed as `dat`. A revision fetched from a DAT
+    /// Provider (ADR 0012) passes it as `fetched`, and takes that provider rather than its header's. A revision whose
+    /// file is kept gets its Ingest index.
     pub(crate) fn import_parsed_dat(
         &self,
         dat: &Dat,
-        bytes: &[u8],
+        kept: DatFile,
         file: &str,
         fetched: Option<&str>,
         source_url: Option<&str>,
@@ -494,12 +525,13 @@ impl Store {
                 if existing.blob_present && blob.is_file() {
                     return Ok((existing, ImportOutcome::AlreadyImported));
                 }
-                write_blob(&dats, &dat.sha256, bytes)?;
+                kept.keep(&dats, &dat.sha256, file)?;
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 tx.execute(
                     "UPDATE dat_revisions SET blob_dropped_at = NULL, restored_at = ?2 WHERE id = ?1",
                     params![id, now()],
                 )?;
+                crate::ingest::index::record(&tx, id, dat)?;
                 // A revision whose file was gone before its cue sheets were counted is counted as it comes back.
                 if existing.cue_sheets.is_none() {
                     record_cue_sheets(&tx, id, dat)?;
@@ -512,7 +544,7 @@ impl Store {
                 };
                 return Ok((restored, ImportOutcome::Restored));
             }
-            write_blob(&dats, &dat.sha256, bytes)?;
+            kept.keep(&dats, &dat.sha256, file)?;
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             // Bytes whose revision was deleted come back as a fresh import, in the row history still names.
             let deleted = deleted_by_sha(&tx, &dat.sha256)?;
@@ -571,6 +603,7 @@ impl Store {
             )?;
             let id = revision_by_sha(&tx, &dat.sha256)?.expect("just inserted").0;
             record_cue_sheets(&tx, id, dat)?;
+            crate::ingest::index::record(&tx, id, dat)?;
             reorder_revisions(&tx, dat_id)?;
             let record = revision_by_sha(&tx, &dat.sha256)?.expect("just inserted").1;
             crate::stale::note_followed_revisions(&tx)?;
@@ -670,6 +703,9 @@ impl Store {
                     "UPDATE dat_revisions SET blob_dropped_at = ?1 WHERE sha256 = ?2",
                     params![at, sha],
                 )?;
+                let id: i64 =
+                    tx.query_row("SELECT id FROM dat_revisions WHERE sha256 = ?1", [sha], |r| r.get(0))?;
+                crate::ingest::index::drop_index(&tx, id)?;
             }
             tx.commit()?;
             // The rows no longer hold these blobs, so a crash before this point leaves only garbage. The

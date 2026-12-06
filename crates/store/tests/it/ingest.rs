@@ -375,6 +375,39 @@ fn an_item_is_matched_against_every_source_set_and_proposed_for_the_one_that_nee
     );
 }
 
+/// A DAT Revision imported before revisions had an Ingest index is indexed from its kept file as the store opens,
+/// and a scan matches against it.
+#[test]
+fn a_revision_imported_before_ingest_indexes_is_indexed_as_the_store_opens_and_matched() {
+    let Env { tmp, store } = Env::new();
+    let path = store.dir().to_path_buf();
+    drop(store);
+    let db = rusqlite::Connection::open(path.join(stage_select_store::DATABASE)).unwrap();
+    db.execute_batch(
+        "DELETE FROM ingest_index_extensions; DELETE FROM ingest_index_roms; DELETE FROM ingest_index_games;
+         DELETE FROM ingest_indexes;",
+    )
+    .unwrap();
+    drop(db);
+    let env = Env {
+        store: Store::open(&path).unwrap(),
+        tmp,
+    };
+    env.put("yars.a26", b"yars");
+
+    env.scan();
+    env.scan();
+
+    assert_eq!(
+        env.item("yars.a26").assessment.proposal,
+        Some(Proposal::SourceSet {
+            source_set: "Alpha".into(),
+            game: "Yars (USA)".into(),
+            need: Need::Missing,
+        })
+    );
+}
+
 #[test]
 fn an_unmatched_item_is_a_candidate_addition_with_the_system_its_extension_suggests() {
     let env = Env::new();

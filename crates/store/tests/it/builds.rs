@@ -8448,6 +8448,10 @@ fn a_built_file_recorded_before_its_identity_was_is_read_once_and_then_trusted_u
          ALTER TABLE ingest_kept DROP COLUMN restored_at;
          DROP TABLE ingest_kept_restores;
          DROP TABLE kept_files_job_places;
+         DROP TABLE ingest_index_extensions;
+         DROP TABLE ingest_index_roms;
+         DROP TABLE ingest_index_games;
+         DROP TABLE ingest_indexes;
          PRAGMA user_version = 13;",
     )
     .unwrap();

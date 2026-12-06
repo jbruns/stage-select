@@ -1278,6 +1278,11 @@ pub fn needs_parent(dat: &Dat, parent: &str) -> String {
         let rom = &dat.roms[*r];
         format!("{} of {}", rom.name, dat.games[rom.game])
     });
+    needs_parent_named(named.as_deref(), parent)
+}
+
+/// As [`needs_parent`], with the Disk the parent is, `<disk> of <game>`, as a DAT names it; none when no Disk is.
+pub fn needs_parent_named(named: Option<&str>, parent: &str) -> String {
     match named {
         Some(named) => format!(
             "{DELTA_CHD}, which can't be read without its parent CHD, {named} (SHA-1 {parent}); replace it \

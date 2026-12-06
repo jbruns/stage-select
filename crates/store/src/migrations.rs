@@ -31,6 +31,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0016_source_kept_restores.sql"),
     include_str!("migrations/0017_ingest_kept_restores.sql"),
     include_str!("migrations/0018_kept_files_jobs.sql"),
+    include_str!("migrations/0019_ingest_indexes.sql"),
 ];
 
 /// What a store made by an earlier release is refused with.
