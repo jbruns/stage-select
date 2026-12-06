@@ -1,6 +1,6 @@
 //! DAT import and DAT blob retention.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -363,6 +363,81 @@ pub(crate) fn canonical_provider(c: &Connection, provider: &str) -> Result<Strin
     )
     .optional()?
     .unwrap_or_else(|| provider.to_owned()))
+}
+
+/// Moves each DAT kept under the key of a Logiqx DAT whose provider is unknown, every revision of whose header now names
+/// one DAT Provider, to that provider: an import made before Stage Select recognised it, such as FinalBurn Neo's arcade
+/// DAT before 0.17 (ADR 0027, amendment of 2026-12-05). Its revisions, Source Sets and Additions Set go with it, and so
+/// do its Storage Policy overrides, so that its key, which DAT it is and what each step does with it agree. A DAT under
+/// that provider and name already takes its revisions in; otherwise only its key changes. A DAT whose revisions name
+/// different providers, or none, stays.
+pub(crate) fn recognise_unknown(c: &Connection) -> Result<()> {
+    let unknown = DatFormat::Logiqx.unknown_provider();
+    let dats = c
+        .prepare("SELECT id, name FROM dats WHERE provider = ?1 ORDER BY id")?
+        .query_map([unknown], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, name) in dats {
+        type Claims = (String, Option<String>, Option<String>, Option<String>);
+        let headers = c
+            .prepare("SELECT format, author, homepage, header_url FROM dat_revisions WHERE dat_id = ?1")?
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<Claims>>>()?;
+        let providers: BTreeSet<Option<&str>> = headers
+            .iter()
+            .map(|(format, author, homepage, url)| {
+                DatFormat::parse(format).and_then(|format| {
+                    stage_select_api::dat::recognise_provider(
+                        format,
+                        stage_select_api::dat::HeaderClaims {
+                            homepage: homepage.as_deref().filter(|c| !c.trim().is_empty()),
+                            url: url.as_deref().filter(|c| !c.trim().is_empty()),
+                            author: author.as_deref().filter(|c| !c.trim().is_empty()),
+                        },
+                    )
+                })
+            })
+            .collect();
+        let [Some(provider)] = providers.into_iter().collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        let provider = canonical_provider(c, provider)?;
+        match find_dat(c, &provider, &name)? {
+            None => {
+                c.execute(
+                    "UPDATE dats SET provider = ?2 WHERE id = ?1",
+                    params![id, provider],
+                )?;
+            }
+            Some(into) => {
+                c.execute(
+                    "UPDATE dat_revisions SET dat_id = ?2 WHERE dat_id = ?1",
+                    params![id, into],
+                )?;
+                c.execute(
+                    "UPDATE source_sets SET dat_id = ?2 WHERE dat_id = ?1",
+                    params![id, into],
+                )?;
+                // One Additions Set per DAT: one the DAT already has keeps its place.
+                c.execute(
+                    "UPDATE additions_sets SET dat_id = ?2 WHERE dat_id = ?1
+                       AND (unregistered_at IS NOT NULL OR NOT EXISTS (
+                         SELECT 1 FROM additions_sets WHERE dat_id = ?2 AND unregistered_at IS NULL))",
+                    params![id, into],
+                )?;
+                reorder_revisions(c, into)?;
+            }
+        }
+        let (from, to) = (format!("{unknown}/{name}"), format!("{provider}/{name}"));
+        let scopes = c
+            .prepare("SELECT scope FROM storage_policy WHERE system = ?1")?
+            .query_map([&from], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for scope in scopes {
+            crate::storage::move_override(c, &scope, &from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 /// `dat`, as `<provider>/<name>`, with its provider spelled as [`canonical_provider`] keeps it; as given if it names

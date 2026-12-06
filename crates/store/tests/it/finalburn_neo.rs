@@ -607,3 +607,113 @@ fn a_missing_disk_leaves_its_game_incomplete_until_an_ingest_folder_fills_it() {
     assert_eq!(listing(&env.set()).1, ["mslug/mslug.chd"]);
     complete(&after);
 }
+
+#[test]
+fn an_arcade_dat_imported_before_finalburn_neo_was_recognised_moves_to_its_provider_when_the_store_opens() {
+    let env = Env::new(&arcade(None), None);
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.source_sets.systems.insert(
+        ARCADE.into(),
+        SystemStorage {
+            delete_originals: Some(true),
+            ..SystemStorage::default()
+        },
+    );
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    // As an earlier release kept it: under the key of a DAT whose provider is unknown, with its storage override.
+    // A Logiqx DAT that names no provider stays where it is.
+    let other = stage_select_test_fixtures::finalburn_neo("Someone's arcade", &[("x", "", "")])
+        .replace("<author>FinalBurn Neo</author>", "<author>Someone</author>");
+    let (other, _) = env
+        .store
+        .import_dat_bytes(other.as_bytes(), "other.dat", None)
+        .unwrap();
+    assert_eq!(other.dat, "unknown-logiqx/Someone's arcade");
+    let Env { tmp, store, .. } = env;
+    drop(store);
+    let conn = rusqlite::Connection::open(
+        tmp.path().join("store").join(stage_select_store::DATABASE),
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE dats SET provider = 'unknown-logiqx' WHERE name = 'FinalBurn Neo - Arcade Games'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE storage_policy SET system = 'unknown-logiqx/FinalBurn Neo - Arcade Games' WHERE system = ?1",
+        [ARCADE],
+    )
+    .unwrap();
+    drop(conn);
+
+    let store = Store::open(&tmp.path().join("store")).unwrap();
+
+    assert_eq!(store.source_set(SET).unwrap().dat, ARCADE);
+    let keys: Vec<String> = store
+        .dat_revisions()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.dat)
+        .collect();
+    assert!(keys.contains(&ARCADE.to_owned()), "{keys:?}");
+    assert!(keys.contains(&other.dat), "{keys:?}");
+    let policy = store.storage_policy().unwrap();
+    let own = policy.of(StorageScope::SourceSets, ARCADE);
+    assert!(own.delete_originals, "its override moved with it");
+    assert_eq!(own.set_layout, Some(SetLayout::NonMerged));
+    assert!(
+        !policy
+            .source_sets
+            .systems
+            .contains_key("unknown-logiqx/FinalBurn Neo - Arcade Games")
+    );
+    // Importing the same file again finds it under its provider.
+    let (again, _) = store
+        .import_dat_bytes(arcade(None).as_bytes(), "arcade.dat", None)
+        .unwrap();
+    assert_eq!(again.dat, ARCADE);
+}
+
+#[test]
+fn an_earlier_import_kept_apart_from_a_newer_revision_joins_it_when_the_store_opens() {
+    let env = Env::new(&arcade(None), None);
+    let newer = arcade(None).replace("1.0.0.02", "1.0.0.03");
+    let (newer, _) = env
+        .store
+        .import_dat_bytes(newer.as_bytes(), "arcade.dat", None)
+        .unwrap();
+    let Env {
+        tmp, store, sha256, ..
+    } = env;
+    drop(store);
+    // As an earlier release kept the first import: a DAT of its own, whose provider is unknown, with the source set.
+    let conn = rusqlite::Connection::open(
+        tmp.path().join("store").join(stage_select_store::DATABASE),
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO dats (provider, name) VALUES ('unknown-logiqx', 'FinalBurn Neo - Arcade Games')",
+        [],
+    )
+    .unwrap();
+    let old = conn.last_insert_rowid();
+    conn.execute(
+        "UPDATE dat_revisions SET dat_id = ?1 WHERE sha256 = ?2",
+        rusqlite::params![old, sha256],
+    )
+    .unwrap();
+    conn.execute("UPDATE source_sets SET dat_id = ?1", [old]).unwrap();
+    drop(conn);
+
+    let store = Store::open(&tmp.path().join("store")).unwrap();
+
+    assert_eq!(store.source_set(SET).unwrap().dat, ARCADE);
+    let revisions = store.dat_revisions().unwrap();
+    assert!(
+        revisions.iter().all(|r| r.dat == ARCADE),
+        "{revisions:#?}"
+    );
+    assert_eq!(revisions.len(), 2);
+    assert_eq!(newer.dat, ARCADE);
+}

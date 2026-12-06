@@ -77,91 +77,97 @@ pub(crate) fn policy(c: &Connection, scope: StorageScope, system: &str) -> Resul
 /// first by name, unless it sets none; and so the layout, SBI choice and set layout.
 pub(crate) fn respell_overrides(c: &Connection) -> Result<()> {
     let rows = c
-        .prepare(
-            "SELECT scope, system, format, delete_originals, layout, sbi FROM storage_policy
-             WHERE system <> '' ORDER BY scope, system",
-        )?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, Option<String>>(2)?,
-                r.get::<_, Option<bool>>(3)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, Option<bool>>(5)?,
-            ))
-        })?
+        .prepare("SELECT scope, system FROM storage_policy WHERE system <> '' ORDER BY scope, system")?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (scope, system, format, delete_originals, layout, sbi) in rows {
+    for (scope, system) in rows {
         let canonical = crate::dats::canonical_dat(c, &system)?;
         if canonical == system {
             continue;
         }
-        type Row = (Option<String>, Option<bool>, Option<String>, Option<bool>);
-        let kept: Option<Row> = c
-            .query_row(
-                "SELECT format, delete_originals, layout, sbi FROM storage_policy
+        move_override(c, &scope, &system, &canonical)?;
+    }
+    Ok(())
+}
+
+/// Moves `scope`'s override for the system `from` to the system `to`: as it is when `to` has none, else merged into
+/// `to`'s, keeping `to`'s choices and, where deleting originals or placing games is concerned, the more cautious one.
+pub(crate) fn move_override(c: &Connection, scope: &str, from: &str, to: &str) -> Result<()> {
+    let (system, canonical) = (from, to);
+    type Row = (Option<String>, Option<bool>, Option<String>, Option<bool>);
+    let Some((format, delete_originals, layout, sbi)): Option<Row> = c
+        .query_row(
+            "SELECT format, delete_originals, layout, sbi FROM storage_policy WHERE scope = ?1 AND system = ?2",
+            params![scope, system],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?
+    else {
+        return Ok(());
+    };
+    let kept: Option<Row> = c
+        .query_row(
+            "SELECT format, delete_originals, layout, sbi FROM storage_policy
+             WHERE scope = ?1 AND system = ?2",
+            params![scope, canonical],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    match kept {
+        None => {
+            c.execute(
+                "UPDATE storage_policy SET system = ?3 WHERE scope = ?1 AND system = ?2",
+                params![scope, system, canonical],
+            )?;
+        }
+        Some((kept_format, kept_delete, kept_layout, kept_sbi)) => {
+            let caution = |d: Option<bool>| match d {
+                Some(false) => 0,
+                None => 1,
+                Some(true) => 2,
+            };
+            let delete = if caution(delete_originals) < caution(kept_delete) {
+                delete_originals
+            } else {
+                kept_delete
+            };
+            c.execute(
+                "UPDATE storage_policy SET format = ?3, delete_originals = ?4 WHERE scope = ?1 AND system = ?2",
+                params![scope, canonical, kept_format.or(format), delete],
+            )?;
+            c.execute(
+                "UPDATE storage_policy SET layout = ?3, sbi = ?4 WHERE scope = ?1 AND system = ?2",
+                params![scope, canonical, kept_layout.or(layout), kept_sbi.or(sbi)],
+            )?;
+            // Single Copy deletes originals too: as with them, off over following the default over on.
+            c.execute(
+                "UPDATE storage_policy SET single_copy = (
+                     SELECT CASE min(CASE single_copy WHEN 0 THEN 0 WHEN 1 THEN 2 ELSE 1 END)
+                            WHEN 0 THEN 0 WHEN 2 THEN 1 END
+                     FROM storage_policy WHERE scope = ?1 AND system IN (?2, ?3))
                  WHERE scope = ?1 AND system = ?2",
-                params![scope, canonical],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .optional()?;
-        match kept {
-            None => {
-                c.execute(
-                    "UPDATE storage_policy SET system = ?3 WHERE scope = ?1 AND system = ?2",
-                    params![scope, system, canonical],
-                )?;
-            }
-            Some((kept_format, kept_delete, kept_layout, kept_sbi)) => {
-                let caution = |d: Option<bool>| match d {
-                    Some(false) => 0,
-                    None => 1,
-                    Some(true) => 2,
-                };
-                let delete = if caution(delete_originals) < caution(kept_delete) {
-                    delete_originals
-                } else {
-                    kept_delete
-                };
-                c.execute(
-                    "UPDATE storage_policy SET format = ?3, delete_originals = ?4 WHERE scope = ?1 AND system = ?2",
-                    params![scope, canonical, kept_format.or(format), delete],
-                )?;
-                c.execute(
-                    "UPDATE storage_policy SET layout = ?3, sbi = ?4 WHERE scope = ?1 AND system = ?2",
-                    params![scope, canonical, kept_layout.or(layout), kept_sbi.or(sbi)],
-                )?;
-                // Single Copy deletes originals too: as with them, off over following the default over on.
-                c.execute(
-                    "UPDATE storage_policy SET single_copy = (
-                         SELECT CASE min(CASE single_copy WHEN 0 THEN 0 WHEN 1 THEN 2 ELSE 1 END)
-                                WHEN 0 THEN 0 WHEN 2 THEN 1 END
-                         FROM storage_policy WHERE scope = ?1 AND system IN (?2, ?3))
-                     WHERE scope = ?1 AND system = ?2",
-                    params![scope, canonical, system],
-                )?;
-                c.execute(
-                    "UPDATE storage_policy SET set_layout = coalesce(set_layout, (
-                         SELECT set_layout FROM storage_policy WHERE scope = ?1 AND system = ?3))
-                     WHERE scope = ?1 AND system = ?2",
-                    params![scope, canonical, system],
-                )?;
-                // Placing converted games leaves them with no copy in their source set's format: as with single
-                // copy, off over following the default over on.
-                c.execute(
-                    "UPDATE storage_policy SET place_converted = (
-                         SELECT CASE min(CASE place_converted WHEN 0 THEN 0 WHEN 1 THEN 2 ELSE 1 END)
-                                WHEN 0 THEN 0 WHEN 2 THEN 1 END
-                         FROM storage_policy WHERE scope = ?1 AND system IN (?2, ?3))
-                     WHERE scope = ?1 AND system = ?2",
-                    params![scope, canonical, system],
-                )?;
-                c.execute(
-                    "DELETE FROM storage_policy WHERE scope = ?1 AND system = ?2",
-                    params![scope, system],
-                )?;
-            }
+                params![scope, canonical, system],
+            )?;
+            c.execute(
+                "UPDATE storage_policy SET set_layout = coalesce(set_layout, (
+                     SELECT set_layout FROM storage_policy WHERE scope = ?1 AND system = ?3))
+                 WHERE scope = ?1 AND system = ?2",
+                params![scope, canonical, system],
+            )?;
+            // Placing converted games leaves them with no copy in their source set's format: as with single
+            // copy, off over following the default over on.
+            c.execute(
+                "UPDATE storage_policy SET place_converted = (
+                     SELECT CASE min(CASE place_converted WHEN 0 THEN 0 WHEN 1 THEN 2 ELSE 1 END)
+                            WHEN 0 THEN 0 WHEN 2 THEN 1 END
+                     FROM storage_policy WHERE scope = ?1 AND system IN (?2, ?3))
+                 WHERE scope = ?1 AND system = ?2",
+                params![scope, canonical, system],
+            )?;
+            c.execute(
+                "DELETE FROM storage_policy WHERE scope = ?1 AND system = ?2",
+                params![scope, system],
+            )?;
         }
     }
     Ok(())
