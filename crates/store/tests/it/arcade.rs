@@ -292,3 +292,35 @@ fn a_selection_keeps_its_dependencies_with_the_winners_that_need_them() {
         .collect();
     assert_eq!(rows, [("acmebios", ["pong".to_owned()].as_slice())]);
 }
+
+#[test]
+fn an_hbmame_listxml_is_refused_and_never_a_revision_of_mames_dat() {
+    let env = Env::new();
+    let mame = env.add(LISTXML.as_bytes());
+    let jobs = env.store.jobs(100).unwrap().len();
+    let hbmame = LISTXML.replace("0.289 (mame0289)", "0.289.6x (tag24532)");
+
+    let refused = env
+        .store
+        .import_dat_bytes(hbmame.as_bytes(), "hbmame.xml", None)
+        .unwrap_err()
+        .to_string();
+
+    assert!(
+        refused.contains("hbmame.xml") && refused.contains("HBMAME isn't supported yet"),
+        "{refused}"
+    );
+    let revisions = env.store.dat_revisions().unwrap();
+    assert_eq!(
+        revisions
+            .iter()
+            .map(|r| (r.dat.as_str(), r.sha256.as_str()))
+            .collect::<Vec<_>>(),
+        [("MAME/MAME", mame.as_str())]
+    );
+    assert_eq!(
+        env.store.jobs(100).unwrap().len(),
+        jobs,
+        "no Audit is queued"
+    );
+}

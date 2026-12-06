@@ -1365,7 +1365,7 @@ fn read_item(
             .and_then(|_| (&file).take(DAT_LIMIT + 1).read_to_end(&mut bytes))
             .map_err(|e| e.to_string())?;
         if let Ok(parsed) = Dat::parse(&bytes, Path::new(name)) {
-            match parsed.check_name(Path::new(name)) {
+            match parsed.check_importable(Path::new(name)) {
                 Ok(()) => {
                     dat = Some(ReadDat {
                         provider: stage_select_api::dat::provider_part(
@@ -2513,7 +2513,7 @@ impl Store {
         let bytes = read_planned(dir, item, DAT_LIMIT)?;
         let sha = item.sha256.clone().unwrap_or_default();
         let parsed = Dat::parse(&bytes, Path::new(&item.name))?;
-        parsed.check_name(Path::new(&item.name))?;
+        parsed.check_importable(Path::new(&item.name))?;
         let name = parsed.name.clone();
         self.write(|tx| {
             let provider = &crate::dats::dat_provider_part(tx, &parsed, None)?;

@@ -98,6 +98,18 @@ pub fn recognise_provider(format: DatFormat, claims: HeaderClaims) -> Option<&'s
     }
 }
 
+/// Whether a ListXML's `build` is HBMAME's rather than MAME's. Both write a `<mame>` root, but HBMAME versions its
+/// build as `<MAME version>.<HBMAME revision>`, such as `0.289.6x (…)`, where MAME's is `0.289 (…)` (ADR 0027,
+/// amendment of 2026-12-05).
+pub fn is_hbmame_build(build: &str) -> bool {
+    let version = build.split_whitespace().next().unwrap_or_default();
+    let parts: Vec<&str> = version.split('.').collect();
+    let number = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    matches!(parts.as_slice(), [major, minor, revision]
+        if number(major) && number(minor) && !revision.is_empty()
+            && revision.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
 /// Whether `text` is `domain`, a host under it, or a URL on either, ignoring case.
 fn names_host(text: &str, domain: &str) -> bool {
     let text = text.trim().to_ascii_lowercase();
@@ -213,6 +225,20 @@ mod tests {
             recognise_provider(DatFormat::SoftwareList, HeaderClaims::default()),
             Some(MAME)
         );
+    }
+
+    #[test]
+    fn an_hbmame_build_is_its_mame_version_and_a_revision_of_its_own() {
+        // HBMAME's makefile: `LONG_VERS := $(BARE_VERS).6x`, written as `LONG_BUILD_VERSION " (" BARE_VCS_REVISION ")"`.
+        assert!(is_hbmame_build("0.289.6x (tag24532)"));
+        assert!(is_hbmame_build("0.245.24"));
+        assert!(is_hbmame_build(" 0.289.1 (unknown)"));
+        // MAME's: `BARE_BUILD_VERSION " (" BARE_VCS_REVISION ")"`, a release or a build between releases.
+        assert!(!is_hbmame_build("0.289 (mame0289)"));
+        assert!(!is_hbmame_build("0.289 (mame0289-123-gabcdef0-dirty)"));
+        assert!(!is_hbmame_build("0.37b5"));
+        assert!(!is_hbmame_build(""));
+        assert!(!is_hbmame_build("1.2.3.4"));
     }
 
     #[test]

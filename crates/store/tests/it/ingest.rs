@@ -1121,6 +1121,46 @@ fn a_dat_with_no_name_is_never_imported_or_proposed_as_an_addition_and_says_why(
 }
 
 #[test]
+fn an_hbmame_listxml_is_assessed_as_refused_and_never_planned_for_import_and_says_why() {
+    let env = Env::new();
+    let listxml = |build: &str| {
+        format!(
+            r#"<?xml version="1.0"?><mame build="{build}"><machine name="pong"><description>Pong</description>
+            <rom name="pong.bin" size="4" crc="00000000"/></machine></mame>"#
+        )
+    };
+    env.put("hbmame.xml", listxml("0.289.6x (tag24532)").as_bytes());
+    env.put("mame.xml", listxml("0.289 (mame0289)").as_bytes());
+    env.scan();
+    env.scan();
+
+    let item = env.item("hbmame.xml");
+    assert_eq!(item.state, ItemState::Unsupported);
+    assert_eq!(item.assessment.proposal, None);
+    let reason = item.reason.unwrap_or_default();
+    assert!(reason.contains("HBMAME isn't supported yet"), "{reason}");
+    let refused = env.store.plan_ingest(
+        "in",
+        &PlanIngest {
+            action: IngestAction::DatImport,
+            items: vec![item.id],
+            additions: Default::default(),
+        },
+    );
+    match refused {
+        Err(Error::Refused(why)) => assert!(why.contains("HBMAME isn't supported yet"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+
+    let mame = env.item("mame.xml");
+    assert_eq!(mame.assessment.proposal, Some(Proposal::DatImport));
+    assert_eq!(
+        mame.assessment.dat.map(|d| d.dat),
+        Some("MAME/MAME".to_owned())
+    );
+}
+
+#[test]
 fn without_its_marker_an_ingest_folder_is_never_written_or_scanned() {
     let env = Env::new();
     env.put("mystery.a26", b"homebrew");
