@@ -1142,3 +1142,36 @@ fn a_dat_whose_read_fails_partway_is_unread_and_not_taken_for_no_dat() {
         broken.err()
     );
 }
+
+/// A reader that gives one byte at a time, as a pipe or a decompressing reader may.
+struct OneByte<'a>(&'a [u8]);
+
+impl std::io::Read for OneByte<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(1).min(self.0.len());
+        buf[..n].copy_from_slice(&self.0[..n]);
+        self.0 = &self.0[n..];
+        Ok(n)
+    }
+}
+
+/// What a DAT opens with is read whole before it is judged, however few bytes each read gives.
+#[test]
+fn a_dat_read_a_byte_at_a_time_is_read_as_it_is_whole() {
+    let xml = format!(
+        "\u{feff}  \n{}",
+        listxml_built("0.289 (mame0289)", &[("pacman", "", "")])
+    );
+
+    let whole = Dat::parse(xml.as_bytes(), Path::new("mame.xml")).unwrap();
+    let parsed = Dat::parse(OneByte(xml.as_bytes()), Path::new("mame.xml")).unwrap();
+    let format = Dat::format_of(std::io::BufReader::with_capacity(
+        1,
+        OneByte(xml.as_bytes()),
+    ));
+
+    assert_eq!(parsed.format, DatFormat::Listxml);
+    assert_eq!(parsed.games, ["pacman"]);
+    assert_eq!(parsed.sha256, whole.sha256);
+    assert_eq!(format.unwrap(), Some(DatFormat::Listxml));
+}
