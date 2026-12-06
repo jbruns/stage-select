@@ -1379,7 +1379,12 @@ fn read_item(
         && matches!(extension(name).as_deref(), Some("dat" | "xml"))
     {
         file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-        if let Ok(parsed) = Dat::parse((&file).take(DAT_LIMIT + 1), Path::new(name)) {
+        // A file that can't be read to its end fails, to be read again, rather than being taken for no DAT.
+        let parsed = match Dat::parse((&file).take(DAT_LIMIT + 1), Path::new(name)) {
+            Err(stage_select_engine::Error::DatUnread(why)) => return Err(why),
+            parsed => parsed,
+        };
+        if let Ok(parsed) = parsed {
             match parsed.check_importable(Path::new(name)) {
                 Ok(()) => {
                     dat = Some(ReadDat {

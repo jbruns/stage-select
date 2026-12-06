@@ -71,6 +71,25 @@ pub(super) fn write_blob_from(dats: &Path, sha256: &str, reader: impl std::io::R
     sync_dir(dats)
 }
 
+/// A new file in the folder `tmp`, open for reading and writing, whose name is removed at once.
+pub(crate) fn scratch_file(tmp: &Path) -> std::io::Result<std::fs::File> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(tmp)?;
+    let path = tmp.join(format!(
+        "fetch-dat-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    std::fs::remove_file(&path)?;
+    Ok(file)
+}
+
 #[cfg(unix)]
 pub(super) fn sync_dir(dir: &Path) -> Result<()> {
     File::open(dir)

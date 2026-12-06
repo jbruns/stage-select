@@ -27,8 +27,12 @@ use read::{FileRead, Known, Origin, ToRead};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// What was read isn't a DAT this reader knows, or isn't well formed.
     #[error("cannot read DAT: {0}")]
     Dat(String),
+    /// The DAT's file couldn't be read to its end, whatever it holds: reading it again may succeed.
+    #[error("cannot read DAT: {0}")]
+    DatUnread(String),
     #[error("cannot read source set: {0}")]
     SourceSet(String),
     /// The read stopped because a worker it needed couldn't start.

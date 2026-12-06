@@ -401,7 +401,7 @@ impl Dat {
     /// Parses the DAT file `reader` reads, to its end, hashing it as it goes; the path only labels errors. Only the
     /// parsed DAT is held, never the file's bytes.
     pub fn parse(reader: impl Read, path: &Path) -> Result<Dat, Error> {
-        let io = |err: std::io::Error| Error::Dat(format!("{}: {err}", path.display()));
+        let io = |err: std::io::Error| Error::DatUnread(format!("{}: {err}", path.display()));
         let mut bytes = BufReader::with_capacity(
             READ_BUFFER,
             Hashing {
@@ -446,9 +446,10 @@ impl Dat {
         let mut stack: Vec<String> = Vec::new();
         let mut root = None;
         loop {
-            let event = reader
-                .read_event_into(&mut buf)
-                .map_err(|err| Error::Dat(format!("{}: {err}", path.display())))?;
+            let event = reader.read_event_into(&mut buf).map_err(|err| match err {
+                quick_xml::Error::Io(err) => io(std::io::Error::new(err.kind(), err.to_string())),
+                err => Error::Dat(format!("{}: {err}", path.display())),
+            })?;
             match event {
                 Event::Start(e) if stack.is_empty() => {
                     let tag = e.local_name().as_ref().to_string();

@@ -1106,3 +1106,39 @@ fn an_hbmame_listxml_is_refused_naming_the_file_and_hbmame() {
     let mame = Dat::parse(xml("0.289 (mame0289)").as_bytes(), Path::new("mame.xml")).unwrap();
     mame.check_importable(Path::new("mame.xml")).unwrap();
 }
+
+/// A reader that gives `good`, then fails.
+struct FailsAfter<'a> {
+    good: &'a [u8],
+}
+
+impl std::io::Read for FailsAfter<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.good.read(buf)? {
+            0 => Err(std::io::Error::other("the disk went away")),
+            n => Ok(n),
+        }
+    }
+}
+
+/// A DAT that can't be read to its end is unread, apart from one that isn't a DAT, so that a caller can read it
+/// again rather than take it for some other file.
+#[test]
+fn a_dat_whose_read_fails_partway_is_unread_and_not_taken_for_no_dat() {
+    let xml = listxml_built("0.289 (mame0289)", &[("pacman", "", "")]);
+    let half = &xml.as_bytes()[..xml.len() / 2];
+
+    let unread = Dat::parse(FailsAfter { good: half }, Path::new("mame.xml"));
+    let broken = Dat::parse(half, Path::new("mame.xml"));
+
+    assert!(
+        matches!(&unread, Err(stage_select_engine::Error::DatUnread(why)) if why.contains("the disk went away")),
+        "{:?}",
+        unread.err()
+    );
+    assert!(
+        matches!(broken, Err(stage_select_engine::Error::Dat(_))),
+        "{:?}",
+        broken.err()
+    );
+}

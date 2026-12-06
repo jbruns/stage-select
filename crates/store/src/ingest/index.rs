@@ -136,7 +136,31 @@ pub(super) struct Index {
     pub extensions: HashSet<String>,
 }
 
-const ROM_COLUMNS: &str = "game, name, size, crc, md5, sha1, sha256, needed, disk";
+// Each lookup names the index it reads: without statistics, SQLite's planner takes the primary key's `revision_id`
+// prefix for as selective as a secondary index, and would read a whole revision's rows for every lookup. Each index
+// keeps its rows in DAT order (`rom`, the primary key's last column), so none needs a sort.
+
+/// The ROMs a payload's size and CRC32 find, in DAT order.
+const CANDIDATES_WITH_CRC: &str = "SELECT game, name, size, crc, md5, sha1, sha256, needed, disk
+     FROM ingest_index_roms INDEXED BY ingest_index_roms_by_size
+     WHERE revision_id = ?1 AND disk = 0 AND size = ?2 AND crc = ?3 ORDER BY rom";
+/// The ROMs of a payload's size listed without a CRC32, in DAT order.
+const CANDIDATES_WITHOUT_CRC: &str = "SELECT game, name, size, crc, md5, sha1, sha256, needed, disk
+     FROM ingest_index_roms INDEXED BY ingest_index_roms_by_size
+     WHERE revision_id = ?1 AND disk = 0 AND size = ?2 AND crc IS NULL ORDER BY rom";
+/// The Disks listed with a SHA-1, in DAT order.
+const DISKS_WITH_SHA1: &str = "SELECT game, name, size, crc, md5, sha1, sha256, needed, disk
+     FROM ingest_index_roms INDEXED BY ingest_index_roms_by_disk
+     WHERE revision_id = ?1 AND disk = 1 AND sha1 = ?2 ORDER BY rom";
+/// The names of a Game's needed ROMs or Disks, in DAT order.
+const NEEDED: &str = "SELECT name FROM ingest_index_roms INDEXED BY ingest_index_roms_by_game
+     WHERE revision_id = ?1 AND game = ?2 AND needed = 1 AND disk = ?3 ORDER BY rom";
+/// The last Game of a name.
+const GAME_BY_NAME: &str =
+    "SELECT max(game) FROM ingest_index_games WHERE revision_id = ?1 AND name = ?2";
+/// A Game's name and the Games its family walk goes to.
+const GAME: &str =
+    "SELECT name, parent, romof FROM ingest_index_games WHERE revision_id = ?1 AND game = ?2";
 
 /// A ROM or Disk of an Ingest index, as its DAT lists it, beside what the index leaves out: its `merge=` and status.
 fn rom_from_row(r: &rusqlite::Row) -> rusqlite::Result<Rom> {
@@ -184,49 +208,42 @@ impl Index {
     /// The ROMs a payload of this size and CRC32 could match, those listed with that CRC first, then those listed
     /// without one, each in DAT order, never a Disk; each must still be compared in full.
     pub fn candidates(&self, c: &Connection, size: u64, crc: &str) -> Result<Vec<Rom>> {
-        let mut stmt = c.prepare_cached(&format!(
-            "SELECT {ROM_COLUMNS} FROM ingest_index_roms
-             WHERE revision_id = ?1 AND disk = 0 AND size = ?2 AND (crc = ?3 OR crc IS NULL)
-             ORDER BY crc IS NULL, rom"
-        ))?;
-        let rows = stmt.query_map(params![self.revision, size as i64, crc], rom_from_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut found: Vec<Rom> = c
+            .prepare_cached(CANDIDATES_WITH_CRC)?
+            .query_map(params![self.revision, size as i64, crc], rom_from_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        let without = c
+            .prepare_cached(CANDIDATES_WITHOUT_CRC)?
+            .query_map(params![self.revision, size as i64], rom_from_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        found.extend(without);
+        Ok(found)
     }
 
     /// The Disks a CHD whose header records `sha1`, as lowercase hex, matches, in DAT order.
     pub fn disks_with_sha1(&self, c: &Connection, sha1: &str) -> Result<Vec<Rom>> {
-        let mut stmt = c.prepare_cached(&format!(
-            "SELECT {ROM_COLUMNS} FROM ingest_index_roms
-             WHERE revision_id = ?1 AND disk = 1 AND sha1 = ?2 ORDER BY rom"
-        ))?;
+        let mut stmt = c.prepare_cached(DISKS_WITH_SHA1)?;
         let rows = stmt.query_map(params![self.revision, sha1], rom_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The names of the ROMs, or with `disks` the Disks, Game `game` needs.
     pub fn needed(&self, c: &Connection, game: usize, disks: bool) -> Result<Vec<String>> {
-        let mut stmt = c.prepare_cached(
-            "SELECT name FROM ingest_index_roms
-             WHERE revision_id = ?1 AND game = ?2 AND needed = 1 AND disk = ?3 ORDER BY rom",
-        )?;
+        let mut stmt = c.prepare_cached(NEEDED)?;
         let rows = stmt.query_map(params![self.revision, game as i64, disks], |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The index of the Game named `name`; the last of a name the DAT repeats.
     pub fn game_index(&self, c: &Connection, name: &str) -> Result<Option<usize>> {
-        let mut stmt = c.prepare_cached(
-            "SELECT max(game) FROM ingest_index_games WHERE revision_id = ?1 AND name = ?2",
-        )?;
+        let mut stmt = c.prepare_cached(GAME_BY_NAME)?;
         let game: Option<i64> = stmt.query_row(params![self.revision, name], |r| r.get(0))?;
         Ok(game.map(|g| g as usize))
     }
 
     /// The name of Game `game`; none once the index is dropped, as when its revision's file is dropped mid-scan.
     pub fn game_name(&self, c: &Connection, game: usize) -> Result<Option<String>> {
-        let mut stmt = c.prepare_cached(
-            "SELECT name FROM ingest_index_games WHERE revision_id = ?1 AND game = ?2",
-        )?;
+        let mut stmt = c.prepare_cached(GAME)?;
         Ok(stmt
             .query_row(params![self.revision, game as i64], |r| r.get(0))
             .optional()?)
@@ -235,16 +252,14 @@ impl Index {
     /// The Games whose ZIPs and folders count as Game `game`'s own (ADR 0025), as `Dat::ancestors` walks them:
     /// itself, its `cloneof` parent, and each Game up its `romof` chain, in the order the walk reaches them.
     pub fn ancestors(&self, c: &Connection, game: usize) -> Result<Vec<usize>> {
-        let mut stmt = c.prepare_cached(
-            "SELECT parent, romof FROM ingest_index_games WHERE revision_id = ?1 AND game = ?2",
-        )?;
+        let mut stmt = c.prepare_cached(GAME)?;
         let mut reached = vec![game];
         let mut seen = HashSet::from([game]);
         let mut i = 0;
         while let Some(&g) = reached.get(i) {
             let (parent, romof): (Option<i64>, Option<i64>) = stmt
                 .query_row(params![self.revision, g as i64], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
+                    Ok((r.get(1)?, r.get(2)?))
                 })
                 .optional()?
                 .unwrap_or_default();
@@ -257,5 +272,42 @@ impl Index {
             i += 1;
         }
         Ok(reached)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::*;
+
+    /// Every lookup a scan makes searches an index for its row or rows, never reads a whole revision's rows, and
+    /// never sorts: with MAME's 366,360 ROMs in one revision, a scan of them took seconds for a few hundred files.
+    #[test]
+    fn each_lookup_a_scan_makes_searches_an_index_without_reading_the_whole_revision() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::migrations::migrate(&mut conn, Path::new("."), crate::migrations::MIGRATIONS)
+            .unwrap();
+        for sql in [
+            CANDIDATES_WITH_CRC,
+            CANDIDATES_WITHOUT_CRC,
+            DISKS_WITH_SHA1,
+            NEEDED,
+            GAME_BY_NAME,
+            GAME,
+        ] {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let params = 1..=stmt.parameter_count() as i64;
+            let plan: Vec<String> = stmt
+                .query_map(rusqlite::params_from_iter(params), |r| r.get(3))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert!(
+                plan.iter().all(|step| step.starts_with("SEARCH")
+                    && !step.ends_with("PRIMARY KEY (revision_id=?)")),
+                "{sql}: {plan:?}"
+            );
+        }
     }
 }

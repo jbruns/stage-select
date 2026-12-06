@@ -623,7 +623,7 @@ fn zip_member(
     if member.size() > limit {
         return Err(format!("{name} is larger than {limit} bytes"));
     }
-    let mut out = scratch_file(tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    let mut out = crate::blobs::scratch_file(tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
     let written = std::io::copy(&mut member.take(limit + 1), &mut out)
         .and_then(|n| out.seek(SeekFrom::Start(0)).map(|_| n))
         .map_err(|e| format!("{name}: {e}"))?;
@@ -631,25 +631,6 @@ fn zip_member(
         return Err(format!("{name} is larger than {limit} bytes"));
     }
     Ok((name, out))
-}
-
-/// A new file in the folder `tmp`, open for reading and writing, whose name is removed at once.
-fn scratch_file(tmp: &Path) -> std::io::Result<std::fs::File> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    std::fs::create_dir_all(tmp)?;
-    let path = tmp.join(format!(
-        "fetch-dat-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
-    std::fs::remove_file(&path)?;
-    Ok(file)
 }
 
 /// The steps of a fetch: each system's artifact to request, with its URL.

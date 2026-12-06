@@ -474,7 +474,18 @@ impl Store {
         path: &Path,
         source_url: Option<&str>,
     ) -> Result<(DatRevisionRecord, ImportOutcome)> {
-        let open = std::fs::File::open(path).map_err(|e| io_error(path, e))?;
+        let mut open = std::fs::File::open(path).map_err(|e| io_error(path, e))?;
+        // A DAT that can't be read twice, as one piped in through /dev/stdin, is copied to a scratch file first: it
+        // is read once to parse it and again to keep it.
+        if !open.metadata().map_err(|e| io_error(path, e))?.is_file() {
+            use std::io::{Seek, SeekFrom};
+            let tmp = self.dir().join(crate::TMP);
+            let mut scratch = super::blobs::scratch_file(&tmp).map_err(|e| io_error(&tmp, e))?;
+            std::io::copy(&mut open, &mut scratch)
+                .and_then(|_| scratch.seek(SeekFrom::Start(0)))
+                .map_err(|e| io_error(path, e))?;
+            open = scratch;
+        }
         let file = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
