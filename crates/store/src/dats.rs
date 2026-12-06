@@ -365,6 +365,10 @@ pub(crate) fn canonical_provider(c: &Connection, provider: &str) -> Result<Strin
     .unwrap_or_else(|| provider.to_owned()))
 }
 
+/// The actor of the DAT change [`recognise_unknown`] records, which alone, among DAT changes, makes a Source Set owe
+/// an Audit though its latest Audit's revision is of its DAT. `sets::SET_QUERY` spells it too.
+pub(crate) const RECOGNISED: &str = "Stage Select, recognising its DAT";
+
 /// Moves each DAT kept under the key of a Logiqx DAT whose provider is unknown, every revision of whose header now names
 /// one DAT Provider, to that provider: an import made before Stage Select recognised it, such as FinalBurn Neo's arcade
 /// DAT before 0.17 (ADR 0027, amendment of 2026-12-05). Its revisions, Source Sets and Additions Set go with it, and so
@@ -425,8 +429,8 @@ pub(crate) fn recognise_unknown(c: &Connection) -> Result<()> {
             let changed_at = crate::now();
             c.execute(
                 "INSERT INTO source_set_dat_changes (source_set_id, from_dat_id, to_dat_id, actor, changed_at)
-                 SELECT id, ?1, ?2, 'Stage Select', ?3 FROM source_sets WHERE dat_id = ?1",
-                params![id, into, changed_at],
+                 SELECT id, ?1, ?2, ?4, ?3 FROM source_sets WHERE dat_id = ?1",
+                params![id, into, changed_at, RECOGNISED],
             )?;
             c.execute(
                 "UPDATE source_sets SET coverage = NULL WHERE dat_id = ?1",
@@ -875,6 +879,11 @@ pub(crate) fn named_by_sha256(sha256: &str, what: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{OrderKey, version_key};
+
+    #[test]
+    fn the_set_query_names_the_re_keys_actor_as_it_records_it() {
+        assert!(crate::sets::SET_QUERY.contains(&format!("'{}'", super::RECOGNISED)));
+    }
 
     #[test]
     fn versions_order_as_each_provider_writes_them() {
