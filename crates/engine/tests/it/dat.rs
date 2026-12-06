@@ -1096,6 +1096,13 @@ fn an_hbmame_listxml_is_refused_naming_the_file_and_hbmame() {
         "{err}"
     );
 
+    let older = Dat::parse(xml("0.180 (hbmame180)").as_bytes(), Path::new("hb.xml")).unwrap();
+    let err = older
+        .check_importable(Path::new("hb.xml"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("HBMAME's ListXML (build 0.180)"), "{err}");
+
     let mame = Dat::parse(xml("0.289 (mame0289)").as_bytes(), Path::new("mame.xml")).unwrap();
     mame.check_importable(Path::new("mame.xml")).unwrap();
 }

@@ -99,16 +99,21 @@ pub fn recognise_provider(format: DatFormat, claims: HeaderClaims) -> Option<&'s
 }
 
 /// HBMAME's version, such as `0.289.6x`, when a ListXML's `build` is HBMAME's rather than MAME's; `None` for any
-/// other. Both write a `<mame>` root, but HBMAME versions its build as `<MAME version>.<HBMAME revision>`, such as
-/// `0.289.6x (…)`, where MAME's is `0.289 (…)` (ADR 0027, amendment of 2026-12-05).
+/// other. Both write a `<mame>` root. HBMAME versions its build as `<MAME version>.<HBMAME revision>`, such as
+/// `0.289.6x (…)`, where MAME's is `0.289 (…)`; older HBMAME, such as 0.180, versions as MAME does but names itself
+/// in the revision after it, as `0.180 (hbmame180)` (ADR 0027, amendment of 2026-12-05). A build from a source
+/// archive, such as `0.180 (unknown)`, says neither and is taken for MAME's.
 pub fn hbmame_version(build: &str) -> Option<&str> {
-    let version = build.split_whitespace().next()?;
+    let mut words = build.trim_start().splitn(2, char::is_whitespace);
+    let version = words.next().filter(|v| !v.is_empty())?;
+    let revision = words.next().unwrap_or_default();
     let number = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
     let parts: Vec<&str> = version.split('.').collect();
-    matches!(parts.as_slice(), [major, minor, revision]
+    let versioned = matches!(parts.as_slice(), [major, minor, revision]
         if number(major) && number(minor) && !revision.is_empty()
-            && revision.bytes().all(|b| b.is_ascii_alphanumeric()))
-    .then_some(version)
+            && revision.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let named = revision.to_ascii_lowercase().contains("hbmame");
+    (versioned || named).then_some(version)
 }
 
 /// Whether `text` is `domain`, a host under it, or a URL on either, ignoring case.
@@ -235,6 +240,11 @@ mod tests {
         assert_eq!(hbmame_version("0.289.6x (tag24532)"), Some("0.289.6x"));
         assert!(is_hbmame("0.245.24"));
         assert!(is_hbmame(" 0.289.1 (unknown)"));
+        // Older HBMAME, such as 0.180's makefile, versions as MAME does and names itself in the revision.
+        assert_eq!(hbmame_version("0.180 (hbmame180)"), Some("0.180"));
+        assert!(is_hbmame("0.180 (HBMAME180-dirty)"));
+        // A build from a source archive says neither, and can't be told from MAME's.
+        assert!(!is_hbmame("0.180 (unknown)"));
         // MAME's: `BARE_BUILD_VERSION " (" BARE_VCS_REVISION ")"`, a release or a build between releases.
         assert!(!is_hbmame("0.289 (mame0289)"));
         assert!(!is_hbmame("0.289 (mame0289-123-gabcdef0-dirty)"));

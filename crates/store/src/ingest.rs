@@ -465,6 +465,15 @@ struct ReadDat {
     provider: String,
 }
 
+impl ReadDat {
+    /// Whether it is HBMAME's ListXML, read as MAME's: a ListXML is named MAME and versioned by its build.
+    fn is_hbmame(&self) -> bool {
+        self.provider == stage_select_api::dat::MAME
+            && self.name == "MAME"
+            && stage_select_api::dat::hbmame_version(&self.version).is_some()
+    }
+}
+
 struct ItemRow {
     item: IngestItem,
     seen: Seen,
@@ -1854,10 +1863,12 @@ impl Store {
                 Some(matcher) => matcher,
                 None => matcher.insert(Matcher::load(self)?),
             };
+            // A ListXML read as MAME's before HBMAME's was refused is read again, to be refused.
             let reused = existing
                 .read
                 .clone()
-                .filter(|_| existing.hashed.as_ref().map(stamp) == Some(stamp(&seen)));
+                .filter(|_| existing.hashed.as_ref().map(stamp) == Some(stamp(&seen)))
+                .filter(|read| !read.dat.as_ref().is_some_and(ReadDat::is_hbmame));
             let (read, fresh) = match reused {
                 Some(read) => (read, false),
                 None => {
