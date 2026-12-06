@@ -192,8 +192,8 @@ enum Command {
         /// Write the selection to this file instead of stdout.
         #[arg(long)]
         output: Option<PathBuf>,
-        /// A MAME support file, catver.ini, languages.ini or bestgames.ini, for selecting from a MAME ListXML.
-        /// Repeat it for each file you have, one of each kind; without them, category comes from the ListXML alone.
+        /// A MAME support file, catver.ini, languages.ini or bestgames.ini, for selecting from an arcade DAT.
+        /// Repeat it for each file you have, one of each kind; without them, category comes from the DAT alone.
         #[arg(long = "support-file")]
         support_files: Vec<PathBuf>,
     },
@@ -1188,12 +1188,19 @@ fn run(cli: Cli) -> Result<(), String> {
                 "{}: now bound to {}, was {}. Audit it to check it against its new DAT.",
                 changed.source_set.name, changed.to, changed.from
             );
-            if let Some(regions) = changed.cleared_coverage {
-                println!(
-                    "coverage cleared: no game of {} is in {}; it covers every game",
-                    changed.to,
-                    regions.join(", ")
-                );
+            if let Some(regions) = &changed.cleared_coverage {
+                if changed.into_arcade() {
+                    println!(
+                        "coverage of {} cleared: arcade source sets have no coverage; it covers every game",
+                        regions.join(", ")
+                    );
+                } else {
+                    println!(
+                        "coverage cleared: no game of {} is in {}; it covers every game",
+                        changed.to,
+                        regions.join(", ")
+                    );
+                }
             }
             for voided in changed.voided {
                 println!(

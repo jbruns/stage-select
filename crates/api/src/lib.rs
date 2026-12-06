@@ -88,6 +88,13 @@ pub struct Dat {
     pub revisions: Vec<DatRevisionRecord>,
 }
 
+impl Dat {
+    /// Whether it is an Arcade DAT, by which DAT it is (ADR 0027, amendment of 2026-12-05).
+    pub fn is_arcade(&self) -> bool {
+        dat::is_arcade_key(self.format, &self.dat)
+    }
+}
+
 /// A DAT Revision as the store records it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatRevisionRecord {
@@ -136,6 +143,13 @@ pub struct DatRevisionRecord {
     /// it. Absent where a record names a revision for another purpose, such as an audit's report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blockers: Option<Vec<DeletionBlocker>>,
+}
+
+impl DatRevisionRecord {
+    /// Whether it is a revision of an Arcade DAT, by which DAT it is (ADR 0027, amendment of 2026-12-05).
+    pub fn is_arcade(&self) -> bool {
+        dat::is_arcade_key(self.format, &self.dat)
+    }
 }
 
 /// What still depends on a DAT Revision, so that it can't be deleted.
@@ -404,8 +418,8 @@ pub enum SourceSetStale {
         version: String,
         imported_at: String,
     },
-    /// You changed its DAT since its latest Audit, which was against `from`, at `changed_at`: an Audit against its DAT
-    /// now ends this.
+    /// Its DAT changed since its latest Audit, which was against `from`, at `changed_at`: you changed it, or Stage
+    /// Select moved it to the Arcade DAT it recognised, which it reads otherwise. An Audit against its DAT now ends this.
     DatChanged { from: String, changed_at: String },
     /// You restored kept files to it since its latest Audit, through restore `restore`, finished at `restored_at`:
     /// its next Audit reads them and ends this.
@@ -493,8 +507,8 @@ pub struct DatChange {
     pub from: String,
     /// The DAT it is bound to by the change.
     pub to: String,
-    /// Its Coverage, which the change clears because no Game of the new DAT is in any of its regions; absent when
-    /// it keeps its Coverage, or has none.
+    /// Its Coverage, which the change clears because the new DAT is an Arcade DAT, whose Source Sets have none, or
+    /// because no Game of the new DAT is in any of its regions; absent when it keeps its Coverage, or has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cleared_coverage: Option<Vec<String>>,
     /// Each approved plan, not yet started, that the change voids, as it would have used the old DAT.
@@ -504,6 +518,14 @@ pub struct DatChange {
     /// built there, as `<root>/<path>`, with their ids.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub library_folders: Vec<DatChangeFolder>,
+}
+
+impl DatChange {
+    /// Whether it binds the Source Set to an Arcade DAT. Only a Logiqx one can be: a change keeps the DAT Format,
+    /// and a ListXML Source Set is always arcade already.
+    pub fn into_arcade(&self) -> bool {
+        dat::is_arcade_key(DatFormat::Logiqx, &self.to)
+    }
 }
 
 /// A Library Folder a [`DatChange`] makes Stale.

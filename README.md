@@ -343,17 +343,18 @@ a pinned copy of the clone lists and metadata: `--clone-lists`, else `STAGE_SELE
 refused. The selection is derived from a trace of every decision selection made. `stage-select --version` prints the
 clone-list commit, and the workbench's About page says where selection comes from.
 
-A MAME ListXML gets an arcade selection instead: filters drop what isn't an arcade game, and one machine is chosen in
-each family, a parent and its clones. It reads the MAME support files you give with `--support-file`, one of each kind;
-the service reads, of each kind it keeps, the one for the newest MAME version. With `catver.ini`, a machine's category
-comes from it, and for a machine it doesn't list, or without it, from the ListXML alone. `languages.ini` gives the
-languages of each machine it lists; for any other machine, its description does. `bestgames.ini` gives a family a
-rating, its parent's, for an optional minimum rating; a family it doesn't rate is kept unless you drop unrated
-families. The selection records each file's SHA-256 and MAME version, and says when a file is for an older MAME than
-the ListXML: machines added since aren't in it, so they're read as they would be without it. An arcade selection can also keep to the pinned curated list of arcade games,
-`curated-mame-arcade-romset`: it keeps only the families the list names and prefers the machine it names, and lists
-the names that match no machine of the ListXML. The list is at `STAGE_SELECT_CURATED_LIST`, else `/opt/curated-list`,
-where the image has it; a list fetched at another commit than this binary's pin is refused.
+An arcade DAT, MAME's ListXML or FinalBurn Neo's arcade DAT, gets an arcade selection instead: filters drop what isn't
+an arcade game, and one machine is chosen in each family, a parent and its clones. It reads the MAME support files you
+give with `--support-file`, one of each kind; the service reads, of each kind it keeps, the one for the newest MAME
+version. With `catver.ini`, a machine's category comes from it, matched by short name, and for a machine it doesn't
+list, or without it, from the DAT alone. `languages.ini` gives the languages of each machine it lists; for any other
+machine, its description does. `bestgames.ini` gives a family a rating, its parent's, for an optional minimum rating; a
+family it doesn't rate is kept unless you drop unrated families. The selection records each file's SHA-256 and MAME
+version and how many machines `catver.ini` matched, and says when a file is for an older MAME than the ListXML: machines
+added since aren't in it, so they're read as they would be without it. An arcade selection can also keep to the pinned
+curated list of arcade games, `curated-mame-arcade-romset`: it keeps only the families the list names and prefers the
+machine it names, and lists the names that match no machine of the DAT. The list is at `STAGE_SELECT_CURATED_LIST`, else
+`/opt/curated-list`, where the image has it; a list fetched at another commit than this binary's pin is refused.
 
 Your selection profile is JSON; every field is optional, and an unknown field, region, language or video standard is
 refused:
@@ -389,9 +390,10 @@ its post filters too unless `replace_post_filters` is set. An empty region or vi
 default order, which suits English speakers: [docs/default-orders.md](docs/default-orders.md) lists it and says where
 it comes from.
 
-A MAME ListXML is an arcade DAT. Its selection keeps one machine per family, a parent and its clones, and reads your
-`arcade` settings instead of the ones above. Put an `arcade` block at the top level, for every arcade DAT, or in a
-system's settings (`"systems": { "MAME": { "arcade": { … } } }`), where it replaces the top-level block whole. An
+A MAME ListXML is an arcade DAT, and so is FinalBurn Neo's arcade DAT. Its selection keeps one machine per family, a
+parent and its clones, and reads your `arcade` settings instead of the ones above. Put an `arcade` block at the top
+level, for every arcade DAT, or in a system's settings (`"systems": { "MAME": { "arcade": { … } } }`, or `"FinalBurn
+Neo - Arcade Games"`), where it replaces the top-level block whole. An
 `arcade` block in another system's settings never applies, so you can't save it. Nor can you save one in MAME's while
 every MAME DAT you registered is a Logiqx DAT: those take the settings above. Every field is optional, and one you leave out takes the default shown:
 
@@ -868,11 +870,13 @@ description, author, homepage, URL, version and date. You don't say who publishe
 
 - a Logiqx DAT whose header gives its homepage as `No-Intro`, or a URL on `no-intro.org`, is from No-Intro;
 - a Logiqx DAT whose homepage, URL or author names `redump.org` is from Redump;
+- a Logiqx DAT whose author is `FinalBurn Neo` and whose homepage or URL is on `neo-source.com` is from FinalBurn Neo,
+  wherever you got the file; a site's own DAT of FinalBurn Neo's sets, without that author and site, is not;
 - a MAME ListXML or software list is from MAME, the ListXML named `MAME` with its build as its version, and a
   software list named as its list, such as `nes`;
 - a DAT the service fetches is from the provider it fetched it from.
 
-A Logiqx DAT whose header names neither provider, or both, has an unknown provider. A DAT is identified by its
+A Logiqx DAT whose header names no provider, or more than one, has an unknown provider. A DAT is identified by its
 provider and name, written `<provider>/<name>`, such as `No-Intro/Atari - Atari 2600`; a DAT of unknown provider is
 identified by its format instead, such as `unknown-logiqx/<name>`, so a Logiqx DAT named `nes` is never mistaken for
 MAME's `nes` software list. Each import of new bytes adds a DAT revision of it. A DAT with no name to know it by is
@@ -1362,6 +1366,31 @@ with these differences, each described where it applies:
 
 A MAME software list is a source set you can audit, but not select from or build.
 
+### FinalBurn Neo's arcade DAT
+
+FinalBurn Neo's arcade DAT, the Logiqx DAT named `FinalBurn Neo - Arcade Games` from FinalBurn Neo (see `dat import`
+under "Commands"), is an arcade DAT too, so its source sets work as MAME source sets do: a set layout read from its
+`merge=` and `romof`, its disks, its BIOSes as dependencies, no coverage, an arcade selection and play libraries of
+self-contained games. Which DAT it is decides this, not its format: FinalBurn Neo's console DATs, such as `FinalBurn
+Neo - NES Games`, are ordinary Logiqx DATs, and so is any other arcade Logiqx DAT.
+
+- **Set layout.** A game lists only its own ROMs and names its BIOS with `romof`, so a non-merged ZIP, the default,
+  holds the BIOS's ROMs too, and a split or merged set keeps them in the BIOS's own ZIP.
+- **Selection.** Its arcade selection reads the same MAME support files, matching machines by short name, which
+  FinalBurn Neo shares with MAME for most games; the selection says how many machines `catver.ini` matched, and reads
+  the category of the rest from the DAT. Its drivers are `good` or `preliminary`, and a good clone wins its family over
+  a preliminary parent. The orientation filter reads each game's `<video orientation>`. Your `arcade` settings for it go
+  under its system, `FinalBurn Neo - Arcade Games`. The selection doesn't name a MAME version, and a support file is
+  never behind it.
+- **Samples** aren't kept, as for MAME.
+- **Earlier imports.** If you imported FinalBurn Neo's arcade DAT before Stage Select recognized it, it was kept under
+  `unknown-logiqx`. It moves to `FinalBurn Neo/FinalBurn Neo - Arcade Games` the next time the store opens, with its
+  revisions, its source sets and their storage settings. As Stage Select now reads its disks, each of those source sets
+  loses its coverage and is stale, its DAT changed, until you audit it again; until then a repair isn't planned from
+  its earlier audit. A source set you bind to it with a DAT change loses its coverage too, and the change says so.
+- **Fetching.** Stage Select doesn't fetch FinalBurn Neo's DATs: import each revision yourself. Two revisions of one
+  version and date are ordered by when you imported them.
+
 ### Fetching DATs
 
 A newer DAT revision reaches the store in one of two ways: you drop it in, or the service fetches it.
@@ -1537,8 +1566,9 @@ files, and the plan's outcome says why. Only a game whose ROMs are the same, by 
 converted; a game whose ROMs changed is replaced, and its old file is kept, never deleted. A conversion the service stopped during ends, when it next starts, with the original either deleted, when
 that was proven before the stop, or kept; a file found by its path alone is never deleted.
 
-A MAME system's source sets have a set layout too, which says where a family's shared ROMs live, set globally for
-source sets and for each system whose DAT is an arcade DAT, MAME's ListXML. Software lists don't take it.
+An arcade system's source sets have a set layout too, which says where a family's shared ROMs live, set globally for
+source sets and for each system whose DAT is an arcade DAT, MAME's ListXML or FinalBurn Neo's arcade DAT. Software
+lists don't take it.
 
 - **Non-merged**, the default: each game's ZIP holds everything it needs to run, its own ROMs, the ROMs it shares with
   its parent and BIOS, and the ROMs of every device it names through `device_ref`. It takes the most space, and every

@@ -300,7 +300,7 @@ impl Entry {
         match self {
             Entry::SourceSetFormat => "Source sets store games as",
             Entry::SourceSetDeleteOriginals => "Source sets: delete originals after conversion",
-            Entry::SetLayout => "Set layout, for MAME source sets",
+            Entry::SetLayout => "Set layout, for arcade source sets",
             Entry::LibraryFormat => "Play libraries store games as",
             Entry::LibraryDeleteOriginals => "Play libraries: delete originals after conversion",
             Entry::DiscLayout => "Disc layout, for disc systems",
@@ -346,7 +346,7 @@ impl Entry {
             Entry::SourceSetDeleteOriginals | Entry::LibraryDeleteOriginals => {
                 "Off, a converted game's original goes to kept files."
             }
-            Entry::SetLayout => "Where a MAME source set keeps the ROMs a family shares.",
+            Entry::SetLayout => "Where an arcade source set keeps the ROMs a family shares.",
             Entry::LibraryFormat => {
                 "The form a build writes each game in. Only a disc system's own setting can say CHD."
             }
@@ -438,7 +438,7 @@ impl Entry {
                 "Applies to conversions in plans made after you save. On, a conversion deletes each original once its converted file is verified, and you can't get it back from Stage Select."
             }
             Entry::SetLayout => {
-                "Saving changes no file. The next repair of each MAME source set laid out another way proposes repacking its families, and sets a ZIP aside only once every copy written from it is verified."
+                "Saving changes no file. The next repair of each arcade source set laid out another way proposes repacking its families, and sets a ZIP aside only once every copy written from it is verified."
             }
             Entry::LibraryFormat => {
                 "Saving changes no file. The next build plan of each library folder stored the other way proposes writing its games again in the new form."
@@ -1160,7 +1160,7 @@ mod tests {
             ),
             (
                 policy,
-                "A MAME system's source sets have a set layout too",
+                "An arcade system's source sets have a set layout too",
                 &[Entry::SetLayout],
             ),
             (

@@ -326,6 +326,10 @@ pub struct ArcadePins {
     /// read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unavailable: Vec<String>,
+    /// The machines catver lists, by short name, whose category it decided: only with catver. An Arcade DAT other than
+    /// MAME's shares only some of MAME's short names.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub category_matches: usize,
     /// The machines catver doesn't list, whose category the ListXML heuristic decided: only with catver.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub category_fallbacks: usize,
@@ -372,8 +376,8 @@ pub enum CategorySource {
     Catver,
 }
 
-/// Why a MAME Source Set takes no Coverage (ADR 0027), as the Operator reads it.
-pub const ARCADE_COVERAGE_REFUSAL: &str = "MAME source sets have no coverage: the arcade selection's filters decide \
+/// Why an Arcade DAT's Source Set takes no Coverage (ADR 0027), as the Operator reads it.
+pub const ARCADE_COVERAGE_REFUSAL: &str = "Arcade source sets have no coverage: the arcade selection's filters decide \
     which machines your play library keeps.";
 
 /// Why Selection and Build refuse a MAME software list (ADR 0027's amendment), as the Operator reads it.
@@ -815,6 +819,7 @@ mod tests {
                 build: "0.289 (mame0289)".into(),
                 category: Some(CategorySource::ListxmlHeuristic),
                 unavailable: Vec::new(),
+                category_matches: 0,
                 category_fallbacks: 0,
                 support_files: Vec::new(),
                 curated: None,

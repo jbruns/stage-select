@@ -10,8 +10,8 @@ use leptos_router::components::A;
 use stage_select_api::build::{ChangeLibraryFolder, LibraryFolder};
 use stage_select_api::storage::{StoragePolicy, StorageScope, is_disc_system};
 use stage_select_api::{
-    AuditSummary, Dat, DatChange, DatFormat, Placements, ProfileRecord, SetDat, SetFollow,
-    SetHoldingFolder, SetRepairsMayChange, SourceSetChanged, SourceSetRecord, SourceSetSystem,
+    AuditSummary, Dat, DatChange, Placements, ProfileRecord, SetDat, SetFollow, SetHoldingFolder,
+    SetRepairsMayChange, SourceSetChanged, SourceSetRecord, SourceSetSystem,
 };
 
 use super::SystemContext;
@@ -63,7 +63,7 @@ const FOLLOW_NOTE: &str =
 pub fn Column(cx: SystemContext) -> impl IntoView {
     let takes_coverage = Memo::new(move |_| {
         cx.revisions
-            .with(|r| no_coverage(r.iter().map(|r| r.format)).is_none())
+            .with(|r| no_coverage(r.iter().map(|r| r.is_arcade())).is_none())
     });
     let coverage = Signal::derive(move || {
         cx.facts
@@ -173,7 +173,7 @@ fn SourceSetSettings(cx: SystemContext) -> impl IntoView {
         let (coverage, unavailable, _, _) = shown.get()?;
         let refused = cx
             .revisions
-            .with(|r| no_coverage(r.iter().map(|r| r.format)));
+            .with(|r| no_coverage(r.iter().map(|r| r.is_arcade())));
         let (glyph, kind) = coverage::glyph(coverage.as_deref(), unavailable);
         let (kind, line) = match (refused, coverage.as_deref()) {
             (Some(why), _) => ("Every game", why.to_owned()),
@@ -274,10 +274,7 @@ fn StorageSettings(cx: SystemContext) -> impl IntoView {
         cx.facts
             .with(|f| f.as_ref().map(|f| f.summary.set.dat.clone()))
     });
-    let listxml = Memo::new(move |_| {
-        cx.revisions
-            .with(|r| r.iter().any(|r| r.format == DatFormat::Listxml))
-    });
+    let arcade_dat = Memo::new(move |_| cx.revisions.with(|r| r.iter().any(|r| r.is_arcade())));
     let loaded = LocalResource::new(move || {
         writes.track();
         async move {
@@ -338,7 +335,7 @@ fn StorageSettings(cx: SystemContext) -> impl IntoView {
     // Which settings show: built again only when that changes, not on every change of the policy.
     let shown = Memo::new(move |_| {
         let system = system.get()?;
-        let arcade = storage::is_arcade(&system, listxml.get());
+        let arcade = storage::is_arcade(&system, arcade_dat.get());
         policy
             .with(|p| {
                 let p = p.as_ref()?;

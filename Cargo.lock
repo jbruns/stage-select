@@ -2522,6 +2522,7 @@ dependencies = [
  "sha2 0.11.1",
  "stage-select-api",
  "stage-select-engine",
+ "stage-select-test-fixtures",
  "tempfile",
  "thiserror 2.0.21",
  "toml",

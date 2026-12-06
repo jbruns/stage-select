@@ -19,7 +19,7 @@ pub(super) struct SourceSetRow {
     pub record: SourceSetRecord,
 }
 
-const SET_QUERY: &str =
+pub(crate) const SET_QUERY: &str =
     "SELECT s.id, s.dat_id, s.name, s.root, s.path, d.provider || '/' || d.name, s.added_at,
             r.sha256, r.version, a.finished_at, s.follow,
             w.id, w.found_at, w.changed, w.added, w.removed,
@@ -27,8 +27,11 @@ const SET_QUERY: &str =
             EXISTS (SELECT 1 FROM roots ro WHERE ro.name = s.root
                     AND (ro.writable OR EXISTS (SELECT 1 FROM json_each(ro.writable_paths) WHERE value = s.path))),
             s.folder_created_by, s.folder_created_at,
-            CASE WHEN r.dat_id <> s.dat_id THEN ad.provider || '/' || ad.name END,
-            (SELECT changed_at FROM source_set_dat_changes WHERE source_set_id = s.id ORDER BY id DESC LIMIT 1),
+            CASE WHEN r.dat_id <> s.dat_id THEN ad.provider || '/' || ad.name
+                 WHEN ch.actor = 'Stage Select, recognising its DAT' AND ch.to_dat_id = s.dat_id
+                      AND julianday(ch.changed_at) > julianday(a.finished_at)
+                 THEN fd.provider || '/' || fd.name END,
+            ch.changed_at,
             (SELECT CASE WHEN u.audit_id = a.id THEN u.unconfirmed END FROM stat_walks u
              WHERE u.source_set_id = s.id ORDER BY u.id DESC LIMIT 1),
             k.id, k.finished_at, k.restored
@@ -39,6 +42,11 @@ const SET_QUERY: &str =
                                   ORDER BY finish_seq DESC LIMIT 1)
      LEFT JOIN dat_revisions r ON r.id = a.dat_revision_id
      LEFT JOIN dats ad ON ad.id = r.dat_id
+     -- The re-key at open (dats::RECOGNISED, its actor) moves an Audit's revision with its DAT, so only its own
+     -- change row says that the Audit is older than the Arcade DAT's reading of it.
+     LEFT JOIN source_set_dat_changes ch ON ch.id = (SELECT max(id) FROM source_set_dat_changes
+                                                     WHERE source_set_id = s.id)
+     LEFT JOIN dats fd ON fd.id = ch.from_dat_id
      LEFT JOIN stat_walks w ON w.id = (SELECT id FROM stat_walks WHERE source_set_id = s.id ORDER BY id DESC LIMIT 1)
                            AND w.audit_id = a.id AND w.changed + w.added + w.removed > 0
      LEFT JOIN dat_revisions n ON s.follow AND a.id IS NOT NULL AND r.dat_id = s.dat_id

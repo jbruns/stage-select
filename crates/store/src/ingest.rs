@@ -409,7 +409,7 @@ fn disk_folder_files(dir: &FolderDir, name: &str) -> std::io::Result<Folder> {
             && extension(&child).as_deref() == Some("chd");
         if !chd {
             return Ok(Folder::Mixed(format!(
-                "it is a folder named for a MAME game, and {child} in it is not a CHD; only a folder holding \
+                "it is a folder named for an arcade game, and {child} in it is not a CHD; only a folder holding \
                  nothing but CHDs is read, each as a disk of its family"
             )));
         }

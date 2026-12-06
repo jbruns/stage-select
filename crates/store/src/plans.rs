@@ -632,7 +632,7 @@ fn check_folder(
         .collect();
     // So is each folder of a Game's Disks, as built or as a plan for an Arcade DAT lays them out.
     let mut disks = crate::checks::disk_dirs(&inputs.built);
-    if dat.is_some_and(|d| d.format == DatFormat::Listxml) {
+    if dat.is_some_and(Dat::is_arcade) {
         disks.extend(inputs.selected.values().cloned());
     }
     let mut entries = crate::checks::deepen(&dir, names, &disks);
@@ -1698,7 +1698,7 @@ fn plan_items(
     let laid = laid_out(inputs.storage, dat);
     // An Arcade DAT's Game is built self-contained, whatever the storage policy says (ADR 0026): `<game>.zip` holds
     // its own ROMs and its Dependencies', and each of its Disks is copied into `<game>/`.
-    let arcade = dat.format == DatFormat::Listxml;
+    let arcade = dat.is_arcade();
     let mut contained: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut disks: HashMap<&str, Vec<usize>> = HashMap::new();
     if arcade {
@@ -3302,7 +3302,7 @@ pub(crate) fn laid_files<'a>(
     titles: impl IntoIterator<Item = &'a str>,
 ) -> HashMap<String, LaidFile> {
     // An Arcade DAT's Games are laid out by no disc layout, whatever the storage policy says.
-    if dat.format == DatFormat::Listxml {
+    if dat.is_arcade() {
         return HashMap::new();
     }
     let laid = laid_out(storage, dat);
@@ -3358,12 +3358,12 @@ pub(crate) fn laid_files<'a>(
 /// Why games the storage policy would store loose or as CHD stay TorrentZip, with how many each reason covers.
 fn storage_notes(storage: Storage, dat: Option<&Dat>, items: &[PlanItem]) -> Vec<String> {
     // An Arcade DAT's Games are self-contained ZIPs, whatever the storage policy says (ADR 0026).
-    if dat.is_some_and(|d| d.format == DatFormat::Listxml) {
+    if dat.is_some_and(Dat::is_arcade) {
         return match storage.format {
             StorageFormat::TorrentZip => Vec::new(),
             _ => vec![
-                "each MAME game is built as one ZIP, with its disks in a folder named for it, whatever format the \
-                 storage policy gives your play libraries: that is what MAME reads"
+                "each arcade game is built as one ZIP, with its disks in a folder named for it, whatever format the \
+                 storage policy gives your play libraries: that is what arcade emulators read"
                     .into(),
             ],
         };

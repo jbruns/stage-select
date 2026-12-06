@@ -19,6 +19,7 @@ mod dat_deletion;
 mod discs;
 mod disks;
 mod fetch;
+mod finalburn_neo;
 mod headers;
 mod ingest;
 mod lifecycle;

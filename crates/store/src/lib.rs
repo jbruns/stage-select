@@ -666,6 +666,12 @@ impl Store {
             )));
         }
         migrations::migrate(&mut writer, dir, migrations)?;
+        // Only at the current schema: a test may open a store at an earlier one.
+        if migrations.len() == migrations::MIGRATIONS.len() {
+            let tx = writer.transaction()?;
+            dats::recognise_unknown(&tx)?;
+            tx.commit()?;
+        }
         let store = Store {
             dir: dir.to_path_buf(),
             writer: Mutex::new(writer),

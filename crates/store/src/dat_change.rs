@@ -204,12 +204,15 @@ fn assess(c: &Connection, name: &str, dat: &str) -> Result<Assessed> {
 }
 
 impl Store {
-    /// The Coverage `assessed` clears: its Source Set's, when no Game of the newest revision of the new DAT is in
-    /// any of its regions.
+    /// The Coverage `assessed` clears: its Source Set's, when the new DAT is an Arcade DAT, whose Source Sets have
+    /// none, or when no Game of the newest revision of the new DAT is in any of its regions.
     fn cleared_coverage(&self, assessed: &Assessed) -> Result<Option<Vec<String>>> {
         let Some(coverage) = &assessed.set.record.coverage else {
             return Ok(None);
         };
+        if self.read(|c| crate::dats::is_arcade(c, assessed.to_id))? {
+            return Ok(Some(coverage.clone()));
+        }
         let regions = self.region_reader().map_err(|_| {
             Error::RegionsUnavailable(format!(
                 "source set {} has a coverage, and whether {} has games in its regions needs the selection \
@@ -245,7 +248,7 @@ impl Store {
     /// [`Error::Conflict`] while work it can't void is under way on the Source Set or a Library Folder bound to it,
     /// while any of its Games is placed under Single Copy, when `dat` is of another DAT Format, or is the DAT it has.
     /// Voids each approved plan, not yet started, that the Source Set's old DAT made; clears its Coverage when no
-    /// Game of `dat` is in its regions; and keeps Follow as it is.
+    /// Game of `dat` is in its regions, or `dat` is an Arcade DAT; and keeps Follow as it is.
     pub fn change_source_set_dat(&self, name: &str, dat: &str, actor: &str) -> Result<DatChange> {
         let _lifecycle = self.lifecycle_lock();
         let before = self.read(|c| assess(c, name, dat))?;

@@ -290,6 +290,21 @@ fn a_source_set_keeps_its_history_and_its_next_audit_is_against_its_new_dat() {
 }
 
 #[test]
+fn a_change_undone_before_any_audit_leaves_the_source_set_as_its_latest_audit_left_it() {
+    let env = Env::new();
+    env.audit();
+    env.change(BIN).unwrap();
+    let back = env.change(A78).unwrap();
+    assert_eq!(back.source_set.dat, A78);
+    assert!(
+        back.source_set.stale.is_empty(),
+        "its latest audit was against its DAT: {:?}",
+        back.source_set.stale
+    );
+    env.store.plan_repair(SET, &PlanRepair::default()).unwrap();
+}
+
+#[test]
 fn each_refusal_says_why_and_changes_nothing() {
     let env = Env::new();
     env.audit();

@@ -189,6 +189,37 @@ pub fn listxml_built(build: &str, machines: &[(&str, &str, impl AsRef<str>)]) ->
     mame_built(build, &machines)
 }
 
+/// A FinalBurn Neo Logiqx DAT named `name`, with the header FinalBurn Neo's 1.0.0.02 DATs write (author `FinalBurn
+/// Neo`, homepage and URL on `neo-source.com`), of `games`, each a name, what its tag says beside it, and a body written
+/// as given on the lines after its description. Its arcade DAT is named `FinalBurn Neo - Arcade Games`.
+pub fn finalburn_neo(name: &str, games: &[(&str, &str, impl AsRef<str>)]) -> String {
+    let mut xml = format!(
+        r#"<?xml version="1.0"?>
+<!DOCTYPE datafile PUBLIC "-//FinalBurn Neo//DTD ROM Management Datafile//EN" "http://www.logiqx.com/Dats/datafile.dtd">
+
+<datafile>
+	<header>
+		<name>{name}</name>
+		<description>FinalBurn Neo v1.0.0.02 Games</description>
+		<category>Standard DatFile</category>
+		<version>1.0.0.02</version>
+		<author>FinalBurn Neo</author>
+		<homepage>https://neo-source.com/</homepage>
+		<url>https://neo-source.com/</url>
+		<clrmamepro forcenodump="ignore"/>
+	</header>
+"#
+    );
+    for (game, attrs, body) in games {
+        xml += &format!(
+            "\t<game name=\"{game}\" {attrs}>\n\t\t<description>{game}</description>\n{}\n\t</game>\n",
+            body.as_ref()
+        );
+    }
+    xml += "</datafile>\n";
+    xml
+}
+
 /// The ListXML of machines each with the lines of its body, each line ending in a newline.
 fn mame(machines: &[(&str, &str, String)]) -> String {
     mame_built("0.289 (mame0289)", machines)

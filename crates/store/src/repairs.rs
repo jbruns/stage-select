@@ -1301,6 +1301,13 @@ impl Store {
             )
             .optional()?)
         })?;
+        // Its DAT also changed since that Audit when Stage Select moved it to an Arcade DAT, which reads it otherwise.
+        let audited = audited.or_else(|| {
+            record.stale.iter().find_map(|s| match s {
+                stage_select_api::SourceSetStale::DatChanged { from, .. } => Some(from.clone()),
+                _ => None,
+            })
+        });
         if let Some(audited) = audited {
             return Err(Error::Refused(format!(
                 "source set {name}'s latest audit was against {audited}, but it is now bound to {}; audit it \

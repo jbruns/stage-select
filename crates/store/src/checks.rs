@@ -14,7 +14,7 @@ use stage_select_api::build::{
     FolderCheck, PlacedFile,
 };
 use stage_select_api::storage::{Storage, StorageFormat, multidisc_dir, playlist_name, release_of};
-use stage_select_api::{DatFormat, HeaderRule, Job, JobKind, JobState};
+use stage_select_api::{HeaderRule, Job, JobKind, JobState};
 use stage_select_engine::Progress;
 use stage_select_engine::build::{GameIndex, Probe, holds_as, probe_under};
 use stage_select_engine::dat::Dat;
@@ -414,7 +414,7 @@ pub(super) fn reuse(
 pub(crate) fn loose_names(storage: Storage, dat: Option<&Dat>) -> HashMap<String, Vec<String>> {
     // An Arcade DAT's Game is `<game>.zip` whatever the storage policy says, and its Disks are `<game>/<disk>.chd`
     // (ADR 0026).
-    if let Some(dat) = dat.filter(|d| d.format == DatFormat::Listxml) {
+    if let Some(dat) = dat.filter(|d| d.is_arcade()) {
         let mut out: HashMap<String, Vec<String>> = HashMap::new();
         for rom in dat.roms.iter().filter(|r| r.disk) {
             let game = &dat.games[rom.game];

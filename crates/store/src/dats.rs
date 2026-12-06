@@ -1,6 +1,6 @@
 //! DAT import and DAT blob retention.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -302,13 +302,31 @@ pub(crate) fn check_selectable(c: &Connection, dat_id: i64) -> Result<()> {
     }
 }
 
-/// Refuses Coverage for the DAT `dat_id` when it is a MAME ListXML (ADR 0027).
+/// Whether the DAT `dat_id` is an Arcade DAT, by which DAT it is and its newest revision's format (ADR 0027,
+/// amendment of 2026-12-05).
+pub(crate) fn is_arcade(c: &Connection, dat_id: i64) -> Result<bool> {
+    let Some(format) = dat_format(c, dat_id)? else {
+        return Ok(false);
+    };
+    let (provider, name): (String, String) = c.query_row(
+        "SELECT provider, name FROM dats WHERE id = ?1",
+        [dat_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(stage_select_api::dat::is_arcade_dat(
+        format,
+        stage_select_api::dat::known_provider(&provider),
+        &name,
+    ))
+}
+
+/// Refuses Coverage for the DAT `dat_id` when it is an Arcade DAT (ADR 0027).
 pub(crate) fn check_coverable(c: &Connection, dat_id: i64, coverage: Option<&str>) -> Result<()> {
-    match (coverage, dat_format(c, dat_id)?) {
-        (Some(_), Some(DatFormat::Listxml)) => Err(Error::Refused(
+    match coverage.is_some() && is_arcade(c, dat_id)? {
+        true => Err(Error::Refused(
             stage_select_api::selection::ARCADE_COVERAGE_REFUSAL.to_owned(),
         )),
-        _ => Ok(()),
+        false => Ok(()),
     }
 }
 
@@ -345,6 +363,105 @@ pub(crate) fn canonical_provider(c: &Connection, provider: &str) -> Result<Strin
     )
     .optional()?
     .unwrap_or_else(|| provider.to_owned()))
+}
+
+/// The actor of the DAT change [`recognise_unknown`] records, which alone, among DAT changes, makes a Source Set owe
+/// an Audit though its latest Audit's revision is of its DAT. `sets::SET_QUERY` spells it too.
+pub(crate) const RECOGNISED: &str = "Stage Select, recognising its DAT";
+
+/// Moves each DAT kept under the key of a Logiqx DAT whose provider is unknown, every revision of whose header now names
+/// one DAT Provider, to that provider: an import made before Stage Select recognised it, such as FinalBurn Neo's arcade
+/// DAT before 0.17 (ADR 0027, amendment of 2026-12-05). Its revisions, Source Sets and Additions Set go with it, and so
+/// do its Storage Policy overrides, so that its key, which DAT it is and what each step does with it agree. They join the
+/// DAT under that provider and name, made if there is none; the DAT they leave keeps its row, empty, for the history
+/// that names it. A DAT whose revisions name different providers, or none, stays.
+///
+/// A DAT that becomes an Arcade DAT so is read differently, its Disks among others, so each of its Source Sets changes
+/// DAT as a DAT change by Stage Select records it: it is Stale until an Audit against the Arcade DAT, and Repair refuses
+/// to plan from an earlier Audit; and its Coverage is cleared, as an arcade Source Set has none.
+pub(crate) fn recognise_unknown(c: &Connection) -> Result<()> {
+    let unknown = DatFormat::Logiqx.unknown_provider();
+    let dats = c
+        .prepare("SELECT id, name FROM dats WHERE provider = ?1 ORDER BY id")?
+        .query_map([unknown], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, name) in dats {
+        type Claims = (String, Option<String>, Option<String>, Option<String>);
+        let headers = c
+            .prepare(
+                "SELECT format, author, homepage, header_url FROM dat_revisions WHERE dat_id = ?1",
+            )?
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<Claims>>>()?;
+        let providers: BTreeSet<Option<&str>> = headers
+            .iter()
+            .map(|(format, author, homepage, url)| {
+                DatFormat::parse(format).and_then(|format| {
+                    stage_select_api::dat::recognise_provider(
+                        format,
+                        stage_select_api::dat::HeaderClaims {
+                            homepage: homepage.as_deref().filter(|c| !c.trim().is_empty()),
+                            url: url.as_deref().filter(|c| !c.trim().is_empty()),
+                            author: author.as_deref().filter(|c| !c.trim().is_empty()),
+                        },
+                    )
+                })
+            })
+            .collect();
+        let [Some(provider)] = providers.into_iter().collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        let provider = canonical_provider(c, provider)?;
+        let into = match find_dat(c, &provider, &name)? {
+            Some(into) => into,
+            None => {
+                c.execute(
+                    "INSERT INTO dats (provider, name) VALUES (?1, ?2)",
+                    params![provider, name],
+                )?;
+                c.last_insert_rowid()
+            }
+        };
+        let (from, to) = (format!("{unknown}/{name}"), format!("{provider}/{name}"));
+        if stage_select_api::dat::is_arcade_key(DatFormat::Logiqx, &to) {
+            let changed_at = crate::now();
+            c.execute(
+                "INSERT INTO source_set_dat_changes (source_set_id, from_dat_id, to_dat_id, actor, changed_at)
+                 SELECT id, ?1, ?2, ?4, ?3 FROM source_sets WHERE dat_id = ?1",
+                params![id, into, changed_at, RECOGNISED],
+            )?;
+            c.execute(
+                "UPDATE source_sets SET coverage = NULL WHERE dat_id = ?1",
+                [id],
+            )?;
+        }
+        c.execute(
+            "UPDATE dat_revisions SET dat_id = ?2 WHERE dat_id = ?1",
+            params![id, into],
+        )?;
+        c.execute(
+            "UPDATE source_sets SET dat_id = ?2 WHERE dat_id = ?1",
+            params![id, into],
+        )?;
+        // One Additions Set per DAT: one the DAT already has keeps its place.
+        c.execute(
+            "UPDATE additions_sets SET dat_id = ?2 WHERE dat_id = ?1
+               AND (unregistered_at IS NOT NULL OR NOT EXISTS (
+                 SELECT 1 FROM additions_sets WHERE dat_id = ?2 AND unregistered_at IS NULL))",
+            params![id, into],
+        )?;
+        reorder_revisions(c, into)?;
+        let scopes = c
+            .prepare("SELECT scope FROM storage_policy WHERE system = ?1")?
+            .query_map([&from], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for scope in scopes {
+            crate::storage::move_override(c, &scope, &from, &to)?;
+        }
+    }
+    Ok(())
 }
 
 /// `dat`, as `<provider>/<name>`, with its provider spelled as [`canonical_provider`] keeps it; as given if it names
@@ -762,6 +879,11 @@ pub(crate) fn named_by_sha256(sha256: &str, what: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{OrderKey, version_key};
+
+    #[test]
+    fn the_set_query_names_the_re_keys_actor_as_it_records_it() {
+        assert!(crate::sets::SET_QUERY.contains(&format!("'{}'", super::RECOGNISED)));
+    }
 
     #[test]
     fn versions_order_as_each_provider_writes_them() {
