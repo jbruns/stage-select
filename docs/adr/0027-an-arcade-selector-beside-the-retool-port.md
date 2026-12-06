@@ -67,3 +67,26 @@ Operator keeps; computers aren't a use case yet. So M6 adds nothing for software
 Library Folder layout. A software list stays importable and auditable as it was before M6. Selection and Build refuse a
 software-list Source Set, saying why and pointing to No-Intro or Redump DATs, rather than sending it to the Retool
 port, which can't read its names. The "everything present" Selection above is withdrawn.
+
+## Amendment (2026-12-05): FinalBurn Neo's arcade DAT, the first arcade Logiqx DAT (#488)
+
+Which DAT it is makes a DAT an Arcade DAT, never its DAT Format. The first Arcade DAT in Logiqx is FinalBurn Neo's
+arcade DAT, recognised by DAT Provider and name: author `FinalBurn Neo` with a `neo-source.com` homepage or URL, and
+the name `FinalBurn Neo - Arcade Games`. FinalBurn Neo is its DAT Provider wherever the file came from; a republisher
+such as Pleasuredome is not. FinalBurn Neo's console DATs are not Arcade DATs and stay ordinary Logiqx DATs, since
+No-Intro already covers those systems.
+
+An Arcade DAT in Logiqx gets what a ListXML gets: Disks (ADR 0026), a Set Layout read from `merge=` and `romof`, the
+arcade selector, and the MAME Build's layout. The selector reads the newest MAME Support Files by short name, falls
+back to the heuristic for machines they don't list, and says how many matched. FinalBurn Neo marks BIOSes and no
+devices, and a Game leaves its BIOS's ROMs out of its own list; the non-merged layout adds a Game's Dependencies' ROMs,
+so it stays self-contained. Samples stay out, as for MAME.
+
+FinalBurn Neo DATs are not fetched. libretro's copies change almost daily under a version string that hasn't moved
+since 2021, so a fetch would queue Audits against DATs that drift from the Operator's set. Revisions are ordered as any
+other: on a tied version and date, the later import is newer.
+
+Other arcade Logiqx DATs aren't Arcade DATs until each is recognised in its own issue. Pleasuredome's MAME DATs carry
+no `cloneof`, `romof` or `merge=`, leave out ROM-less machines and keep CHDs in a separate DAT, so they can't drive
+the arcade pipeline; MAME's own ListXML of the same version can. HBMAME's ListXML shares MAME's `<mame>` root, so it
+is identified and refused at import until HBMAME is supported, never taken for a revision of MAME's DAT.

@@ -18,12 +18,13 @@ The structure used to express a DAT, such as Logiqx XML, MAME ListXML or a MAME 
 establish its DAT Provider.
 
 **Arcade DAT**:
-A DAT of arcade machines, such as MAME's ListXML, whose Selections keep one Game per family from what the DAT says
-of each machine, rather than from release names.
+A DAT of arcade machines, such as MAME's ListXML or FinalBurn Neo's arcade DAT, whose Selections keep one Game per
+family from what the DAT says of each machine, rather than from release names. Which DAT it is decides whether it is
+an Arcade DAT, never its DAT Format or what its entries look like: FinalBurn Neo's console DATs are not Arcade DATs.
 
 **DAT Provider**:
-The group that publishes a DAT, such as No-Intro, Redump or MAME; an author or a DAT Format alone does not establish
-it. Stage Select fetches only from a DAT Provider that permits automated fetching, and only when the Operator turns
+The group that publishes a DAT, such as No-Intro, Redump, MAME or FinalBurn Neo; an author or a DAT Format alone does
+not establish it. A site that republishes another group's DAT, such as Pleasuredome, is not its DAT Provider. Stage Select fetches only from a DAT Provider that permits automated fetching, and only when the Operator turns
 fetching on.
 _Avoid_: Source (alone), group
 
