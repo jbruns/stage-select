@@ -177,16 +177,26 @@ pub fn write_listxml(dir: &Path, machines: &[MachineSpec]) -> PathBuf {
 /// A MAME ListXML of `machines`, each a name, what its tag says beside it, and a body written as given on the lines
 /// after its description.
 pub fn listxml(machines: &[(&str, &str, impl AsRef<str>)]) -> String {
+    listxml_built("0.289 (mame0289)", machines)
+}
+
+/// As [`listxml`], with `build` as its root's `build`, as MAME's `-listxml` or another emulator's writes it.
+pub fn listxml_built(build: &str, machines: &[(&str, &str, impl AsRef<str>)]) -> String {
     let machines: Vec<_> = machines
         .iter()
         .map(|(name, attrs, body)| (*name, *attrs, format!("{}\n", body.as_ref())))
         .collect();
-    mame(&machines)
+    mame_built(build, &machines)
 }
 
 /// The ListXML of machines each with the lines of its body, each line ending in a newline.
 fn mame(machines: &[(&str, &str, String)]) -> String {
-    let mut xml = String::from("<?xml version=\"1.0\"?>\n<mame build=\"0.289 (mame0289)\">\n");
+    mame_built("0.289 (mame0289)", machines)
+}
+
+/// As [`mame`], built as `build`.
+fn mame_built(build: &str, machines: &[(&str, &str, String)]) -> String {
+    let mut xml = format!("<?xml version=\"1.0\"?>\n<mame build=\"{build}\">\n");
     for (name, attrs, lines) in machines {
         xml += &format!(
             "  <machine name=\"{name}\" {attrs}>\n    <description>{name}</description>\n{lines}  </machine>\n"

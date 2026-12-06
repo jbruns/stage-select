@@ -474,7 +474,7 @@ impl Store {
         fetched: Option<&str>,
         source_url: Option<&str>,
     ) -> Result<(DatRevisionRecord, ImportOutcome)> {
-        dat.check_name(Path::new(file))?;
+        dat.check_importable(Path::new(file))?;
         let dats = self.dir.join(DATS);
         // Holding the writer keeps the blob and its row consistent against retention and garbage collection.
         let (record, outcome) = self.with_writer(|conn| {

@@ -1121,6 +1121,95 @@ fn a_dat_with_no_name_is_never_imported_or_proposed_as_an_addition_and_says_why(
 }
 
 #[test]
+fn an_hbmame_listxml_is_assessed_as_refused_and_never_planned_for_import_and_says_why() {
+    let env = Env::new();
+    let built = |build| {
+        listxml_built(
+            build,
+            &[(
+                "pong",
+                "",
+                r#"<rom name="pong.bin" size="4" crc="00000000"/>"#,
+            )],
+        )
+    };
+    env.put("hbmame.xml", built("0.289.6x (tag24532)").as_bytes());
+    env.put("mame.xml", built("0.289 (mame0289)").as_bytes());
+    env.scan();
+    env.scan();
+
+    let item = env.item("hbmame.xml");
+    assert_eq!(item.state, ItemState::Unsupported);
+    assert_eq!(item.assessment.proposal, None);
+    let reason = item.reason.unwrap_or_default();
+    assert!(reason.contains("HBMAME"), "{reason}");
+    let jobs = env.store.jobs(100).unwrap().len();
+    let refused = env.store.plan_ingest(
+        "in",
+        &PlanIngest {
+            action: IngestAction::DatImport,
+            items: vec![item.id],
+            additions: Default::default(),
+        },
+    );
+    match refused {
+        Err(Error::Refused(why)) => assert!(why.contains("HBMAME"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        env.store.jobs(100).unwrap().len(),
+        jobs,
+        "no Audit is queued"
+    );
+
+    let mame = env.item("mame.xml");
+    assert_eq!(mame.assessment.proposal, Some(Proposal::DatImport));
+    assert_eq!(
+        mame.assessment.dat.map(|d| d.dat),
+        Some("MAME/MAME".to_owned())
+    );
+}
+
+#[test]
+fn an_hbmame_listxml_read_as_a_dat_before_hbmame_was_refused_is_read_again_and_refused() {
+    let env = Env::new();
+    let hbmame = listxml_built(
+        "0.289.6x (tag24532)",
+        &[(
+            "pong",
+            "",
+            r#"<rom name="pong.bin" size="4" crc="00000000"/>"#,
+        )],
+    );
+    env.put("hbmame.xml", hbmame.as_bytes());
+    env.scan();
+    env.scan();
+    // As a scan before HBMAME was refused read it: a DAT of MAME/MAME.
+    let db = rusqlite::Connection::open(env.store.dir().join("stage-select.sqlite")).unwrap();
+    let read = db
+        .execute(
+            "UPDATE ingest_items SET probe = json_set(json_remove(probe, '$.refused_dat'), '$.dat', \
+             json('{\"name\": \"MAME\", \"version\": \"0.289.6x (tag24532)\", \"provider\": \"MAME\"}')) \
+             WHERE name = 'hbmame.xml'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(read, 1);
+    drop(db);
+
+    env.scan();
+
+    let item = env.item("hbmame.xml");
+    assert_eq!(item.state, ItemState::Unsupported);
+    assert_eq!(item.assessment.proposal, None);
+    assert!(
+        item.reason.as_deref().is_some_and(|r| r.contains("HBMAME")),
+        "{:?}",
+        item.reason
+    );
+}
+
+#[test]
 fn without_its_marker_an_ingest_folder_is_never_written_or_scanned() {
     let env = Env::new();
     env.put("mystery.a26", b"homebrew");

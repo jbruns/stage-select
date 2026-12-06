@@ -5,6 +5,8 @@ use std::path::Path;
 use stage_select_api::DatFormat;
 use stage_select_engine::dat::{Dat, DumpStatus, SetLayout, Signal};
 
+use crate::common::listxml_built;
+
 /// The synthetic ListXML of `tests/data/listxml-family.xml`: a BIOS, a device chain, a parent and its clone, and a
 /// mechanical non-clone, with nodump, baddump and optional ROMs and Disks.
 fn family() -> Dat {
@@ -502,7 +504,7 @@ fn a_dat_with_no_native_name_is_refused_naming_the_file_and_the_missing_name() {
     )
     .unwrap();
     let err = logiqx
-        .check_name(Path::new("nameless.dat"))
+        .check_importable(Path::new("nameless.dat"))
         .unwrap_err()
         .to_string();
     assert!(
@@ -512,7 +514,7 @@ fn a_dat_with_no_native_name_is_refused_naming_the_file_and_the_missing_name() {
 
     let list = Dat::parse(b"<softwarelist></softwarelist>", Path::new("list.xml")).unwrap();
     let err = list
-        .check_name(Path::new("list.xml"))
+        .check_importable(Path::new("list.xml"))
         .unwrap_err()
         .to_string();
     assert!(err.contains("list.xml") && err.contains("name"), "{err}");
@@ -1073,4 +1075,34 @@ fn a_text_dats_format_is_known_from_a_bounded_prefix() {
     );
     assert_eq!(Dat::format_of(reader).unwrap(), None);
     assert!(read.get() <= 1 << 16, "read {} bytes", read.get());
+}
+
+#[test]
+fn an_hbmame_listxml_is_refused_naming_the_file_and_hbmame() {
+    let xml = |build| listxml_built(build, &[("sf2hack", "", "")]);
+    let hbmame = Dat::parse(
+        xml("0.289.6x (tag24532)").as_bytes(),
+        Path::new("hbmame.xml"),
+    )
+    .unwrap();
+    let err = hbmame
+        .check_importable(Path::new("hbmame.xml"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("hbmame.xml")
+            && err.contains("HBMAME's ListXML (build 0.289.6x)")
+            && err.contains("HBMAME isn't supported yet"),
+        "{err}"
+    );
+
+    let older = Dat::parse(xml("0.180 (hbmame180)").as_bytes(), Path::new("hb.xml")).unwrap();
+    let err = older
+        .check_importable(Path::new("hb.xml"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("HBMAME's ListXML (build 0.180)"), "{err}");
+
+    let mame = Dat::parse(xml("0.289 (mame0289)").as_bytes(), Path::new("mame.xml")).unwrap();
+    mame.check_importable(Path::new("mame.xml")).unwrap();
 }
