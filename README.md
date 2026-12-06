@@ -1379,9 +1379,14 @@ Neo - NES Games`, are ordinary Logiqx DATs, and so is any other arcade Logiqx DA
 - **Selection.** Its arcade selection reads the same MAME support files, matching machines by short name, which
   FinalBurn Neo shares with MAME for most games; the selection says how many machines `catver.ini` matched, and reads
   the category of the rest from the DAT. Its drivers are `good` or `preliminary`, and a good clone wins its family over
-  a preliminary parent. Your `arcade` settings for it go under its system, `FinalBurn Neo - Arcade Games`. The
-  selection doesn't name a MAME version, and a support file is never behind it.
+  a preliminary parent. The orientation filter reads each game's `<video orientation>`. Your `arcade` settings for it go
+  under its system, `FinalBurn Neo - Arcade Games`. The selection doesn't name a MAME version, and a support file is
+  never behind it.
 - **Samples** aren't kept, as for MAME.
+- **Earlier imports.** If you imported FinalBurn Neo's arcade DAT before Stage Select recognized it, it was kept under
+  `unknown-logiqx`. It moves to `FinalBurn Neo/FinalBurn Neo - Arcade Games` the next time the store opens, with its
+  revisions, its source sets and their storage settings. A source set you bind to it with a DAT change loses its
+  coverage, and the change says so.
 - **Fetching.** Stage Select doesn't fetch FinalBurn Neo's DATs: import each revision yourself. Two revisions of one
   version and date are ordered by when you imported them.
 

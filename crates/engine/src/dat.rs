@@ -829,6 +829,29 @@ impl Dat {
             {
                 self.add_disk(e)?
             }
+            // An Arcade DAT in Logiqx says a screen's orientation by `<video>`, where ListXML says its rotation by
+            // `<display>`: vertical is a quarter turn. A game without one says nothing of its screen.
+            (Some(DatFormat::Logiqx), "video")
+                if is_arcade_dat(
+                    DatFormat::Logiqx,
+                    self.provider_as(DatFormat::Logiqx),
+                    &self.name,
+                ) =>
+            {
+                let Some(machine) = self.machines.last_mut() else {
+                    return Ok(tag);
+                };
+                let mut a = attrs(e)?;
+                let rotate = match a.get("orientation").map(String::as_str) {
+                    Some("vertical") => Some(90),
+                    Some("horizontal") => Some(0),
+                    _ => None,
+                };
+                machine.displays.get_or_insert_default().push(Display {
+                    kind: a.remove("screen"),
+                    rotate,
+                });
+            }
             (
                 Some(DatFormat::Logiqx | DatFormat::Listxml),
                 "device_ref" | "sample" | "driver" | "display" | "input" | "control"

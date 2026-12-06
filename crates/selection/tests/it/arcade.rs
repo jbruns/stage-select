@@ -1201,7 +1201,8 @@ fn a_profiles_curated_switch_reaches_the_selector_and_is_off_by_default() {
 
 /// A FinalBurn Neo arcade DAT, written to `dir`: a fighter family on the Neo Geo BIOS, a racer family whose parent's
 /// driver is preliminary, a card game, a game catver.ini doesn't list, and the BIOS, last, as FinalBurn Neo writes it.
-/// Its ROMs carry CRCs alone, and its games no source file, controls or software lists.
+/// Its ROMs carry CRCs alone, and its games no source file, controls or software lists. The fighters' screens are
+/// vertical, the game catver.ini doesn't list has a horizontal one, and the rest say nothing of theirs.
 fn finalburn_neo_arcade(dir: &Path, name: &str) -> PathBuf {
     let rom = |n: &str| {
         format!(
@@ -1210,16 +1211,17 @@ fn finalburn_neo_arcade(dir: &Path, name: &str) -> PathBuf {
         )
     };
     let good = "\t\t<driver status=\"good\"/>";
+    let video = |o: &str| format!("\t\t<video orientation=\"{o}\" width=\"304\" height=\"224\"/>");
     let games = [
         (
             "fighter",
             r#"romof="neogeo""#,
-            format!("{}\n{good}", rom("fighter")),
+            format!("{}\n{}\n{good}", rom("fighter"), video("vertical")),
         ),
         (
             "fighteru",
             r#"cloneof="fighter" romof="fighter""#,
-            format!("{}\n{good}", rom("fighteru")),
+            format!("{}\n{}\n{good}", rom("fighteru"), video("vertical")),
         ),
         (
             "racer",
@@ -1232,7 +1234,11 @@ fn finalburn_neo_arcade(dir: &Path, name: &str) -> PathBuf {
             format!("{}\n{good}", rom("racera")),
         ),
         ("pokerace", "", format!("{}\n{good}", rom("pokerace"))),
-        ("fbonly", "", format!("{}\n{good}", rom("fbonly"))),
+        (
+            "fbonly",
+            "",
+            format!("{}\n{}\n{good}", rom("fbonly"), video("horizontal")),
+        ),
         ("neogeo", r#"isbios="yes""#, rom("neogeo")),
     ];
     let path = dir.join(format!("{name}.dat"));
@@ -1296,6 +1302,28 @@ fn finalburn_neos_arcade_dat_goes_to_the_arcade_selector_under_its_own_name_and_
             .as_ref()
             .is_none_or(|e| !e.to_string().contains("ListXML")),
         "a console DAT goes to the Retool port: {error:?}"
+    );
+}
+
+#[test]
+fn the_orientation_filter_reads_finalburn_neos_video_orientation() {
+    let work = tempfile::tempdir().unwrap();
+    let arcade = finalburn_neo_arcade(work.path(), "FinalBurn Neo - Arcade Games");
+    let settings = ArcadeSettings {
+        orientation: Some(Orientation::Vertical),
+        ..ArcadeSettings::default()
+    };
+    let outcome = engine()
+        .run(&arcade, &arcade_profile(&settings), &support::options())
+        .unwrap();
+    let selection = &outcome.selection;
+    assert_eq!(left_out(selection)["fbonly"], "orientation");
+    // The fighter is vertical; the racer says nothing of its screen, so the filter keeps it.
+    assert_eq!(kept(selection), set(&["fighter", "racera", "pokerace"]));
+    let pins = selection.pins.arcade.as_ref().unwrap();
+    assert!(
+        !pins.unavailable.contains(&"orientation".to_owned()),
+        "{pins:?}"
     );
 }
 

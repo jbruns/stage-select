@@ -957,6 +957,7 @@ fn finalburn_neo_arcade() -> String {
                 r#"		<rom name="242-p1.p1" size="4" crc="00000001"/>
 		<disk name="kof98" sha1="ABCDEF0123456789ABCDEF0123456789ABCDEF01" merge="kof98"/>
 		<sample name="boom"/>
+		<video orientation="vertical" width="224" height="320" aspectx="3" aspecty="4"/>
 		<driver status="preliminary"/>"#,
             ),
             (
@@ -989,6 +990,25 @@ fn finalburn_neos_arcade_dat_is_an_arcade_dat_whose_disks_are_read() {
         Some(stage_select_engine::dat::DriverStatus::Preliminary)
     );
     assert_eq!(dat.dependencies(0), [1], "its BIOS is its Dependency");
+    assert_eq!(
+        dat.machines[0].displays,
+        Some(vec![stage_select_engine::dat::Display {
+            kind: None,
+            rotate: Some(90)
+        }]),
+        "a vertical game's screen is turned a quarter, as ListXML says it"
+    );
+    assert_eq!(
+        dat.machines[1].displays, None,
+        "its BIOS says nothing of a screen"
+    );
+    assert!(dat.carries(stage_select_engine::dat::Signal::Displays));
+    let horizontal = xml.replace(r#"orientation="vertical""#, r#"orientation="horizontal""#);
+    let horizontal = Dat::parse(horizontal.as_bytes(), Path::new("arcade.dat")).unwrap();
+    assert_eq!(
+        horizontal.machines[0].displays.as_ref().unwrap()[0].rotate,
+        Some(0)
+    );
 
     // Its console DATs are FinalBurn Neo's, and no Arcade DATs: a disk in one is no file of its own.
     let console = xml.replace("Arcade Games", "NES Games");
@@ -996,6 +1016,7 @@ fn finalburn_neos_arcade_dat_is_an_arcade_dat_whose_disks_are_read() {
     assert_eq!(console.provider(), Some("FinalBurn Neo"));
     assert!(!console.is_arcade());
     assert!(console.roms.iter().all(|r| !r.disk));
+    assert_eq!(console.machines[0].displays, None, "nor is its video read");
 }
 
 #[test]
