@@ -491,7 +491,8 @@ fn finalburn_neos_arcade_dat_imports_as_its_own_arcade_dat_and_its_console_dats_
 }
 
 #[test]
-fn a_family_stored_in_any_layout_audits_complete_and_needs_no_repair_under_that_layout() {
+pub(crate) fn a_family_stored_in_any_layout_audits_complete_and_needs_no_repair_under_that_layout()
+{
     for layout in SetLayout::ALL {
         let env = Env::stored(layout);
         // Split, the clone counts its parent's graphics in the parent's ZIP and its BIOS's ROM in the BIOS's ZIP.
@@ -506,7 +507,7 @@ fn a_family_stored_in_any_layout_audits_complete_and_needs_no_repair_under_that_
 }
 
 #[test]
-fn a_split_family_repaired_non_merged_gets_zips_holding_their_bios_roms() {
+pub(crate) fn a_split_family_repaired_non_merged_gets_zips_holding_their_bios_roms() {
     let env = Env::stored(SetLayout::Split);
     env.audit();
     env.layout(SetLayout::NonMerged);

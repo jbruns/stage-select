@@ -23,6 +23,7 @@ use stage_select_api::storage::{
 use stage_select_api::{DatFormat, DatRevisionRecord, Job, Workers};
 use stage_select_engine::build::{Probe, holds_as, is_torrentzip};
 use stage_select_engine::dat::Dat;
+use stage_select_engine::matched::{Holding, Matches, roms_named};
 use stage_select_engine::{FileStamp, sha256_hex};
 
 use super::audits::{ENTRY_COLUMNS, entry_from_row};
@@ -254,6 +255,9 @@ struct Inputs {
     /// change time since the latest Audit: with the stamp it was confirmed at, or none where it couldn't be. A rename
     /// places a file unread, so one is placed only while it is still as confirmed.
     reread: HashMap<String, Option<FileStamp>>,
+    /// The latest Audit's read of each file holding an Entry whose payload matched a ROM but that lists none, while it
+    /// is the read on record ([`crate::audits::unlisted`]): what such an Entry holds.
+    reads: HashMap<String, crate::audits::MemberSums>,
     /// The games removed from the folder, and those this plan removes, with what becomes of their files.
     removed: BTreeMap<String, RemoveAction>,
     /// The games this plan removes that its Selection or Additions would otherwise build, so removing them leaves
@@ -466,6 +470,7 @@ fn load(
             .collect::<rusqlite::Result<_>>()?,
         copy_across: false,
         reread: HashMap::new(),
+        reads: HashMap::new(),
         folder,
         set_root: set.record.root,
         set_path: set.record.path,
@@ -1138,9 +1143,14 @@ struct Sources<'a> {
     /// Each Library Folder holding Placed Games of the Source Set, opened without following a symlink below its Root,
     /// or none where it can't be.
     placed_dirs: HashMap<i64, Option<FolderDir>>,
-    by_rom: HashMap<(String, String), Vec<&'a Entry>>,
-    /// The ROMs only Claim Evidence holds.
-    claimed: HashSet<(String, String)>,
+    dat: &'a Dat,
+    /// What each Entry holds ([`Matches`]).
+    matches: Matches<'a>,
+    /// Each Entry with Payload Evidence, by its payload: those holding a ROM.
+    by_rom: Holding<(usize, &'a Entry)>,
+    /// Each Entry with Claim Evidence, by its payload: the ROMs it holds are held only by a claim, unless one in
+    /// `by_rom` holds them too.
+    claimed: Holding<()>,
     by_path: HashMap<&'a str, Vec<&'a Entry>>,
     stats: HashMap<&'a str, Option<(FileStat, FileIdentity, i128)>>,
     copyable: HashMap<(&'a str, String), bool>,
@@ -1152,34 +1162,30 @@ struct Sources<'a> {
 }
 
 impl<'a> Sources<'a> {
-    fn new(roots: &crate::roots::Roots, inputs: &'a Inputs) -> Sources<'a> {
+    fn new(roots: &crate::roots::Roots, inputs: &'a Inputs, dat: &'a Dat) -> Sources<'a> {
         let set_dir = resolve(roots, &inputs.set_root, &inputs.set_path)
             .ok()
             .map(|r| (r.path, r.canonical_root));
-        let mut by_rom: HashMap<(String, String), Vec<&Entry>> = HashMap::new();
-        let mut claimed = HashSet::new();
+        let matches = Matches::new(dat, &inputs.entries, |e| {
+            crate::audits::read_of(&inputs.reads, e)
+        });
         let mut by_path: HashMap<&str, Vec<&Entry>> = HashMap::new();
         for entry in &inputs.entries {
             by_path.entry(&entry.path).or_default().push(entry);
-            if !matches!(
-                entry.finding,
-                Finding::Matched | Finding::Misnamed | Finding::Conflicting
-            ) {
-                continue;
-            }
-            let payload = entry
-                .evidence
-                .as_ref()
-                .is_some_and(|e| e.level == EvidenceLevel::Payload);
-            for rom in &entry.roms {
-                let key = (rom.game.clone(), rom.name.clone());
-                if payload {
-                    by_rom.entry(key).or_default().push(entry);
-                } else {
-                    claimed.insert(key);
-                }
-            }
         }
+        let payload = |entry: &Entry| {
+            (entry.evidence.as_ref()).is_some_and(|e| e.level == EvidenceLevel::Payload)
+        };
+        let by_rom = matches.holding(
+            (inputs.entries.iter().enumerate())
+                .filter(|(_, e)| payload(e))
+                .map(|(n, e)| (e, (n, e))),
+        );
+        let claimed = matches.holding(
+            (inputs.entries.iter())
+                .filter(|e| !payload(e))
+                .map(|e| (e, ())),
+        );
         let placed_dirs = inputs
             .placed_rows
             .iter()
@@ -1188,6 +1194,8 @@ impl<'a> Sources<'a> {
         Sources {
             set_dir,
             placed_dirs,
+            dat,
+            matches,
             by_rom,
             claimed,
             by_path,
@@ -1207,10 +1215,16 @@ impl<'a> Sources<'a> {
 
     /// The Entries an Audit read the payload of that hold `game`'s ROM `rom`, under any of its keys, each once.
     fn entries_of(&self, game: &str, rom: &str) -> Vec<&'a Entry> {
-        let mut out: Vec<&'a Entry> = Vec::new();
-        for key in self.keys_of(game, rom) {
-            for entry in self.by_rom.get(&key).into_iter().flatten() {
-                if !out.iter().any(|e| std::ptr::eq(*e, *entry)) {
+        let (mut out, mut seen): (Vec<&'a Entry>, HashSet<usize>) = Default::default();
+        for (g, n) in self.keys_of(game, rom) {
+            let mut of_key: Vec<(usize, &'a Entry)> = Vec::new();
+            for r in roms_named(self.dat, &g, &n) {
+                of_key.extend(self.by_rom.of(&self.dat.roms[r]).copied());
+            }
+            // In the order the Audit listed them, each once, whichever ROM of the key it holds.
+            of_key.sort_by_key(|(n, _)| *n);
+            for (n, entry) in of_key {
+                if seen.insert(n) {
                     out.push(entry);
                 }
             }
@@ -1220,9 +1234,9 @@ impl<'a> Sources<'a> {
 
     /// Whether only Claim Evidence holds `game`'s ROM `rom`, under any of its keys.
     fn only_claimed(&self, game: &str, rom: &str) -> bool {
-        self.keys_of(game, rom)
-            .iter()
-            .any(|key| self.claimed.contains(key))
+        (self.keys_of(game, rom).iter()).any(|(g, n)| {
+            roms_named(self.dat, g, n).any(|r| self.claimed.of(&self.dat.roms[r]).next().is_some())
+        })
     }
 
     /// The Placed Game's file at `path`, as its Source Set's Audits name it, opened in the Library Folder holding it
@@ -1296,9 +1310,9 @@ impl<'a> Sources<'a> {
                     && e.member.as_deref().is_some_and(|m| {
                         names.contains(m) && {
                             let keys = self.keys_of(game, m);
-                            e.roms
-                                .iter()
-                                .any(|r| keys.iter().any(|(g, n)| *g == r.game && *n == r.name))
+                            (keys.iter()).any(|(g, n)| {
+                                roms_named(self.dat, g, n).any(|r| self.matches.holds(e, r))
+                            })
                         }
                     })
             })
@@ -1802,7 +1816,7 @@ fn plan_items(
             )
         }))
         .collect::<Vec<_>>();
-    let mut sources = Sources::new(roots, inputs);
+    let mut sources = Sources::new(roots, inputs, dat);
     for (title, roms) in &contained {
         let held = roms.iter().chain(disks.get(title).into_iter().flatten());
         for &r in held {
@@ -3556,6 +3570,7 @@ impl Store {
         &self,
         roots: &crate::roots::Roots,
         inputs: &mut Inputs,
+        dat: Option<&Dat>,
     ) -> Result<Vec<String>> {
         let Some((audit, ..)) = inputs.audit else {
             return Ok(Vec::new());
@@ -3572,10 +3587,22 @@ impl Store {
         let titles: HashSet<&str> = (inputs.selection.groups.iter())
             .flat_map(|g| g.kept.iter().map(|w| w.title.as_str()))
             .collect();
+        let matches = dat.map(|dat| {
+            Matches::new(dat, &inputs.entries, |e| {
+                crate::audits::read_of(&inputs.reads, e)
+            })
+        });
+        // A Game a selected Game's ROM may be read from: one whose payload it holds, looked up in the DAT. Without the
+        // DAT nothing is built, but a Game it Counts Towards still is one.
+        let holds_selected = |e: &Entry| match (&matches, dat) {
+            (Some(matches), Some(dat)) => (matches.roms(e).into_iter())
+                .any(|r| titles.contains(dat.games[dat.roms[r].game].as_str())),
+            _ => e.roms.iter().any(|r| titles.contains(r.game.as_str())),
+        };
         let paths: BTreeSet<&str> = (inputs.entries.iter())
             .filter(|e| stage_select_api::storage::split_placed(&e.path).is_none())
             .filter(|e| {
-                e.roms.iter().any(|r| titles.contains(r.game.as_str()))
+                holds_selected(e)
                     || e.path
                         .strip_suffix(".zip")
                         .is_some_and(|game| titles.contains(game))
@@ -3676,7 +3703,13 @@ impl Store {
                 }
             }
         }
-        let reread = self.reread_placed_sources(roots, &mut inputs)?;
+        if let (Some(dat), Some((audit, ..))) = (&dat, &inputs.audit) {
+            let (set, audit) = (inputs.folder.source_set_id, *audit);
+            inputs.reads = self.read(|c| {
+                crate::audits::unlisted_reads(c, set, audit, &inputs.entries, dat.header())
+            })?;
+        }
+        let reread = self.reread_placed_sources(roots, &mut inputs, dat.as_ref())?;
         let mut planned = compute(roots, &inputs, dat.as_ref(), meter);
         for path in reread {
             planned.content.notes.push(format!(

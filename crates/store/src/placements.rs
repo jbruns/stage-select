@@ -1590,11 +1590,11 @@ fn carry<'r>(
     for rom in roms {
         let entry = sources.iter().find(|s| s.rom == rom.name).and_then(|s| {
             let source = at(&s.path);
+            // A Matched Entry's payload matched the ROMs with its name, whichever of them it lists.
             was.iter().find(|e| {
                 e.path == source
                     && e.member == s.member
                     && e.finding == stage_select_api::report::Finding::Matched
-                    && !e.roms.is_empty()
             })
         });
         let Some((e, evidence)) = entry.and_then(|e| Some((e, e.evidence.clone()?))) else {
@@ -1635,6 +1635,8 @@ fn converted(
             continue;
         }
         for rom in t.roms {
+            // The Placed Game's file is its own, so a Matched Entry of it Counts Towards the Game's ROM it is named
+            // for: what it lists says so without asking the DAT.
             let held = was.iter().find_map(|e| {
                 let holds = e.finding == stage_select_api::report::Finding::Matched
                     && (e.roms.iter()).any(|r| r.name == rom.name && r.game == t.game);

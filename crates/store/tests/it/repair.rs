@@ -839,7 +839,8 @@ fn a_repair_keeps_another_games_rom_under_a_nodump_roms_name_in_its_games_file_b
 }
 
 #[test]
-fn a_repair_never_moves_a_file_under_a_nodump_roms_name_to_the_game_it_matches_by_default() {
+pub(crate) fn a_repair_never_moves_a_file_under_a_nodump_roms_name_to_the_game_it_matches_by_default()
+ {
     let env = Env::new();
     let revision = import_alpha_and_beta_sharing_a_nodump_roms_name(&env);
     // Beta's TorrentZip holds only its `pal.u1`, with the bytes of Alpha's: exactly Alpha, under Beta's name.
@@ -6575,7 +6576,8 @@ fn a_renamed_game_whose_track_another_game_shares_is_written_under_its_new_name(
 }
 
 #[test]
-fn a_renamed_game_is_left_when_its_track_is_the_last_copy_of_one_the_dat_pins_more_closely() {
+pub(crate) fn a_renamed_game_is_left_when_its_track_is_the_last_copy_of_one_the_dat_pins_more_closely()
+ {
     let env = renamed_with_a_shared_track(true);
     let before = env.listing();
 
@@ -6594,7 +6596,7 @@ fn a_renamed_game_is_left_when_its_track_is_the_last_copy_of_one_the_dat_pins_mo
 }
 
 #[test]
-fn a_game_whose_track_is_only_inside_another_games_zip_is_filled_from_it() {
+pub(crate) fn a_game_whose_track_is_only_inside_another_games_zip_is_filled_from_it() {
     let ball = disc("Ball (USA)", 2, 9_000, 40);
     let mut wrestle = disc("Wrestle (Europe)", 2, 9_000, 50);
     wrestle[2].payload = ball[2].payload.clone();

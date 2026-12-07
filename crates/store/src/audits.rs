@@ -411,6 +411,43 @@ pub(crate) fn payloads_as_stamped<'p>(
     Ok(found)
 }
 
+/// The paths of the files holding an Entry whose payload matched a ROM but that lists none, as one that Counts Towards
+/// none lists none (ADR 0017's amendment of 2026-12-07): its read ([`payloads_as_stamped`]) tells what it holds.
+pub(crate) fn unlisted(entries: &[stage_select_api::Entry]) -> std::collections::BTreeSet<&str> {
+    (entries.iter())
+        .filter(|e| stage_select_engine::matched::matched(e.finding) && e.roms.is_empty())
+        .map(|e| e.path.as_str())
+        .collect()
+}
+
+/// The reads of the files [`unlisted`] gives of `entries`, of Audit `audit` of Source Set `set`
+/// ([`payloads_as_stamped`]): what each such Entry holds, while the read it stamped is the read on record. Nothing is
+/// read when no Entry is unlisted.
+pub(crate) fn unlisted_reads(
+    c: &Connection,
+    set: i64,
+    audit: i64,
+    entries: &[stage_select_api::Entry],
+    header: Option<HeaderRule>,
+) -> Result<std::collections::HashMap<String, MemberSums>> {
+    let unlisted = unlisted(entries);
+    if unlisted.is_empty() {
+        return Ok(Default::default());
+    }
+    let stamps = crate::repairs::audit_stamps(c, audit, false)?;
+    payloads_as_stamped(c, set, unlisted, &stamps, header)
+}
+
+/// The checksums `reads` ([`payloads_as_stamped`]) give for the payload of `entry`.
+pub(crate) fn read_of<'r>(
+    reads: &'r std::collections::HashMap<String, MemberSums>,
+    entry: &stage_select_api::Entry,
+) -> Option<&'r Checksums> {
+    (reads.get(&entry.path)?.iter())
+        .find(|(member, _)| member.as_deref() == entry.member.as_deref())
+        .map(|(_, sums)| sums)
+}
+
 fn corrupt(what: impl std::fmt::Display) -> Error {
     Error::Io(format!("unexpected stored value: {what}"))
 }

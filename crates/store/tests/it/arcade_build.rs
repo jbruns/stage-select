@@ -675,7 +675,7 @@ fn a_placed_games_disk_stays_the_folders_own_copy_when_planned_again() {
 }
 
 #[test]
-fn single_copy_places_no_zip_another_game_is_repacked_from() {
+pub(crate) fn single_copy_places_no_zip_another_game_is_repacked_from() {
     let env = Env::with(listxml(None), None);
     env.layout(SetLayout::NonMerged);
     env.single_copy();
@@ -787,7 +787,7 @@ fn single_copy_places_no_zip_whose_disk_fails_to_verify() {
 }
 
 #[test]
-fn a_placed_parent_going_home_is_read_first_by_its_clone() {
+pub(crate) fn a_placed_parent_going_home_is_read_first_by_its_clone() {
     let env = Env::with(listxml(None), None);
     env.layout(SetLayout::NonMerged);
     env.single_copy();

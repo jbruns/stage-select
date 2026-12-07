@@ -10,10 +10,12 @@ use stage_select_api::repair::{Fill, LackedRom, LeftIncomplete};
 use stage_select_api::storage::{Placement, Storage, is_reserved_name, release_of};
 use stage_select_api::{EvidenceLevel, Finding, GameStatus, Report, report};
 use stage_select_engine::dat::{Dat, Rom};
+use stage_select_engine::matched::Matches;
 
 use super::{
-    CueSheet, Freed, GameFiles, LayoutIndex, Located, OneRom, Release, RomKey, Scopes, attributes,
-    base_name, fills_disks, healthy_placed_chd, is_cue, name_is_zip, placements_of, wanted_roms,
+    CopiesByRom, CueSheet, FoundIn, Freed, GameFiles, LayoutIndex, Located, Release, Scopes,
+    attributes, base_name, fills_disks, healthy_placed_chd, is_cue, name_is_zip, placements_of,
+    wanted_roms,
 };
 use crate::ingest::FillCandidate;
 
@@ -212,6 +214,8 @@ pub(super) fn add_left(
 /// whether what a build laid out beside a placed release's CHDs is still there.
 pub(in crate::repairs) struct Stored<'a> {
     pub report: &'a Report,
+    /// What each Entry of `report` holds, looked up in its DAT ([`super::Inputs::matches`]).
+    pub matches: &'a Matches<'a>,
     pub looked: Looked<'a>,
     /// What the Storage Policy says for the Source Set's system.
     pub storage: Storage,
@@ -252,28 +256,14 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
         .collect();
     // Every file the Audit found holding each ROM, as a plan finds them, and every copy a Game's item may read: a
     // Matched or Misnamed Entry's, in a file holding no Conflicting Entry.
-    let mut found_in: HashMap<RomKey, BTreeSet<&str>> = HashMap::new();
-    let mut copies_of: HashMap<OneRom, Vec<&str>> = HashMap::new();
-    for entry in &s.report.entries {
-        if !matches!(
-            entry.finding,
-            Finding::Matched | Finding::Misnamed | Finding::Conflicting
-        ) {
-            continue;
-        }
-        for rom in &entry.roms {
-            found_in
-                .entry((rom.game.clone(), rom.name.clone()))
-                .or_default()
-                .insert(&entry.path);
-            if entry.finding != Finding::Conflicting && !conflicted.contains(entry.path.as_str()) {
-                copies_of
-                    .entry(layout_index.one_rom((&rom.game, &rom.name)))
-                    .or_default()
-                    .push(&entry.path);
-            }
-        }
-    }
+    let found_in = FoundIn::new(s.matches, &s.report.entries);
+    let copies_of = CopiesByRom::new(
+        &layout_index,
+        s.matches,
+        (s.report.entries.iter())
+            .filter(|e| e.finding != Finding::Conflicting && !conflicted.contains(e.path.as_str()))
+            .map(|e| (e, e.path.as_str())),
+    );
     let (wanted, owners) = wanted_roms(
         l.dat,
         &layout_index,
@@ -297,7 +287,7 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
     for e in &s.report.entries {
         by_path.entry(&e.path).or_default().push(e);
     }
-    let game_files = GameFiles::of(&by_path);
+    let game_files = GameFiles::of(&by_path, s.matches);
     // Every file holding an Entry the Audit couldn't read.
     let unreadable: HashSet<&str> = (s.report.entries.iter())
         .filter(|e| e.finding == Finding::Unreadable)
@@ -331,9 +321,8 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
             Some(_) => {
                 let held: BTreeSet<&str> = roms
                     .iter()
-                    .filter_map(|r| found_in.get(&(game.clone(), r.name.clone())))
+                    .filter_map(|r| found_in.named(game, &r.name))
                     .flatten()
-                    .copied()
                     .filter(|p| scopes.file(p) == scope)
                     .collect();
                 let zipped = held.len() == 1 && held.iter().all(|p| name_is_zip(p));
@@ -356,11 +345,7 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
             continue;
         }
         let keys: Vec<(&str, &str)> = owners[index].iter().map(|&r| layout_index.key(r)).collect();
-        let in_set = |n: usize| {
-            copies_of
-                .get(&layout_index.one_rom(keys[n]))
-                .is_some_and(|at| at.iter().any(|p| scopes.file(p) == scope))
-        };
+        let in_set = |n: usize| (copies_of.of(keys[n]).iter()).any(|p| scopes.file(p) == scope);
         let ingested =
             |n: usize| folder && !in_set(n) && ingest_holds(s.candidates, game, &roms[n]);
         let unsourced = |n: usize| !in_set(n) && !cue_holds(s.cues, &roms[n]) && !ingested(n);
@@ -384,7 +369,7 @@ pub(in crate::repairs) fn unfillable(s: &Stored) -> Vec<LeftIncomplete> {
             .filter(|(path, _)| scopes.file(path) == scope)
             .filter(|(path, entries)| {
                 (entries.iter().inspect(|_| visited()))
-                    .any(|e| is_target(path) || attributes(e, game, &is_target, roms))
+                    .any(|e| is_target(path) || attributes(s.matches, e, game, &is_target, roms))
             })
             .map(|(path, _)| *path)
             .filter(|path| !others_target(path, index))
@@ -497,7 +482,7 @@ mod tests {
     use stage_select_engine::dat::Dat;
     use stage_select_test_fixtures::{listxml, mame_rom_xml};
 
-    use super::{Looked, Stored, unfillable};
+    use super::{Looked, Matches, Stored, unfillable};
 
     thread_local! {
         pub(super) static VISITED: Cell<usize> = const { Cell::new(0) };
@@ -568,8 +553,10 @@ mod tests {
         let placed = HashMap::new();
         let folders = ["in".to_owned()];
         VISITED.with(|v| v.set(0));
+        let matches = Matches::new(&dat, &report.entries, |_| None);
         let left = unfillable(&Stored {
             report: &report,
+            matches: &matches,
             looked: Looked::new(&report, &dat, "mame", &[], &folders, &placed),
             storage: Storage::default(),
             cues: &[],

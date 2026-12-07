@@ -6,6 +6,7 @@ pub mod cap;
 pub mod chd;
 pub mod dat;
 pub mod fixdat;
+pub mod matched;
 pub mod meter;
 pub mod payload;
 pub mod pool;
@@ -765,6 +766,7 @@ pub fn audit_with(dat_path: &Path, root: &Path, options: &Options) -> Result<Rep
         unnamed: Vec::new(),
         strays: Vec::new(),
         counts_for: Vec::new(),
+        counted: narrowing().then(Vec::new),
         matched: Vec::new(),
         dat: &dat,
     };
@@ -792,6 +794,7 @@ pub fn audit_with(dat_path: &Path, root: &Path, options: &Options) -> Result<Rep
         }
     }
     scan.settle();
+    scan.narrow();
     let games = scan.games();
     let mut findings: BTreeMap<_, _> = Finding::ALL.iter().map(|f| (*f, 0)).collect();
     for e in &scan.entries {
@@ -828,6 +831,29 @@ pub fn audit_with(dat_path: &Path, root: &Path, options: &Options) -> Result<Rep
     })
 }
 
+#[cfg(feature = "test-seams")]
+thread_local! {
+    /// While on, how many Audits on this thread have listed only what each Entry Counts Towards.
+    static NARROWING: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Makes every Audit on this thread list, in each Entry's ROMs, only the ROMs it Counts Towards while `on`, as ADR
+/// 0017's amendment of 2026-12-07 will have every Audit list them (#499), so that a test can show a reader of an Entry
+/// needs no more. Returns how many Audits did so since it was last turned on. Only with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn narrow_entries_on_this_thread(on: bool) -> usize {
+    NARROWING.with(|n| n.replace(on.then_some(0))).unwrap_or(0)
+}
+
+/// Whether [`narrow_entries_on_this_thread`] is on for this thread.
+fn narrowing() -> bool {
+    #[cfg(feature = "test-seams")]
+    return NARROWING.with(std::cell::Cell::get).is_some();
+    #[cfg(not(feature = "test-seams"))]
+    false
+}
+
 /// What an Audit has found so far.
 struct Scan<'d> {
     dat: &'d Dat,
@@ -850,6 +876,8 @@ struct Scan<'d> {
     counts_for: Vec<CountsFor>,
     /// Each ROM a Matched Entry counts for, with the Entry's index and its [`Held::container`], in the order counted.
     matched: Vec<(usize, usize, Option<usize>)>,
+    /// The ROMs each Entry Counts Towards, by its index in `entries`, kept only under [`narrow_entries_on_this_thread`].
+    counted: Option<Vec<Vec<usize>>>,
 }
 
 /// The Games an Entry counts towards.
@@ -1057,6 +1085,12 @@ impl Scan<'_> {
     /// that the DAT's emulators need.
     fn count(&mut self, r: usize, held: Held) {
         let game = self.dat.roms[r].game;
+        if let Some(counted) = &mut self.counted {
+            if counted.len() <= held.entry {
+                counted.resize(held.entry + 1, Vec::new());
+            }
+            counted[held.entry].push(r);
+        }
         if self.counts_for.len() <= held.entry {
             self.counts_for.resize(held.entry + 1, CountsFor::None);
         }
@@ -1081,6 +1115,22 @@ impl Scan<'_> {
                 self.chd[r] = Some(held.entry);
             }
             self.covered[r] = Some(held.level);
+        }
+    }
+
+    /// Under [`narrow_entries_on_this_thread`], lists in each Entry only the ROMs it Counts Towards, in DAT order, as ADR
+    /// 0017's amendment of 2026-12-07 will have every Entry list them.
+    fn narrow(&mut self) {
+        let Some(counted) = self.counted.take() else {
+            return;
+        };
+        #[cfg(feature = "test-seams")]
+        NARROWING.with(|n| n.set(n.get().map(|audits| audits + 1)));
+        for (n, entry) in self.entries.iter_mut().enumerate() {
+            let mut roms = counted.get(n).cloned().unwrap_or_default();
+            roms.sort_unstable();
+            roms.dedup();
+            entry.roms = roms.into_iter().map(|r| rom_ref(self.dat, r)).collect();
         }
     }
 

@@ -338,8 +338,12 @@ fn release(
                 return Err(Some(UNMATCHED));
             }
             let all_ours = entries.iter().all(|e| {
-                !e.roms.is_empty()
-                    && (arcade || e.roms.iter().all(|r| games.contains(r.game.as_str())))
+                let held = sources.matches.roms(e);
+                let dat = sources.dat;
+                !held.is_empty()
+                    && (arcade
+                        || (held.iter())
+                            .all(|&r| games.contains(dat.games[dat.roms[r].game].as_str())))
                     && taken.contains(&(e.path.clone(), e.member.clone()))
             });
             if entries.is_empty() || !all_ours {

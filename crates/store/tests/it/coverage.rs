@@ -421,8 +421,8 @@ fn an_ingest_item_matching_only_a_game_outside_the_coverage_is_shown_as_outside_
 }
 
 #[test]
-fn a_covered_game_is_built_from_a_rom_an_uncovered_game_shares_and_the_uncovered_games_file_stays()
-{
+pub(crate) fn a_covered_game_is_built_from_a_rom_an_uncovered_game_shares_and_the_uncovered_games_file_stays()
+ {
     // Beta's ZIP holds its shared ROM under an old name, so it counts towards Alpha too: Alpha is filled from it.
     let env = Env::with(&[
         ("Alpha (Europe)", vec![rom("Alpha (Europe).bin", b"shared")]),
