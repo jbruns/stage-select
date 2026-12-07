@@ -1274,8 +1274,10 @@ clears each:
   audit, against the new DAT, clears it.
 - **Audited by an earlier version.** Its latest audit was made before this version's report, `stage-select.audit/2`,
   whose entries list only the ROMs they count towards. A repair or a build from it is refused, and each library
-  folder built from it is stale too. Its next audit clears both: an incremental audit of an unchanged source set
-  reuses every read, and leaves its library folders current when it finds what their builds' audits did.
+  folder built from it is stale too. Its next audit clears both. An incremental audit of an unchanged source set
+  reuses every read, and a library folder built from a full or incremental audit is current again when it finds
+  what that build's audit did. One built from a quick audit can read "source set changed" afterwards, as an entry
+  read only by its claim and counting towards no game no longer counts the same way: build it again.
 
 ### Changing a source set's DAT
 

@@ -21,7 +21,6 @@ use stage_select_engine::payload::Checksums;
 use stage_select_engine::{FileStamp, Holders, entry_name};
 
 use super::{as_read, seen_file};
-use crate::audits::MemberSums;
 use crate::checks::Seen;
 use crate::ingest::FillCandidate;
 use crate::kept::name_key;
@@ -47,7 +46,7 @@ pub(super) struct Inputs<'a> {
     /// The checksums of each payload the Audit read, by member (none for a loose file), of each file holding a
     /// Mismatched Entry, or an Entry whose payload matched a ROM but that lists none, while the read on record is the one
     /// that Audit stamped.
-    pub payloads: &'a HashMap<String, MemberSums>,
+    pub payloads: &'a crate::audits::StampedReads,
     /// Whether the file at a path is stored as TorrentZip.
     pub torrentzip: &'a dyn Fn(&str) -> bool,
     pub candidates: &'a [FillCandidate],
@@ -1806,8 +1805,8 @@ fn mismatched_aside(
     let summary = (file.entries.iter())
         .filter(|e| e.finding == Finding::Mismatched)
         .map(|e| {
-            let sums = read.and_then(|members| {
-                (members.iter())
+            let sums = read.and_then(|read| {
+                (read.members.iter())
                     .find(|(member, _)| member.as_deref() == e.member.as_deref())
                     .map(|(_, sums)| sums)
             });
@@ -3560,10 +3559,14 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             }
             continue;
         }
+        // An Entry whose payload isn't known, as one listing no ROM whose read isn't on record, holds what nothing
+        // tells: never spare, as an empty list of what it holds would be covered by anything.
         let spare = file.entries.iter().all(|e| match e.finding {
             Finding::Unmatched => true,
             Finding::Matched | Finding::Misnamed => {
-                source && (i.matches.roms(e).into_iter()).all(&covered_rom)
+                source
+                    && i.matches.payload(e).is_some()
+                    && (i.matches.roms(e).into_iter()).all(&covered_rom)
             }
             _ => false,
         });
@@ -3581,7 +3584,10 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             && !read.contains(*path)
             && (file.entries.iter())
                 .filter(|e| matches!(e.finding, Finding::Matched | Finding::Misnamed))
-                .all(|e| (i.matches.roms(e).into_iter()).all(&covered_whole_rom));
+                .all(|e| {
+                    i.matches.payload(e).is_some()
+                        && (i.matches.roms(e).into_iter()).all(&covered_whole_rom)
+                });
         let nodump = left_for_nodump(i.dat, &holders, &layout_index, [file], IfChosen::KeepAside);
         let (default, note) = match (nodump, copies, duplicate) {
             (Some(why), _, _) => (RepairChoice::Leave, Some(why)),
@@ -4577,7 +4583,8 @@ mod tests {
     }
 
     /// A BIOS of `bios` ROMs and `games` Games on it, and a non-merged Source Set of them: each Game's ZIP holds every
-    /// BIOS ROM, Matched, listing what it Counts Towards, as an Audit lists them: the BIOS's ROM and its own Game's.
+    /// BIOS ROM, Matched, listing what it Counts Towards, as an Audit lists them: its own Game's ROM alone, as the
+    /// Game's ZIP is no ZIP of the BIOS's own or of an ancestor of it.
     fn bios_family(games: usize, bios: usize) -> (Dat, Vec<Entry>) {
         let payload = |n: usize| format!("bios rom {n}").into_bytes();
         let roms = |merge: bool| -> String {
@@ -4605,12 +4612,10 @@ mod tests {
                     &name,
                 );
                 e.member = Some(name.clone());
-                e.roms = ["acmebios".to_owned(), format!("g{g}")]
-                    .map(|game| RomRef {
-                        game,
-                        name: name.clone(),
-                    })
-                    .into();
+                e.roms = vec![RomRef {
+                    game: format!("g{g}"),
+                    name: name.clone(),
+                }];
                 entries.push(e);
             }
         }

@@ -364,6 +364,17 @@ fn counts_from(row: &Row, first: usize) -> rusqlite::Result<Counts> {
 /// The checksums of each payload of a file as last read, by member: none for a loose file.
 pub(crate) type MemberSums = Vec<(Option<String>, Checksums)>;
 
+/// A file's read as [`payloads_as_stamped`] gives it: its members' checksums, and for a CHD read as a Disk, the
+/// combined SHA-1 `chdman verify` proved, which is its payload (ADR 0026); its `members` are then empty.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct StampedRead {
+    pub members: MemberSums,
+    pub disk_sha1: Option<String>,
+}
+
+/// The reads [`payloads_as_stamped`] gives, by path.
+pub(crate) type StampedReads = std::collections::HashMap<String, StampedRead>;
+
 /// The checksums of each payload of each of `paths` in Source Set `set`, by member (none for a loose file), as last
 /// read: only where that read's stamp is `stamps`' for the path, the one the Audit a repair is planned from recorded,
 /// and its Header Rule is `header`, that Audit's. A later Audit, even one stopped before it finished, may have read the
@@ -374,9 +385,9 @@ pub(crate) fn payloads_as_stamped<'p>(
     paths: impl IntoIterator<Item = &'p str>,
     stamps: &std::collections::HashMap<String, FileStamp>,
     header: Option<HeaderRule>,
-) -> Result<std::collections::HashMap<String, MemberSums>> {
+) -> Result<StampedReads> {
     let mut stmt = c.prepare(
-        "SELECT dev, ino, size, mtime_ns, ctime_ns, members, header_rule FROM payload_reads
+        "SELECT dev, ino, size, mtime_ns, ctime_ns, members, header_rule, disk_sha1 FROM payload_reads
          WHERE source_set_id = ?1 AND path = ?2",
     )?;
     let mut found = std::collections::HashMap::new();
@@ -396,17 +407,16 @@ pub(crate) fn payloads_as_stamped<'p>(
                     },
                     r.get::<_, String>(5)?,
                     r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
                 ))
             })
             .optional()?;
-        if let Some((read, members, rule)) = row
+        if let Some((read, members, rule, disk_sha1)) = row
             && read == *stamp
             && rule.as_deref() == header.map(HeaderRule::as_str)
         {
-            found.insert(
-                path.to_owned(),
-                serde_json::from_str(&members).map_err(corrupt)?,
-            );
+            let members = serde_json::from_str(&members).map_err(corrupt)?;
+            found.insert(path.to_owned(), StampedRead { members, disk_sha1 });
         }
     }
     Ok(found)
@@ -430,7 +440,7 @@ pub(crate) fn unlisted_reads(
     audit: i64,
     entries: &[stage_select_api::Entry],
     header: Option<HeaderRule>,
-) -> Result<std::collections::HashMap<String, MemberSums>> {
+) -> Result<StampedReads> {
     let unlisted = unlisted(entries);
     if unlisted.is_empty() {
         return Ok(Default::default());
@@ -439,14 +449,24 @@ pub(crate) fn unlisted_reads(
     payloads_as_stamped(c, set, unlisted, &stamps, header)
 }
 
-/// The checksums `reads` ([`payloads_as_stamped`]) give for the payload of `entry`.
-pub(crate) fn read_of<'r>(
-    reads: &'r std::collections::HashMap<String, MemberSums>,
+/// The payload `reads` ([`payloads_as_stamped`]) give for `entry`: a CHD's proved SHA-1, as a Disk, or else its
+/// member's checksums.
+pub(crate) fn read_of(
+    reads: &StampedReads,
     entry: &stage_select_api::Entry,
-) -> Option<&'r Checksums> {
-    (reads.get(&entry.path)?.iter())
+) -> Option<stage_select_engine::matched::Payload> {
+    use stage_select_engine::matched::Payload;
+    let read = reads.get(&entry.path)?;
+    if entry.member.is_none()
+        && let Some(sha1) = &read.disk_sha1
+    {
+        return Some(Payload::Disk {
+            sha1: sha1.to_ascii_lowercase(),
+        });
+    }
+    (read.members.iter())
         .find(|(member, _)| member.as_deref() == entry.member.as_deref())
-        .map(|(_, sums)| sums)
+        .map(|(_, sums)| Payload::read(sums))
 }
 
 fn corrupt(what: impl std::fmt::Display) -> Error {
@@ -1444,16 +1464,13 @@ impl Store {
             // The Audit's read of it, while that is the read on record: every checksum it had, where a DAT ROM may
             // give only some.
             let header = header.as_deref().and_then(HeaderRule::named);
-            let stamps = crate::repairs::audit_stamps(&tx, audit_id, false)?;
+            let stamps: std::collections::HashMap<String, FileStamp> =
+                (crate::repairs::audit_stamp(&tx, audit_id, &entry.path)?.into_iter())
+                    .map(|stamp| (entry.path.clone(), stamp))
+                    .collect();
             let paths = std::collections::BTreeSet::from([entry.path.as_str()]);
             let reads = payloads_as_stamped(&tx, set, paths, &stamps, header)?;
-            let read = read_of(&reads, &entry).map(|sums| Payload::Read {
-                size: sums.size,
-                crc: Some(sums.crc.clone()),
-                md5: Some(sums.md5.clone()),
-                sha1: Some(sums.sha1.clone()),
-                sha256: Some(sums.sha256.clone()),
-            });
+            let read = read_of(&reads, &entry);
             let payload = match (read, entry.roms.first()) {
                 (Some(read), _) => Some(read),
                 (None, Some(listed)) => {

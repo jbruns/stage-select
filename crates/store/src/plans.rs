@@ -257,7 +257,7 @@ struct Inputs {
     reread: HashMap<String, Option<FileStamp>>,
     /// The latest Audit's read of each file holding an Entry whose payload matched a ROM but that lists none, while it
     /// is the read on record ([`crate::audits::unlisted`]): what such an Entry holds.
-    reads: HashMap<String, crate::audits::MemberSums>,
+    reads: crate::audits::StampedReads,
     /// The games removed from the folder, and those this plan removes, with what becomes of their files.
     removed: BTreeMap<String, RemoveAction>,
     /// The games this plan removes that its Selection or Additions would otherwise build, so removing them leaves

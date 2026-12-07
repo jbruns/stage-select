@@ -119,10 +119,15 @@ fn chdman() -> Option<PathBuf> {
 
 /// Makes a CHD of 64 KiB of noise at `path` with chdman; returns its combined SHA-1.
 fn make_chd(chdman: &Path, path: &Path) -> String {
+    make_chd_of(chdman, path, 7)
+}
+
+/// As [`make_chd`], of noise from `seed`.
+fn make_chd_of(chdman: &Path, path: &Path, seed: u64) -> String {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let raw = scratch.path().join("disk.raw");
-    std::fs::write(&raw, noise(7, 64 * 1024)).unwrap();
+    std::fs::write(&raw, noise(seed, 64 * 1024)).unwrap();
     let out = std::process::Command::new(chdman)
         .args(["createraw", "-hs", "4096", "-us", "512", "-i"])
         .arg(&raw)
@@ -1074,4 +1079,38 @@ fn a_placed_self_contained_zip_whose_dependencys_rom_isnt_home_stays_placed() {
     env.audit();
 
     assert_eq!(env.placed_blaster().len(), 1);
+}
+
+/// A Game's Disk whose only CHD is in another Game's folder, where it Counts Towards nothing and its Entry lists no
+/// Disk (ADR 0017's amendment of 2026-12-07), is still built from that CHD: its read proved the Disk.
+#[test]
+fn a_disk_whose_only_chd_is_in_another_games_folder_is_built_from_it() {
+    let Some(chdman) = chdman() else { return };
+    let scratch = tempfile::tempdir().unwrap();
+    let blaster = make_chd(&chdman, &scratch.path().join("blaster.chd"));
+    let rival = make_chd_of(&chdman, &scratch.path().join("rival.chd"), 8);
+    let xml = listxml(Some(&blaster)).replace(
+        "</mame>",
+        &format!(
+            r#"  <machine name="rival"><description>Rival</description><disk name="rival" sha1="{rival}"/></machine>
+</mame>"#
+        ),
+    );
+    let env = Env::with(xml, Some(&chdman));
+    env.stored(SetLayout::NonMerged);
+    std::fs::create_dir(env.set().join("blaster")).unwrap();
+    for name in ["blaster", "rival"] {
+        std::fs::copy(
+            scratch.path().join(format!("{name}.chd")),
+            env.set().join(format!("blaster/{name}.chd")),
+        )
+        .unwrap();
+    }
+    env.audit();
+
+    let plan = env.plan(env.select(&["rival"]));
+
+    let disk = item(&plan, "rival/rival.chd");
+    assert_eq!((disk.kind, disk.disk), (ItemKind::Copy, true), "{disk:#?}");
+    assert_eq!(disk.sources[0].path, "blaster/rival.chd");
 }

@@ -79,7 +79,9 @@ fn payload_matches(dat: &ParsedDat, entry: &Entry, sums: &Checksums) -> Vec<RomR
 fn holds_what_its_payload_matches(dat: &Path, set: &Path, evidence: AuditEvidence) -> usize {
     let (report, reads) = audit(dat, set, evidence);
     let parsed = ParsedDat::read(dat).unwrap();
-    let matches = Matches::new(&parsed, &report.entries, |e| read_of(&reads, e));
+    let matches = Matches::new(&parsed, &report.entries, |e| {
+        read_of(&reads, e).map(stage_select_engine::matched::Payload::read)
+    });
     let mut fewer = 0;
     for entry in report
         .entries
