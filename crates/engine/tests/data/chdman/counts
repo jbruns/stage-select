@@ -1,0 +1,10 @@
+#!/bin/sh
+# A chdman that, while it runs, leaves a file named for its process in `running`, in the folder above the one it runs
+# in, and adds a line to `seen` there with how many it found running, its own among them. It runs until `held` is gone
+# from that folder, and a moment more, then exits without a verdict on the CHD.
+mkdir -p ../running
+touch "../running/$$"
+ls ../running | wc -l >> ../seen
+while [ -e ../held ]; do sleep 0.05; done
+sleep 0.2
+rm "../running/$$"

@@ -3,8 +3,8 @@
 //! An archive's header is read first, within a bound, and judged without decoding: one that is encrypted, uses a
 //! method other than LZMA, LZMA2 or zstd (and their filters), or declares a dictionary larger than the Operator's
 //! limit is refused before any dictionary is allocated. Only then is it decoded, one block at a time, inside a
-//! [`Gate`] that bounds how many archives decode at once across every job; each member streams through the hasher or
-//! the writer and nothing decoded is kept.
+//! [`Gate`] that bounds how many archives decode, and chdman processes run, at once across every job; each member
+//! streams through the hasher or the writer and nothing decoded is kept.
 
 mod header;
 mod zstd;
@@ -54,8 +54,13 @@ pub fn is_7z(file: &File) -> io::Result<bool> {
     Ok(head == SIGNATURE)
 }
 
-/// How many 7z archives may decode at once: one per permit, whichever job decodes them. Its size can change while
-/// archives decode, from the next archive.
+/// How many 7z archives may decode, and chdman processes run, at once: one per permit, whichever job decodes or runs
+/// them, of either kind (ADR 0018, amended 2026-12-07). Its size can change while they work, from the next one.
+///
+/// A thread holds at most one permit of the gate: one asked for while the thread holds another shares it, so a thread
+/// never waits on the gate for a second permit, which a gate of one would never give. A permit is waited for only by
+/// a thread that holds no reader permit; one that holds a reader permit may only take a free one, with
+/// [`Gate::try_enter`]. So the waits go one way, gate then reader then hash worker ([`crate::meter`]).
 #[derive(Debug)]
 pub struct Gate {
     permits: Pool,
@@ -63,11 +68,48 @@ pub struct Gate {
     blocks: AtomicUsize,
 }
 
-/// One archive's turn to decode, given back when dropped.
-pub type Permit<'a> = crate::pool::Permit<'a>;
+thread_local! {
+    /// How many [`Permit`]s this thread holds, every one of them sharing one permit of a gate.
+    static TURNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// One archive's turn to decode, or one chdman's to run, given back when the last [`Permit`] of the thread sharing it
+/// drops.
+#[derive(Debug)]
+#[must_use = "a permit is given back as soon as it drops"]
+pub struct Permit<'a> {
+    _permit: Option<crate::pool::Permit<'a>>,
+    /// [`TURNS`] is this thread's: the permit stays on it.
+    _here: std::marker::PhantomData<*const ()>,
+}
+
+impl<'a> Permit<'a> {
+    /// A share of the permit this thread holds, if it holds one.
+    fn share() -> Option<Permit<'a>> {
+        (TURNS.get() > 0).then(|| Permit::hold(None))
+    }
+
+    fn hold(permit: Option<crate::pool::Permit<'a>>) -> Permit<'a> {
+        TURNS.set(TURNS.get() + 1);
+        Permit {
+            _permit: permit,
+            _here: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        debug_assert!(
+            self._permit.is_none() || TURNS.get() == 1,
+            "a gate permit's shares drop before it, as their scopes nest"
+        );
+        TURNS.set(TURNS.get() - 1);
+    }
+}
 
 impl Gate {
-    /// A gate letting `permits` archives decode at once; at least one.
+    /// A gate letting `permits` archives decode, or chdman processes run, at once; at least one.
     pub fn new(permits: usize) -> Gate {
         Gate {
             permits: Pool::new(permits),
@@ -76,23 +118,43 @@ impl Gate {
         }
     }
 
-    /// Lets `permits` archives decode at once, at least one, from the next archive.
+    /// Lets `permits` archives decode, or chdman processes run, at once, at least one, from the next to start.
     pub fn set_permits(&self, permits: usize) {
         self.permits.set_limit(permits);
     }
 
-    /// How many archives may decode at once now.
+    /// How many archives may decode, or chdman processes run, at once now.
     pub fn permits(&self) -> usize {
         self.permits.limit()
     }
 
-    /// Waits for a free permit and takes it.
+    /// Waits for a free permit and takes it, or shares the one this thread holds.
     pub fn enter(&self) -> Permit<'_> {
+        self.enter_unless(|| false)
+            .expect("a wait that is never stopped ends with a permit")
+    }
+
+    /// As [`Gate::enter`], unless `stop` says to give up the wait first: then none.
+    pub fn enter_unless(&self, stop: impl Fn() -> bool) -> Option<Permit<'_>> {
+        if let Some(share) = Permit::share() {
+            return Some(share);
+        }
         debug_assert!(
             !crate::meter::ReaderPermit::on_this_thread(),
-            "the 7z gate is entered before a reader permit is taken, never after"
+            "the archive gate is waited for before a reader permit is taken, never after"
         );
-        self.permits.enter()
+        self.permits
+            .enter_unless(stop)
+            .map(|p| Permit::hold(Some(p)))
+    }
+
+    /// Takes a free permit, or shares the one this thread holds, without waiting: none when every permit is taken or
+    /// another waits for one. A thread holding a reader permit takes one only so.
+    pub fn try_enter(&self) -> Option<Permit<'_>> {
+        if let Some(share) = Permit::share() {
+            return Some(share);
+        }
+        self.permits.try_enter().map(|p| Permit::hold(Some(p)))
     }
 
     /// The most permits ever taken at once.
@@ -100,7 +162,7 @@ impl Gate {
         self.permits.most_at_once()
     }
 
-    /// How many archives wait for a permit now.
+    /// How many archives or chdman processes wait for a permit now.
     pub fn waiting(&self) -> usize {
         self.permits.waiting()
     }

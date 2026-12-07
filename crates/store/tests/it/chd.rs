@@ -639,6 +639,59 @@ fn a_build_you_cancel_while_chdman_runs_stops_it_and_leaves_no_work_space() {
 
 #[cfg(unix)]
 #[test]
+fn a_build_runs_chdman_only_within_a_permit_of_the_archive_gate_7z_decoding_shares() {
+    let root = tempfile::tempdir().unwrap();
+    // Each run adds a line to `seen` in the store's scratch directory, above the folder it runs in.
+    let fake = fake_chdman(root.path(), "counts");
+    let env = Env::new(Some(&fake));
+    let seen = env
+        .tmp
+        .path()
+        .join("store")
+        .join(stage_select_store::TMP)
+        .join("seen");
+    let (folder, selection) = env.folder(&[CD]);
+    let plan = env.plan(&folder, selection);
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    let gate = env.store.archive_gate_seam();
+    assert_eq!(gate.permits(), 1, "the default pace's share of 2");
+
+    // As a 7z decoding holds it.
+    let decoding = gate.enter();
+    let ended = std::thread::scope(|scope| {
+        let running = scope.spawn(|| env.store.run_build_job(job.id, None));
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while gate.waiting() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the build never waited for the gate"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !seen.exists(),
+            "chdman ran while a 7z held the gate's only permit"
+        );
+        drop(decoding);
+        running.join().unwrap().unwrap()
+    });
+
+    // The fake makes no CHD, so the disc fails once chdman has run, once.
+    assert_eq!(std::fs::read_to_string(&seen).unwrap().trim(), "1");
+    assert_eq!(gate.most_at_once(), 1);
+    assert_eq!(
+        only_item(&env, &ended).state,
+        ItemState::Failed,
+        "{ended:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_pace_changed_during_a_build_reaches_its_next_chd_but_not_the_one_compressing() {
     let root = tempfile::tempdir().unwrap();
     let (log, held) = (root.path().join("args"), root.path().join("held"));

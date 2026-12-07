@@ -124,7 +124,7 @@ pub struct HostCeilings {
     /// Payload readers on each Root that sets none of its own: only ever the Operator's, as each Root is measured
     /// on its own.
     pub readers: Ceiling,
-    /// 7z archives decoded at once.
+    /// 7z archives decoded and chdman processes run at once, of either kind: one pool.
     pub archive_workers: Ceiling,
 }
 

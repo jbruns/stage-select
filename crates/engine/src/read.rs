@@ -11,8 +11,16 @@
 //! payload, and then waits only for that payload's reader, which already holds its own. So no worker holding a hash
 //! worker permit ever waits for a reader permit, and Jobs sharing both pools can't deadlock. Jobs that read a Root
 //! without this pipeline take the same Root's permits through their [`Tally`] (see [`crate::meter`]), one at a time.
+//!
+//! A file chdman may read, a Disk's CHD or a placed CHD in an Audit that reads payloads, is read within a permit of
+//! the archive gate chdman runs in ([`crate::sevenz::Gate`]), which 7z decoding shares. Its reader, holding a reader
+//! permit, takes a gate permit only if one is free, and never waits for one, as a 7z decoder holding a gate permit may
+//! wait for a reader permit. Otherwise it puts the file off and reads on, so the files behind it aren't held up. Once
+//! no file is left to start, each reader takes the files put off, one at a time: it waits for a gate permit holding
+//! nothing, then for a reader permit, in the order every Job takes them.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
@@ -260,6 +268,8 @@ struct Crew<'a> {
     hashers: AtomicUsize,
     /// Hash workers started that hold no payload.
     hashers_free: AtomicUsize,
+    /// The files put off until a gate permit is free, as [`Crew::read`] says.
+    put_off: Mutex<VecDeque<usize>>,
     /// Why the Job stopped before every file was read.
     stopped: Mutex<Option<String>>,
     stopping: AtomicBool,
@@ -347,6 +357,9 @@ impl<'a> Crew<'a> {
         }
     }
 
+    /// Reads files in turn until none is left: each file not yet started, else one put off. A file chdman may read
+    /// whose gate has no free permit is put off, so that the files behind it are read meanwhile; once no file is left
+    /// to start, it is read with a gate permit waited for before its reader permit (see the module's note).
     fn read<'s, 'e>(&'s self, s: &'s std::thread::Scope<'s, 'e>, jobs: SyncSender<HashJob>) {
         let files = self.files;
         let all_read = || self.next.load(Ordering::SeqCst) >= files.len() || self.is_stopping();
@@ -358,33 +371,75 @@ impl<'a> Crew<'a> {
                 self.pools.readers.enter_unless(all_read)
             };
             self.readers_waiting.fetch_sub(1, Ordering::SeqCst);
-            let Some(_permit) = permit else { break };
-            // So that the file's reads don't ask the Root's pool for a second permit.
-            let _held = ReaderPermit::held();
-            let i = self.next.fetch_add(1, Ordering::SeqCst);
-            let Some(file) = files.get(i) else { break };
-            if i + 1 < files.len() {
-                self.start_reader_if_room(s, &jobs);
-            }
-            let hand = |job: HashJob| {
-                // The first starts however full the pool is: a payload handed over with none running would wait for
-                // ever.
-                if self.hashers.load(Ordering::SeqCst) == 0 || Crew::has_room(self.pools.hashers) {
-                    self.start_hasher_unless_one_is_free(s);
+            if let Some(_permit) = permit {
+                // So that the file's reads don't ask the Root's pool for a second permit.
+                let _held = ReaderPermit::held();
+                let i = self.next.fetch_add(1, Ordering::SeqCst);
+                if let Some(file) = files.get(i) {
+                    if i + 1 < files.len() {
+                        self.start_reader_if_room(s, &jobs);
+                    }
+                    let gate = chdman_gate(file, self.how);
+                    let turn = gate.and_then(|gate| gate.try_enter());
+                    if gate.is_some() && turn.is_none() {
+                        self.lock_put_off().push_back(i);
+                    } else {
+                        self.read_one(s, &jobs, i, file);
+                    }
+                    drop(turn);
+                    self.readers_waiting.fetch_add(1, Ordering::SeqCst);
+                    continue;
                 }
-                jobs.send(job).is_ok()
-            };
-            let _active = self.how.tally.job().map(JobMeter::reading);
-            let read = read_or_reuse(file, self.how, &hand);
-            self.results.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(read);
-            let files_done = self.done.fetch_add(1, Ordering::SeqCst) + 1;
-            if let Some(progress) = self.progress {
-                progress(Progress {
-                    files_done,
-                    files_total: files.len(),
-                });
             }
+            // No file is left to start: the files put off, each with its gate permit taken before its reader
+            // permit, holding neither while it waits for the gate.
+            let Some(i) = self.lock_put_off().pop_front() else {
+                break;
+            };
+            let gate =
+                chdman_gate(&files[i], self.how).expect("only a file chdman may read is put off");
+            let stopping = || self.is_stopping();
+            let Some(_turn) = gate.enter_unless(stopping) else {
+                break;
+            };
+            let Some(_permit) = self.pools.readers.enter_unless(stopping) else {
+                break;
+            };
+            let _held = ReaderPermit::held();
+            self.read_one(s, &jobs, i, &files[i]);
             self.readers_waiting.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn lock_put_off(&self) -> std::sync::MutexGuard<'_, VecDeque<usize>> {
+        self.put_off.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reads `file`, the `i`th, holding a reader permit, and records its read and the Job's progress.
+    fn read_one<'s, 'e>(
+        &'s self,
+        s: &'s std::thread::Scope<'s, 'e>,
+        jobs: &SyncSender<HashJob>,
+        i: usize,
+        file: &ToRead,
+    ) {
+        let hand = |job: HashJob| {
+            // The first starts however full the pool is: a payload handed over with none running would wait for
+            // ever.
+            if self.hashers.load(Ordering::SeqCst) == 0 || Crew::has_room(self.pools.hashers) {
+                self.start_hasher_unless_one_is_free(s);
+            }
+            jobs.send(job).is_ok()
+        };
+        let _active = self.how.tally.job().map(JobMeter::reading);
+        let read = read_or_reuse(file, self.how, &hand);
+        self.results.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(read);
+        let files_done = self.done.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(progress) = self.progress {
+            progress(Progress {
+                files_done,
+                files_total: self.files.len(),
+            });
         }
     }
 
@@ -473,6 +528,7 @@ fn read_counting_threads(
         readers_waiting: AtomicUsize::new(1),
         hashers: AtomicUsize::new(0),
         hashers_free: AtomicUsize::new(0),
+        put_off: Mutex::default(),
         stopped: Mutex::new(None),
         stopping: AtomicBool::new(false),
         refuse,
@@ -502,6 +558,20 @@ fn read_counting_threads(
         .map(|r| r.expect("every file is read"))
         .collect();
     Ok((results, started))
+}
+
+/// The archive gate chdman runs in when it reads `file`, if it may: a placed CHD, or a Disk's CHD, in an Audit that
+/// reads payloads, with chdman to run. A quick Audit runs no chdman.
+fn chdman_gate<'h>(file: &'h ToRead, how: How<'h>) -> Option<&'h crate::sevenz::Gate> {
+    if how.evidence == AuditEvidence::Quick {
+        return None;
+    }
+    let audit = match &file.chd {
+        Some(chd) => &chd.audit,
+        None if file.disk => how.disks?,
+        None => return None,
+    };
+    audit.chdman.as_ref().ok().map(|chdman| &*chdman.gate)
 }
 
 /// Reuses the file's earlier read if it passes the change test; else claims a ZIP archive's members in a quick

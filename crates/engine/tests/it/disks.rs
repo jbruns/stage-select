@@ -7,10 +7,11 @@
 //! missing they are skipped, except in CI, where they fail.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::common::*;
 use stage_select_engine::chd::{Chdman, Unverified};
+use stage_select_engine::sevenz::Gate;
 use stage_select_engine::{
     AuditEvidence, ChdAudit, Entry, EvidenceLevel, Finding, Game, GameStatus, ONE_WORKER_EACH,
     Options, PayloadRead, PayloadReads, Report, Reuse, audit_with,
@@ -32,12 +33,18 @@ fn chdman() -> Option<PathBuf> {
 
 /// How an Audit runs `program` as chdman, extracting into `tmp`.
 fn chd_audit(program: &Path, tmp: &Path) -> ChdAudit {
+    gated_chd_audit(program, tmp, Arc::new(Gate::new(1)))
+}
+
+/// As [`chd_audit`], each run within a permit of `gate`.
+fn gated_chd_audit(program: &Path, tmp: &Path, gate: Arc<Gate>) -> ChdAudit {
     ChdAudit {
         chdman: Ok(Chdman {
             program: program.to_owned(),
             threads: None,
             deadline: Default::default(),
             tally: Default::default(),
+            gate,
         }),
         limits: Default::default(),
         tmp: tmp.to_owned(),
@@ -625,4 +632,158 @@ fn a_real_delta_chd_is_unreadable_however_it_is_audited() {
             .unwrap()
             .contains(&format!("blaster.chd of blaster (SHA-1 {parent_sha1})"))
     );
+}
+
+/// `n` machines, `disk00` on, each with a ROM in its ZIP and a Disk in its folder, whose CHD holds what chdman can't
+/// verify; their ListXML.
+fn many_disks(f: &Fixture, n: u8) -> PathBuf {
+    let names: Vec<String> = (0..n).map(|i| format!("disk{i:02}")).collect();
+    let bodies: Vec<String> = names
+        .iter()
+        .zip(0..n)
+        .map(|(name, i)| {
+            write_zip(
+                &f.set_path(&format!("{name}.zip")),
+                &[("prog.u1", name.as_bytes())],
+            );
+            write_file(
+                &f.set_path(&format!("{name}/{name}.chd")),
+                &synthetic_chd(5, &sha(i), None),
+            );
+            format!(
+                r#"    <rom name="prog.u1" size="{}" crc="{:08x}"/>
+    <disk name="{name}" sha1="{}" region="ide:0:hdd" index="0" writable="no"/>"#,
+                name.len(),
+                crc32fast::hash(name.as_bytes()),
+                sha(i)
+            )
+        })
+        .collect();
+    let machines: Vec<(&str, &str, &str)> = names
+        .iter()
+        .zip(&bodies)
+        .map(|(name, body)| (name.as_str(), "", body.as_str()))
+        .collect();
+    listxml(f.dat_dir.path(), &machines)
+}
+
+/// How many chdman runs each of the fake `counts` found running as it started, itself among them, from `seen` in
+/// `tmp`.
+fn counted(tmp: &Path) -> Vec<usize> {
+    std::fs::read_to_string(tmp.join("seen"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_full_audit_runs_no_more_chdman_at_once_than_the_archive_gate_has_permits_whatever_its_readers()
+{
+    let f = Fixture::new();
+    let dat = many_disks(&f, 12);
+    let tmp = tempfile::tempdir().unwrap();
+    let gate = Arc::new(Gate::new(2));
+    let disks = gated_chd_audit(&fake("counts"), tmp.path(), gate.clone());
+
+    let report = audit_with(
+        &dat,
+        f.set.path(),
+        &Options {
+            file: "mame.xml".into(),
+            confine: None,
+            workers: stage_select_engine::Workers {
+                readers: 8,
+                hashers: 2,
+            },
+            pools: None,
+            progress: None,
+            evidence: AuditEvidence::Full,
+            reads: None,
+            tally: Default::default(),
+            placed: &[],
+            disks: Some(&disks),
+        },
+    )
+    .unwrap();
+
+    let seen = counted(tmp.path());
+    assert_eq!(seen.len(), 12, "chdman ran once for each CHD: {seen:?}");
+    assert!(seen.iter().all(|&n| (1..=2).contains(&n)), "{seen:?}");
+    assert!(gate.most_at_once() <= 2);
+    for i in 0..12 {
+        let disk = entry(&report, &format!("disk{i:02}/disk{i:02}.chd"));
+        assert_eq!(disk.finding, Finding::Unreadable, "{disk:?}");
+        assert_eq!(
+            entry(&report, &format!("disk{i:02}.zip")).finding,
+            Finding::Matched
+        );
+    }
+}
+
+#[test]
+fn readers_read_on_past_chds_waiting_for_the_archive_gate() {
+    let f = Fixture::new();
+    let dat = many_disks(&f, 4);
+    let tmp = tempfile::tempdir().unwrap();
+    // The first chdman runs until `held` is gone, keeping the gate's only permit.
+    let held = tmp.path().join("held");
+    std::fs::write(&held, "").unwrap();
+    let gate = Arc::new(Gate::new(1));
+    let disks = gated_chd_audit(&fake("counts"), tmp.path(), gate.clone());
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let progress = |p: stage_select_engine::Progress| {
+        done.fetch_max(p.files_done, std::sync::atomic::Ordering::SeqCst);
+    };
+
+    let report = std::thread::scope(|s| {
+        let audit = s.spawn(|| {
+            audit_with(
+                &dat,
+                f.set.path(),
+                &Options {
+                    file: "mame.xml".into(),
+                    confine: None,
+                    workers: stage_select_engine::Workers {
+                        readers: 3,
+                        hashers: 1,
+                    },
+                    pools: None,
+                    progress: Some(&progress),
+                    evidence: AuditEvidence::Full,
+                    reads: None,
+                    tally: Default::default(),
+                    placed: &[],
+                    disks: Some(&disks),
+                },
+            )
+            .unwrap()
+        });
+        // Lets chdman finish however this ends, so that a failed assertion doesn't leave the audit waiting.
+        struct Release<'p>(&'p Path);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(self.0);
+            }
+        }
+        let release = Release(&held);
+        // Every ZIP is read, and the CHDs behind the gate put off, while the first chdman holds it: 4 ZIPs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while done.load(std::sync::atomic::Ordering::SeqCst) < 4 || counted(tmp.path()).is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the ZIPs waited behind the CHDs"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(counted(tmp.path()).len(), 1, "only one chdman ran");
+        drop(release);
+        audit.join().unwrap()
+    });
+
+    let seen = counted(tmp.path());
+    assert_eq!(seen, [1, 1, 1, 1]);
+    assert_eq!(gate.most_at_once(), 1);
+    assert_eq!(report.entries.len(), 8);
 }

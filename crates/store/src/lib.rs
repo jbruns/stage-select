@@ -620,6 +620,24 @@ impl Store {
         )
     }
 
+    /// chdman to run, as [`Store::chdman`] finds it, compressing with `threads`, counting what it reads and writes to
+    /// `tally`, each run within a permit of the archive gate 7z decoding shares (ADR 0018), and within the default
+    /// deadline until one is set for its disc. Every chdman the store runs is made here.
+    pub(crate) fn chdman_with(
+        &self,
+        threads: Option<usize>,
+        tally: stage_select_engine::meter::Tally,
+    ) -> std::result::Result<stage_select_engine::chd::Chdman, String> {
+        self.chdman()
+            .map(|program| stage_select_engine::chd::Chdman {
+                program,
+                threads,
+                deadline: Default::default(),
+                tally,
+                gate: self.archive_gate().clone(),
+            })
+    }
+
     /// The bounds a 7z decodes within: the store's one gate, sized by the pace's share of the archive workers Ceiling,
     /// and the dictionary limit in the settings; its bytes read are counted to `read`.
     pub(crate) fn decoding<'a>(
@@ -786,6 +804,14 @@ impl Store {
     pub fn meter_outside_jobs(&self, job: Option<i64>) {
         *self.outside_jobs.lock().unwrap_or_else(|e| e.into_inner()) =
             job.map_or_else(Default::default, |job| self.meter.job(job).tally(None));
+    }
+
+    /// The archive gate every 7z decodes and every chdman runs through, to hold its permits as a decode would. Only
+    /// with the `test-seams` feature.
+    #[cfg(feature = "test-seams")]
+    #[doc(hidden)]
+    pub fn archive_gate_seam(&self) -> &stage_select_engine::sevenz::Gate {
+        self.archive_gate()
     }
 
     /// Where what the store reads for no Job is counted: see [`Store::meter_outside_jobs`].
