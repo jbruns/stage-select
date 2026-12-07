@@ -3,7 +3,7 @@
 //! needs every Game listing an identical ROM, such as a Repair looking for each file a Game's ROM can be copied from,
 //! asks the DAT here, as the Audit matched the payload ([`crate::audit_with`]'s `classify`), never the Entry.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::dat::{Dat, DumpStatus, Rom};
 use crate::payload::Checksums;
@@ -35,10 +35,7 @@ impl Payload {
             return None;
         }
         let claim = (entry.evidence.as_ref()).is_some_and(|e| e.level == EvidenceLevel::Claim);
-        let listed: Vec<&Rom> = (entry.roms.iter())
-            .filter_map(|r| rom_named(dat, &r.game, &r.name))
-            .map(|r| &dat.roms[r])
-            .collect();
+        let listed = listed(dat, entry);
         let Some(first) = listed.first() else {
             return read.map(|sums| Payload::Read {
                 size: sums.size,
@@ -73,6 +70,8 @@ impl Payload {
     /// alike; for a claim, the same size and CRC32; for a Disk, its SHA-1. A nodump ROM is never any payload
     /// (ADR 0025).
     pub fn is(&self, rom: &Rom) -> bool {
+        #[cfg(feature = "test-seams")]
+        CHECKS.with(|n| n.set(n.get() + 1));
         let same = |ours: &Option<String>, its: &Option<String>| match (ours, its) {
             (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
             _ => true,
@@ -121,6 +120,55 @@ impl Payload {
     }
 }
 
+/// The ROMs `entry` lists, each the first that isn't nodump of those its Game lists under its name: what it matched.
+/// Its ROMs are grouped by name and each name's ROMs found once, so that an Entry listing the ROM every Game of a
+/// family lists costs as many steps as it lists, not that many for each.
+fn listed<'d>(dat: &'d Dat, entry: &Entry) -> Vec<&'d Rom> {
+    let mut games_by_name: Vec<(&str, HashSet<&str>)> = Vec::new();
+    let mut at: HashMap<&str, usize> = HashMap::new();
+    for r in &entry.roms {
+        let n = *at.entry(&r.name).or_insert_with(|| {
+            games_by_name.push((&r.name, HashSet::new()));
+            games_by_name.len() - 1
+        });
+        games_by_name[n].1.insert(&r.game);
+    }
+    let mut listed = Vec::new();
+    for (name, games) in games_by_name {
+        let mut found: HashSet<usize> = HashSet::new();
+        for &r in dat.roms_named(name) {
+            let rom = &dat.roms[r];
+            if rom.status != DumpStatus::NoDump
+                && games.contains(dat.games[rom.game].as_str())
+                && found.insert(rom.game)
+            {
+                listed.push(rom);
+            }
+        }
+    }
+    listed
+}
+
+/// The ROMs of Game `g`, by their indices: a DAT lists each Game's ROMs together, in the order of its Games.
+fn roms_of_game(dat: &Dat, g: usize) -> std::ops::Range<usize> {
+    let roms = &dat.roms;
+    roms.partition_point(|rom| rom.game < g)..roms.partition_point(|rom| rom.game <= g)
+}
+
+#[cfg(feature = "test-seams")]
+thread_local! {
+    /// How many times [`Payload::is`] has run on this thread.
+    static CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times [`Payload::is`] has run on this thread: what a test bounds the growth of a lookup by. Only with the
+/// `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn payload_checks_on_this_thread() -> u64 {
+    CHECKS.with(std::cell::Cell::get)
+}
+
 /// Whether a Finding says the Entry's payload matched a ROM.
 pub fn matched(finding: Finding) -> bool {
     matches!(
@@ -129,18 +177,24 @@ pub fn matched(finding: Finding) -> bool {
     )
 }
 
-/// The ROM of `dat` that Game `game` lists as `name`: the first, where it lists more than one so.
-pub fn rom_named(dat: &Dat, game: &str, name: &str) -> Option<usize> {
-    roms_named(dat, game, name).next()
-}
-
 /// Each ROM of `dat` that Game `game` lists as `name`, in DAT order: what an Entry listing that Game and name may be.
 pub fn roms_named<'d>(
     dat: &'d Dat,
     game: &'d str,
     name: &'d str,
 ) -> impl Iterator<Item = usize> + 'd {
-    (dat.roms_named(name).iter().copied()).filter(move |&r| dat.games[dat.roms[r].game] == game)
+    // Whichever is fewer: the ROMs with the name, or the Game's.
+    let named = dat.roms_named(name);
+    let of_game = dat.game_index(game).map(|g| roms_of_game(dat, g));
+    let (by_name, by_game) = match of_game {
+        Some(of_game) if of_game.len() < named.len() => (None, Some(of_game)),
+        Some(_) => (Some(named), None),
+        None => (None, None),
+    };
+    let by_name = (by_name.into_iter().flatten().copied())
+        .filter(move |&r| dat.games[dat.roms[r].game] == game);
+    let by_game = (by_game.into_iter().flatten()).filter(move |&r| dat.roms[r].name == name);
+    by_name.chain(by_game)
 }
 
 /// Whether `entry`, whose payload is `payload`, holds ROM `rom` of `dat` as the Audit matched it: its payload is the
@@ -339,10 +393,7 @@ impl<'d> Matches<'d> {
     /// Whether `entry` holds a ROM of Game `game`, by its index.
     pub fn holds_of(&self, entry: &Entry, game: usize) -> bool {
         self.payload(entry).is_some_and(|p| {
-            let roms = &self.dat.roms;
-            let from = roms.partition_point(|rom| rom.game < game);
-            let to = roms.partition_point(|rom| rom.game <= game);
-            roms[from..to].iter().any(|rom| holds(entry, p, rom))
+            (roms_of_game(self.dat, game)).any(|r| holds(entry, p, &self.dat.roms[r]))
         })
     }
 

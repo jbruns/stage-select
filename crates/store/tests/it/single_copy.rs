@@ -999,7 +999,7 @@ fn a_game_placed_by_a_copy_leaves_its_source_set_unchanged() {
 }
 
 #[test]
-fn a_game_converted_as_it_is_placed_leaves_its_source_set_unchanged() {
+pub(crate) fn a_game_converted_as_it_is_placed_leaves_its_source_set_unchanged() {
     let (env, at) = place_then_walk(
         |env| {
             pong_zip(env);
@@ -1415,7 +1415,7 @@ fn a_copy_the_service_stopped_in_leaves_exactly_one_recorded_copy() {
 }
 
 #[test]
-fn a_conversion_the_service_stopped_in_leaves_exactly_one_recorded_copy() {
+pub(crate) fn a_conversion_the_service_stopped_in_leaves_exactly_one_recorded_copy() {
     stopped_placement(
         StorageFormat::Loose,
         false,
@@ -2315,7 +2315,7 @@ fn placing_in_one_folder_leaves_another_built_from_an_earlier_audit_fresh() {
 }
 
 #[test]
-fn converting_a_game_whose_rom_another_game_shares_leaves_the_folder_fresh() {
+pub(crate) fn converting_a_game_whose_rom_another_game_shares_leaves_the_folder_fresh() {
     let env = Env::with(&[
         ("Pong (USA)", vec![rom("Pong (USA).a26", b"same")]),
         ("Combat (USA)", vec![rom("Combat (USA).a26", b"same")]),

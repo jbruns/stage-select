@@ -476,8 +476,10 @@ fn copies_by_rom<'a>(
 struct CopiesByRom<'a, T> {
     layout_index: &'a LayoutIndex<'a>,
     holding: Holding<(usize, T)>,
-    /// Under a Set Layout, the ROMs that are one ([`LayoutIndex::same`]), by the ROM they are one as.
-    ones: HashMap<usize, Vec<usize>>,
+    /// Under a Set Layout, what is filed with each Entry, in the order filed, under each ROM a ROM it holds is one as
+    /// ([`OneRom::Root`]): an Entry holding a ROM every Game of a family lists is filed once, under the one ROM they
+    /// are, so that looking it up doesn't look up each of them.
+    by_root: HashMap<usize, Vec<T>>,
 }
 
 impl<'a, T: Copy> CopiesByRom<'a, T> {
@@ -486,12 +488,18 @@ impl<'a, T: Copy> CopiesByRom<'a, T> {
         matches: &Matches,
         entries: impl IntoIterator<Item = (&'a Entry, T)>,
     ) -> Self {
-        let mut ones: HashMap<usize, Vec<usize>> = HashMap::new();
+        let entries: Vec<(&Entry, T)> = entries.into_iter().collect();
+        let mut by_root: HashMap<usize, Vec<T>> = HashMap::new();
         if layout_index.has_layout() {
-            for r in 0..layout_index.dat.roms.len() {
-                let (game, name) = layout_index.key(r);
-                if let Some(root) = layout_index.root(game, name) {
-                    ones.entry(root).or_default().push(r);
+            for &(entry, at) in &entries {
+                let roots: BTreeSet<usize> = (matches.roms(entry).into_iter())
+                    .filter_map(|r| {
+                        let (game, name) = layout_index.key(r);
+                        layout_index.root(game, name)
+                    })
+                    .collect();
+                for root in roots {
+                    by_root.entry(root).or_default().push(at);
                 }
             }
         }
@@ -500,7 +508,7 @@ impl<'a, T: Copy> CopiesByRom<'a, T> {
             holding: matches.holding(
                 (entries.into_iter().enumerate()).map(|(n, (entry, at))| (entry, (n, at))),
             ),
-            ones,
+            by_root,
         }
     }
 
@@ -508,16 +516,17 @@ impl<'a, T: Copy> CopiesByRom<'a, T> {
     /// each, in the order filed.
     fn of(&self, (game, rom): (&str, &str)) -> Vec<T> {
         let dat = self.layout_index.dat;
-        let roms: Vec<usize> = match self.layout_index.one_rom((game, rom)) {
-            OneRom::Root(root) => self.ones.get(&root).cloned().unwrap_or_default(),
-            OneRom::Named(..) => roms_named(dat, game, rom).collect(),
-        };
-        let mut found: Vec<(usize, T)> = (roms.iter())
-            .flat_map(|&r| self.holding.of(&dat.roms[r]).copied())
-            .collect();
-        found.sort_by_key(|(n, _)| *n);
-        found.dedup_by_key(|(n, _)| *n);
-        found.into_iter().map(|(_, at)| at).collect()
+        match self.layout_index.one_rom((game, rom)) {
+            OneRom::Root(root) => self.by_root.get(&root).cloned().unwrap_or_default(),
+            OneRom::Named(..) => {
+                let mut found: Vec<(usize, T)> = roms_named(dat, game, rom)
+                    .flat_map(|r| self.holding.of(&dat.roms[r]).copied())
+                    .collect();
+                found.sort_by_key(|(n, _)| *n);
+                found.dedup_by_key(|(n, _)| *n);
+                found.into_iter().map(|(_, at)| at).collect()
+            }
+        }
     }
 }
 
@@ -4565,5 +4574,136 @@ mod tests {
             .map(|(path, _)| *path)
             .collect();
         assert_eq!(of_p7, ["p7.zip", "stray.bin"]);
+    }
+
+    /// A BIOS of `bios` ROMs and `games` Games on it, and a non-merged Source Set of them: each Game's ZIP holds every
+    /// BIOS ROM, Matched, listing every ROM its payload matches, as an Audit lists them today.
+    fn bios_family(games: usize, bios: usize) -> (Dat, Vec<Entry>) {
+        let payload = |n: usize| format!("bios rom {n}").into_bytes();
+        let roms = |merge: bool| -> String {
+            (0..bios)
+                .map(|n| {
+                    let name = format!("bios{n}.bin");
+                    mame_rom_xml(&name, merge.then_some(name.as_str()), &payload(n))
+                })
+                .collect()
+        };
+        let mut machines = vec![("acmebios".to_owned(), r#"isbios="yes""#, roms(false))];
+        machines.extend((0..games).map(|g| (format!("g{g}"), r#"romof="acmebios""#, roms(true))));
+        let machines: Vec<(&str, &str, &str)> = (machines.iter())
+            .map(|(name, attrs, body)| (name.as_str(), *attrs, body.as_str()))
+            .collect();
+        let dat = Dat::parse(listxml(&machines).as_bytes(), Path::new("mame.xml")).unwrap();
+        let mut entries = Vec::new();
+        for g in 0..games {
+            for n in 0..bios {
+                let name = format!("bios{n}.bin");
+                let mut e = entry(
+                    &format!("g{g}.zip"),
+                    Finding::Matched,
+                    &format!("g{g}"),
+                    &name,
+                );
+                e.member = Some(name.clone());
+                e.roms = (machines.iter())
+                    .map(|(game, ..)| RomRef {
+                        game: (*game).into(),
+                        name: name.clone(),
+                    })
+                    .collect();
+                entries.push(e);
+            }
+        }
+        (dat, entries)
+    }
+
+    /// How many payload checks working out every copy of each Game's BIOS ROMs under a Set Layout takes, as a plan
+    /// does for each Game: from the Audit's Entries, to the copies of every ROM.
+    fn bios_copies_checks(games: usize, bios: usize) -> u64 {
+        let (dat, entries) = bios_family(games, bios);
+        let from = stage_select_engine::matched::payload_checks_on_this_thread();
+        let matches = Matches::new(&dat, &entries, |_| None);
+        let mut by_path: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+        for e in &entries {
+            by_path.entry(&e.path).or_default().push(e);
+        }
+        let usable: BTreeMap<&str, Usable> = (by_path.into_iter())
+            .map(|(path, entries)| {
+                let unreadable = false;
+                (
+                    path,
+                    Usable {
+                        entries,
+                        unreadable,
+                    },
+                )
+            })
+            .collect();
+        let storage = Storage {
+            set_layout: Some(SetLayout::NonMerged),
+            ..Storage::default()
+        };
+        let index = LayoutIndex::of(&dat, storage, &HashMap::new());
+        let copies = copies_by_rom(&usable, &index, &matches, |_, _| true);
+        for g in 0..games {
+            for n in 0..bios {
+                let (game, name) = (format!("g{g}"), format!("bios{n}.bin"));
+                assert_eq!(copies.of((&game, &name)).len(), games);
+            }
+        }
+        stage_select_engine::matched::payload_checks_on_this_thread() - from
+    }
+
+    #[test]
+    fn every_copy_of_a_bios_rom_a_family_shares_is_found_in_time_that_grows_as_its_copies_do() {
+        // Each of g Games' g BIOS ROM copies are found for each Game: g * g at best, and doubling g quadruples it.
+        let (small, large) = (bios_copies_checks(20, 3), bios_copies_checks(40, 3));
+        assert!(
+            large < small * 5,
+            "{small} checks for 20 Games, {large} for 40"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn zz_timing() {
+        let (dat, entries) = bios_family(281, 30);
+        let t = std::time::Instant::now();
+        let matches = Matches::new(&dat, &entries, |_| None);
+        let new = t.elapsed();
+        let mut by_path: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+        for e in &entries {
+            by_path.entry(&e.path).or_default().push(e);
+        }
+        let usable: BTreeMap<&str, Usable> = (by_path.into_iter())
+            .map(|(path, entries)| {
+                (
+                    path,
+                    Usable {
+                        entries,
+                        unreadable: false,
+                    },
+                )
+            })
+            .collect();
+        let storage = Storage {
+            set_layout: Some(SetLayout::NonMerged),
+            ..Storage::default()
+        };
+        let index = LayoutIndex::of(&dat, storage, &HashMap::new());
+        let t = std::time::Instant::now();
+        let copies = copies_by_rom(&usable, &index, &matches, |_, _| true);
+        let built = t.elapsed();
+        let t = std::time::Instant::now();
+        let mut total = 0;
+        for g in 0..281 {
+            for n in 0..30 {
+                total += copies.of((&format!("g{g}"), &format!("bios{n}.bin"))).len();
+            }
+        }
+        eprintln!(
+            "TIMING Matches::new {new:?} copies_by_rom {built:?} every Game's every BIOS ROM {:?} ({total})",
+            t.elapsed()
+        );
     }
 }

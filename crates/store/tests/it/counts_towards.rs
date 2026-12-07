@@ -373,3 +373,52 @@ mod narrowed_twins {
         narrowed(crate::arcade_build::a_placed_parent_going_home_is_read_first_by_its_clone);
     }
 }
+
+/// Tests of placing Games under Single Copy, and of Games placed, each run again with every Entry listing only what it
+/// Counts Towards: what is placed, carried to the Placed Game's Entries and audited there is the same.
+mod narrowed_placements {
+    use super::narrowed;
+
+    #[test]
+    fn converting_a_game_whose_rom_another_game_shares_leaves_the_folder_fresh() {
+        narrowed(crate::single_copy::converting_a_game_whose_rom_another_game_shares_leaves_the_folder_fresh);
+    }
+
+    #[test]
+    fn a_game_converted_as_it_is_placed_leaves_its_source_set_unchanged() {
+        narrowed(
+            crate::single_copy::a_game_converted_as_it_is_placed_leaves_its_source_set_unchanged,
+        );
+    }
+
+    #[test]
+    fn a_conversion_the_service_stopped_in_leaves_exactly_one_recorded_copy() {
+        narrowed(crate::single_copy::a_conversion_the_service_stopped_in_leaves_exactly_one_recorded_copy);
+    }
+
+    #[test]
+    fn single_copy_converts_an_ordinary_zip_with_its_dependencies_evidence() {
+        narrowed(crate::arcade_build::single_copy_converts_an_ordinary_zip_with_its_dependencies_evidence);
+    }
+
+    #[test]
+    fn single_copy_places_a_built_self_contained_zip_with_its_dependencies_evidence() {
+        narrowed(crate::arcade_build::single_copy_places_a_built_self_contained_zip_with_its_dependencies_evidence);
+    }
+
+    #[test]
+    fn a_placed_game_whose_roms_another_game_needs_is_never_deleted_but_can_be_sent_back() {
+        narrowed(crate::placements::a_placed_game_whose_roms_another_game_needs_is_never_deleted_but_can_be_sent_back);
+    }
+
+    #[test]
+    fn a_repair_replaces_a_placed_games_file_from_its_own_files_and_never_from_another_games() {
+        narrowed(crate::placements::a_repair_replaces_a_placed_games_file_from_its_own_files_and_never_from_another_games);
+    }
+
+    #[test]
+    fn a_changed_placed_game_gets_its_finding_and_an_incremental_audit_reuses_reads_of_unchanged_ones()
+     {
+        narrowed(crate::placements::a_changed_placed_game_gets_its_finding_and_an_incremental_audit_reuses_reads_of_unchanged_ones);
+    }
+}
