@@ -182,7 +182,8 @@ code and neither yet reproduced end to end:
 - **One `chdman verify` ran for each reader.** An incremental or full Audit proves each CHD with chdman, as a child
   process of the reader that reached it, so up to 48 ran at once. `memory.peak` and `memory.stat` count the whole
   container, child processes included. This killed the incremental Audit within 20 seconds. A quick Audit runs no
-  chdman.
+  chdman. Since #501 every chdman run takes a permit of the archive gate, so at most `archive_workers` run at once:
+  see "7z and chdman: the archive gate" below.
 
 `chdman verify` alone, from the same image, in a container of its own on the Host with 2 CPUs:
 
@@ -195,7 +196,7 @@ code and neither yet reproduced end to end:
 The off-Host peaks above were taken with 31 fake ZIPs, so they measured the DAT and none of this. A peak that is to
 set a limit has to come from a Source Set with the shape of a real one: its count of files, its shared ROMs, its CHDs.
 
-## 7z in Ingest Folders
+## 7z and chdman: the archive gate
 
 Decoding a 7z (ADR 0018) needs its dictionary in memory: LZMA and LZMA2 allocate it whole, and zstd allocates its
 window. The other memory 7z needs is small and fixed: members stream through the hasher, and nothing is cached.
@@ -214,18 +215,24 @@ window. The other memory 7z needs is small and fixed: members stream through the
   is read, and a frame whose header declares a window that, with the dictionaries of the block's other coders, is
   over the limit (or alone over 128 MiB) stops the decode before libzstd sees that header. libzstd allocates through C malloc, which the counting allocator can't see, so this
   bound is shown by the refusal in `crates/engine/tests/it/sevenz.rs` rather than by a measured peak.
-- One global gate in the Store lets at most `[ingest] archive_workers` (2 by default) archives be read at once,
-  across every ingest scan and Change Plan. The permit is taken before the header is read and held to the last
-  member, so header decoding counts against it too.
+- One global gate in the Store lets at most `[ingest] archive_workers` (2 by default, before the Pace's share) archives
+  be read at once, across every ingest scan and Change Plan. The permit is taken before the header is read and held
+  to the last member, so header decoding counts against it too.
+- The same gate bounds chdman (#501, ADR 0018's amendment of 2026-12-07). Every chdman run takes a permit before it
+  starts and holds it until chdman exits: an Audit's `chdman verify` of a Disk, an Audit's extraction of a placed
+  CHD, an Ingest scan's verification, and a Build's or a cleanup's create, extract and verify. It is one pool: at most
+  `archive_workers` 7z decodes and chdman processes run at once, of either kind. `chdman verify` peaked at 145 MiB at
+  most on the Host (the table above); `createcd`, `extractcd` and their DVD forms are not yet measured, and are taken
+  to cost no more until they are.
 - A repack decodes each solid block once. Members needed later in the ZIP are staged in the Store's
   `tmp/7z-<id>` and bounded by their declared sizes while they stream, so this uses disk, not memory. Interrupted-move
   recovery at startup removes any staging a kill left behind.
 
-7z therefore adds at most `archive_workers` × (`max_dictionary_mib` + 24 MiB) to the peaks above, about 304 MiB with
-the defaults.
+7z and chdman therefore add at most `archive_workers` × the larger of one 7z's cost, `max_dictionary_mib` + 24 MiB,
+and one chdman's, 145 MiB, to the peaks above: about 304 MiB with the defaults, where a 7z's 152 MiB is the larger.
 The Operator sizes the limit at about:
 
-> 2 × the largest peak without 7z + `archive_workers` × (`max_dictionary_mib` + 24 MiB)
+> 2 × the largest peak without 7z or chdman + `archive_workers` × max(`max_dictionary_mib` + 24 MiB, 145 MiB)
 
 With the 400M limit above and the defaults, that is about 704M. Measure an ingest scan of a large solid 7z after
 release to confirm the term, and record it here.

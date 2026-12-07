@@ -206,7 +206,7 @@ fn value(given: &CeilingInput, what: &str, max: u64) -> Result<Option<u64>> {
 /// The pools and limits every Job shares, sized to what the pace allows of each Ceiling now.
 pub(crate) struct Live {
     hashers: Arc<Pool>,
-    archives: Gate,
+    archives: Arc<Gate>,
     /// One pool for each Root, made as a Job first reads it.
     pub(crate) readers: Arc<RootPools>,
     concurrent: AtomicUsize,
@@ -220,7 +220,7 @@ impl Default for Live {
     fn default() -> Self {
         Live {
             hashers: Arc::new(Pool::new(1)),
-            archives: Gate::new(1),
+            archives: Arc::new(Gate::new(1)),
             readers: Arc::default(),
             concurrent: AtomicUsize::new(1),
             view: RwLock::default(),
@@ -473,8 +473,9 @@ impl Store {
             .collect()
     }
 
-    /// The gate every 7z archive decodes through, its size the pace's share of the archive workers Ceiling.
-    pub(crate) fn archive_gate(&self) -> &Gate {
+    /// The gate every 7z archive decodes, and every chdman runs, through (ADR 0018), its size the pace's share of the
+    /// archive workers Ceiling.
+    pub(crate) fn archive_gate(&self) -> &Arc<Gate> {
         match self.live_ceilings() {
             Ok(live) => &live.archives,
             // The Ceilings can't be worked out: the gate keeps the size it had, one archive at a time at first.

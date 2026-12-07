@@ -156,20 +156,22 @@ impl ChdAudit {
     }
 
     /// chdman as [`chd::locate`] finds it from the environment, with the default limits, its scratch directories in
-    /// the system's temporary directory: what an Audit without a store runs.
+    /// the system's temporary directory, one run at a time: what an Audit without a store runs.
     pub fn located() -> ChdAudit {
         ChdAudit::verifying(
             chd::locate(None),
+            std::sync::Arc::new(sevenz::Gate::new(1)),
             Default::default(),
             Default::default(),
             std::env::temp_dir(),
         )
     }
 
-    /// Verifying Disks with `program`, as [`chd::locate`] found it, counting what it reads in `tally`, each run within
-    /// `limits`, its scratch directories in `tmp`.
+    /// Verifying Disks with `program`, as [`chd::locate`] found it, each run within a permit of `gate` and within
+    /// `limits`, counting what it reads in `tally`, its scratch directories in `tmp`.
     pub fn verifying(
         program: Result<std::path::PathBuf, String>,
+        gate: std::sync::Arc<sevenz::Gate>,
         tally: meter::Tally,
         limits: chd::Limits,
         tmp: std::path::PathBuf,
@@ -180,6 +182,7 @@ impl ChdAudit {
                 threads: None,
                 deadline: Default::default(),
                 tally,
+                gate,
             }),
             limits,
             tmp,

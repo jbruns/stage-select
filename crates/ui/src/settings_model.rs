@@ -54,7 +54,7 @@ impl CeilingField {
             CeilingField::Concurrent => "Jobs at once",
             CeilingField::Hashers => "Hash workers",
             CeilingField::HostReaders => "Readers on each root without its own",
-            CeilingField::ArchiveWorkers => "7z archive workers",
+            CeilingField::ArchiveWorkers => "Archive workers, 7z and chdman",
             CeilingField::Readers => "Readers",
             CeilingField::ReadMibPerS => "Reads, MiB/s",
             CeilingField::WriteMibPerS => "Writes, MiB/s",
@@ -497,9 +497,12 @@ pub fn romm_releases(
 /// The most a 7z's header may take while it is read, beside its dictionary.
 const HEADER_MIB: u64 = 24;
 
-/// What decoding 7z archives may cost in memory with `draft`'s largest dictionary: about the archive workers Ceiling
-/// times it and the header's room, with the workers you typed or else those in `jobs`. None while either isn't a
-/// whole number.
+/// The most one chdman run was measured to take (`docs/memory.md`).
+const CHDMAN_MIB: u64 = 145;
+
+/// What the archive workers may cost in memory with `draft`'s largest dictionary: about the archive workers Ceiling
+/// times the larger of a 7z's cost, its dictionary and the header's room, and a chdman run's, with the workers you typed
+/// or else those in `jobs`. None while either isn't a whole number.
 pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
     let mib: u64 = draft.max_dictionary_mib.trim().parse().ok()?;
     let workers: u64 = match draft
@@ -511,7 +514,8 @@ pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
         Some(typed) => typed.parse().ok()?,
         None => jobs.host.archive_workers.ceiling?,
     };
-    let total = workers.saturating_mul(mib.saturating_add(HEADER_MIB));
+    let sevenz = mib.saturating_add(HEADER_MIB);
+    let total = workers.saturating_mul(sevenz.max(CHDMAN_MIB));
     let amount = if total >= 1024 && total.is_multiple_of(1024) {
         format!("{} GiB", total / 1024)
     } else if total >= 1024 {
@@ -520,8 +524,15 @@ pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
         format!("{total} MiB")
     };
     let noun = if workers == 1 { "worker" } else { "workers" };
+    let each = if sevenz >= CHDMAN_MIB {
+        format!(
+            "({mib} MiB + {HEADER_MIB} MiB for its header) for a 7z, more than a chdman run's {CHDMAN_MIB} MiB"
+        )
+    } else {
+        format!("{CHDMAN_MIB} MiB for a chdman run, more than a 7z's {mib} MiB + {HEADER_MIB} MiB")
+    };
     Some(format!(
-        "Up to about {amount} of memory: {workers} archive {noun} × ({mib} MiB + {HEADER_MIB} MiB for its header)."
+        "Up to about {amount} of memory: {workers} archive {noun} × {each}."
     ))
 }
 
@@ -936,7 +947,8 @@ mod tests {
         assert_eq!(
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
-                "Up to about 304 MiB of memory: 2 archive workers × (128 MiB + 24 MiB for its header)."
+                "Up to about 304 MiB of memory: 2 archive workers × (128 MiB + 24 MiB for its header) for a 7z, more \
+                 than a chdman run's 145 MiB."
             )
         );
         draft
@@ -946,7 +958,17 @@ mod tests {
         assert_eq!(
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
-                "Up to about 8.2 GiB of memory: 8 archive workers × (1024 MiB + 24 MiB for its header)."
+                "Up to about 8.2 GiB of memory: 8 archive workers × (1024 MiB + 24 MiB for its header) for a 7z, \
+                 more than a chdman run's 145 MiB."
+            )
+        );
+        // Below a chdman run's cost, the dictionary no longer sets it.
+        draft.max_dictionary_mib = "64".into();
+        assert_eq!(
+            archive_memory(&saved.jobs, &draft).as_deref(),
+            Some(
+                "Up to about 1.1 GiB of memory: 8 archive workers × 145 MiB for a chdman run, more than a 7z's \
+                 64 MiB + 24 MiB."
             )
         );
         draft.max_dictionary_mib = "lots".into();

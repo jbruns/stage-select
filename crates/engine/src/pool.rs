@@ -1,5 +1,5 @@
 //! A shared pool of permits whose size can change while it is used (ADR 0022): a Root's payload readers, the Host's
-//! hash workers or its 7z archive workers, shared by every Job. A worker takes a permit before each file or payload
+//! hash workers or its archive workers, shared by every Job. A worker takes a permit before each file or payload
 //! and gives it back when its [`Permit`] drops, so a smaller pool holds back the next file and stops nothing under
 //! way.
 //!
@@ -117,6 +117,14 @@ impl Pool {
         None
     }
 
+    /// Takes a permit if one is free and nobody waits for one, without waiting.
+    pub fn try_enter(&self) -> Option<Permit<'_>> {
+        match self.waiting.load(Ordering::SeqCst) {
+            0 => self.try_take(),
+            _ => None,
+        }
+    }
+
     /// Waits for a permit of the pool `pool` and takes it.
     pub fn enter_owned(pool: &std::sync::Arc<Pool>) -> OwnedPermit {
         std::mem::forget(pool.enter());
@@ -139,9 +147,7 @@ impl Pool {
     /// Waits for a permit and takes it, unless `stop` says to give up first: then none. `stop` is asked about every
     /// [`RECHECK`] while waiting.
     pub fn enter_unless(&self, stop: impl Fn() -> bool) -> Option<Permit<'_>> {
-        if self.waiting.load(Ordering::SeqCst) == 0
-            && let Some(permit) = self.try_take()
-        {
+        if let Some(permit) = self.try_enter() {
             return Some(permit);
         }
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);

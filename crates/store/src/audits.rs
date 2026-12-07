@@ -1038,6 +1038,7 @@ impl Store {
     ) -> Result<stage_select_engine::ChdAudit> {
         Ok(stage_select_engine::ChdAudit::verifying(
             self.chdman(),
+            self.archive_gate().clone(),
             tally,
             self.settings()?.chd_limits(),
             self.dir().join(crate::TMP),
@@ -1055,13 +1056,7 @@ impl Store {
                 let threads = self.chdman_threads()?;
                 let tally =
                     job.map_or_else(Default::default, |job| self.meter.job(job).tally(None));
-                self.chdman()
-                    .map(|program| stage_select_engine::chd::Chdman {
-                        program,
-                        threads,
-                        deadline: Default::default(),
-                        tally,
-                    })
+                self.chdman_with(threads, tally)
             }
         };
         let chd = stage_select_engine::ChdAudit {

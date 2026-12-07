@@ -295,6 +295,98 @@ fn a_decode_waits_until_the_gate_has_a_free_permit() {
     assert!(matches!(decoding.join().unwrap(), Probed::Read(p) if p.error.is_none()));
 }
 
+/// chdman as the fake `counts` of this crate's test data, each run within a permit of `gate`.
+fn counting_chdman(gate: &Arc<Gate>) -> stage_select_engine::chd::Chdman {
+    stage_select_engine::chd::Chdman {
+        program: Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/chdman/counts"),
+        threads: None,
+        deadline: Duration::from_secs(60),
+        tally: Default::default(),
+        gate: gate.clone(),
+    }
+}
+
+/// Waits until `path` exists, failing after 30 seconds.
+fn until_exists(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !path.exists() {
+        assert!(
+            Instant::now() < deadline,
+            "{} never appeared",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_decode_waits_while_chdman_runs_in_the_gates_only_permit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Game.7z");
+    write_7z(&path, &[("Game.bin", &noise(5, 4096))], Method::Lzma2, true);
+    let gate = Arc::new(Gate::new(1));
+    let chdman = counting_chdman(&gate);
+    // chdman runs in `run`, and until `held` is gone beside it.
+    let run = dir.path().join("run");
+    std::fs::create_dir(&run).unwrap();
+    std::fs::write(dir.path().join("held"), "").unwrap();
+
+    std::thread::scope(|s| {
+        let running = s.spawn(|| chdman.run(&run, &["verify"], &|| false));
+        until_exists(&dir.path().join("seen"));
+        let decoding = s.spawn(|| {
+            let decoding = Decoding {
+                gate: &gate,
+                max_dictionary_mib: 128,
+                read: &Default::default(),
+            };
+            sevenz::probe(
+                &File::open(&path).unwrap(),
+                &ZipLimits::default(),
+                &decoding,
+            )
+            .unwrap()
+        });
+        until_waiting(&gate);
+        assert!(
+            !decoding.is_finished(),
+            "decoded while chdman held the only permit"
+        );
+        std::fs::remove_file(dir.path().join("held")).unwrap();
+        assert!(matches!(decoding.join().unwrap(), Probed::Read(p) if p.error.is_none()));
+        running.join().unwrap().unwrap();
+    });
+    assert_eq!(gate.most_at_once(), 1);
+}
+
+#[test]
+fn chdman_waits_while_a_7z_decodes_in_the_gates_only_permit() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(Gate::new(1));
+    let chdman = counting_chdman(&gate);
+    let run = dir.path().join("run");
+    std::fs::create_dir(&run).unwrap();
+
+    // As a decode holds it, from its header to its last member.
+    let decoding = gate.enter();
+    std::thread::scope(|s| {
+        let running = s.spawn(|| chdman.run(&run, &["verify"], &|| false));
+        until_waiting(&gate);
+        assert!(
+            !dir.path().join("seen").exists(),
+            "chdman ran while a 7z decoded"
+        );
+        drop(decoding);
+        running.join().unwrap().unwrap();
+    });
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("seen"))
+            .unwrap()
+            .trim(),
+        "1"
+    );
+}
+
 #[test]
 fn no_more_archives_decode_at_once_than_the_gate_allows() {
     let dir = tempfile::tempdir().unwrap();

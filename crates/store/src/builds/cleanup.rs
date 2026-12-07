@@ -473,12 +473,10 @@ impl Run<'_> {
             store: self.store,
             chdman: self
                 .store
-                .chdman()
-                .map(|program| stage_select_engine::chd::Chdman {
-                    program,
-                    threads,
+                .chdman_with(threads, job.tally(None))
+                .map(|chdman| stage_select_engine::chd::Chdman {
                     deadline: limits.base,
-                    tally: job.tally(None),
+                    ..chdman
                 }),
             // The CHD cleaned up is read from the Library Folder it is in.
             to: self.to.clone(),

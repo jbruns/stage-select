@@ -30,3 +30,29 @@ some RomVault archives, and the service runs in a fixed memory limit.
   so it lacks the point of torrent7z.
 - Binding 7-Zip's C encoder for byte-identical torrent7z: a large, fragile dependency for a format with no settled
   definition.
+
+## Amendment (2026-12-07): chdman runs share the archive gate (#501)
+
+The gate is the bound on the memory of any work held whole in memory, not of 7z alone. At the M9 acceptance an
+incremental Audit of the MAME Source Set ran one `chdman verify` for each of its 48 readers, at up to 145 MiB each,
+and the Service died under its 1G limit within 20 seconds (`docs/memory.md`). Nothing but the reader pool bounded
+chdman, and readers are sized for throughput, not memory.
+
+- Every chdman run takes a permit of the same gate before it starts and holds it until chdman exits: an Audit's
+  `chdman verify` of a Disk and its extraction of a placed CHD, an Ingest scan's verification, and a Build's or a
+  cleanup's create, extract and verify. `archive_workers` now bounds 7z decodes and chdman runs together: at most
+  that many, of either kind, at once. One pool rather than a second gate, so that one term in the memory rule covers
+  both and no new setting is needed.
+- The permit is taken where chdman is run, so no caller can run it outside the gate. A thread holds at most one
+  permit: one asked for while it holds another shares it, so a 7z decode leading into a chdman run, or a reader that
+  took its permit early, never waits on the gate for a second.
+- The gate is waited for before a reader permit is taken, never after, as a 7z decoder holding a gate permit may
+  wait for a reader permit. An Audit's reader holding a reader permit, once it finds chdman must read a CHD (an
+  unchanged one's earlier read is reused without it), takes a gate permit only if one is free; when none is, it puts
+  the CHD off and reads the files behind it, and reads the CHDs put off once no other file is left,
+  waiting for the gate before its reader permit.
+- The memory limit to set is about twice the measured peak without 7z or chdman, plus `archive_workers` × the larger
+  of a 7z's cost (`max_dictionary_mib` + 24 MiB for its header) and a chdman run's (145 MiB, the largest measured).
+  With the defaults the 7z's 152 MiB is the larger, so the term stays about 304 MiB.
+- A full or incremental Audit of many CHDs is slower: at most the Pace's share of `archive_workers` CHDs are verified
+  at once, one under the default Pace with the default of 2.

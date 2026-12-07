@@ -560,7 +560,7 @@ fn verify_found_chd(
     let mut reader = reader.take(before.file.size);
     let mut hasher = Sha256::new();
     let mut buf = vec![0; 1 << 16];
-    let _reading = work.to.reader();
+    let reading = work.to.reader();
     loop {
         if (work.cancelled)() {
             return Err(Failure::Cancelled);
@@ -578,6 +578,8 @@ fn verify_found_chd(
     }
     work.to.file_read();
     work.scratch.file_written();
+    // Given back before chdman waits for its archive gate permit, which is never waited for holding one.
+    drop(reading);
     if seen(found)? != before {
         return Err(Failure::Item("it changed while it was read".into()));
     }
@@ -2893,12 +2895,12 @@ impl Store {
                         .any(|s| placed_chds.contains_key(&s.path))
             }) || !returning.is_empty()
             {
-                true => self.chdman().map(|program| Chdman {
-                    program,
-                    threads,
-                    deadline: limits.base,
-                    tally: meter.tally(None),
-                }),
+                true => self
+                    .chdman_with(threads, meter.tally(None))
+                    .map(|chdman| Chdman {
+                        deadline: limits.base,
+                        ..chdman
+                    }),
                 false => Err("no item is a CHD, and nothing is returned".into()),
             },
             store: self,

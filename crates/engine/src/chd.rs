@@ -8,6 +8,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::Duration;
 
 use stage_select_api::build::ExpectedRom;
@@ -15,6 +16,7 @@ use stage_select_api::storage::ChdKind;
 
 use crate::hex;
 use crate::meter::{JobMeter, Tally};
+use crate::sevenz::Gate;
 
 /// The environment variable naming the chdman to run; without it, `chdman` on the `PATH`.
 pub const CHDMAN_ENV: &str = "STAGE_SELECT_CHDMAN";
@@ -604,13 +606,15 @@ impl Limits {
 }
 
 /// The chdman a Build runs, how many threads it compresses with (chdman's own choice, every CPU, when `None`), and how long each run may take before it is
-/// stopped; and where the bytes it reads and writes are counted, from its files' sizes as it runs.
+/// stopped; where the bytes it reads and writes are counted, from its files' sizes as it runs; and the archive gate
+/// each run takes a permit of first, which 7z decoding shares (ADR 0018), so that chdman's memory is bounded with it.
 #[derive(Debug, Clone)]
 pub struct Chdman {
     pub program: PathBuf,
     pub threads: Option<usize>,
     pub deadline: Duration,
     pub tally: Tally,
+    pub gate: Arc<Gate>,
 }
 
 /// Where chdman is: `configured` (`serve --chdman`, or a test's), else the program [`CHDMAN_ENV`] names, else
@@ -719,7 +723,8 @@ fn tail(path: &Path) -> String {
 
 impl Chdman {
     /// Runs chdman with `args` in `dir`, its output appended to `chdman.log` there, until it exits, `cancelled` says
-    /// to stop it, or it outruns its deadline: then it is killed and waited for.
+    /// to stop it, or it outruns its deadline: then it is killed and waited for. It first waits for a permit of its
+    /// archive gate, which it holds until chdman has exited; the deadline counts from once it has one.
     pub fn run<S: AsRef<OsStr>>(
         &self,
         dir: &Path,
@@ -738,6 +743,11 @@ impl Chdman {
         cancelled: &dyn Fn() -> bool,
         budget: Option<(&Path, u64)>,
     ) -> Result<(), Stop> {
+        // Every chdman run passes here, so none runs outside the gate. A thread that holds a reader permit has taken
+        // its permit already, which this shares: see [`Gate`].
+        let Some(_turn) = self.gate.enter_unless(cancelled) else {
+            return Err(Stop::Cancelled);
+        };
         let over = || budget.and_then(|(out, most)| (written(out) > most).then_some(most));
         let _running = self.tally.job().map(JobMeter::running_chdman);
         // chdman is a process of its own: what it reads is counted as the size of its input as it starts, and what it
@@ -1138,6 +1148,7 @@ mod tests {
             threads,
             deadline: Duration::from_secs(1),
             tally: Default::default(),
+            gate: Arc::new(Gate::new(1)),
         };
         let args = |threads| {
             chdman(threads)
@@ -1420,6 +1431,7 @@ mod tests {
             // Only the budget can stop it first: the error says which did.
             deadline: Duration::from_secs(60),
             tally: Default::default(),
+            gate: Arc::new(Gate::new(1)),
         };
         let stop = chdman
             .run_within(
@@ -1448,6 +1460,7 @@ mod tests {
             threads: Some(1),
             deadline: Duration::from_secs(60),
             tally: job.tally(None),
+            gate: Arc::new(Gate::new(1)),
         };
 
         chdman
@@ -1501,6 +1514,7 @@ mod tests {
             threads: Some(1),
             deadline: Duration::from_secs(120),
             tally: Default::default(),
+            gate: Arc::new(Gate::new(1)),
         };
         chdman
             .create(dir.path(), ChdKind::Cd, "g.cue", &|| false)
@@ -1527,6 +1541,7 @@ mod tests {
             threads: Some(1),
             deadline: Duration::from_millis(300),
             tally: Default::default(),
+            gate: Arc::new(Gate::new(1)),
         };
         let stop = chdman
             .run(dir.path(), &["createcd"], &|| false)
