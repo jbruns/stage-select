@@ -53,3 +53,30 @@ Matched Entries alone make it Complete: the ZIP, the folder of loose files with 
 in the Source Set's own folder. Of several such files, it names the first counted. Its Finding stays as it is (Misnamed, for the duplicate in
 the example); `complete_in` is extra evidence that the Entry is a duplicate. An Entry that counts towards several Games,
 or towards a Game no other such file makes Complete, names none.
+
+## Amendment (2026-12-07): an Entry's ROMs list what it Counts Towards
+
+At the M9 acceptance (#491), a quick Audit of a non-merged MAME 0.289 Source Set ran the Service out of memory under a
+1G limit (#499). Each Entry listed every ROM in the DAT that its payload matched, as the amendment above left it. In a
+non-merged set a ROM shared by K Games is in K ZIPs, so K Entries each listed K ROMs: about 29 million references for
+about 362,000 Entries, 6.9 million of them in one BIOS's family. The list was held in memory, written to the store,
+and read whole by Repairs, Builds and the workbench.
+
+- An Entry's ROMs list only the ROMs it Counts Towards (`GLOSSARY.md`). This replaces "an Entry's ROMs still list
+  every ROM its payload matches" above. What an Entry Counts Towards is unchanged, and so are Findings, Evidence, Game
+  Status and Available Elsewhere.
+- Which other Games list an identical ROM is not recorded with the Entry. Whatever needs it, such as a Repair looking
+  for a file to fill a Game from, or one deciding that a file is a spare, looks it up in the DAT Revision by size and
+  checksums.
+- The workbench shows, on an Entry, how many other Games list an identical ROM, looked up when the Operator opens the
+  Entry. It finds an Entry by the Games it Counts Towards.
+- The report is `stage-select.audit/2`, as an Entry's ROMs now mean something narrower. `stage-select.audit/1` stops
+  in the same release, with no deprecation release between: an exception to ADR 0028, taken because a
+  `stage-select.audit/1` report of such a Source Set can't be built at all, and nothing is known to read it.
+- An Audit recorded before this keeps its Entries as they were, and is marked as recorded under the earlier report.
+  Its Source Set is Stale until audited again, and no Repair or Build is planned from it. Rewriting stored Entries
+  would mean working out again, for each, what it Counts Towards; an incremental Audit does that with no read more.
+
+Considered and rejected: storing each distinct payload's list once and pointing Entries at it, which only moves the
+same growth to wherever the report is written out or shown; and capping the list, which makes Repair planning wrong
+for exactly the families large enough to reach the cap.
