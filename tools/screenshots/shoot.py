@@ -362,7 +362,7 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "source-set-repair", "source-set-kept", "system-source", "system-audit", "system-audit-no-game",
                   "system-audit-failed", "system-repair", "system-repair-none", "system-repair-read-only",
                   "system-select", "system-build",
-                  "system-audit-unmatched", "system-keys", "system-settings",
+                  "system-audit-unmatched", "system-keys", "system-settings", "audit-entry",
                   "system-select-profiles", "system-select-none",
                   "dats", "dats-cue-packs", "dats-fetching", "dats-delete-refused", "dats-deletion", "cue-removal",
                   "dats-revision-link", "system-build-empty", "libraries", "library-new",

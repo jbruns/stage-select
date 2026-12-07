@@ -1300,9 +1300,9 @@ impl Store {
             .next()
             .ok_or_else(|| Error::Refused(format!("audit {name} before you repair it")))?;
         if audit.earlier_report {
-            return Err(Error::Refused(format!(
-                "source set {name} was last audited by an earlier version of Stage Select; audit it again before \
-                 you repair it"
+            return Err(Error::Refused(crate::audits::audit_again_before(
+                name,
+                "repair it",
             )));
         }
         let audited: Option<String> = self.read(|c| {

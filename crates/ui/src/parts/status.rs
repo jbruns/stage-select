@@ -338,7 +338,7 @@ impl Status for StaleCause {
                 Glyph::History,
                 Tone::Review,
                 "Earlier version audit",
-                "Its latest audit was made by an earlier version of Stage Select, which listed an entry's ROMs another way. Nothing is repaired or built from it: audit it again.",
+                "An earlier version of Stage Select made its latest audit, which you can't repair or build from until you audit it again.",
             ),
         }
     }

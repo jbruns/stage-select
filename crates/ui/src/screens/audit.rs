@@ -172,7 +172,7 @@ pub fn AuditScreen() -> impl IntoView {
 fn AuditView(audit: AuditSummary) -> impl IntoView {
     let id = audit.id;
     let pruned = audit.pruned;
-    // An earlier version's audit lists its entries another way, so they aren't given: only its counts are shown.
+    // An earlier version's Audit lists its Entries another way, so they aren't given: only its counts are shown.
     let earlier = audit.earlier_report;
     let set = StoredValue::new(audit.source_set.clone());
     let data = LocalResource::new(move || async move {
@@ -843,7 +843,7 @@ pub(crate) fn entry_detail(row: &EntryItem) -> AnyView {
             <dd><StatusBadge status /> {flag}</dd>
         }
     });
-    // Looked up in the DAT revision as the entry is opened: the entry lists only what it counts towards.
+    // Looked up in the DAT Revision as the Entry is opened: the Entry lists only what it Counts Towards.
     let identical = (row.entries.audit)
         .filter(|_| payload_matched(entry.finding))
         .map(|audit| view! { <IdenticalRoms audit seq=row.row().seq /> });
@@ -940,7 +940,7 @@ pub(crate) fn entry_detail(row: &EntryItem) -> AnyView {
     .into_any()
 }
 
-/// How many other games list a ROM identical to Entry `seq`'s payload, asked of the service as the entry is opened.
+/// How many other Games list a ROM identical to Entry `seq`'s payload, asked of the Service as the Entry is opened.
 #[component]
 fn IdenticalRoms(audit: i64, seq: u64) -> impl IntoView {
     let path = format!("/audits/{audit}/entries/{seq}/identical-roms");
@@ -960,10 +960,9 @@ fn IdenticalRoms(audit: i64, seq: u64) -> impl IntoView {
     }
 }
 
-/// What an audit made by an earlier version shows in place of its entries and game statuses.
-pub(crate) const EARLIER_AUDIT_NOTE: &str = "An earlier version of Stage Select made this audit, and its entries \
-    listed every ROM their payload matches. Only its counts are shown, and nothing is repaired or built from it: \
-    audit again to list its entries and games.";
+/// What an Audit made by an earlier version shows in place of its Entries and Game Statuses.
+pub(crate) const EARLIER_AUDIT_NOTE: &str = "An earlier version of Stage Select made this audit, so you see only \
+    its counts, and you can't repair or build from it. Audit again to list its entries and games.";
 
 /// A Game's Dependencies in one line, which opens to list each with its own Game Status; nothing when it has none.
 fn dependencies_view(game: &Game, games: &AuditGames) -> Option<AnyView> {

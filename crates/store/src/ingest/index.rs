@@ -231,7 +231,8 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Game `game`'s ROM or Disk named `name`, the first of that name; none when it lists none, or only a nodump one.
+    /// Game `game`'s ROM or Disk named `name`, the first of that name; none when it lists none, as the index leaves out
+    /// a nodump one.
     pub fn rom_named(&self, c: &Connection, game: usize, name: &str) -> Result<Option<Rom>> {
         let mut stmt = c.prepare_cached(ROM_NAMED)?;
         Ok(stmt

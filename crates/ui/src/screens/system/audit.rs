@@ -160,7 +160,7 @@ fn Games(
     if latest.earlier_report {
         return view! {
             <GameCounts latest no_game=Signal::stored(None) covered />
-            <p class="note">{super::super::audit::EARLIER_AUDIT_NOTE}</p>
+            <p class="note">{crate::screens::audit::EARLIER_AUDIT_NOTE}</p>
         }
         .into_any();
     }

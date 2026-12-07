@@ -10,10 +10,6 @@ use serde::{Deserialize, Serialize};
 /// Available Elsewhere with how many more there are (ADR 0017's amendment of 2026-12-07).
 pub const SCHEMA: &str = "stage-select.audit/2";
 
-/// The report shape before [`SCHEMA`], under which an Audit recorded before it was recorded: each Entry listed every
-/// ROM its payload matched. Nothing serves it any more.
-pub const EARLIER_SCHEMA: &str = "stage-select.audit/1";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Finding {

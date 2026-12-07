@@ -365,9 +365,9 @@ fn load(
         && !choices.remove_all
         && crate::audits::is_earlier_report(c, *id)?
     {
-        return Err(Error::Refused(format!(
-            "source set {} was last audited by an earlier version of Stage Select; audit it again before you build",
-            set.record.name
+        return Err(Error::Refused(crate::audits::audit_again_before(
+            &set.record.name,
+            "build",
         )));
     }
     let entries = match &audit {

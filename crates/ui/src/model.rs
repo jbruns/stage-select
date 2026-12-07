@@ -426,7 +426,7 @@ fn status_bit(status: GameStatus) -> u8 {
     }
 }
 
-/// How many other games list a ROM identical to an Entry's, as its detail says it: unknown when it can't be told.
+/// How many other Games list a ROM identical to an Entry's, as its detail says it: unknown when it can't be told.
 pub fn identical_roms_text(other_games: Option<u64>) -> String {
     match other_games {
         None => "Unknown: its payload matched no ROM, or its DAT revision's file is no longer kept"
@@ -437,7 +437,7 @@ pub fn identical_roms_text(other_games: Option<u64>) -> String {
     }
 }
 
-/// Whether an Entry with `finding` has a payload that matched a ROM, so that other games may list an identical one.
+/// Whether an Entry with `finding` has a payload that matched a ROM, so that other Games may list an identical one.
 pub fn payload_matched(finding: Finding) -> bool {
     matches!(
         finding,

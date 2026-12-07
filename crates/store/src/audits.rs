@@ -1405,8 +1405,8 @@ impl Store {
 
     /// How many Games, besides those Entry `seq` of the full Audit `audit` Counts Towards, list a ROM identical to its
     /// payload ([`IdenticalRoms`]): looked up in its DAT Revision's Ingest index by size and checksums, as the Audit
-    /// matched the payload, reading no DAT file. Its payload is what the ROMs it lists give, or, when it lists none,
-    /// the Audit's read of it. Unknown for an Entry whose payload matched no ROM, a claim that Counts Towards none, and
+    /// matched the payload, reading no DAT file. Its payload is the Audit's read of it, while that is the read on record,
+    /// or else what the first ROM it lists gives, as for a claim or a CHD. Unknown for an Entry whose payload matched no ROM, a claim that Counts Towards none, and
     /// once the revision's file, and with it its index, is dropped.
     pub fn identical_roms(
         &self,
@@ -1441,8 +1441,22 @@ impl Store {
                 return Ok(unknown);
             };
             let claim = (entry.evidence.as_ref()).is_some_and(|e| e.level == EvidenceLevel::Claim);
-            let payload = match entry.roms.first() {
-                Some(listed) => {
+            // The Audit's read of it, while that is the read on record: every checksum it had, where a DAT ROM may
+            // give only some.
+            let header = header.as_deref().and_then(HeaderRule::named);
+            let stamps = crate::repairs::audit_stamps(&tx, audit_id, false)?;
+            let paths = std::collections::BTreeSet::from([entry.path.as_str()]);
+            let reads = payloads_as_stamped(&tx, set, paths, &stamps, header)?;
+            let read = read_of(&reads, &entry).map(|sums| Payload::Read {
+                size: sums.size,
+                crc: Some(sums.crc.clone()),
+                md5: Some(sums.md5.clone()),
+                sha1: Some(sums.sha1.clone()),
+                sha256: Some(sums.sha256.clone()),
+            });
+            let payload = match (read, entry.roms.first()) {
+                (Some(read), _) => Some(read),
+                (None, Some(listed)) => {
                     let rom = match index.game_index(&tx, &listed.game)? {
                         Some(game) => index.rom_named(&tx, game, &listed.name)?,
                         None => None,
@@ -1464,18 +1478,7 @@ impl Store {
                         },
                     })
                 }
-                None => {
-                    let header = header.as_deref().and_then(HeaderRule::named);
-                    let entries = std::slice::from_ref(&entry);
-                    let reads = unlisted_reads(&tx, set, audit_id, entries, header)?;
-                    read_of(&reads, &entry).map(|sums| Payload::Read {
-                        size: sums.size,
-                        crc: Some(sums.crc.clone()),
-                        md5: Some(sums.md5.clone()),
-                        sha1: Some(sums.sha1.clone()),
-                        sha256: Some(sums.sha256.clone()),
-                    })
-                }
+                (None, None) => None,
             };
             let Some(payload) = payload else {
                 return Ok(unknown);
@@ -1692,8 +1695,16 @@ fn check_full(c: &Connection, audit_id: i64) -> Result<()> {
 /// Why the report or the Entries of Audit `audit`, recorded under the earlier report, are refused.
 pub(crate) fn earlier_report(audit: i64) -> String {
     format!(
-        "audit {audit} was made by an earlier version of Stage Select, whose entries listed every ROM their payload \
-         matches; this version neither shows nor plans from it. Audit the source set again"
+        "an earlier version of Stage Select made audit {audit}, whose entries list every ROM their payload matches, \
+         so this version doesn't show it; audit the source set again"
+    )
+}
+
+/// Why `doing` (build, repair) is refused for Source Set `set` while its latest Audit is an earlier version's.
+pub(crate) fn audit_again_before(set: &str, doing: &str) -> String {
+    format!(
+        "an earlier version of Stage Select made the latest audit of source set {set}; audit it again before you \
+         {doing}"
     )
 }
 
