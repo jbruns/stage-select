@@ -16,6 +16,7 @@ use stage_select_api::storage::{
 };
 use stage_select_api::{Entry, EvidenceLevel, Finding, NOT_DUMPED, Report};
 use stage_select_engine::dat::{Dat, DumpStatus, Laid, Rom, SetLayout};
+use stage_select_engine::matched::{Holding, Matches, matched, roms_named};
 use stage_select_engine::payload::Checksums;
 use stage_select_engine::{FileStamp, Holders, entry_name};
 
@@ -35,13 +36,17 @@ use left::{add_left, disk_reasons, holds_disk, left_incomplete, missing_disks};
 pub(super) struct Inputs<'a> {
     pub report: &'a Report,
     pub dat: &'a Dat,
+    /// What each Entry of `report` holds, looked up in `dat` (ADR 0017's amendment of 2026-12-07): never read from an
+    /// Entry's ROMs, which list only what it Counts Towards.
+    pub matches: &'a Matches<'a>,
     /// Every regular file in the Source Set now, by path relative to its folder.
     pub files: &'a BTreeMap<String, Seen>,
     pub stamps: &'a HashMap<String, FileStamp>,
     /// The stamp of each file the Audit could not read every payload of, when it could stat it.
     pub unreadable: &'a HashMap<String, FileStamp>,
     /// The checksums of each payload the Audit read, by member (none for a loose file), of each file holding a
-    /// Mismatched Entry, while the read on record is the one that Audit stamped.
+    /// Mismatched Entry, or an Entry whose payload matched a ROM but that lists none, while the read on record is the one
+    /// that Audit stamped.
     pub payloads: &'a HashMap<String, MemberSums>,
     /// Whether the file at a path is stored as TorrentZip.
     pub torrentzip: &'a dyn Fn(&str) -> bool,
@@ -380,27 +385,27 @@ enum OneRom<'a> {
 /// in, so a search for a Game's files reads those and the unreadable ones, not every file the Audit read.
 struct GameFiles<'a> {
     by_path: &'a BTreeMap<&'a str, Vec<&'a Entry>>,
-    /// Each file with a Matched or Misnamed entry holding a ROM of the Game, or a Mismatched one named for one.
-    of: HashMap<&'a str, BTreeSet<&'a str>>,
+    dat: &'a Dat,
+    /// Each file with a Matched or Misnamed entry, by its payload: one holding a ROM of the Game ([`Matches::holds`]).
+    holding: Holding<&'a str>,
+    /// Each file with a Mismatched entry named for a ROM of the Game, by the Game.
+    named: HashMap<&'a str, BTreeSet<&'a str>>,
     /// Each file with an Unreadable entry, which may be any Game's.
     unreadable: BTreeSet<&'a str>,
 }
 
 impl<'a> GameFiles<'a> {
-    fn of(by_path: &'a BTreeMap<&'a str, Vec<&'a Entry>>) -> Self {
-        let mut of: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    fn of(by_path: &'a BTreeMap<&'a str, Vec<&'a Entry>>, matches: &Matches<'a>) -> Self {
+        let mut named: HashMap<&str, BTreeSet<&str>> = HashMap::new();
         let mut unreadable = BTreeSet::new();
+        let mut holds = Vec::new();
         for (path, entries) in by_path {
             for e in entries {
                 match e.finding {
-                    Finding::Matched | Finding::Misnamed => {
-                        for r in &e.roms {
-                            of.entry(r.game.as_str()).or_default().insert(path);
-                        }
-                    }
+                    Finding::Matched | Finding::Misnamed => holds.push((*e, *path)),
                     Finding::Mismatched => {
                         if let Some(r) = &e.named_rom {
-                            of.entry(r.game.as_str()).or_default().insert(path);
+                            named.entry(r.game.as_str()).or_default().insert(path);
                         }
                     }
                     Finding::Unreadable => {
@@ -412,7 +417,9 @@ impl<'a> GameFiles<'a> {
         }
         GameFiles {
             by_path,
-            of,
+            dat: matches.dat(),
+            holding: matches.holding(holds),
+            named,
             unreadable,
         }
     }
@@ -427,7 +434,17 @@ impl<'a> GameFiles<'a> {
         'a: 'b,
     {
         let mut paths: BTreeSet<&str> = self.unreadable.iter().copied().collect();
-        paths.extend(self.of.get(game).into_iter().flatten().copied());
+        paths.extend(self.named.get(game).into_iter().flatten().copied());
+        if let Some(g) = self.dat.game_index(game) {
+            let roms = &self.dat.roms;
+            let (from, to) = (
+                roms.partition_point(|rom| rom.game < g),
+                roms.partition_point(|rom| rom.game <= g),
+            );
+            for rom in &roms[from..to] {
+                paths.extend(self.holding.of(rom).copied());
+            }
+        }
         paths.extend(also);
         let by_path = self.by_path;
         paths
@@ -437,32 +454,109 @@ impl<'a> GameFiles<'a> {
     }
 }
 
-/// Each Entry of the readable files of `usable` that `source` takes, by each ROM it holds as
-/// [`LayoutIndex::one_rom`] gives it, in the order of the files and their entries: a Game's item looks up each ROM's
-/// copies here, not reading every file for each Game.
+/// Each Entry of the readable files of `usable` that `source` takes, by its payload, in the order of the files and
+/// their entries: a Game's item looks up each ROM's copies here ([`CopiesByRom::of`]), not reading every file for each
+/// Game.
 fn copies_by_rom<'a>(
     usable: &BTreeMap<&'a str, Usable<'a>>,
-    layout_index: &LayoutIndex,
+    layout_index: &'a LayoutIndex<'a>,
+    matches: &Matches,
     source: impl Fn(&'a str, &'a Entry) -> bool,
-) -> HashMap<OneRom<'a>, Vec<(&'a str, &'a Entry)>> {
-    let mut copies_of: HashMap<OneRom, Vec<(&str, &Entry)>> = HashMap::new();
-    for (path, file) in usable.iter().filter(|(_, file)| !file.unreadable) {
-        for &entry in file.entries.iter().filter(|e| source(path, e)) {
-            for rom in &entry.roms {
-                let copies = copies_of
-                    .entry(layout_index.one_rom((&rom.game, &rom.name)))
-                    .or_default();
-                // An Entry holding two ROMs that are one is a copy of it once.
-                if copies
-                    .last()
-                    .is_none_or(|(p, e)| p != path || !std::ptr::eq(*e, entry))
-                {
-                    copies.push((path, entry));
+) -> CopiesByRom<'a, (&'a str, &'a Entry)> {
+    let taken = (usable.iter().filter(|(_, file)| !file.unreadable)).flat_map(|(path, file)| {
+        (file.entries.iter())
+            .filter(|e| source(path, e))
+            .map(|&entry| (entry, (*path, entry)))
+    });
+    CopiesByRom::new(layout_index, matches, taken)
+}
+
+/// What is filed with each Entry, by its payload, found by each ROM the Entry holds as [`LayoutIndex::one_rom`] gives
+/// it: what a map from each ROM to each Entry holding it gives, without listing an Entry under every ROM it holds.
+struct CopiesByRom<'a, T> {
+    layout_index: &'a LayoutIndex<'a>,
+    holding: Holding<(usize, T)>,
+    /// Under a Set Layout, what is filed with each Entry, in the order filed, under each ROM a ROM it holds is one as
+    /// ([`OneRom::Root`]): an Entry holding a ROM every Game of a family lists is filed once, under the one ROM they
+    /// are, so that looking it up doesn't look up each of them.
+    by_root: HashMap<usize, Vec<T>>,
+}
+
+impl<'a, T: Copy> CopiesByRom<'a, T> {
+    fn new(
+        layout_index: &'a LayoutIndex<'a>,
+        matches: &Matches,
+        entries: impl IntoIterator<Item = (&'a Entry, T)>,
+    ) -> Self {
+        let entries: Vec<(&Entry, T)> = entries.into_iter().collect();
+        let mut by_root: HashMap<usize, Vec<T>> = HashMap::new();
+        if layout_index.has_layout() {
+            for &(entry, at) in &entries {
+                let roots: BTreeSet<usize> = (matches.roms(entry).into_iter())
+                    .filter_map(|r| {
+                        let (game, name) = layout_index.key(r);
+                        layout_index.root(game, name)
+                    })
+                    .collect();
+                for root in roots {
+                    by_root.entry(root).or_default().push(at);
                 }
             }
         }
+        CopiesByRom {
+            layout_index,
+            holding: matches.holding(
+                (entries.into_iter().enumerate()).map(|(n, (entry, at))| (entry, (n, at))),
+            ),
+            by_root,
+        }
     }
-    copies_of
+
+    /// What is filed with each Entry holding a ROM that is one with `game`'s ROM `rom` ([`LayoutIndex::same`]), once
+    /// each, in the order filed.
+    fn of(&self, (game, rom): (&str, &str)) -> Vec<T> {
+        let dat = self.layout_index.dat;
+        match self.layout_index.one_rom((game, rom)) {
+            OneRom::Root(root) => self.by_root.get(&root).cloned().unwrap_or_default(),
+            OneRom::Named(..) => {
+                let mut found: Vec<(usize, T)> = roms_named(dat, game, rom)
+                    .flat_map(|r| self.holding.of(&dat.roms[r]).copied())
+                    .collect();
+                found.sort_by_key(|(n, _)| *n);
+                found.dedup_by_key(|(n, _)| *n);
+                found.into_iter().map(|(_, at)| at).collect()
+            }
+        }
+    }
+}
+
+/// Every file the Audit found holding each ROM ([`Matches::holds`]): a Matched, Misnamed or Conflicting Entry's.
+struct FoundIn<'a> {
+    dat: &'a Dat,
+    holding: Holding<&'a str>,
+}
+
+impl<'a> FoundIn<'a> {
+    fn new(matches: &Matches<'a>, entries: impl IntoIterator<Item = &'a Entry>) -> Self {
+        FoundIn {
+            dat: matches.dat(),
+            holding: matches.holding(entries.into_iter().map(|e| (e, e.path.as_str()))),
+        }
+    }
+
+    /// The files holding a ROM with ROM `r`'s Game and name, in path order; none when no file holds one.
+    fn of(&self, r: usize) -> Option<BTreeSet<&'a str>> {
+        let rom = &self.dat.roms[r];
+        self.named(&self.dat.games[rom.game], &rom.name)
+    }
+
+    /// The files holding a ROM that `game` lists as `rom`, in path order; none when no file holds one.
+    fn named(&self, game: &str, rom: &str) -> Option<BTreeSet<&'a str>> {
+        let paths: BTreeSet<&str> = roms_named(self.dat, game, rom)
+            .flat_map(|r| self.holding.of(&self.dat.roms[r]).copied())
+            .collect();
+        (!paths.is_empty()).then_some(paths)
+    }
 }
 
 /// A file the Audit read the payload of, unchanged since.
@@ -471,32 +565,33 @@ struct Usable<'a> {
     unreadable: bool,
 }
 
-/// For each Entry of `entries` whose payload the Audit matched, the ROMs that payload is.
-fn payloads<'e>(entries: &'e [&Entry]) -> impl Iterator<Item = Vec<RomKey>> + 'e {
-    entries
-        .iter()
-        .filter(|e| {
-            matches!(
-                e.finding,
-                Finding::Matched | Finding::Misnamed | Finding::Conflicting
-            )
-        })
-        .map(|e| {
-            e.roms
-                .iter()
-                .map(|r| (r.game.clone(), r.name.clone()))
-                .collect()
-        })
+/// For each Entry of `entries` whose payload the Audit matched, the ROMs that payload is ([`Matches::roms`]).
+fn payloads<'e>(
+    matches: &'e Matches,
+    entries: &'e [&Entry],
+) -> impl Iterator<Item = Vec<RomKey>> + 'e {
+    let dat = matches.dat();
+    entries.iter().filter(|e| matched(e.finding)).map(move |e| {
+        (matches.roms(e).into_iter())
+            .map(|r| {
+                (
+                    dat.games[dat.roms[r].game].clone(),
+                    dat.roms[r].name.clone(),
+                )
+            })
+            .collect()
+    })
 }
 
 /// Every payload the files `paths` hold, each by its Entries, by its checksums ([`Sums`]): its copy in that file.
 fn copies_in<'a>(
+    matches: &Matches,
     paths: impl Iterator<Item = (&'a str, &'a [&'a Entry])>,
     dat: &HashMap<RomKey, &Rom>,
 ) -> Copies<&'a str> {
     let mut copies = Copies::new();
     for (path, entries) in paths {
-        for roms in payloads(entries) {
+        for roms in payloads(matches, entries) {
             if let Some(sums) = Sums::of_payload(roms.iter().filter_map(|r| dat.get(r).copied())) {
                 copies.insert(sums, path);
             }
@@ -563,10 +658,10 @@ impl<'a> Preserved<'a> {
     /// The ROMs the file at `path` holds that would have no copy left in its scope once it is kept aside
     /// ([`Scope::survives_for`]): no file there that stays holds its payload, and no applied item writes it there, as a
     /// ROM of whichever Game, under whichever name.
-    fn lost(&self, path: &str, file: &Usable) -> BTreeSet<RomKey> {
+    fn lost(&self, matches: &Matches, path: &str, file: &Usable) -> BTreeSet<RomKey> {
         let scope = self.scopes.file(path);
         let mut lost = BTreeSet::new();
-        for rom in payloads(&file.entries).flatten() {
+        for rom in payloads(matches, &file.entries).flatten() {
             let kept = self.stays_beside(path, &rom)
                 || (self.dat.get(&rom)).is_some_and(|r| {
                     self.produced
@@ -601,35 +696,33 @@ fn keep_uncovered(
     proposed: &mut Vec<Proposed>,
     notes: &mut Vec<String>,
 ) {
-    let kept_for: HashMap<&str, BTreeSet<&str>> = by_path
-        .iter()
-        .filter_map(|(path, entries)| {
-            let games: BTreeSet<&str> = entries
-                .iter()
-                .flat_map(|e| &e.roms)
-                .map(|r| r.game.as_str())
-                .filter(|g| {
-                    !(i.covers)(g)
-                        && reported
-                            .get(g)
-                            .is_some_and(|r| r.status != stage_select_api::GameStatus::Missing)
-                })
-                .collect();
-            (!games.is_empty()).then_some((*path, games))
-        })
-        .collect();
-    if kept_for.is_empty() {
+    let present_outside = |g: &str| {
+        !(i.covers)(g)
+            && reported
+                .get(g)
+                .is_some_and(|r| r.status != stage_select_api::GameStatus::Missing)
+    };
+    if !reported.keys().any(|g| present_outside(g)) {
         return;
     }
+    let dat = i.matches.dat();
+    // The Games outside the Coverage, present, of the ROMs the file at `path` holds, worked out for each file asked
+    // about rather than for every file.
+    let kept_for = |path: &str| -> BTreeSet<&str> {
+        (by_path.get(path).into_iter().flatten())
+            .flat_map(|e| i.matches.roms(e))
+            .map(|r| dat.games[dat.roms[r].game].as_str())
+            .filter(|g| present_outside(g))
+            .collect()
+    };
     proposed.retain_mut(|p| {
         let Some(game) = p.item.game.clone() else {
             return true;
         };
         let others = |path: &str| -> Vec<&str> {
-            kept_for
-                .get(path)
-                .map(|games| games.iter().copied().filter(|g| *g != game).collect())
-                .unwrap_or_default()
+            (kept_for(path).into_iter())
+                .filter(|g| *g != game)
+                .collect()
         };
         let mut kept: BTreeMap<String, Vec<&str>> = BTreeMap::new();
         let mut keep = |path: &str| {
@@ -661,7 +754,7 @@ fn keep_uncovered(
             by_path.get(from).and_then(|entries| {
                 entries
                     .iter()
-                    .find(|e| e.roms.iter().any(|r| r.game == game && r.name == rom.name))
+                    .find(|e| roms_named(dat, &game, &rom.name).any(|r| i.matches.holds(e, r)))
                     .and_then(|e| e.member.clone())
             })
         };
@@ -1027,9 +1120,10 @@ pub(crate) fn split_release(items: &[RepairItem]) -> Option<String> {
 /// unreadable directory, or a file in it) or a ROM of it would be.
 fn stored_formats(
     game_files: &GameFiles,
-    dat: &Dat,
+    matches: &Matches,
     index: usize,
 ) -> HashSet<Option<StorageFormat>> {
+    let dat = matches.dat();
     let game = dat.games[index].as_str();
     let zip = format!("{game}.zip");
     let folder = format!("{game}/");
@@ -1039,7 +1133,7 @@ fn stored_formats(
         .into_iter()
         .filter_map(|(path, entries)| {
             let holds = entries.iter().any(|e| match e.finding {
-                Finding::Matched | Finding::Misnamed => e.roms.iter().any(|r| r.game == game),
+                Finding::Matched | Finding::Misnamed => matches.holds_of(e, index),
                 Finding::Mismatched => e.named_rom.as_ref().is_some_and(|r| r.game == game),
                 _ => false,
             });
@@ -1103,7 +1197,7 @@ fn release_split_by_unrepaired(
             (None, Some((placed, _))) if good.contains(game) => {
                 HashSet::from([Some(placed.format())])
             }
-            _ => stored_formats(game_files, i.dat, index),
+            _ => stored_formats(game_files, i.matches, index),
         };
         if !formats.is_empty() {
             releases.entry(release_of(game)).or_default().push((
@@ -1548,7 +1642,7 @@ fn wanted_roms(
     dat: &Dat,
     layout_index: &LayoutIndex,
     scopes: &Scopes,
-    found_in: &HashMap<RomKey, BTreeSet<&str>>,
+    found_in: &FoundIn,
     candidates: &[FillCandidate],
     cues: &[CueSheet],
 ) -> (Vec<Vec<ExpectedRom>>, Vec<Vec<usize>>) {
@@ -1562,7 +1656,7 @@ fn wanted_roms(
             let expected = dat.expected(rom);
             let game = &dat.games[rom.game];
             let held = || {
-                (found_in.get(&(game.clone(), rom.name.clone())))
+                (found_in.of(r))
                     .is_some_and(|by| by.iter().any(|p| scopes.file(p).survives_for(scope)))
                     || candidates.iter().any(|c| {
                         c.matched.game == *game && c.matched.roms.iter().any(|m| m.rom == rom.name)
@@ -1798,13 +1892,14 @@ fn roms_of(dat: &Dat, game: usize) -> Vec<ExpectedRom> {
 /// it holds a ROM of the Game, Matched or Misnamed, or is named for one and Mismatched, or it is unreadable under the
 /// name of a file or ROM of the Game.
 fn attributes(
+    matches: &Matches,
     e: &Entry,
     game: &str,
     is_target: &dyn Fn(&str) -> bool,
     roms: &[ExpectedRom],
 ) -> bool {
     match e.finding {
-        Finding::Matched | Finding::Misnamed => e.roms.iter().any(|r| r.game == game),
+        Finding::Matched | Finding::Misnamed => matches.holds_of_named(e, game),
         Finding::Mismatched => e.named_rom.as_ref().is_some_and(|r| r.game == game),
         Finding::Unreadable => {
             let name = base_name(&e.path);
@@ -1926,22 +2021,9 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
     // still as the Audit read it: where a Game may still hold a ROM. That makes the ROM wanted, keeps a Placed Game
     // stored as it was found and refuses a fill that would set the ROM aside, each of which errs towards leaving the
     // Game.
-    let mut found_in: HashMap<RomKey, BTreeSet<&str>> = HashMap::new();
+    let found_in = FoundIn::new(i.matches, &i.report.entries);
     let mut usable: BTreeMap<&str, Usable> = BTreeMap::new();
     for (path, entries) in &by_path {
-        for entry in entries {
-            if matches!(
-                entry.finding,
-                Finding::Matched | Finding::Misnamed | Finding::Conflicting
-            ) {
-                for rom in &entry.roms {
-                    found_in
-                        .entry((rom.game.clone(), rom.name.clone()))
-                        .or_default()
-                        .insert(path);
-                }
-            }
-        }
         let Some(seen) = i.files.get(*path) else {
             notes.push(format!(
                 "{path} is gone since the audit; audit again to repair what it held"
@@ -2000,6 +2082,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
     // Every payload a usable file holds, by its checksums: the copies that survive a file kept aside, whatever ROM they
     // are named or matched as. A file gone or changed since the Audit, or read only by its claim, holds none.
     let held = copies_in(
+        i.matches,
         usable
             .iter()
             .map(|(path, file)| (*path, file.entries.as_slice())),
@@ -2008,6 +2091,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
     // Every payload the Audit found, by its checksums, in a file as read then: what a file may still hold under
     // whichever name, which refuses a fill that would set it aside.
     let found = copies_in(
+        i.matches,
         by_path
             .iter()
             .map(|(path, entries)| (*path, entries.as_slice())),
@@ -2027,7 +2111,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
     // The placed releases released, for which nothing else is planned: a repair that releases one only sets its files
     // aside, and nothing is ever read from their CHDs or filled for any Game of one, which the next repair does.
     let released = releases(i, &by_path, &usable);
-    let game_files = GameFiles::of(&by_path);
+    let game_files = GameFiles::of(&by_path, i.matches);
     let released_paths: HashSet<&str> = released
         .values()
         .flatten()
@@ -2052,10 +2136,14 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             .filter(|e| e.finding == Finding::Conflicting)
         {
             let key = entry_key(entry);
-            let holds: Vec<String> = entry
-                .roms
-                .iter()
-                .map(|r| format!("{} of {}", r.name, r.game))
+            let held = i.matches.roms(entry);
+            let holds: Vec<String> = (held.iter())
+                .map(|&r| {
+                    format!(
+                        "{} of {}",
+                        i.dat.roms[r].name, i.dat.games[i.dat.roms[r].game]
+                    )
+                })
                 .collect();
             let named = entry
                 .named_rom
@@ -2086,7 +2174,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                 item: RepairItem {
                     key,
                     kind: RepairKind::Conflict,
-                    game: entry.roms.first().map(|r| r.game.clone()),
+                    game: (held.first()).map(|&r| i.dat.games[i.dat.roms[r].game].clone()),
                     path: Some(path.to_string()),
                     from: Vec::new(),
                     from_outside: Vec::new(),
@@ -2136,7 +2224,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                 matches!(
                     e.finding,
                     Finding::Matched | Finding::Misnamed | Finding::Conflicting
-                ) && e.roms.iter().any(|r| i.dat.lists_disk(&r.game, &r.name))
+                ) && (i.matches.roms(e).iter()).any(|&r| i.dat.roms[r].disk)
             })
             .then_some(*path)
     }));
@@ -2187,7 +2275,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
         .collect();
     // Every Entry a Game's item may read a ROM from: Matched or Misnamed, or Conflicting where you chose to take it as
     // the ROM it matches, in a file still as the Audit read it and holding no Conflicting Entry you left or set aside.
-    let copies_of = copies_by_rom(&usable, &layout_index, |path, entry| {
+    let copies_of = copies_by_rom(&usable, &layout_index, i.matches, |path, entry| {
         !kept_conflicts.contains(path)
             && !left_conflicts.contains(path)
             && match entry.finding {
@@ -2205,9 +2293,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
         // The Game and name of each of `roms`: one of another Game where the layout puts it here.
         let keys: Vec<(&str, &str)> = owners[index].iter().map(|&r| layout_index.key(r)).collect();
         let holds = |e: &Entry, n: usize| {
-            e.roms
-                .iter()
-                .any(|r| layout_index.same((&r.game, &r.name), keys[n]))
+            (i.matches.roms(e).into_iter()).any(|r| layout_index.same(layout_index.key(r), keys[n]))
         };
         // Whether the file at `path` is another Game's to be put in, which under a Set Layout this Game's item reads but
         // never keeps aside: there a sibling's ZIP is where a shared ROM is read from.
@@ -2237,9 +2323,8 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                 // Only the files placed as it, not its Dependencies' files, which hold the ROMs of them it holds too.
                 let held: BTreeSet<&str> = roms
                     .iter()
-                    .filter_map(|r| found_in.get(&(game.clone(), r.name.clone())))
+                    .filter_map(|r| found_in.named(game, &r.name))
                     .flatten()
-                    .copied()
                     .filter(|p| scopes.file(p) == scope)
                     .collect();
                 placed_as = match (held.iter().next(), roms.as_slice()) {
@@ -2304,8 +2389,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             if withheld(&rom.name) {
                 continue;
             }
-            let copies = copies_of.get(&layout_index.one_rom(keys[n]));
-            for &(path, entry) in copies.into_iter().flatten() {
+            for (path, entry) in copies_of.of(keys[n]) {
                 if scopes.file(path) != scope {
                     continue;
                 }
@@ -2414,7 +2498,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                         if e.member.is_none()
                             && e.finding == Finding::Misnamed
                             && holds(e, 0)
-                            && e.roms.iter().all(|r| r.game == *game) =>
+                            && i.matches.holds_only_of(e, game) =>
                     {
                         Some(match e.evidence.as_ref()?.header {
                             None => MisnamedLoose::Exact,
@@ -2440,8 +2524,8 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                             && file.entries.iter().all(|e| {
                                 e.member.is_some()
                                     && matches!(e.finding, Finding::Matched | Finding::Misnamed)
-                                    && !e.roms.is_empty()
-                                    && e.roms.iter().all(|r| r.game == *game)
+                                    && !i.matches.roms(e).is_empty()
+                                    && i.matches.holds_only_of(e, game)
                             })
                             && (0..roms.len()).all(|n| file.entries.iter().any(|e| holds(e, n)))
                     })
@@ -2580,7 +2664,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                                 && !is_target(path)
                                 && !renamed.contains(path)
                                 && usable[path].entries.len() == 1
-                                && entry.roms.iter().all(|r| r.game == *game) =>
+                                && i.matches.holds_only_of(entry, game) =>
                         {
                             renamed.insert(path);
                             parts.push(Part::Rename {
@@ -2947,7 +3031,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                 is_target(path)
                     || entries
                         .iter()
-                        .any(|e| attributes(e, game, &is_target, roms))
+                        .any(|e| attributes(i.matches, e, game, &is_target, roms))
             })
             .map(|(path, _)| *path)
             .filter(|path| {
@@ -3375,7 +3459,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                 && p.displaces.iter().any(|(path, _)| {
                     usable
                         .get(path.as_str())
-                        .is_some_and(|file| !preserved.lost(path, file).is_empty())
+                        .is_some_and(|file| !preserved.lost(i.matches, path, file).is_empty())
                 })
         });
         // An item that would keep aside a copy of a ROM before the only write that covers it is left too, unless a
@@ -3433,23 +3517,19 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
     // another scope: they never make a file of the Source Set's folder a spare copy, and are never one themselves, as a
     // placed file holding a ROM leaves its Library Folder only when its Game returns home or is repaired there.
     let whole = copies_in(
+        i.matches,
         (stays_whole.iter())
             .filter(|path| scopes.file(path) == Scope::Source)
             .map(|path| (*path, usable[path].entries.as_slice())),
         &dat_roms,
     );
     let written = produced_by(i, &proposed, &scopes);
-    let covered = |game: &str, rom: &str| {
-        (dat_roms.get(&(game.to_owned(), rom.to_owned()))).is_some_and(|r| {
-            let sums = Sums::of(r);
-            whole.any_where(&sums, |_| true) || written.any_where(&sums, |at| at == Scope::Source)
-        })
+    let covered_rom = |r: usize| {
+        let sums = Sums::of(&i.dat.roms[r]);
+        whole.any_where(&sums, |_| true) || written.any_where(&sums, |at| at == Scope::Source)
     };
     // Only by files that are there now and stay as they are, never by this repair's writes, which can fail.
-    let covered_whole = |game: &str, rom: &str| {
-        (dat_roms.get(&(game.to_owned(), rom.to_owned())))
-            .is_some_and(|r| whole.any_where(&Sums::of(r), |_| true))
-    };
+    let covered_whole_rom = |r: usize| whole.any_where(&Sums::of(&i.dat.roms[r]), |_| true);
     // Every file an applied item reads.
     let read: HashSet<String> = (proposed.iter())
         .filter(|p| p.item.chosen != RepairChoice::Leave)
@@ -3483,7 +3563,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
         let spare = file.entries.iter().all(|e| match e.finding {
             Finding::Unmatched => true,
             Finding::Matched | Finding::Misnamed => {
-                source && e.roms.iter().all(|r| covered(&r.game, &r.name))
+                source && (i.matches.roms(e).into_iter()).all(&covered_rom)
             }
             _ => false,
         });
@@ -3501,7 +3581,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             && !read.contains(*path)
             && (file.entries.iter())
                 .filter(|e| matches!(e.finding, Finding::Matched | Finding::Misnamed))
-                .all(|e| e.roms.iter().all(|r| covered_whole(&r.game, &r.name)));
+                .all(|e| (i.matches.roms(e).into_iter()).all(&covered_whole_rom));
         let nodump = left_for_nodump(i.dat, &holders, &layout_index, [file], IfChosen::KeepAside);
         let (default, note) = match (nodump, copies, duplicate) {
             (Some(why), _, _) => (RepairChoice::Leave, Some(why)),
@@ -3601,7 +3681,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                 .displaces
                 .iter()
                 .filter_map(|(path, _)| Some((path, usable.get(path.as_str())?)))
-                .flat_map(|(path, file)| preserved.lost(path, file))
+                .flat_map(|(path, file)| preserved.lost(i.matches, path, file))
                 .map(|(game, name)| format!("{name} of {game}"))
                 .collect();
             (!lost.is_empty()).then(|| (n, lost.into_iter().collect()))
@@ -3919,17 +3999,17 @@ fn steps_of(i: &Inputs, proposed: &[Proposed]) -> (Vec<PlannedStep>, Vec<Ungated
     // fill fails. A conversion's writes are never waited for, as each reads only its own originals, kept aside once
     // they verify; nor a release's, which sets placed CHDs aside by its own rules (ADR 0023). A Keep whose file holds a
     // payload that only a later write of another item covers can't wait for it, and its item is returned, to be left.
-    let dat_roms: HashMap<(&str, &str), &Rom> = (i.dat.roms.iter())
-        .map(|r| ((i.dat.games[r.game].as_str(), r.name.as_str()), r))
-        .collect();
-    let mut held: HashMap<&str, Vec<&Rom>> = HashMap::new();
+    let mut entries_at: HashMap<&str, Vec<&Entry>> = HashMap::new();
     for e in &i.report.entries {
-        let roms = e
-            .roms
-            .iter()
-            .filter_map(|r| dat_roms.get(&(r.game.as_str(), r.name.as_str())));
-        held.entry(e.path.as_str()).or_default().extend(roms);
+        entries_at.entry(e.path.as_str()).or_default().push(e);
     }
+    // The ROMs the file at `path` holds, worked out for each file kept aside rather than for every file.
+    let held = |path: &str| -> Vec<&Rom> {
+        (entries_at.get(path).into_iter().flatten())
+            .flat_map(|e| i.matches.roms(e))
+            .map(|r| &i.dat.roms[r])
+            .collect()
+    };
     let mut written = Copies::new();
     let mut reads: Vec<(u32, BTreeSet<&str>)> = Vec::new();
     // Each Publish, by the Build whose staged file it puts in place.
@@ -3977,7 +4057,7 @@ fn steps_of(i: &Inputs, proposed: &[Proposed]) -> (Vec<PlannedStep>, Vec<Ungated
         // file put at its name since can keep its Publish from putting it in place.
         let before = |b: u32| (b as usize) < k;
         let mut more: BTreeSet<u32> = BTreeSet::new();
-        for rom in held.get(path.as_str()).into_iter().flatten() {
+        for rom in held(path) {
             let covers = written.all_where(&Sums::of(rom));
             // Its own item's steps are ordered as that item needs, a file in the way of its fill kept aside first.
             let own = covers.iter().any(|b| steps[*b as usize].item == s.item);
@@ -4366,12 +4446,12 @@ mod tests {
     use stage_select_engine::dat::{Dat, SetLayout};
     use stage_select_test_fixtures::{listxml, mame_rom_xml};
 
-    use super::{GameFiles, LayoutIndex, Usable, copies_by_rom};
+    use super::{GameFiles, LayoutIndex, Matches, Usable, copies_by_rom};
 
-    fn entry(path: &str, finding: Finding, game: &str, rom: &str) -> Entry {
+    fn entry(path: &str, finding: Finding, game: &str, name: &str) -> Entry {
         let rom = RomRef {
             game: game.into(),
-            name: rom.into(),
+            name: name.into(),
         };
         let (roms, named_rom) = match finding {
             Finding::Matched | Finding::Misnamed => (vec![rom], None),
@@ -4380,7 +4460,7 @@ mod tests {
         };
         Entry {
             path: path.into(),
-            member: path.ends_with(".zip").then(|| rom_name(path)),
+            member: path.ends_with(".zip").then(|| name.into()),
             finding,
             roms,
             named_rom,
@@ -4390,10 +4470,6 @@ mod tests {
             parent_sha1: None,
             complete_in: None,
         }
-    }
-
-    fn rom_name(path: &str) -> String {
-        format!("{}.bin", path.trim_end_matches(".zip"))
     }
 
     /// A ListXML of `games` parents, each with a clone sharing its ROM.
@@ -4466,7 +4542,8 @@ mod tests {
             by_path.entry(&e.path).or_default().push(e);
         }
 
-        let files = GameFiles::of(&by_path);
+        let matches = Matches::new(&dat, &entries, |_| None);
+        let files = GameFiles::of(&by_path, &matches);
         let found: Vec<&str> = files
             .candidates("p7", ["c7.zip", "p9.zip"])
             .into_iter()
@@ -4492,12 +4569,141 @@ mod tests {
             })
             .collect();
         let index = LayoutIndex::of(&dat, Storage::default(), &HashMap::new());
-        let copies = copies_by_rom(&usable, &index, |_, _| true);
-        let of_p7: Vec<&str> = copies[&index.one_rom(("p7", "a.bin"))]
-            .iter()
+        let copies = copies_by_rom(&usable, &index, &matches, |_, _| true);
+        let of_p7: Vec<&str> = (copies.of(("p7", "a.bin")).iter())
             .map(|(path, _)| *path)
             .collect();
         assert_eq!(of_p7, ["p7.zip", "stray.bin"]);
-        assert_eq!(copies.len(), games);
+    }
+
+    /// A BIOS of `bios` ROMs and `games` Games on it, and a non-merged Source Set of them: each Game's ZIP holds every
+    /// BIOS ROM, Matched, listing every ROM its payload matches, as an Audit lists them today.
+    fn bios_family(games: usize, bios: usize) -> (Dat, Vec<Entry>) {
+        let payload = |n: usize| format!("bios rom {n}").into_bytes();
+        let roms = |merge: bool| -> String {
+            (0..bios)
+                .map(|n| {
+                    let name = format!("bios{n}.bin");
+                    mame_rom_xml(&name, merge.then_some(name.as_str()), &payload(n))
+                })
+                .collect()
+        };
+        let mut machines = vec![("acmebios".to_owned(), r#"isbios="yes""#, roms(false))];
+        machines.extend((0..games).map(|g| (format!("g{g}"), r#"romof="acmebios""#, roms(true))));
+        let machines: Vec<(&str, &str, &str)> = (machines.iter())
+            .map(|(name, attrs, body)| (name.as_str(), *attrs, body.as_str()))
+            .collect();
+        let dat = Dat::parse(listxml(&machines).as_bytes(), Path::new("mame.xml")).unwrap();
+        let mut entries = Vec::new();
+        for g in 0..games {
+            for n in 0..bios {
+                let name = format!("bios{n}.bin");
+                let mut e = entry(
+                    &format!("g{g}.zip"),
+                    Finding::Matched,
+                    &format!("g{g}"),
+                    &name,
+                );
+                e.member = Some(name.clone());
+                e.roms = (machines.iter())
+                    .map(|(game, ..)| RomRef {
+                        game: (*game).into(),
+                        name: name.clone(),
+                    })
+                    .collect();
+                entries.push(e);
+            }
+        }
+        (dat, entries)
+    }
+
+    /// How many payload checks working out every copy of each Game's BIOS ROMs under a Set Layout takes, as a plan
+    /// does for each Game: from the Audit's Entries, to the copies of every ROM.
+    fn bios_copies_checks(games: usize, bios: usize) -> u64 {
+        let (dat, entries) = bios_family(games, bios);
+        let from = stage_select_engine::matched::payload_checks_on_this_thread();
+        let matches = Matches::new(&dat, &entries, |_| None);
+        let mut by_path: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+        for e in &entries {
+            by_path.entry(&e.path).or_default().push(e);
+        }
+        let usable: BTreeMap<&str, Usable> = (by_path.into_iter())
+            .map(|(path, entries)| {
+                let unreadable = false;
+                (
+                    path,
+                    Usable {
+                        entries,
+                        unreadable,
+                    },
+                )
+            })
+            .collect();
+        let storage = Storage {
+            set_layout: Some(SetLayout::NonMerged),
+            ..Storage::default()
+        };
+        let index = LayoutIndex::of(&dat, storage, &HashMap::new());
+        let copies = copies_by_rom(&usable, &index, &matches, |_, _| true);
+        for g in 0..games {
+            for n in 0..bios {
+                let (game, name) = (format!("g{g}"), format!("bios{n}.bin"));
+                assert_eq!(copies.of((&game, &name)).len(), games);
+            }
+        }
+        stage_select_engine::matched::payload_checks_on_this_thread() - from
+    }
+
+    #[test]
+    fn every_copy_of_a_bios_rom_a_family_shares_is_found_in_time_that_grows_as_its_copies_do() {
+        // Each of g Games' g BIOS ROM copies are found for each Game: g * g at best, and doubling g quadruples it.
+        let (small, large) = (bios_copies_checks(20, 3), bios_copies_checks(40, 3));
+        assert!(
+            large < small * 5,
+            "{small} checks for 20 Games, {large} for 40"
+        );
+    }
+
+    #[test]
+    #[ignore]
+    fn zz_timing() {
+        let (dat, entries) = bios_family(281, 30);
+        let t = std::time::Instant::now();
+        let matches = Matches::new(&dat, &entries, |_| None);
+        let new = t.elapsed();
+        let mut by_path: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+        for e in &entries {
+            by_path.entry(&e.path).or_default().push(e);
+        }
+        let usable: BTreeMap<&str, Usable> = (by_path.into_iter())
+            .map(|(path, entries)| {
+                (
+                    path,
+                    Usable {
+                        entries,
+                        unreadable: false,
+                    },
+                )
+            })
+            .collect();
+        let storage = Storage {
+            set_layout: Some(SetLayout::NonMerged),
+            ..Storage::default()
+        };
+        let index = LayoutIndex::of(&dat, storage, &HashMap::new());
+        let t = std::time::Instant::now();
+        let copies = copies_by_rom(&usable, &index, &matches, |_, _| true);
+        let built = t.elapsed();
+        let t = std::time::Instant::now();
+        let mut total = 0;
+        for g in 0..281 {
+            for n in 0..30 {
+                total += copies.of((&format!("g{g}"), &format!("bios{n}.bin"))).len();
+            }
+        }
+        eprintln!(
+            "TIMING Matches::new {new:?} copies_by_rom {built:?} every Game's every BIOS ROM {:?} ({total})",
+            t.elapsed()
+        );
     }
 }

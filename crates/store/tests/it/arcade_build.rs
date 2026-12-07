@@ -675,7 +675,7 @@ fn a_placed_games_disk_stays_the_folders_own_copy_when_planned_again() {
 }
 
 #[test]
-fn single_copy_places_no_zip_another_game_is_repacked_from() {
+pub(crate) fn single_copy_places_no_zip_another_game_is_repacked_from() {
     let env = Env::with(listxml(None), None);
     env.layout(SetLayout::NonMerged);
     env.single_copy();
@@ -787,7 +787,7 @@ fn single_copy_places_no_zip_whose_disk_fails_to_verify() {
 }
 
 #[test]
-fn a_placed_parent_going_home_is_read_first_by_its_clone() {
+pub(crate) fn a_placed_parent_going_home_is_read_first_by_its_clone() {
     let env = Env::with(listxml(None), None);
     env.layout(SetLayout::NonMerged);
     env.single_copy();
@@ -894,7 +894,7 @@ fn assert_needs_nothing_again(env: &Env, selection: i64) {
 }
 
 #[test]
-fn single_copy_places_a_built_self_contained_zip_with_its_dependencies_evidence() {
+pub(crate) fn single_copy_places_a_built_self_contained_zip_with_its_dependencies_evidence() {
     let env = Env::new(SetLayout::NonMerged);
     env.audit();
     let selection = env.select(&["blaster"]);
@@ -917,7 +917,7 @@ fn single_copy_places_a_built_self_contained_zip_with_its_dependencies_evidence(
 }
 
 #[test]
-fn single_copy_converts_an_ordinary_zip_with_its_dependencies_evidence() {
+pub(crate) fn single_copy_converts_an_ordinary_zip_with_its_dependencies_evidence() {
     let env = Env::with(listxml(None), None);
     env.layout(SetLayout::NonMerged);
     env.single_copy();

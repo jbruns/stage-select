@@ -574,7 +574,7 @@ fn a_non_merged_family_stays_zips_whatever_format_the_storage_policy_gives_sourc
 }
 
 #[test]
-fn a_non_merged_zip_is_filled_from_a_siblings_copy_of_a_shared_rom_which_stays() {
+pub(crate) fn a_non_merged_zip_is_filled_from_a_siblings_copy_of_a_shared_rom_which_stays() {
     let env = Env::new();
     // The clone's ZIP lacks the device's ROM, and so does the device's own: the parent's ZIP holds the one copy.
     env.zip("acmebios.zip", &["bios.u1"]);
@@ -1302,7 +1302,7 @@ fn a_file_holding_other_bytes_than_its_merge_parents_rom_is_no_spare_copy() {
 }
 
 #[test]
-fn a_conflicting_entry_you_choose_to_keep_aside_with_the_last_copy_of_a_rom_says_you_can_restore_it()
+pub(crate) fn a_conflicting_entry_you_choose_to_keep_aside_with_the_last_copy_of_a_rom_says_you_can_restore_it()
  {
     let env = Env::with(listxml_aliased(false));
     // The member is named for the device's ROM, but holds the parent's program, which no other file of the Source
@@ -1781,8 +1781,8 @@ fn cases() -> Vec<(
 }
 
 #[test]
-fn a_default_plan_in_any_layout_only_repacks_and_never_leaves_a_rom_payload_only_in_the_kept_files()
-{
+pub(crate) fn a_default_plan_in_any_layout_only_repacks_and_never_leaves_a_rom_payload_only_in_the_kept_files()
+ {
     for (stored, layout, missing, placed, fill) in cases() {
         let at = format!(
             "stored {stored:?}, repaired {layout:?}, no {missing}, {placed:?} placed, fill {fill}"

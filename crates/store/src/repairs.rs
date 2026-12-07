@@ -34,6 +34,7 @@ use stage_select_engine::build::{
     verify_loose_stamped, write_loose, write_loose_members,
 };
 use stage_select_engine::dat::Dat;
+use stage_select_engine::matched::Matches;
 use stage_select_engine::meter::{Interruptible, Tally};
 use stage_select_engine::{FileStamp, Progress};
 
@@ -1173,12 +1174,18 @@ impl Store {
         let candidates =
             self.read(|c| fill_candidates(c, &record.name, &report.dat_revision.sha256))?;
         let covering = self.covering(record)?;
+        let header = (report.dat_revision.header_rule.as_ref()).and_then(|h| h.rule);
+        let reads = self.read(|c| {
+            crate::audits::unlisted_reads(c, set.id, audit.id, &report.entries, header)
+        })?;
+        let matches = Matches::new(&dat, &report.entries, |e| crate::audits::read_of(&reads, e));
         // Whether a release every CHD of which is gone is released turns on whether what is beside them is there.
         let beside: HashSet<String> = (self.laid_beside_now(&self.roots(), set.id)?)
             .into_keys()
             .collect();
         Ok(planning::unfillable(&planning::Stored {
             report: &report,
+            matches: &matches,
             looked: planning::Looked::new(
                 &report,
                 &dat,
@@ -1361,11 +1368,14 @@ impl Store {
         let reread =
             self.confirm_unchanged((set.id, audit.id), &root.path.join(&record.path), &moved)?;
         stamps.extend(reread.confirmed);
-        // The checksums the Audit read of each file holding a Mismatched Entry, which its item shows beside the DAT's.
-        let mismatched: BTreeSet<&str> = (report.entries.iter())
+        // The checksums the Audit read of each file holding a Mismatched Entry, which its item shows beside the DAT's,
+        // or holding an Entry whose payload matched a ROM but that lists none, as one that Counts Towards none, which
+        // tell what it holds.
+        let mut mismatched: BTreeSet<&str> = (report.entries.iter())
             .filter(|e| e.finding == stage_select_api::Finding::Mismatched)
             .map(|e| e.path.as_str())
             .collect();
+        mismatched.extend(crate::audits::unlisted(&report.entries));
         let payloads = self.read(|c| {
             crate::audits::payloads_as_stamped(
                 c,
@@ -1423,9 +1433,13 @@ impl Store {
         let cues = self.cue_sheets(&record.dat)?;
         let (ingest_folders, cue_packs) = self.looked_in(&record.dat)?;
         let covering = self.covering(record)?;
+        let matches = Matches::new(&dat, &report.entries, |e| {
+            crate::audits::read_of(&payloads, e)
+        });
         let planned = planning::plan(&planning::Inputs {
             report: &report,
             dat: &dat,
+            matches: &matches,
             files: &files,
             stamps: &stamps,
             unreadable: &unreadable,

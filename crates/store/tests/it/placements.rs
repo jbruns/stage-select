@@ -338,8 +338,8 @@ fn an_audit_never_follows_a_symbolic_link_put_in_place_of_a_placed_file_or_its_f
 }
 
 #[test]
-fn a_changed_placed_game_gets_its_finding_and_an_incremental_audit_reuses_reads_of_unchanged_ones()
-{
+pub(crate) fn a_changed_placed_game_gets_its_finding_and_an_incremental_audit_reuses_reads_of_unchanged_ones()
+ {
     let env = Env::new();
     env.place("Pong (USA)", &[("Pong (USA).a26", b"pong")]);
     env.place("Combat (USA)", &[("Combat (USA).a26", b"combat")]);
@@ -1070,7 +1070,8 @@ fn a_repair_repacks_a_placed_game_where_it_is_placed_by_a_rename_or_across_files
 }
 
 #[test]
-fn a_repair_replaces_a_placed_games_file_from_its_own_files_and_never_from_another_games() {
+pub(crate) fn a_repair_replaces_a_placed_games_file_from_its_own_files_and_never_from_another_games()
+ {
     let env = Env::new();
     // Combat's placed file holds its ROM beside a stray file; Pong's holds Yars's ROM too, which Yars, in no
     // folder, never takes from it.
@@ -2775,7 +2776,7 @@ fn files_kept_aside_to_delete_are_deleted_when_the_service_next_starts_if_it_sto
 }
 
 #[test]
-fn a_placed_game_whose_roms_another_game_needs_is_never_deleted_but_can_be_sent_back() {
+pub(crate) fn a_placed_game_whose_roms_another_game_needs_is_never_deleted_but_can_be_sent_back() {
     let env = Env::new();
     env.build_games(&["Pong (USA)", "Combat (USA)"]);
     env.take_as_placed("Combat (USA)");

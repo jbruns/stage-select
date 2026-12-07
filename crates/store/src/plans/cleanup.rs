@@ -381,7 +381,9 @@ impl Store {
             })
             .unwrap_or_default();
 
-        let mut set_sources = SetSources::new(roots, &inputs);
+        // Where the Source Set holds what an adopted CHD's layout is checked against: only with the DAT, as only with it
+        // is a CHD adopted.
+        let mut set_sources = dat.as_ref().map(|dat| SetSources::new(roots, &inputs, dat));
         let mut entries = Vec::new();
         let mut restores = Vec::new();
         let mut repacks = Vec::new();
@@ -542,8 +544,10 @@ impl Store {
                                 (true, Some(p), Some(index), Some(dat)) => {
                                     match laid.get(&d.name) {
                                         Some(file) => adopt_laid(file, p, &d.name).and_then(|adopted| {
-                                            if adopted.chd {
-                                                entry.sources = cue_source(&mut set_sources, &adopted.game, &adopted.roms)?;
+                                            if adopted.chd
+                                                && let Some(set_sources) = set_sources.as_mut()
+                                            {
+                                                entry.sources = cue_source(set_sources, &adopted.game, &adopted.roms)?;
                                             }
                                             entry.chd = adopted.chd;
                                             entry.generated = adopted.generated;

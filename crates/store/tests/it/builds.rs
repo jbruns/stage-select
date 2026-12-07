@@ -7890,7 +7890,7 @@ fn a_rom_its_game_does_not_need_that_a_quick_inventory_only_claims_holds_its_gam
 /// A clone's ROM that counts by its checksums from its parent's ZIP, where the parent lists it under another name,
 /// makes the clone Complete, but no Entry names it for the clone: a Build has no source for it yet.
 #[test]
-fn a_clones_rom_counted_from_its_parents_zip_under_another_name_has_no_source_yet() {
+pub(crate) fn a_clones_rom_counted_from_its_parents_zip_under_another_name_has_no_source_yet() {
     let env = Env::new();
     let mut newer = games();
     newer.push(("Duel (USA)", vec![rom("Duel (USA).a26", b"duel")]));
