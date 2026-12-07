@@ -239,6 +239,12 @@ to Check_ (it lists no ROM that must be present and can match). Its Dependencies
 Misnamed or Conflicting Entry counts towards the Game its payload matches, unless it is Available Elsewhere. A ROM
 present only on Claim Evidence still counts, but the status names it as resting on claims, and a Build never sources it.
 
+**Counts Towards**:
+What an Entry does for a ROM its Finding gives, when the Entry is in a ZIP or folder that is the ROM's Game's own: the
+Game's, or one of its ancestors'. An Entry in a file named for no Game Counts Towards the one Game that file singles
+out, or else every ROM its Finding gives. Game Status counts only these ROMs, and an Entry's ROMs list only these.
+_Avoid_: Matches (a payload matches a ROM wherever the Entry is), belongs to
+
 **Available Elsewhere**:
 A Game's ROM whose bytes are present only inside another Game's ZIP or folder. It doesn't count towards the Game's
 Game Status, but a Repair may fill the Game from it. Its ancestors' ZIPs or folders, its parent's and its BIOS's, are

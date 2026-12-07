@@ -150,6 +150,51 @@ acceptance.
 The Ingest index of this ListXML holds 366,360 ROMs and Disks and 50,368 Games, and takes about 49 MiB of the store's
 database, its indexes included. It is on disk, not in memory, and a revision's index is dropped with its file.
 
+### Arcade sets on the Host, 0.17.0
+
+Measured on the Host at the M9 acceptance (#491), with a 1G limit and 48 CPUs, by the method above. The helper also
+sampled `anon` from `memory.stat` each second and kept the highest, and read `oom_kill` from `memory.events`. A restart
+of the container replaces its cgroup folder, so the helper has to be started again after one.
+
+The MAME 0.289 Source Set is non-merged: 44,166 ZIPs and 687 Disk folders holding 1,042 CHDs. The FinalBurn Neo
+1.0.0.02 Source Set is split: 6,685 ZIPs and no CHDs, against a 10 MB DAT.
+
+| Job or request                                                         | `memory.peak` | Highest anonymous |
+|------------------------------------------------------------------------|--------------:|------------------:|
+| MAME: Ingest scan that assesses the ListXML, then the approved import  | 296.5 MiB     | 262.1 MiB         |
+| MAME: register the Source Set                                          | 121.8 MiB     | 100.6 MiB         |
+| MAME: incremental Audit, unthrottled Pace (48 readers)                 | over 861 MiB, killed after 20 s | over 828 MiB |
+| MAME: quick Audit, gentle Pace (12 readers)                            | over 914 MiB, killed after 4 min | over 897 MiB |
+| FinalBurn Neo: upload and import the DAT through the DATs screen       | 104.5 MiB     | 82.0 MiB          |
+| FinalBurn Neo: register, first Audit (incremental, 16.5 GB in 28 s)    | 164.2 MiB     | 140.3 MiB         |
+| FinalBurn Neo: Selection                                               | 284.9 MiB     | 236.2 MiB         |
+| FinalBurn Neo: plan and build 2,238 Games (9.9 GB written, 26 min)     | 332.0 MiB     | 284.4 MiB         |
+
+Neither Audit of the MAME Source Set finished. They died of two separate causes (#499), both found by reading the
+code and neither yet reproduced end to end:
+
+- **An Entry listed every ROM its payload matched.** In a non-merged set a ROM shared by K Games is in K ZIPs, so K
+  Entries each listed K ROMs. Counted from the 0.289 ListXML, a complete non-merged set gives about 362,000 Entries
+  listing about 29 million ROMs between them, 6.9 million in the `aristmk6` family alone: gigabytes, built once every
+  file had been read. This killed the quick Audit, which had grown by only 22 MiB a minute until then. A split set
+  keeps a shared ROM in one ZIP, which is why FinalBurn Neo's stayed flat. ADR 0017's amendment of 2026-12-07 narrows
+  the list.
+- **One `chdman verify` ran for each reader.** An incremental or full Audit proves each CHD with chdman, as a child
+  process of the reader that reached it, so up to 48 ran at once. `memory.peak` and `memory.stat` count the whole
+  container, child processes included. This killed the incremental Audit within 20 seconds. A quick Audit runs no
+  chdman.
+
+`chdman verify` alone, from the same image, in a container of its own on the Host with 2 CPUs:
+
+| CHD size | `memory.peak` | Time   |
+|---------:|--------------:|-------:|
+| 0.5 GB   | 37 MiB        | 39 s   |
+| 16.8 GB  | 145 MiB       | 17 min |
+| 25.1 GB  | 121 MiB       | 15 min |
+
+The off-Host peaks above were taken with 31 fake ZIPs, so they measured the DAT and none of this. A peak that is to
+set a limit has to come from a Source Set with the shape of a real one: its count of files, its shared ROMs, its CHDs.
+
 ## 7z in Ingest Folders
 
 Decoding a 7z (ADR 0018) needs its dictionary in memory: LZMA and LZMA2 allocate it whole, and zstd allocates its
