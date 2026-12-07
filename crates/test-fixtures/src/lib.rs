@@ -331,6 +331,88 @@ pub fn write_large_listxml(path: &Path, machines: usize) -> u64 {
     written
 }
 
+/// A generated non-merged arcade family (#499): one BIOS, `fambios`, with `bios_roms` ROMs, and `games` Games on it,
+/// `g0000` on. Every fourth Game is a parent, and the three after it its clones, each listing its parent's graphics
+/// under its parent's name. Each Game lists the BIOS's ROMs by `merge=`, as a ListXML does, and a non-merged ZIP of it
+/// holds them, its parent's graphics, and a program of its own.
+pub struct BiosFamily {
+    pub bios_roms: usize,
+    pub games: usize,
+    /// Whether the BIOS's own ZIP is written.
+    pub bios_zip: bool,
+    /// When some, every Game whose number this divides has no ZIP: it is Missing, unless the BIOS's ZIP is there.
+    pub absent_every: Option<usize>,
+}
+
+impl BiosFamily {
+    /// The name of Game `g`.
+    pub fn game(g: usize) -> String {
+        format!("g{g:04}")
+    }
+}
+
+/// Writes `family`'s ListXML to `dat_dir/family.xml` and its non-merged ZIPs to `set`, and returns the ListXML's path.
+pub fn write_bios_family(dat_dir: &Path, set: &Path, family: &BiosFamily) -> PathBuf {
+    let bios: Vec<(String, Vec<u8>)> = (0..family.bios_roms)
+        .map(|r| (format!("bios{r}.u1"), format!("bios rom {r}").into_bytes()))
+        .collect();
+    let mut machines = vec![(
+        "fambios".to_owned(),
+        r#"isbios="yes""#.to_owned(),
+        bios.iter()
+            .map(|(name, payload)| format!("    {}\n", mame_rom_xml(name, None, payload)))
+            .collect::<String>(),
+    )];
+    if family.bios_zip {
+        let members: Vec<(&str, &[u8])> = bios
+            .iter()
+            .map(|(n, p)| (n.as_str(), p.as_slice()))
+            .collect();
+        write_zip(&set.join("fambios.zip"), &members);
+    }
+    for g in 0..family.games {
+        let name = BiosFamily::game(g);
+        let parent = BiosFamily::game(g - g % 4);
+        let gfx = (
+            format!("{parent}.gfx"),
+            format!("{parent} graphics").into_bytes(),
+        );
+        let prog = (
+            format!("{name}.prog"),
+            format!("{name} program").into_bytes(),
+        );
+        let attrs = match g % 4 {
+            0 => r#"romof="fambios""#.to_owned(),
+            _ => format!(r#"cloneof="{parent}" romof="{parent}""#),
+        };
+        let mut body = String::new();
+        for (n, p) in &bios {
+            body += &format!("    {}\n", mame_rom_xml(n, Some(n), p));
+        }
+        let merge = (g % 4 != 0).then_some(gfx.0.as_str());
+        body += &format!("    {}\n", mame_rom_xml(&gfx.0, merge, &gfx.1));
+        body += &format!("    {}\n", mame_rom_xml(&prog.0, None, &prog.1));
+        machines.push((name.clone(), attrs, body));
+        if family.absent_every.is_some_and(|n| g % n == 0) {
+            continue;
+        }
+        let mut members: Vec<(&str, &[u8])> = bios
+            .iter()
+            .map(|(n, p)| (n.as_str(), p.as_slice()))
+            .collect();
+        members.push((&gfx.0, &gfx.1));
+        members.push((&prog.0, &prog.1));
+        write_zip(&set.join(format!("{name}.zip")), &members);
+    }
+    let machines: Vec<(&str, &str, String)> = machines
+        .iter()
+        .map(|(n, a, b)| (n.as_str(), a.as_str(), b.clone()))
+        .collect();
+    let path = dat_dir.join("family.xml");
+    fs::write(&path, mame(&machines)).unwrap();
+    path
+}
+
 /// A ZIP of `members`, deflated, in memory.
 pub fn zip_bytes(members: &[(&str, &[u8])]) -> Vec<u8> {
     zip_into(

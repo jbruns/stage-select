@@ -267,6 +267,7 @@ mod tests {
                 games: BTreeMap::new(),
                 nothing_to_check_found: 0,
                 pruned: false,
+                earlier_report: false,
                 evidence: Default::default(),
                 claimed: Some(0),
                 warnings: BTreeMap::new(),
@@ -291,6 +292,7 @@ mod tests {
      {
         let latest = |games: &[(GameStatus, usize)], pruned: bool| AuditSummary {
             pruned,
+            earlier_report: false,
             ..found(&[], games).latest.unwrap()
         };
         assert!(may_be_unfillable(&latest(

@@ -7586,6 +7586,87 @@ fn a_profile_names_its_library_folders_and_the_version_each_was_built_with() {
     assert_eq!(env.store.profiles().unwrap()[0].library_folders.len(), 2);
 }
 
+/// A store whose Audits were recorded before migration 20 (#499): each listed, in an Entry, every ROM its payload
+/// matched, and named every Game holding a ROM Available Elsewhere. The latest Audit of the Source Set built the folder.
+#[test]
+fn an_audit_from_before_the_upgrade_leaves_its_source_set_and_folder_stale_and_plans_nothing_until_audited_again()
+ {
+    use stage_select_api::build::Stale;
+    use stage_select_api::{GameStatus, SourceSetStale};
+    let env = Env::new();
+    env.audit();
+    let id = env.record(&everything(&env.sha256));
+    let folder = env.folder("atari2600");
+    env.build(&env.plan(&folder, id));
+    let earlier = env.store.history(SET).unwrap()[0].id;
+    let path = env.store.dir().to_path_buf();
+    let Env { tmp, store, sha256 } = env;
+    drop(store);
+    // As an earlier version recorded it: Pong's Entries list a second ROM their payload is, and Missing's ROM is
+    // Available Elsewhere in two Games, both named.
+    let db = rusqlite::Connection::open(path.join(stage_select_store::DATABASE)).unwrap();
+    db.execute_batch(&format!(
+        "UPDATE audit_entries SET roms = json_insert(roms, '$[#]', json_object('game', 'Other (USA)', 'name', 'x'))
+           WHERE audit_id = {earlier} AND roms <> '[]';
+         UPDATE audit_games SET available_elsewhere =
+             '[{{\"rom\":\"Missing (USA).a26\",\"games\":[\"Pong (USA)\",\"Combat (USA)\"]}}]'
+           WHERE audit_id = {earlier} AND name = 'Missing (USA)';
+         UPDATE audits SET content_sha256 = 'from an earlier version';
+         ALTER TABLE audits DROP COLUMN earlier_report;
+         PRAGMA user_version = 19;"
+    ))
+    .unwrap();
+    drop(db);
+    let env = Env {
+        store: Store::open(&path).unwrap(),
+        tmp,
+        sha256,
+    };
+    crate::let_change(&env.store, SET);
+
+    let set = env.store.source_set(SET).unwrap();
+    assert_eq!(
+        set.stale,
+        [SourceSetStale::EarlierReport { audit: earlier }]
+    );
+    assert!(env.store.history(SET).unwrap()[0].earlier_report);
+    let read = || env.store.library_folder(folder.id).unwrap();
+    assert_eq!(read().stale, [Stale::EarlierReport { latest: earlier }]);
+    // Its report and Entries are not given, and nothing is planned from it.
+    for refused in [
+        env.store.report(earlier).map(|_| ()),
+        env.store.entries(earlier, None, 10, None).map(|_| ()),
+        env.store.for_each_entry(earlier, |_| true),
+        env.store
+            .plan_repair(SET, &stage_select_api::repair::PlanRepair::default())
+            .map(|_| ()),
+        env.store.plan_build(folder.id, id).map(|_| ()),
+    ] {
+        match refused {
+            Err(Error::Refused(why)) => assert!(why.contains("audit"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(env.store.unfillable_games(SET).unwrap().is_empty());
+    // Its Games still read, each ROM Available Elsewhere naming the first Game and counting the others.
+    let (games, _) = env.store.games(earlier, None, 100, None).unwrap();
+    let missing = games
+        .iter()
+        .find(|g| g.game.name == "Missing (USA)")
+        .unwrap();
+    assert_eq!(missing.game.status, GameStatus::Missing);
+    assert_eq!(
+        serde_json::to_value(&missing.game.available_elsewhere).unwrap(),
+        serde_json::json!([{ "rom": "Missing (USA).a26", "game": "Pong (USA)", "other_games": 1 }])
+    );
+
+    // An incremental Audit of the unchanged Source Set finds what the earlier one did: the folder is Current again.
+    env.audit();
+    assert!(env.store.source_set(SET).unwrap().stale.is_empty());
+    assert!(read().stale.is_empty(), "{:?}", read().stale);
+    env.plan(&folder, id);
+}
+
 #[test]
 fn a_folder_is_stale_once_its_source_set_or_profile_changes_after_its_build_and_a_plan_is_open_until_built()
  {
@@ -8452,6 +8533,7 @@ fn a_built_file_recorded_before_its_identity_was_is_read_once_and_then_trusted_u
          DROP TABLE ingest_index_roms;
          DROP TABLE ingest_index_games;
          DROP TABLE ingest_indexes;
+         ALTER TABLE audits DROP COLUMN earlier_report;
          PRAGMA user_version = 13;",
     )
     .unwrap();

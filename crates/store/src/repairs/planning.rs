@@ -4577,7 +4577,7 @@ mod tests {
     }
 
     /// A BIOS of `bios` ROMs and `games` Games on it, and a non-merged Source Set of them: each Game's ZIP holds every
-    /// BIOS ROM, Matched, listing every ROM its payload matches, as an Audit lists them today.
+    /// BIOS ROM, Matched, listing what it Counts Towards, as an Audit lists them: the BIOS's ROM and its own Game's.
     fn bios_family(games: usize, bios: usize) -> (Dat, Vec<Entry>) {
         let payload = |n: usize| format!("bios rom {n}").into_bytes();
         let roms = |merge: bool| -> String {
@@ -4605,12 +4605,12 @@ mod tests {
                     &name,
                 );
                 e.member = Some(name.clone());
-                e.roms = (machines.iter())
-                    .map(|(game, ..)| RomRef {
-                        game: (*game).into(),
+                e.roms = ["acmebios".to_owned(), format!("g{g}")]
+                    .map(|game| RomRef {
+                        game,
                         name: name.clone(),
                     })
-                    .collect();
+                    .into();
                 entries.push(e);
             }
         }
@@ -4661,49 +4661,6 @@ mod tests {
         assert!(
             large < small * 5,
             "{small} checks for 20 Games, {large} for 40"
-        );
-    }
-
-    #[test]
-    #[ignore]
-    fn zz_timing() {
-        let (dat, entries) = bios_family(281, 30);
-        let t = std::time::Instant::now();
-        let matches = Matches::new(&dat, &entries, |_| None);
-        let new = t.elapsed();
-        let mut by_path: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
-        for e in &entries {
-            by_path.entry(&e.path).or_default().push(e);
-        }
-        let usable: BTreeMap<&str, Usable> = (by_path.into_iter())
-            .map(|(path, entries)| {
-                (
-                    path,
-                    Usable {
-                        entries,
-                        unreadable: false,
-                    },
-                )
-            })
-            .collect();
-        let storage = Storage {
-            set_layout: Some(SetLayout::NonMerged),
-            ..Storage::default()
-        };
-        let index = LayoutIndex::of(&dat, storage, &HashMap::new());
-        let t = std::time::Instant::now();
-        let copies = copies_by_rom(&usable, &index, &matches, |_, _| true);
-        let built = t.elapsed();
-        let t = std::time::Instant::now();
-        let mut total = 0;
-        for g in 0..281 {
-            for n in 0..30 {
-                total += copies.of((&format!("g{g}"), &format!("bios{n}.bin"))).len();
-            }
-        }
-        eprintln!(
-            "TIMING Matches::new {new:?} copies_by_rom {built:?} every Game's every BIOS ROM {:?} ({total})",
-            t.elapsed()
         );
     }
 }

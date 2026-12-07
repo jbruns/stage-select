@@ -410,9 +410,10 @@ fn plan_open(c: &Connection, row: &FolderRow) -> Result<bool> {
 }
 
 /// What changed since the folder's current Build: a rebinding to another Source Set or Profile, or else its Source
-/// Set's binding to another DAT, a newer Audit of its Source Set that found something other than the Build's did, a Coverage of its Source Set other than
-/// the one the Build's Selection was made under, or a newest version of its Profile that could select otherwise for
-/// the Build's system than the version its Selection used.
+/// Set's binding to another DAT, a latest Audit of its Source Set made by an earlier version (#499), which stands in
+/// for comparing what it found, or else a newer Audit that found something other than the Build's did, a Coverage of
+/// its Source Set other than the one the Build's Selection was made under, or a newest version of its Profile that
+/// could select otherwise for the Build's system than the version its Selection used.
 fn stale(c: &Connection, row: &FolderRow) -> Result<Vec<Stale>> {
     let Some(build) = row.current_build else {
         return Ok(Vec::new());
@@ -454,6 +455,18 @@ fn stale(c: &Connection, row: &FolderRow) -> Result<Vec<Stale>> {
     let mut stale = Vec::new();
     if set_id != row.source_set_id {
         stale.push(Stale::SourceSetRebound { built: set });
+    } else if let Some(latest) = c
+        .query_row(
+            "SELECT id FROM audits WHERE source_set_id = ?1 AND status = 'finished' AND earlier_report
+               AND id = (SELECT id FROM audits WHERE source_set_id = ?1 AND status = 'finished'
+                         ORDER BY finish_seq DESC LIMIT 1)",
+            [set_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+    {
+        // Nothing is planned from an Audit made by an earlier version, so the folder waits on the next (#499).
+        stale.push(Stale::EarlierReport { latest });
     } else if let Some(latest) = c
         .query_row(
             "SELECT a.id FROM audits a

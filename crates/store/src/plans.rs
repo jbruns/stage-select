@@ -359,6 +359,17 @@ fn load(
         )
         .optional()?,
     };
+    // Nothing is planned from an Audit made by an earlier version, whose Entries listed every ROM their payload
+    // matched (#499).
+    if let Some((id, ..)) = &audit
+        && !choices.remove_all
+        && crate::audits::is_earlier_report(c, *id)?
+    {
+        return Err(Error::Refused(format!(
+            "source set {} was last audited by an earlier version of Stage Select; audit it again before you build",
+            set.record.name
+        )));
+    }
     let entries = match &audit {
         Some((id, audit_revision, _)) if *audit_revision == revision_id && !choices.remove_all => {
             let mut stmt = c.prepare(&format!(

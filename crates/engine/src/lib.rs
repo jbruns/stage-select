@@ -15,7 +15,7 @@ pub mod sevenz;
 pub mod torrentzip;
 pub mod zipdir;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 pub use read::Pools;
@@ -759,14 +759,14 @@ pub fn audit_with(dat_path: &Path, root: &Path, options: &Options) -> Result<Rep
     let mut scan = Scan {
         holders: Holders::new(&dat),
         covered: vec![None; dat.roms.len()],
-        elsewhere: vec![BTreeSet::new(); dat.roms.len()],
+        holding: HashMap::new(),
         chd: vec![None; dat.roms.len()],
         header_missing: vec![false; dat.games.len()],
         entries: Vec::new(),
         unnamed: Vec::new(),
         strays: Vec::new(),
         counts_for: Vec::new(),
-        counted: narrowing().then(Vec::new),
+        counted: Vec::new(),
         matched: Vec::new(),
         dat: &dat,
     };
@@ -794,7 +794,7 @@ pub fn audit_with(dat_path: &Path, root: &Path, options: &Options) -> Result<Rep
         }
     }
     scan.settle();
-    scan.narrow();
+    scan.list_counted();
     let games = scan.games();
     let mut findings: BTreeMap<_, _> = Finding::ALL.iter().map(|f| (*f, 0)).collect();
     for e in &scan.entries {
@@ -831,37 +831,17 @@ pub fn audit_with(dat_path: &Path, root: &Path, options: &Options) -> Result<Rep
     })
 }
 
-#[cfg(feature = "test-seams")]
-thread_local! {
-    /// While on, how many Audits on this thread have listed only what each Entry Counts Towards.
-    static NARROWING: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
-}
-
-/// Makes every Audit on this thread list, in each Entry's ROMs, only the ROMs it Counts Towards while `on`, as ADR
-/// 0017's amendment of 2026-12-07 will have every Audit list them (#499), so that a test can show a reader of an Entry
-/// needs no more. Returns how many Audits did so since it was last turned on. Only with the `test-seams` feature.
-#[cfg(feature = "test-seams")]
-#[doc(hidden)]
-pub fn narrow_entries_on_this_thread(on: bool) -> usize {
-    NARROWING.with(|n| n.replace(on.then_some(0))).unwrap_or(0)
-}
-
-/// Whether [`narrow_entries_on_this_thread`] is on for this thread.
-fn narrowing() -> bool {
-    #[cfg(feature = "test-seams")]
-    return NARROWING.with(std::cell::Cell::get).is_some();
-    #[cfg(not(feature = "test-seams"))]
-    false
-}
-
 /// What an Audit has found so far.
 struct Scan<'d> {
     dat: &'d Dat,
     holders: Holders<'d>,
     /// The strongest Evidence Level any Entry holding each ROM for its own Game has.
     covered: Vec<Option<EvidenceLevel>>,
-    /// For each ROM, the other Games whose ZIP or folder holds an Entry whose payload is that ROM's (ADR 0017).
-    elsewhere: Vec<BTreeSet<usize>>,
+    /// For each payload of an Entry in a Game's ZIP or folder that is another Game's ROM, the Games whose ZIP or folder
+    /// holds it, once for each such Entry: what tells, once every Entry is in, where each ROM no Entry counts for is
+    /// Available Elsewhere (ADR 0017). One record for each Entry, never one for each Game whose ROM it is, so that a
+    /// ROM every Game of a family lists, in each of the family's non-merged ZIPs, is recorded as often as it is held.
+    holding: HashMap<PayloadKey, Vec<usize>>,
     /// For each Disk, the index in `entries` of the CHD [`Scan::count`] counted it present by.
     chd: Vec<Option<usize>>,
     /// Each Game a Matched Entry without the Header its emulators need counts towards.
@@ -876,8 +856,46 @@ struct Scan<'d> {
     counts_for: Vec<CountsFor>,
     /// Each ROM a Matched Entry counts for, with the Entry's index and its [`Held::container`], in the order counted.
     matched: Vec<(usize, usize, Option<usize>)>,
-    /// The ROMs each Entry Counts Towards, by its index in `entries`, kept only under [`narrow_entries_on_this_thread`].
-    counted: Option<Vec<Vec<usize>>>,
+    /// The ROMs each Entry Counts Towards, by its index in `entries`; none past the last that counts towards one. What
+    /// an Entry lists ([`Scan::list_counted`]): never every ROM its payload matches (ADR 0017's amendment of
+    /// 2026-12-07).
+    counted: Vec<Vec<usize>>,
+}
+
+/// A payload as [`matching_roms`] matches it: what [`Scan::holding`] records an Entry's payload by.
+#[derive(PartialEq, Eq, Hash)]
+enum PayloadKey {
+    Read(Checksums),
+    Claim { size: u64, crc: String },
+    Disk(String),
+}
+
+impl PayloadKey {
+    fn of(known: &Known) -> Option<PayloadKey> {
+        match known {
+            Known::Payload(sums) => Some(PayloadKey::Read(Checksums {
+                header: None,
+                ..sums.clone()
+            })),
+            Known::Claim { size, crc } => Some(PayloadKey::Claim {
+                size: *size,
+                crc: crc.clone(),
+            }),
+            Known::Disk(sha1) => Some(PayloadKey::Disk(sha1.clone())),
+            Known::Delta(_) | Known::NoDisk(_) => None,
+        }
+    }
+
+    fn known(&self) -> Known {
+        match self {
+            PayloadKey::Read(sums) => Known::Payload(sums.clone()),
+            PayloadKey::Claim { size, crc } => Known::Claim {
+                size: *size,
+                crc: crc.clone(),
+            },
+            PayloadKey::Disk(sha1) => Known::Disk(sha1.clone()),
+        }
+    }
 }
 
 /// The Games an Entry counts towards.
@@ -976,7 +994,8 @@ impl Scan<'_> {
         let elsewhere = |r: usize| {
             container.filter(|c| self.holders.holder(*c, self.dat.roms[r].game).is_none())
         };
-        let (finding, payload, named) = classify(self.dat, name, known, |named| {
+        let matching = matching_roms(self.dat, known);
+        let (finding, payload, named) = classify(self.dat, name, &matching, |named| {
             self.holders.nearest(container, named.iter().copied())
         });
         // A file under a nodump ROM's name can't match it: no good dump is known (ADR 0025).
@@ -985,7 +1004,6 @@ impl Scan<'_> {
                 finding == Finding::Mismatched && self.dat.roms[*r].status == DumpStatus::NoDump
             })
             .map(|_| NOT_DUMPED.to_owned());
-        let matching = matching_roms(self.dat, known);
         // Decided by checksums alone: a name can give one Game's ROM where another Game's has the same payload.
         let single = one_game(self.dat, &matching);
         // A file whose name gives a nodump ROM ([`Holders::nodump_named`]) is that ROM's, which no file can match
@@ -994,7 +1012,12 @@ impl Scan<'_> {
         // for and matches.
         let nodump_name = self.holders.nodump_named(container, name).is_some();
         // A Matched Entry's payload is the ROMs it is named for.
-        let named_for = |r: &usize| finding == Finding::Matched && payload.contains(r);
+        let mut named_sorted = match finding {
+            Finding::Matched => payload.clone(),
+            _ => Vec::new(),
+        };
+        named_sorted.sort_unstable();
+        let named_for = |r: &usize| named_sorted.binary_search(r).is_ok();
         // In a family's ZIP or folder, a ROM counts by its name or, failing that, by its checksums under another
         // name, as MAME searches (ADR 0025), such as a clone's ROM that its parent lists under another name. In the
         // Game's own, an Entry counts only for the ROMs it is named for or, failing that, for one ROM with its
@@ -1014,14 +1037,13 @@ impl Scan<'_> {
             None => (Vec::new(), payload.clone()),
         };
         // Every ROM whose checksums the Entry's payload has, not only those it counts towards, so a track named for
-        // its own Game still shows where another Game's copy is. Repair cannot yet source from those: it fills a
-        // Game only from Entries that count towards it.
-        let others: Vec<(usize, usize)> = matching
-            .into_iter()
-            .filter_map(|r| elsewhere(r).map(|g| (r, g)))
-            .collect();
-        for (r, g) in others {
-            self.elsewhere[r].insert(g);
+        // its own Game still shows where another Game's copy is: recorded by its payload, and told ROM by ROM once
+        // every Entry is in ([`Scan::games`]).
+        if let Some(c) = container
+            && matching.iter().any(|r| elsewhere(*r).is_some())
+            && let Some(key) = PayloadKey::of(known)
+        {
+            self.holding.entry(key).or_default().push(c);
         }
         let disk = matches!(known, Known::Disk(_));
         let (level, header) = match known {
@@ -1071,7 +1093,8 @@ impl Scan<'_> {
                 header: header.map(|bytes| Header { bytes }),
                 ..evidence(self.dat, &payload, origin, disk)
             }),
-            roms: payload.iter().map(|r| rom_ref(self.dat, *r)).collect(),
+            // What it Counts Towards, listed once every Entry is in ([`Scan::list_counted`]).
+            roms: Vec::new(),
             named_rom: named.map(|r| rom_ref(self.dat, r)),
             reason,
             // Filled once every Entry is in ([`Scan::settle`]).
@@ -1085,12 +1108,10 @@ impl Scan<'_> {
     /// that the DAT's emulators need.
     fn count(&mut self, r: usize, held: Held) {
         let game = self.dat.roms[r].game;
-        if let Some(counted) = &mut self.counted {
-            if counted.len() <= held.entry {
-                counted.resize(held.entry + 1, Vec::new());
-            }
-            counted[held.entry].push(r);
+        if self.counted.len() <= held.entry {
+            self.counted.resize(held.entry + 1, Vec::new());
         }
+        self.counted[held.entry].push(r);
         if self.counts_for.len() <= held.entry {
             self.counts_for.resize(held.entry + 1, CountsFor::None);
         }
@@ -1118,16 +1139,13 @@ impl Scan<'_> {
         }
     }
 
-    /// Under [`narrow_entries_on_this_thread`], lists in each Entry only the ROMs it Counts Towards, in DAT order, as ADR
-    /// 0017's amendment of 2026-12-07 will have every Entry list them.
-    fn narrow(&mut self) {
-        let Some(counted) = self.counted.take() else {
-            return;
-        };
-        #[cfg(feature = "test-seams")]
-        NARROWING.with(|n| n.set(n.get().map(|audits| audits + 1)));
-        for (n, entry) in self.entries.iter_mut().enumerate() {
-            let mut roms = counted.get(n).cloned().unwrap_or_default();
+    /// Lists in each Entry the ROMs it Counts Towards, in DAT order: only those (ADR 0017's amendment of 2026-12-07).
+    fn list_counted(&mut self) {
+        for (entry, mut roms) in self
+            .entries
+            .iter_mut()
+            .zip(std::mem::take(&mut self.counted))
+        {
             roms.sort_unstable();
             roms.dedup();
             entry.roms = roms.into_iter().map(|r| rom_ref(self.dat, r)).collect();
@@ -1239,7 +1257,48 @@ impl Scan<'_> {
         }
     }
 
+    /// Each ROM no Entry counts for whose payload an Entry in another Game's ZIP or folder has (ADR 0017), with the
+    /// first such Game in DAT order and how many there are. Its Game's own ZIPs and folders, and its ancestors', are not
+    /// another Game's. Worked out ROM by ROM, so that what it holds at once is one ROM's Games, never every ROM's.
+    fn elsewhere(&self) -> HashMap<usize, (usize, usize)> {
+        // For each ROM no Entry counts for, the payloads held in a Game's ZIP or folder that it is.
+        let mut held: Vec<(&PayloadKey, &[usize])> = Vec::new();
+        let mut of_rom: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut holding: Vec<(&PayloadKey, Vec<usize>)> = (self.holding.iter())
+            .map(|(key, games)| (key, games.clone()))
+            .collect();
+        for (key, games) in &mut holding {
+            games.sort_unstable();
+            games.dedup();
+            let n = held.len();
+            held.push((*key, games.as_slice()));
+            for r in matching_roms(self.dat, &key.known()) {
+                if self.covered[r].is_none() {
+                    of_rom.entry(r).or_default().push(n);
+                }
+            }
+        }
+        let mut found = HashMap::new();
+        let mut games: Vec<usize> = Vec::new();
+        for (r, keys) in of_rom {
+            let game = self.dat.roms[r].game;
+            games.clear();
+            for k in keys {
+                let others =
+                    (held[k].1.iter().copied()).filter(|c| self.holders.holder(*c, game).is_none());
+                games.extend(others);
+            }
+            games.sort_unstable();
+            games.dedup();
+            if let Some(first) = games.first() {
+                found.insert(r, (*first, games.len()));
+            }
+        }
+        found
+    }
+
     fn games(&self) -> Vec<Game> {
+        let elsewhere = self.elsewhere();
         let mut roms_of: Vec<Vec<usize>> = vec![Vec::new(); self.dat.games.len()];
         for (r, rom) in self.dat.roms.iter().enumerate() {
             roms_of[rom.game].push(r);
@@ -1258,13 +1317,13 @@ impl Scan<'_> {
                     .collect();
                 let available_elsewhere: Vec<AvailableElsewhere> = roms
                     .iter()
-                    .filter(|r| self.covered[**r].is_none() && !self.elsewhere[**r].is_empty())
-                    .map(|r| AvailableElsewhere {
-                        rom: self.dat.roms[*r].name.clone(),
-                        games: self.elsewhere[*r]
-                            .iter()
-                            .map(|g| self.dat.games[*g].clone())
-                            .collect(),
+                    .filter_map(|r| {
+                        let (first, games) = elsewhere.get(r)?;
+                        Some(AvailableElsewhere {
+                            rom: self.dat.roms[*r].name.clone(),
+                            game: self.dat.games[*first].clone(),
+                            other_games: games - 1,
+                        })
                     })
                     .collect();
                 let claimed_roms: Vec<String> = roms
@@ -1553,16 +1612,19 @@ enum Holder {
 fn classify(
     dat: &Dat,
     name: &str,
-    known: &Known,
+    payload: &[usize],
     nearest: impl Fn(&[usize]) -> Option<usize>,
 ) -> (Finding, Vec<usize>, Option<usize>) {
-    let payload = matching_roms(dat, known);
+    let payload = payload.to_vec();
     let named = dat.roms_named(name);
-    // Every ROM with this name and payload, so an identical ROM shared by several Games counts for each.
+    // Every ROM with this name and payload, so an identical ROM shared by several Games counts for each. Looked up in
+    // the payload's ROMs sorted, as a ROM every Game of a family lists has as many of each as the family has Games.
+    let mut sorted = payload.clone();
+    sorted.sort_unstable();
     let both: Vec<usize> = named
         .iter()
         .copied()
-        .filter(|r| payload.contains(r))
+        .filter(|r| sorted.binary_search(r).is_ok())
         .collect();
     if !both.is_empty() {
         return (Finding::Matched, both, None);

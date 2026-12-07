@@ -1548,9 +1548,10 @@ pub(crate) struct Rewritten<'a> {
     pub loose: bool,
 }
 
-/// An Entry a file written from other files' Entries gets: one for each ROM it holds, with the ROMs the Entry it was
-/// written from matched, whichever Games list them, and that Entry's Evidence. A self-contained ZIP of an Arcade
-/// DAT's Game holds its parent's, BIOS's and devices' ROMs too (ADR 0026), which its Audit found under those Games.
+/// An Entry a file written from other files' Entries gets: one for each ROM it holds, with the ROMs of the Entry it was
+/// written from that the file's Game lists ([`carried_roms`]), and that Entry's Evidence. A self-contained ZIP of an
+/// Arcade DAT's Game holds its parent's, BIOS's and devices' ROMs too (ADR 0026), which its Audit found under those
+/// Games.
 pub(crate) struct Carried {
     path: String,
     member: Option<String>,
@@ -1576,11 +1577,27 @@ fn entries_at(
     Ok(out)
 }
 
-/// The Entries the file at `path` gets, one for each of its ROMs `roms`, as a member unless `loose`: each carried from
-/// the matched Entry of `was` that its source in `sources` names, at the path `at` gives the source's; or the first ROM
-/// with no such Entry, or none with Evidence.
+/// What an Entry carried from `roms`, those an Entry written from lists, lists in Game `game`'s file: those of `roms`
+/// that are `game`'s, as it Counts Towards those, never another Game's in its file (ADR 0017's amendment of
+/// 2026-12-07); or, when none is, `roms` as written, which tell its payload until an Audit reads the file. So an Entry
+/// of a BIOS's ZIP, which Counts Towards the BIOS's ROM of every Game on it, gives each Game's file that Game's alone.
+fn carried_roms(
+    roms: &[stage_select_api::report::RomRef],
+    game: &str,
+) -> Vec<stage_select_api::report::RomRef> {
+    let own: Vec<_> = roms.iter().filter(|r| r.game == game).cloned().collect();
+    match own.is_empty() {
+        true => roms.to_vec(),
+        false => own,
+    }
+}
+
+/// The Entries Game `game`'s file at `path` gets, one for each of its ROMs `roms`, as a member unless `loose`: each
+/// carried from the matched Entry of `was` that its source in `sources` names, at the path `at` gives the source's,
+/// listing what [`carried_roms`] gives; or the first ROM with no such Entry, or none with Evidence.
 fn carry<'r>(
     was: &[stage_select_api::report::Entry],
+    game: &str,
     (path, loose): (&str, bool),
     roms: &'r [stage_select_api::build::ExpectedRom],
     sources: &[stage_select_api::build::PlanSource],
@@ -1603,7 +1620,7 @@ fn carry<'r>(
         out.push(Carried {
             path: path.to_owned(),
             member: (!loose).then(|| rom.name.clone()),
-            roms: e.roms.clone(),
+            roms: carried_roms(&e.roms, game),
             evidence,
         });
     }
@@ -1628,7 +1645,14 @@ fn converted(
     let mut out = Vec::new();
     for t in to {
         if !t.sources.is_empty() {
-            match carry(&was, (t.path, t.loose), t.roms, t.sources, str::to_owned) {
+            match carry(
+                &was,
+                t.game,
+                (t.path, t.loose),
+                t.roms,
+                t.sources,
+                str::to_owned,
+            ) {
                 Ok(carried) => out.extend(carried),
                 Err(_) => return Ok(None),
             }
@@ -1648,7 +1672,7 @@ fn converted(
             out.push(Carried {
                 path: t.path.to_owned(),
                 member: (!t.loose).then(|| rom.name.clone()),
-                roms: e.roms.clone(),
+                roms: carried_roms(&e.roms, t.game),
                 evidence,
             });
         }
@@ -1701,7 +1725,14 @@ pub(crate) fn rewritten(
     }
     let mut out = Vec::new();
     for t in to {
-        match carry(&was, (t.path, t.loose), t.roms, t.sources, str::to_owned) {
+        match carry(
+            &was,
+            t.game,
+            (t.path, t.loose),
+            t.roms,
+            t.sources,
+            str::to_owned,
+        ) {
             Ok(carried) => out.extend(carried),
             Err(rom) => {
                 return Ok(Err(format!(
@@ -1820,7 +1851,7 @@ pub(crate) fn returned(
     let mut out = Vec::new();
     for f in r.files.iter().filter(|f| f.from.is_none()) {
         let at = |path: &str| placed_path(folder, path);
-        match carry(&was, (&f.path, f.loose), &f.roms, &f.sources, at) {
+        match carry(&was, &f.game, (&f.path, f.loose), &f.roms, &f.sources, at) {
             Ok(carried) => out.extend(carried),
             Err(rom) => {
                 return Ok(Err(format!(

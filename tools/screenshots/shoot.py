@@ -76,7 +76,8 @@ stage as a system's page opens, or, with --empty, that it stays and offers Regis
 the panel's last status chip, chooses Systems in the top bar, and asserts it lands on the first system that chip
 leaves, not the first of all. systems-rail-end opens the panel's last system and collapses it, and asserts the open
 system's mark shows in the rail; systems-keys-in-dialog opens Change DAT from the settings column, presses Alt+Down and [ in its dropdown, and
-asserts the system stays open and the panel shown. systems-cells, systems-list and systems-rail set the panel's view, or collapse it, in local
+asserts the system stays open and the panel shown. audit-entry opens the Game Boy audit's first matched entry and
+asserts its detail says what it counts towards and how many other games list an identical ROM, looked up as it opens. systems-cells, systems-list and systems-rail set the panel's view, or collapse it, in local
 storage before capturing; every other screen clears those keys, so the panel picks tiles for 40 systems. messages sets every Repack item of the repair plan to Leave, a draft that changes nothing in the store, and
 captures the page down to that notice. folder-picker opens the source set form's folder picker in the root `sets`.
 kept-across checks every row of Activity's kept files, of play/atari-2600-spare and `drop`, chooses Delete…, and
@@ -212,6 +213,7 @@ SCREENS = {
     "system-build": "/systems/{selected_set}/build",
     "dats": "/dats",
     "audit": "/audits/{audit}",
+    "audit-entry": "/audits/{audit}?finding=matched",
     "profiles": "/profiles",
     "profile": "/profiles/Everyday",
     "profile-system": "/profiles/Everyday?system={findings_set}",
@@ -1197,6 +1199,28 @@ def row_states(page):
     return page.locator(".list-split")
 
 
+def audit_entry(page):
+    """The audit's first matched entry open: its detail lists the games it counts towards and, looked up as it opens,
+    how many other games list an identical ROM."""
+    page.locator(".list-row").first.locator(".list-cell", has_text=re.compile(r"\S")).last.click()
+    # At 1000px the detail opens over the list, outside `.list-split`.
+    detail = page.locator("dl.facts", has_text="Identical ROMs")
+    detail.wait_for()
+    said = detail.get_by_text(re.compile(r"(No other game lists|\d+ other games? lists?) an identical ROM"))
+    said.wait_for(timeout=10000)
+    counts = detail.get_by_text("Counts towards").count()
+    line = said.first.inner_text()
+    DRIVEN_CHECKS.append((
+        counts == 1,
+        f"audit-entry: the matched entry's detail says what it counts towards ({counts} found)",
+    ))
+    DRIVEN_CHECKS.append((
+        bool(line),
+        f"audit-entry: its detail says how many other games list an identical ROM ({line!r})",
+    ))
+    return page
+
+
 class Top:
     """The page from its top down to the bottom of `below`, for a screenshot."""
 
@@ -1609,6 +1633,7 @@ DRIVEN = {
     "root-edit": root_edit,
     "source-set-register": source_set_register,
     "system-keys": stage_keys,
+    "audit-entry": audit_entry,
     "folder-picker": folder_picker,
     "system-settings": system_settings,
 }

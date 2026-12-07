@@ -10,6 +10,7 @@ mod additions;
 mod arcade;
 mod arcade_build;
 mod beneath;
+mod bios_family;
 mod builds;
 mod calibration;
 mod chd;

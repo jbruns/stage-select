@@ -334,6 +334,9 @@ fn observed_payload(observed: Observed, workbench: Option<&str>) -> Payload {
                     SourceSetStale::KeptFilesRestored { files, .. } => {
                         format!("you restored {files} kept files to it since its latest audit")
                     }
+                    SourceSetStale::EarlierReport { .. } => {
+                        "its latest audit was made by an earlier version of Stage Select".into()
+                    }
                 })
                 .collect();
             (

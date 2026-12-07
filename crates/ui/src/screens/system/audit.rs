@@ -157,6 +157,13 @@ fn Games(
         }
         .into_any();
     }
+    if latest.earlier_report {
+        return view! {
+            <GameCounts latest no_game=Signal::stored(None) covered />
+            <p class="note">{super::super::audit::EARLIER_AUDIT_NOTE}</p>
+        }
+        .into_any();
+    }
     let rule = latest.header_rule.as_ref().and_then(|r| r.rule);
     let data = LocalResource::new(move || load(id));
     let index = Memo::new(move |_| data.get().and_then(Result::ok).map(Indexed::new));

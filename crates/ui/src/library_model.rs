@@ -166,6 +166,10 @@ pub fn stale_label(stale: &Stale) -> String {
         Stale::DatChanged { built } => format!(
             "You bound its source set to another DAT; its build is of {built}. Build a selection of the new DAT."
         ),
+        Stale::EarlierReport { latest } => format!(
+            "Its source set's latest audit, #{latest}, was made by an earlier version of Stage Select, and nothing is \
+             built from it. Audit the source set again."
+        ),
     }
 }
 

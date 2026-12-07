@@ -166,7 +166,7 @@ writes a JSON report to stdout, or to `--output`. It only reads: your source set
 
 ```jsonc
 {
-  "schema": "stage-select.audit/1",  // this report's shape and its version; see "API"
+  "schema": "stage-select.audit/2",  // this report's shape and its version; see "API"
   "dat_revision": {                  // the DAT revision the audit is pinned to
     "sha256": "254e…",               // SHA-256 of the unmodified DAT file: its identity
     "name": "Atari - Atari 2600",    // from the DAT header
@@ -204,7 +204,7 @@ writes a JSON report to stdout, or to `--output`. It only reads: your source set
 }
 ```
 
-A game whose ROM is inside another game's ZIP, here a track two discs share, adds this:
+A game whose ROM is inside other games' ZIPs, here a track three discs share, adds this:
 
 ```jsonc
 {
@@ -213,7 +213,7 @@ A game whose ROM is inside another game's ZIP, here a track two discs share, add
       "name": "Game B (Europe)",
       "status": "missing",
       "missing_roms": ["Game B (Europe) (Track 1).bin", "Game B (Europe) (Track 2).bin"],
-      "available_elsewhere": [{ "rom": "Game B (Europe) (Track 2).bin", "games": ["Game A (USA)"] }]
+      "available_elsewhere": [{ "rom": "Game B (Europe) (Track 2).bin", "game": "Game A (USA)", "other_games": 1 }]
     }
   ]
 }
@@ -256,9 +256,14 @@ An audit against a DAT that names a header rule, here an Atari 7800 DAT, adds th
 
 - `finding` is one of `matched`, `misnamed`, `conflicting`, `mismatched`, `unmatched` or `unreadable` (see the
   glossary).
-- `roms` lists the ROMs the entry counts towards. For a matched entry that is every ROM with its name and payload,
-  so an identical ROM shared by several games counts for each. For a misnamed or conflicting entry it is every
-  ROM the payload matches, so the entry completes the game its payload belongs to.
+- `roms` lists the ROMs the entry counts towards, in DAT order: only those of the games whose files it is (see a game's
+  own files, below). A matched entry lists the ROMs with its name and payload there, so an identical ROM that several
+  games list is listed once for each of those games only where its file counts for them. A misnamed or conflicting
+  entry lists the ROMs its payload matches there, so it completes the game its payload belongs to. An entry inside
+  another game's ZIP or folder that matches none of that game's ROMs, nor its ancestors', lists none, though its
+  finding still says what its payload matched. How many other games list a ROM identical to an entry's isn't in the
+  report: the workbench's entry detail looks it up in the DAT revision as you open it
+  (`GET /api/v1/audits/{id}/entries/{seq}/identical-roms`).
 - `named_rom` is the ROM the entry's name gives, present when it differs from the payload's (conflicting, mismatched).
   When several games list a mismatched entry's name, it is the ROM of the game whose ZIP or folder holds the entry, or
   else a clone's of that game, or else one of a game further down its family, such as a game on that BIOS; of several
@@ -292,8 +297,8 @@ An audit against a DAT that names a header rule, here an Atari 7800 DAT, adds th
   no game, such as a duplicate of a game under an older name, when the entries whose checksums match one game's ROMs
   alone all match the same game, every entry of it counts towards that game alone: a track many discs share counts
   only for the game the rest of the ZIP is. A name never decides this, only checksums. Such a folder includes the
-  folders in it. Its `roms` still name every ROM it matches. A loose file in the source set's own folder counts
-  towards every ROM it matches.
+  folders in it, and its entries' `roms` name only that game's ROMs. A loose file in the source set's own folder counts
+  towards every ROM it matches, and lists each.
 - A game's ancestors' ZIPs and folders count as its own: its parent's (`cloneof`), and each one up its `romof` chain
   to its BIOS, because merged and split sets keep a family's shared files there. In its own and its ancestors' ZIPs
   and folders, an entry counts towards a ROM by its name or, failing that, by its checksums under another name, as
@@ -324,11 +329,15 @@ An audit against a DAT that names a header rule, here an Atari 7800 DAT, adds th
   entries alone, gives that game and file in `complete_in`, `{"game", "path"}`: the entry is a duplicate. The file is
   a ZIP, a folder of loose files with the folders in it, or a loose file, its path relative to the source set's root
   as an entry's `path`.
-- `available_elsewhere` lists a game's missing ROMs whose checksums an entry in another game's ZIP or folder has, with
-  the games whose ZIP or folder holds each, whatever that entry's name. They are still in `missing_roms`. A repair can
+- `available_elsewhere` lists a game's missing ROMs whose checksums an entry in another game's ZIP or folder has,
+  whatever that entry's name: `game` names the first game, in DAT order, whose ZIP or folder holds one, and
+  `other_games`, present when more than one does, counts the others. They are still in `missing_roms`. A repair can
   fill the game from such an entry, such as a track stored under an old title, unless the entry is named for the other
-  game. The entries themselves don't change: such an entry's `roms` still names each
-  ROM it holds.
+  game. Such an entry's `roms` doesn't name the missing ROM, since it doesn't count towards it.
+- An audit made by a version of Stage Select before `stage-select.audit/2`, whose entries listed every ROM their
+  payload matched, is kept with its counts and game statuses, but its report and entries aren't given: asking for
+  them is refused, saying to audit again. Its summary has `"earlier_report": true`. Nothing is repaired or built
+  from it: its source set is stale until you audit it again (see "Stale source sets").
 
 ## Selection
 
@@ -1244,7 +1253,7 @@ the token is refused or the service cannot be reached.
 
 ### Stale source sets
 
-A source set is stale when its latest audit may no longer describe it. Three things make it stale, and its next audit
+A source set is stale when its latest audit may no longer describe it. These make it stale, and its next audit
 clears each:
 
 - **Files changed.** A check for changes, a job of kind `stat_walk`, walks the source set and compares each file's
@@ -1263,6 +1272,10 @@ clears each:
   or you stop following.
 - **DAT changed.** You bound it to another DAT since its latest audit (see "Changing a source set's DAT"). Its next
   audit, against the new DAT, clears it.
+- **Audited by an earlier version.** Its latest audit was made before this version's report, `stage-select.audit/2`,
+  whose entries list only the ROMs they count towards. A repair or a build from it is refused, and each library
+  folder built from it is stale too. Its next audit clears both: an incremental audit of an unchanged source set
+  reuses every read, and leaves its library folders current when it finds what their builds' audits did.
 
 ### Changing a source set's DAT
 
@@ -2254,7 +2267,7 @@ shape and the version of it:
 
 | Output                                             | `schema`                   |
 |----------------------------------------------------|----------------------------|
-| `stage-select audit`, in every form, and `GET /api/v1/audits/{id}/report` | `stage-select.audit/1`     |
+| `stage-select audit`, in every form, and `GET /api/v1/audits/{id}/report` | `stage-select.audit/2`     |
 | `stage-select select`                              | `stage-select.selection/1` |
 
 The other commands print text, or a DAT or CSV export, not JSON.
@@ -2290,7 +2303,7 @@ What these versions promise you:
 | `POST /api/v1/support-files`                       | import a MAME support file: multipart `source_url`?, `file`; 201 when it's new, 400 when its header names no support file or MAME version |
 | `GET /api/v1/fetch`                                | each provider fetching knows (`redump`, `mame`): `enabled`, `running`, its latest `release` check, and each system a source set follows with its `dat`, `source_sets` and `artifacts` (`dat`, `cues`, `sbi`), each with its `last_attempt`, `last_success` and `next_at`; for `mame`, `support` too, while a source set is bound to a ListXML DAT: its `source_sets`, the `listxml` revision they are fetched for, `fetched_for_listxml`, `artifacts` (`support_commit`, `catver`, `languages`, `bestgames`), and `next_at`, when they are next fetched if they are owed but must wait |
 | `POST /api/v1/fetch/{provider}`                    | fetch what is due now from `redump` or `mame`: the status above, `200` when the fetch ended within 2 seconds and `202` while it runs on; `400` when it is off, follows nothing or nothing is due, `409` while it is already fetching |
-| `GET /api/v1/source-sets`                          | the source sets, with the DAT revision last verified against, `follow`, and `stale`: why each is stale, each `{"kind": "files_changed", "walk", "found_at", "changed", "added", "removed"}` or `{"kind": "newer_revision", "sha256", "version", "imported_at"}` or `{"kind": "dat_changed", "from", "changed_at"}` or `{"kind": "kept_files_restored", "restore", "restored_at", "files"}`, `coverage`: the regions it covers, absent when it covers every game, `repairs_may_change`: whether Stage Select may change it (repairs, and single copy placing its games), as its root's `writable_paths` list its path, and `folder_created`: `{"by", "at"}`, when Stage Select created its folder |
+| `GET /api/v1/source-sets`                          | the source sets, with the DAT revision last verified against, `follow`, and `stale`: why each is stale, each `{"kind": "files_changed", "walk", "found_at", "changed", "added", "removed"}` or `{"kind": "newer_revision", "sha256", "version", "imported_at"}` or `{"kind": "dat_changed", "from", "changed_at"}` or `{"kind": "kept_files_restored", "restore", "restored_at", "files"}` or `{"kind": "earlier_report", "audit"}`, its latest audit made by an earlier version, `coverage`: the regions it covers, absent when it covers every game, `repairs_may_change`: whether Stage Select may change it (repairs, and single copy placing its games), as its root's `writable_paths` list its path, and `folder_created`: `{"by", "at"}`, when Stage Select created its folder |
 | `GET /api/v1/path-templates`                       | the default path templates: `{"source_set", "library_folder"}` |
 | `POST /api/v1/source-sets`                         | register one: `{"root", "path"?, "template"?, "dat", "coverage"?, "repairs_may_change"?}`; with no `path`, the path `template`, else the default, proposes; `coverage` is a list of region names, by default every game; `repairs_may_change`, by default `true`, adds its path to its root's `writable_paths` in the same transaction; `"create": true` creates its folder, and the missing folders above it in the root, when it is missing, refused unless `repairs_may_change` is `true` and the folder resolves inside the root |
 | `GET /api/v1/source-set-summaries`                 | each source set with its latest audit (with `claimed`, its entries on claim evidence) and its open repair, if any: what the list of source sets shows. With a coverage, the latest audit's `games` counts only the games it covers, `outside_coverage` (`{"games", "unknown_region"}`) counts the rest by game status and how many of them have the region `Unknown`, and `covered_entries` (`{"findings", "claimed"}`) counts the entries its status ranks on, those of covered games and of no game, while `latest.findings` and `latest.claimed` still count every entry; `coverage_unavailable` is `true` when the coverage couldn't be applied, and its counts are then whole; `library_folders` lists each registered library folder bound to it, by root and path, as `{"id", "root", "path", "profile", "status", "placed"?}`: `status` is the folder's status as the library folders list shows it, one of `running`, `folder_unusable`, `plan_open`, `drift`, `incomplete`, `stale`, `current` and `never_built`, and `placed` how many of the source set's games are placed there under single copy, absent when none |
@@ -2316,10 +2329,11 @@ What these versions promise you:
 | `GET /api/v1/source-sets/{name}/permissions`       | your permission policy for it, `policy`, and its latest check's `report`, if any since the service started: `{"path", "checked_at", "policy", "current", "compared", "differences", "fixes", "plan_digest"}`, each difference `{"path", "folder", "mode", "uid", "gid", "expected_mode", "expected_group", "cause"}`, `cause` one of `restorable`, `other_owner`, `not_in_group` or `read_only`, and each fix `{"cause", "count", "explanation", "command"}` |
 | `POST /api/v1/source-sets/{name}/permissions/restore` | restore what its latest check found Stage Select can restore, `{"digest"}` from `plan_digest`; returns `{"restored", "failed"}`, or `409` when the policy or the folder changed since |
 | `POST /api/v1/audits`                              | queue an audit job: `{"source_set", "revision"?, "evidence"?}`, `evidence` being `quick`, `incremental` (the default) or `full`; `202` |
-| `GET /api/v1/audits/{id}`                          | an audit's summary                                           |
-| `GET /api/v1/audits/{id}/report`                   | the full `stage-select.audit/1` report                        |
-| `GET /api/v1/audits/{id}/entries`                  | entries, paged; `?finding=`                                  |
-| `GET /api/v1/audits/{id}/entries.ndjson`           | every entry, one JSON object per line                        |
+| `GET /api/v1/audits/{id}`                          | an audit's summary; `earlier_report` is `true` for an audit made by an earlier version, absent otherwise |
+| `GET /api/v1/audits/{id}/report`                   | the full `stage-select.audit/2` report; `400` for an audit made by an earlier version (`earlier_report`) |
+| `GET /api/v1/audits/{id}/entries`                  | entries, paged; `?finding=`; `400` for an audit made by an earlier version |
+| `GET /api/v1/audits/{id}/entries.ndjson`           | every entry, one JSON object per line; `400` for an audit made by an earlier version |
+| `GET /api/v1/audits/{id}/entries/{seq}/identical-roms` | how many games, besides those entry `seq` counts towards, list a ROM identical to its payload, looked up in the audit's DAT revision by size and checksums: `{"other_games"}`, absent when it can't be told (its payload matched no ROM, or the revision's file is no longer kept); `404` for no such entry, `400` for a pruned audit or one made by an earlier version |
 | `GET /api/v1/audits/{id}/games`                    | game statuses, paged; `?status=`                             |
 | `GET /api/v1/audits/{id}/outside-coverage`         | names of its games outside its source set's coverage         |
 | `GET /api/v1/vocabulary`                           | the names, categories and default orders, and `coverage_presets`, each `{"name", "regions"}` |
@@ -2345,7 +2359,7 @@ What these versions promise you:
 | `GET /api/v1/selections/{id}/releases`             | games, paged, with availability; `?outcome=`, `?group=`      |
 | `GET /api/v1/selections/{id}/availability`         | game statuses of the latest audit against its DAT revision   |
 | `GET /api/v1/selections/{id}/diff`                 | what changed from the previous selection, or `null` for the first; `?against=` |
-| `GET /api/v1/libraries`                            | the library folders, each with its current build, `plan_open` while its latest plan awaits approval, for a MAME ListXML's folder `built_for`, the MAME version its build was selected for, and `disk_folders`, the folders it holds disks in, `removed`, the games you removed from it, each `{"name", "removed_at", "action", "plan"}`, and `stale`: why its current build is behind, each `{"kind": "source_set_rebound" \| "profile_rebound", "built"}` or `{"kind": "source_set_changed" \| "profile_saved", "built", "latest"}`, `profile_saved` only when version `latest` of its selection profile could change its selection: its general settings, or its settings or choices for that system, differ (see "Unregistering"), or `{"kind": "coverage_changed", "built", "latest"}`, each a list of regions or `null` for every game, or `{"kind": "dat_changed", "built"}`, the DAT its current build's selection was of, after its source set was bound to another DAT |
+| `GET /api/v1/libraries`                            | the library folders, each with its current build, `plan_open` while its latest plan awaits approval, for a MAME ListXML's folder `built_for`, the MAME version its build was selected for, and `disk_folders`, the folders it holds disks in, `removed`, the games you removed from it, each `{"name", "removed_at", "action", "plan"}`, and `stale`: why its current build is behind, each `{"kind": "source_set_rebound" \| "profile_rebound", "built"}` or `{"kind": "source_set_changed" \| "profile_saved", "built", "latest"}`, `profile_saved` only when version `latest` of its selection profile could change its selection: its general settings, or its settings or choices for that system, differ (see "Unregistering"), or `{"kind": "coverage_changed", "built", "latest"}`, each a list of regions or `null` for every game, or `{"kind": "dat_changed", "built"}`, the DAT its current build's selection was of, after its source set was bound to another DAT, or `{"kind": "earlier_report", "latest"}`, its source set's latest audit made by an earlier version, in place of comparing what it found |
 | `POST /api/v1/libraries`                           | register one: `{"root", "path"?, "template"?, "source_set", "profile"}`; `201` |
 | `GET /api/v1/libraries/{id}`                       | one library folder                                           |
 | `PATCH /api/v1/libraries/{id}`                     | rebind it: `{"source_set"?, "profile"?}`                     |

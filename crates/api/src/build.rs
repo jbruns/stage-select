@@ -224,6 +224,10 @@ pub enum Stale {
     /// Its Source Set was bound to another DAT: `built` is the DAT, `<provider>/<name>`, of the current Build's
     /// Selection. A Build of a Selection of the Source Set's DAT ends this.
     DatChanged { built: String },
+    /// Its Source Set's latest Audit, `latest`, was made by an earlier version, under the report
+    /// `stage-select.audit/1`, which nothing is planned from (ADR 0017's amendment of 2026-12-07). An Audit of the
+    /// Source Set ends this, and leaves the folder Current when it finds what the current Build's Audit did.
+    EarlierReport { latest: i64 },
 }
 
 /// A build that stopped before it finished, as the store recorded it: shown straight after a restart, without a

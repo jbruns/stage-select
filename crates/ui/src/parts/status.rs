@@ -295,6 +295,8 @@ pub enum StaleCause {
     NewerRevision,
     DatChanged,
     KeptFilesRestored,
+    /// Its latest Audit was made by an earlier version, which nothing is planned from.
+    EarlierReport,
 }
 
 impl Status for StaleCause {
@@ -303,6 +305,7 @@ impl Status for StaleCause {
         StaleCause::NewerRevision,
         StaleCause::DatChanged,
         StaleCause::KeptFilesRestored,
+        StaleCause::EarlierReport,
     ];
 
     fn look(self) -> Look {
@@ -330,6 +333,12 @@ impl Status for StaleCause {
                 Tone::Review,
                 "Kept files restored",
                 "You restored kept files to it since its latest audit, which hasn't read them.",
+            ),
+            StaleCause::EarlierReport => look(
+                Glyph::History,
+                Tone::Review,
+                "Earlier version audit",
+                "Its latest audit was made by an earlier version of Stage Select, which listed an entry's ROMs another way. Nothing is repaired or built from it: audit it again.",
             ),
         }
     }

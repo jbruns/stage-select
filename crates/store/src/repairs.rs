@@ -1148,7 +1148,7 @@ impl Store {
             return Ok(Vec::new());
         };
         let incomplete = audit.games.get(&stage_select_api::GameStatus::Incomplete);
-        if audit.pruned || incomplete.is_none_or(|n| *n == 0) {
+        if audit.pruned || audit.earlier_report || incomplete.is_none_or(|n| *n == 0) {
             return Ok(Vec::new());
         }
         let bound: bool = self.read(|c| {
@@ -1299,6 +1299,12 @@ impl Store {
             .into_iter()
             .next()
             .ok_or_else(|| Error::Refused(format!("audit {name} before you repair it")))?;
+        if audit.earlier_report {
+            return Err(Error::Refused(format!(
+                "source set {name} was last audited by an earlier version of Stage Select; audit it again before \
+                 you repair it"
+            )));
+        }
         let audited: Option<String> = self.read(|c| {
             Ok(c.query_row(
                 "SELECT d.provider || '/' || d.name FROM audits a JOIN dat_revisions r ON r.id = a.dat_revision_id

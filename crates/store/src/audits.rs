@@ -260,7 +260,7 @@ const SUMMARY_QUERY: &str = "SELECT a.id, s.name, a.started_at, a.finished_at, r
             CASE WHEN a.pruned_at IS NULL THEN
                 (SELECT COUNT(*) FROM audit_entries e WHERE e.audit_id = a.id AND e.evidence_level = 'claim')
             END,
-            a.header_missing, a.header_rule, a.nothing_to_check_found
+            a.header_missing, a.header_rule, a.nothing_to_check_found, a.earlier_report
      FROM audits a
      JOIN dat_revisions r ON r.id = a.dat_revision_id
      JOIN source_sets s ON s.id = a.source_set_id";
@@ -285,6 +285,7 @@ fn summary_from_row(r: &Row) -> rusqlite::Result<AuditSummary> {
             .as_deref()
             .map(NamedHeaderRule::new),
         nothing_to_check_found: r.get::<_, i64>(20 + GameWarning::ALL.len())? as usize,
+        earlier_report: r.get(21 + GameWarning::ALL.len())?,
     })
 }
 
@@ -688,7 +689,10 @@ fn finish_audit(tx: &Transaction, id: i64, report: &Report) -> Result<()> {
 /// out: a re-read of an unchanged file finds the same. Also left out are where it was found, its path and member, and
 /// the Available Elsewhere ROMs, which only say where else: a Build that places, returns or converts a Game moves what
 /// was found without changing it, and an Audit from before it must hash as one after it does (#385), whichever Library
-/// Folder's Build used it. A Header and Game Warnings count only where there are any.
+/// Folder's Build used it. So are the ROMs each Entry lists: an Audit recorded under the earlier report listed every
+/// ROM an Entry's payload matched, and one after it only those it Counts Towards (#499), so that an Audit of an
+/// unchanged Source Set must hash as the earlier one did; what an Entry Counts Towards shows in its Games' statuses and
+/// missing ROMs. A Header and Game Warnings count only where there are any.
 pub(super) fn content_sha256(c: &Connection, id: i64) -> Result<String> {
     let mut hasher = Sha256::new();
     let mut field = |value: Option<String>| {
@@ -707,15 +711,15 @@ pub(super) fn content_sha256(c: &Connection, id: i64) -> Result<String> {
     )?;
     field(Some(revision.to_string()));
     let mut entries = c.prepare(
-        "SELECT finding, roms, named_game, named_rom, reason, header_bytes FROM audit_entries
-         WHERE audit_id = ?1 ORDER BY finding, roms, named_game, named_rom, reason, header_bytes",
+        "SELECT finding, named_game, named_rom, reason, header_bytes FROM audit_entries
+         WHERE audit_id = ?1 ORDER BY finding, named_game, named_rom, reason, header_bytes",
     )?;
     let mut rows = entries.query([id])?;
     while let Some(row) = rows.next()? {
-        for i in 0..5 {
+        for i in 0..4 {
             field(row.get(i)?);
         }
-        if let Some(bytes) = row.get::<_, Option<i64>>(5)? {
+        if let Some(bytes) = row.get::<_, Option<i64>>(4)? {
             field(Some(format!("header {bytes}")));
         }
     }
@@ -883,7 +887,7 @@ fn read_report(c: &Connection, audit_id: i64) -> Result<Report> {
         .query_row(
             &format!(
                 "SELECT a.source_set_path, a.started_at, a.finished_at, a.pruned_at IS NOT NULL,
-                        r.sha256, d.name, r.version, r.file_name, a.evidence, a.header_rule, {}, {}
+                        r.sha256, d.name, r.version, r.file_name, a.evidence, a.header_rule, {}, {}, a.earlier_report
                  FROM audits a
                  JOIN dat_revisions r ON r.id = a.dat_revision_id
                  JOIN dats d ON d.id = r.dat_id
@@ -913,6 +917,9 @@ fn read_report(c: &Connection, audit_id: i64) -> Result<Report> {
                     evidence_from(r, 8)?,
                     counts_from(r, 10)?,
                     warnings_from(r, 10 + Finding::ALL.len() + GameStatus::ALL.len())?,
+                    r.get::<_, bool>(
+                        10 + Finding::ALL.len() + GameStatus::ALL.len() + GameWarning::ALL.len(),
+                    )?,
                 ))
             },
         )
@@ -924,11 +931,15 @@ fn read_report(c: &Connection, audit_id: i64) -> Result<Report> {
         evidence,
         (findings, games),
         warnings,
+        earlier,
     ) = head;
     if pruned {
         return Err(Error::Refused(format!(
             "audit {audit_id} was pruned; only its summary is kept"
         )));
+    }
+    if earlier {
+        return Err(Error::Refused(earlier_report(audit_id)));
     }
     let mut stmt = c.prepare(&format!(
         "SELECT {ENTRY_COLUMNS} FROM audit_entries WHERE audit_id = ?1 ORDER BY seq"
@@ -1144,9 +1155,9 @@ impl Store {
         Ok(stored)
     }
 
-    /// Scans a running Audit and finishes it, and its Job if it has one, in one transaction. Its report is read
-    /// back in that transaction, so no other Audit's pruning can come between. An Audit that fails is deleted, and
-    /// its Job Failed, in one transaction.
+    /// Scans a running Audit and finishes it, and its Job if it has one, in one transaction, returning the report its
+    /// rows were written from: never read back, as a report of a large Source Set is large. An Audit that fails is
+    /// deleted, and its Job Failed, in one transaction.
     fn finish(
         &self,
         running: RunningAudit,
@@ -1173,8 +1184,9 @@ impl Store {
                 if let Some(job) = job {
                     super::jobs::succeed(tx, &self.meter, job, id)?;
                 }
-                read_report(tx, id)
+                Ok(())
             })
+            .map(|()| report)
         });
         match finished {
             Ok(report) => Ok(StoredAudit { id, report }),
@@ -1258,7 +1270,8 @@ impl Store {
         self.write(|tx| delete_audits(tx, "status = 'running'", []))
     }
 
-    /// The `stage-select.audit/1` report of a stored Audit, generated from its rows.
+    /// The `stage-select.audit/2` report of a stored Audit, generated from its rows. Refused for one recorded under the
+    /// earlier report ([`is_earlier_report`]).
     pub fn report(&self, audit_id: i64) -> Result<Report> {
         self.read(|conn| {
             // One read transaction, so a concurrent prune cannot leave the counts without their rows. It only
@@ -1343,6 +1356,7 @@ impl Store {
         self.read(|conn| {
             let tx = conn.unchecked_transaction()?;
             check_full(&tx, audit_id)?;
+            check_current_report(&tx, audit_id)?;
             let mut stmt = tx.prepare(&format!(
                 "SELECT {ENTRY_COLUMNS}, seq FROM audit_entries
                  WHERE audit_id = ?1 AND seq > ?2 AND (?3 IS NULL OR finding = ?3)
@@ -1371,6 +1385,7 @@ impl Store {
         self.read(|conn| {
             let tx = conn.unchecked_transaction()?;
             check_full(&tx, audit_id)?;
+            check_current_report(&tx, audit_id)?;
             let mut stmt = tx.prepare(&format!(
                 "SELECT {ENTRY_COLUMNS}, seq FROM audit_entries WHERE audit_id = ?1 ORDER BY seq"
             ))?;
@@ -1385,6 +1400,106 @@ impl Store {
                 }
             }
             Ok(())
+        })
+    }
+
+    /// How many Games, besides those Entry `seq` of the full Audit `audit` Counts Towards, list a ROM identical to its
+    /// payload ([`IdenticalRoms`]): looked up in its DAT Revision's Ingest index by size and checksums, as the Audit
+    /// matched the payload, reading no DAT file. Its payload is what the ROMs it lists give, or, when it lists none,
+    /// the Audit's read of it. Unknown for an Entry whose payload matched no ROM, a claim that Counts Towards none, and
+    /// once the revision's file, and with it its index, is dropped.
+    pub fn identical_roms(
+        &self,
+        audit_id: i64,
+        seq: u64,
+    ) -> Result<stage_select_api::IdenticalRoms> {
+        use stage_select_engine::matched::Payload;
+        self.read(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            check_full(&tx, audit_id)?;
+            check_current_report(&tx, audit_id)?;
+            let entry = tx
+                .query_row(
+                    &format!(
+                        "SELECT {ENTRY_COLUMNS} FROM audit_entries WHERE audit_id = ?1 AND seq = ?2"
+                    ),
+                    params![audit_id, seq as i64],
+                    |row| Ok(entry_from_row(row)),
+                )
+                .optional()?
+                .ok_or_else(|| Error::NotFound(format!("audit {audit_id} has no entry {seq}")))??;
+            let unknown = stage_select_api::IdenticalRoms { other_games: None };
+            if !stage_select_engine::matched::matched(entry.finding) {
+                return Ok(unknown);
+            }
+            let (set, revision, header): (i64, i64, Option<String>) = tx.query_row(
+                "SELECT source_set_id, dat_revision_id, header_rule FROM audits WHERE id = ?1",
+                [audit_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let Some(index) = crate::ingest::index::Index::load(&tx, revision)? else {
+                return Ok(unknown);
+            };
+            let claim = (entry.evidence.as_ref()).is_some_and(|e| e.level == EvidenceLevel::Claim);
+            let payload = match entry.roms.first() {
+                Some(listed) => {
+                    let rom = match index.game_index(&tx, &listed.game)? {
+                        Some(game) => index.rom_named(&tx, game, &listed.name)?,
+                        None => None,
+                    };
+                    rom.map(|rom| match (rom.disk, claim) {
+                        (true, _) => Payload::Disk {
+                            sha1: rom.sha1.unwrap_or_default(),
+                        },
+                        (false, true) => Payload::Claim {
+                            size: rom.size,
+                            crc: rom.crc.unwrap_or_default(),
+                        },
+                        (false, false) => Payload::Read {
+                            size: rom.size,
+                            crc: rom.crc,
+                            md5: rom.md5,
+                            sha1: rom.sha1,
+                            sha256: rom.sha256,
+                        },
+                    })
+                }
+                None => {
+                    let header = header.as_deref().and_then(HeaderRule::named);
+                    let entries = std::slice::from_ref(&entry);
+                    let reads = unlisted_reads(&tx, set, audit_id, entries, header)?;
+                    read_of(&reads, &entry).map(|sums| Payload::Read {
+                        size: sums.size,
+                        crc: Some(sums.crc.clone()),
+                        md5: Some(sums.md5.clone()),
+                        sha1: Some(sums.sha1.clone()),
+                        sha256: Some(sums.sha256.clone()),
+                    })
+                }
+            };
+            let Some(payload) = payload else {
+                return Ok(unknown);
+            };
+            let candidates = match &payload {
+                Payload::Disk { sha1 } => index.disks_with_sha1(&tx, sha1)?,
+                Payload::Read { size, crc, .. } => {
+                    index.candidates(&tx, *size, crc.as_deref().unwrap_or_default())?
+                }
+                Payload::Claim { size, crc } => index.candidates(&tx, *size, crc)?,
+            };
+            let counted: HashSet<&str> = entry.roms.iter().map(|r| r.game.as_str()).collect();
+            let mut games = std::collections::BTreeSet::new();
+            for rom in candidates.iter().filter(|rom| payload.is(rom)) {
+                games.insert(rom.game);
+            }
+            let mut others = 0;
+            for game in games {
+                let name = index.game_name(&tx, game)?.unwrap_or_default();
+                others += u64::from(!counted.contains(name.as_str()));
+            }
+            Ok(stage_select_api::IdenticalRoms {
+                other_games: Some(others),
+            })
         })
     }
 
@@ -1574,6 +1689,32 @@ fn check_full(c: &Connection, audit_id: i64) -> Result<()> {
     }
 }
 
+/// Why the report or the Entries of Audit `audit`, recorded under the earlier report, are refused.
+pub(crate) fn earlier_report(audit: i64) -> String {
+    format!(
+        "audit {audit} was made by an earlier version of Stage Select, whose entries listed every ROM their payload \
+         matches; this version neither shows nor plans from it. Audit the source set again"
+    )
+}
+
+/// Whether Audit `audit` was recorded under the earlier report (migration 20): its Entries list every ROM their
+/// payload matched, where an Audit's now list only what each Counts Towards.
+pub(crate) fn is_earlier_report(c: &Connection, audit: i64) -> Result<bool> {
+    Ok(c.query_row(
+        "SELECT earlier_report FROM audits WHERE id = ?1",
+        [audit],
+        |r| r.get(0),
+    )?)
+}
+
+/// Refuses Audit `audit` when it was recorded under the earlier report ([`is_earlier_report`]).
+fn check_current_report(c: &Connection, audit: i64) -> Result<()> {
+    match is_earlier_report(c, audit)? {
+        true => Err(Error::Refused(earlier_report(audit))),
+        false => Ok(()),
+    }
+}
+
 pub(super) fn check_blob_present(revision: &DatRevisionRecord) -> Result<()> {
     if revision.blob_present {
         return Ok(());
@@ -1609,12 +1750,13 @@ mod tests {
         let content = content_sha256(&c, 1).unwrap();
         assert_eq!(
             content,
-            "542238bce7fea9843cefeef223b416ee5068b16720e834a2cf8b5ea12bb70466"
+            "4f071dd526ee351ce07cfba8972cc7ab785bffc2c75a93b2e29a44db99b8691e"
         );
 
-        // Where it was found, and where else a missing ROM is, change nothing (#385).
+        // Where it was found, and where else a missing ROM is, change nothing (#385), and nor do the ROMs an Entry
+        // lists, which an Audit under the earlier report listed in full (#499).
         c.execute_batch(
-            "UPDATE audit_entries SET path = 'placed/' || path, member = NULL;
+            "UPDATE audit_entries SET path = 'placed/' || path, member = NULL, roms = '[]';
              UPDATE audit_games SET available_elsewhere = '[]';",
         )
         .unwrap();

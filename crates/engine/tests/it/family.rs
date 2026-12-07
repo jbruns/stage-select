@@ -263,15 +263,10 @@ fn a_non_merged_zips_dependency_roms_are_matched_and_complete_the_dependency_now
         .iter()
         .find(|e| e.path == "blaster.zip" && e.member.as_deref() == Some("snd.u2"))
         .unwrap();
+    // Matched by its name and payload, the device's ROM, which it Counts Towards nowhere: blaster.zip is not the
+    // device's ZIP, nor one of its ancestors' (ADR 0017's amendment of 2026-12-07).
     assert_eq!(device.finding, Finding::Matched);
-    assert_eq!(
-        device
-            .roms
-            .iter()
-            .map(|r| r.game.as_str())
-            .collect::<Vec<_>>(),
-        ["acmesnd"]
-    );
+    assert!(device.roms.is_empty(), "{device:?}");
     // The device's own ZIP is what makes it Complete: the copy in blaster.zip is the machine's, as non-merged keeps it.
     assert!(game(&report, "acmesnd").available_elsewhere.is_empty());
 }
@@ -292,7 +287,8 @@ fn a_rom_only_in_an_unrelated_games_zip_is_still_available_elsewhere() {
         rival.available_elsewhere,
         [AvailableElsewhere {
             rom: "rival.u1".into(),
-            games: vec!["acmebios".into()],
+            game: "acmebios".into(),
+            other_games: 0,
         }]
     );
     assert!(rival.dependencies.is_empty());
