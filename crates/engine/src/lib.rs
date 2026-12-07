@@ -167,8 +167,8 @@ impl ChdAudit {
         )
     }
 
-    /// Verifying Disks with `program`, as [`chd::locate`] found it, each run within a permit of `gate`, counting what
-    /// it reads in `tally`, each run within `limits`, its scratch directories in `tmp`.
+    /// Verifying Disks with `program`, as [`chd::locate`] found it, each run within a permit of `gate` and within
+    /// `limits`, counting what it reads in `tally`, its scratch directories in `tmp`.
     pub fn verifying(
         program: Result<std::path::PathBuf, String>,
         gate: std::sync::Arc<sevenz::Gate>,

@@ -310,12 +310,12 @@ An audit against a DAT that names a header rule, here an Atari 7800 DAT, adds th
   claims a disk by the SHA-1 in its CHD's header. A full audit proves it by running `chdman verify`, which reads the
   whole CHD and must say its SHA-1 verified, and an incremental audit reuses that while the CHD is unchanged. At most
   `archive_workers` chdman run at once (see "Memory"): a reader that reaches a CHD while none is free reads the files
-  after it first, and comes back to the CHD at the end. Without chdman, a full audit can't prove a disk, and the CHD is unreadable. A CHD whose data doesn't give back its SHA-1, or
-  an uncompressed CHD, which holds no SHA-1 of its data to verify, is unreadable with what chdman said. So is a delta
-  CHD, which can't be read without its parent CHD: its `reason` names that parent's disk, and you replace it with a
-  self-contained CHD. A CHD of a version before 5 is unmatched, with no evidence and a `reason`: update it with
-  `chdman copy` and audit again. A disk the DAT marks `nodump` is never matched. A `.chd` beside a DAT that lists no
-  disks is read as any other file.
+  after it first, and comes back to the CHD at the end. Without chdman, a full audit can't prove a disk, and the CHD
+  is unreadable. A CHD whose data doesn't give back its SHA-1, or an uncompressed CHD, which holds no SHA-1 of its
+  data to verify, is unreadable with what chdman said. So is a delta CHD, which can't be read without its parent
+  CHD: its `reason` names that parent's disk, and you replace it with a self-contained CHD. A CHD of a version before
+  5 is unmatched, with no evidence and a `reason`: update it with `chdman copy` and audit again. A disk the DAT
+  marks `nodump` is never matched. A `.chd` beside a DAT that lists no disks is read as any other file.
 - A game's `disks` names its disks, `<disk>.chd`, in DAT order, nodump and optional ones included. A CHD's entry lists
   in `disks` each disk it counts for, `{"game", "name"}`: a disk counts by one CHD, the first with the strongest
   evidence, which may be its parent's under another name, so a CHD's `disks` can name more than its `roms`, or fewer. A
@@ -1174,7 +1174,7 @@ at once, and moves when that turn comes. While a copy goes from a fast root to a
 cap to the slow one's pace for its own chunks, so other jobs reading the fast root may see less than its cap.
 
 A new pace or ceiling applies without a restart, whether you raise it or lower it: to jobs not yet started, to every
-running job at its next file, and to the next 7z archive. A lower one never stops a running job or a file being read;
+running job at its next file, and to the next 7z archive or chdman run. A lower one never stops a running job or a file being read;
 it only holds back the next until fewer are at work. A byte-rate cap is quicker: a new one reaches a file being read or
 copied within about a second.
 
@@ -2592,8 +2592,8 @@ Stage Select's memory grows with the DATs you select against and the files in a 
 [docs/memory.md](docs/memory.md) has the measurements and how to take them. `archive_workers` bounds the two kinds of
 work that each hold a lot of memory, 7z archives and chdman, together: at most that many run at once, of either kind,
 across every job. Reading a 7z holds its dictionary, up to `max_dictionary_mib`, and up to 24 MiB for its header. A
-chdman run, as an audit verifies a disk's CHD or a build makes or checks one, is a process of its own that took up to
-145 MiB where it was measured. That's why a calibration doesn't measure `archive_workers`: what limits it is memory,
+chdman run, as an audit verifies a disk's CHD or a build makes or checks one, is a process of its own: `chdman verify`
+took up to 145 MiB where it was measured, and making a CHD isn't measured yet, so treat 145 MiB as an estimate for it. That's why a calibration doesn't measure `archive_workers`: what limits it is memory,
 not the CPUs or the disks. Size the service's memory limit at about:
 
 > 2 × the peak you measure without 7z or chdman + `archive_workers` × the larger of (`max_dictionary_mib` + 24 MiB) and 145 MiB
@@ -2601,10 +2601,10 @@ not the CPUs or the disks. Size the service's memory limit at about:
 With the defaults, 2 workers and 128 MiB, a 7z's 152 MiB is the larger, so 7z and chdman add about 304 MiB. If you
 unpack many 7z archives, or ones made with large dictionaries, raise both settings and the memory limit with them. If
 you never drop 7z archives into an ingest folder, lowering `max_dictionary_mib` lowers the term only as far as
-`archive_workers` × 145 MiB, chdman's share, while you keep CHDs. More archive workers make a full audit of many CHDs faster, as each
-chdman verify takes minutes, at the cost of that term for each. A change to `archive_workers` takes effect at the next
-archive or chdman run, under the pace like the other ceilings; a change to `max_dictionary_mib` takes effect on the
-next scan.
+`archive_workers` × 145 MiB, chdman's share, while you keep CHDs. More archive workers make a full audit of many
+CHDs faster, as each chdman verify takes minutes, at the cost of that term for each. A change to `archive_workers`
+takes effect at the next archive or chdman run, under the pace like the other ceilings; a change to
+`max_dictionary_mib` takes effect on the next scan.
 
 ### Health
 

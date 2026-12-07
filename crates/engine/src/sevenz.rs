@@ -57,7 +57,7 @@ pub fn is_7z(file: &File) -> io::Result<bool> {
 /// How many 7z archives may decode, and chdman processes run, at once: one per permit, whichever job decodes or runs
 /// them, of either kind (ADR 0018, amended 2026-12-07). Its size can change while they work, from the next one.
 ///
-/// A thread holds at most one permit of the gate: one asked for while the thread holds another shares it, so a thread
+/// A thread holds at most one permit of a gate: one asked for while the thread holds another of it shares it, so a thread
 /// never waits on the gate for a second permit, which a gate of one would never give. A permit is waited for only by
 /// a thread that holds no reader permit; one that holds a reader permit may only take a free one, with
 /// [`Gate::try_enter`]. So the waits go one way, gate then reader then hash worker ([`crate::meter`]).
@@ -69,8 +69,8 @@ pub struct Gate {
 }
 
 thread_local! {
-    /// How many [`Permit`]s this thread holds, every one of them sharing one permit of a gate.
-    static TURNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The gate, by address, whose permit this thread holds, and how many [`Permit`]s share it.
+    static TURNS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 /// One archive's turn to decode, or one chdman's to run, given back when the last [`Permit`] of the thread sharing it
@@ -79,20 +79,29 @@ thread_local! {
 #[must_use = "a permit is given back as soon as it drops"]
 pub struct Permit<'a> {
     _permit: Option<crate::pool::Permit<'a>>,
+    /// Whether it is counted in [`TURNS`]: not one of a second gate, taken while the thread holds another's.
+    counted: bool,
     /// [`TURNS`] is this thread's: the permit stays on it.
     _here: std::marker::PhantomData<*const ()>,
 }
 
 impl<'a> Permit<'a> {
-    /// A share of the permit this thread holds, if it holds one.
-    fn share() -> Option<Permit<'a>> {
-        (TURNS.get() > 0).then(|| Permit::hold(None))
+    /// A share of the permit of `gate` this thread holds, if it holds one.
+    fn share(gate: &Gate) -> Option<Permit<'a>> {
+        let (held, n) = TURNS.get();
+        (n > 0 && held == gate.address()).then(|| Permit::hold(gate, None))
     }
 
-    fn hold(permit: Option<crate::pool::Permit<'a>>) -> Permit<'a> {
-        TURNS.set(TURNS.get() + 1);
+    /// Counts `permit`, of `gate`, or a share of it, in [`TURNS`], unless the thread holds another gate's permit.
+    fn hold(gate: &Gate, permit: Option<crate::pool::Permit<'a>>) -> Permit<'a> {
+        let (held, n) = TURNS.get();
+        let counted = n == 0 || held == gate.address();
+        if counted {
+            TURNS.set((gate.address(), n + 1));
+        }
         Permit {
             _permit: permit,
+            counted,
             _here: std::marker::PhantomData,
         }
     }
@@ -100,11 +109,15 @@ impl<'a> Permit<'a> {
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
+        if !self.counted {
+            return;
+        }
+        let (held, n) = TURNS.get();
         debug_assert!(
-            self._permit.is_none() || TURNS.get() == 1,
+            self._permit.is_none() || n == 1,
             "a gate permit's shares drop before it, as their scopes nest"
         );
-        TURNS.set(TURNS.get() - 1);
+        TURNS.set((held, n - 1));
     }
 }
 
@@ -116,6 +129,10 @@ impl Gate {
             headers: AtomicUsize::new(0),
             blocks: AtomicUsize::new(0),
         }
+    }
+
+    fn address(&self) -> usize {
+        std::ptr::from_ref(self).addr()
     }
 
     /// Lets `permits` archives decode, or chdman processes run, at once, at least one, from the next to start.
@@ -136,7 +153,7 @@ impl Gate {
 
     /// As [`Gate::enter`], unless `stop` says to give up the wait first: then none.
     pub fn enter_unless(&self, stop: impl Fn() -> bool) -> Option<Permit<'_>> {
-        if let Some(share) = Permit::share() {
+        if let Some(share) = Permit::share(self) {
             return Some(share);
         }
         debug_assert!(
@@ -145,16 +162,18 @@ impl Gate {
         );
         self.permits
             .enter_unless(stop)
-            .map(|p| Permit::hold(Some(p)))
+            .map(|p| Permit::hold(self, Some(p)))
     }
 
     /// Takes a free permit, or shares the one this thread holds, without waiting: none when every permit is taken or
     /// another waits for one. A thread holding a reader permit takes one only so.
     pub fn try_enter(&self) -> Option<Permit<'_>> {
-        if let Some(share) = Permit::share() {
+        if let Some(share) = Permit::share(self) {
             return Some(share);
         }
-        self.permits.try_enter().map(|p| Permit::hold(Some(p)))
+        self.permits
+            .try_enter()
+            .map(|p| Permit::hold(self, Some(p)))
     }
 
     /// The most permits ever taken at once.

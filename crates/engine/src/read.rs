@@ -12,12 +12,12 @@
 //! worker permit ever waits for a reader permit, and Jobs sharing both pools can't deadlock. Jobs that read a Root
 //! without this pipeline take the same Root's permits through their [`Tally`] (see [`crate::meter`]), one at a time.
 //!
-//! A file chdman may read, a Disk's CHD or a placed CHD in an Audit that reads payloads, is read within a permit of
-//! the archive gate chdman runs in ([`crate::sevenz::Gate`]), which 7z decoding shares. Its reader, holding a reader
-//! permit, takes a gate permit only if one is free, and never waits for one, as a 7z decoder holding a gate permit may
-//! wait for a reader permit. Otherwise it puts the file off and reads on, so the files behind it aren't held up. Once
-//! no file is left to start, each reader takes the files put off, one at a time: it waits for a gate permit holding
-//! nothing, then for a reader permit, in the order every Job takes them.
+//! A file chdman is to read, a Disk's CHD or a placed CHD in an Audit that reads payloads and can't reuse an earlier
+//! read, is read within a permit of the archive gate chdman runs in ([`crate::sevenz::Gate`]), which 7z decoding
+//! shares. Its reader, holding a reader permit, takes a gate permit only if one is free, and never waits for one, as a
+//! 7z decoder holding a gate permit may wait for a reader permit. Otherwise it puts the file off and reads on, so the
+//! files behind it aren't held up. Once no file is left to start, each reader takes the files put off, one at a time:
+//! it waits for a gate permit holding nothing, then for a reader permit, in the order every Job takes them.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -379,14 +379,9 @@ impl<'a> Crew<'a> {
                     if i + 1 < files.len() {
                         self.start_reader_if_room(s, &jobs);
                     }
-                    let gate = chdman_gate(file, self.how);
-                    let turn = gate.and_then(|gate| gate.try_enter());
-                    if gate.is_some() && turn.is_none() {
+                    if let Err(PutOff) = self.read_one(s, &jobs, i, file) {
                         self.lock_put_off().push_back(i);
-                    } else {
-                        self.read_one(s, &jobs, i, file);
                     }
-                    drop(turn);
                     self.readers_waiting.fetch_add(1, Ordering::SeqCst);
                     continue;
                 }
@@ -406,7 +401,10 @@ impl<'a> Crew<'a> {
                 break;
             };
             let _held = ReaderPermit::held();
-            self.read_one(s, &jobs, i, &files[i]);
+            // Its gate permit is this thread's, which chdman shares, so it is never put off again.
+            if let Err(PutOff) = self.read_one(s, &jobs, i, &files[i]) {
+                self.lock_put_off().push_back(i);
+            }
             self.readers_waiting.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -415,14 +413,15 @@ impl<'a> Crew<'a> {
         self.put_off.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reads `file`, the `i`th, holding a reader permit, and records its read and the Job's progress.
+    /// Reads `file`, the `i`th, holding a reader permit, and records its read and the Job's progress; unless chdman
+    /// is to read it and its gate has no permit free.
     fn read_one<'s, 'e>(
         &'s self,
         s: &'s std::thread::Scope<'s, 'e>,
         jobs: &SyncSender<HashJob>,
         i: usize,
         file: &ToRead,
-    ) {
+    ) -> Result<(), PutOff> {
         let hand = |job: HashJob| {
             // The first starts however full the pool is: a payload handed over with none running would wait for
             // ever.
@@ -432,7 +431,7 @@ impl<'a> Crew<'a> {
             jobs.send(job).is_ok()
         };
         let _active = self.how.tally.job().map(JobMeter::reading);
-        let read = read_or_reuse(file, self.how, &hand);
+        let read = read_or_reuse(file, self.how, &hand)?;
         self.results.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(read);
         let files_done = self.done.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(progress) = self.progress {
@@ -441,6 +440,7 @@ impl<'a> Crew<'a> {
                 files_total: self.files.len(),
             });
         }
+        Ok(())
     }
 
     /// Starts a hash worker, counted as free until it takes a payload, unless one is free already or the pool and
@@ -560,6 +560,18 @@ fn read_counting_threads(
     Ok((results, started))
 }
 
+/// A file chdman is to read, put off: its gate had no permit free for a reader holding a reader permit.
+struct PutOff;
+
+/// A permit of the archive gate `audit` runs chdman in, for a reader holding a reader permit, which never waits for
+/// one: shared with the one its thread holds, else free, else the file is put off. None where there is no chdman.
+fn turn(audit: &crate::ChdAudit) -> Result<Option<crate::sevenz::Permit<'_>>, PutOff> {
+    match &audit.chdman {
+        Ok(chdman) => chdman.gate.try_enter().map(Some).ok_or(PutOff),
+        Err(_) => Ok(None),
+    }
+}
+
 /// The archive gate chdman runs in when it reads `file`, if it may: a placed CHD, or a Disk's CHD, in an Audit that
 /// reads payloads, with chdman to run. A quick Audit runs no chdman.
 fn chdman_gate<'h>(file: &'h ToRead, how: How<'h>) -> Option<&'h crate::sevenz::Gate> {
@@ -575,14 +587,20 @@ fn chdman_gate<'h>(file: &'h ToRead, how: How<'h>) -> Option<&'h crate::sevenz::
 }
 
 /// Reuses the file's earlier read if it passes the change test; else claims a ZIP archive's members in a quick
-/// Audit; else reads its payloads, recording the read when every one of them was read.
-fn read_or_reuse(file: &ToRead, how: How, jobs: Hand) -> FileRead {
+/// Audit; else reads its payloads, recording the read when every one of them was read. A CHD that chdman is to read
+/// is put off while its gate has no permit free.
+fn read_or_reuse(file: &ToRead, how: How, jobs: Hand) -> Result<FileRead, PutOff> {
     if let Some(chd) = &file.chd {
         return read_chd(file, chd, how, jobs);
     }
     if file.disk {
         return read_disk(file, how);
     }
+    Ok(read_plain(file, how, jobs))
+}
+
+/// [`read_or_reuse`] for a file that isn't a CHD.
+fn read_plain(file: &ToRead, how: How, jobs: Hand) -> FileRead {
     if let Some(reads) = how.reads {
         let now = file.stamp();
         if let (Some(now), Some(prior)) = (now, reads.prior(&file.rel))
@@ -647,7 +665,7 @@ fn read_or_reuse(file: &ToRead, how: How, jobs: Hand) -> FileRead {
 
 /// Reads the placed CHD `file`, as `chd` says: in a quick inventory, claims each track by its header's SHA-1; else
 /// extracts it and reads each track, and records the read, as any file's. A CD's cue sheet is read from the store.
-fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> FileRead {
+fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> Result<FileRead, PutOff> {
     // A quick inventory only ever claims a placed CHD's tracks, by its header: never Payload Evidence, not even an
     // earlier read's, so that it never makes its Game Verified.
     if how.evidence == AuditEvidence::Quick {
@@ -655,7 +673,7 @@ fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> FileRead {
         if let (Some(reads), Some(stamp), None) = (how.reads, stamp, &claimed.error) {
             reads.claimed(&file.rel, &stamp);
         }
-        return claimed;
+        return Ok(claimed);
     }
     // Its tracks' earlier read is reused while the CHD's stamp holds; its cue sheet, which the CHD doesn't hold, is
     // checked against what the store keeps on every audit, never reused.
@@ -674,13 +692,14 @@ fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> FileRead {
                 .map(|(m, sums)| (m, Ok(Known::Payload(sums))))
                 .collect();
             members.extend(cue_member(&chd.placed, jobs, how.header));
-            return FileRead {
+            return Ok(FileRead {
                 members,
                 error: None,
                 origin: Origin::Reused(prior.read_at),
-            };
+            });
         }
     }
+    let _turn = turn(&chd.audit)?;
     let read_at = jiff::Timestamp::now();
     let (read, stamp) = extract_chd(file, chd, jobs, read_at, how);
     how.tally.file_read();
@@ -709,13 +728,13 @@ fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> FileRead {
             _ => reads.record_unreadable(&file.rel, &stamp),
         }
     }
-    read
+    Ok(read)
 }
 
 /// Reads the CHD `file` as a Disk (ADR 0026): its header's combined SHA-1, claimed from the header in a quick
 /// inventory, and otherwise proven by `chdman verify`, or by an earlier verification while the file's stamp holds. A
 /// delta CHD, or a file that is no CHD v5, is read no further.
-fn read_disk(file: &ToRead, how: How) -> FileRead {
+fn read_disk(file: &ToRead, how: How) -> Result<FileRead, PutOff> {
     let mut read = FileRead {
         members: Vec::new(),
         error: None,
@@ -725,7 +744,7 @@ fn read_disk(file: &ToRead, how: How) -> FileRead {
         Ok(opened) => opened,
         Err(e) => {
             read.error = Some(e.to_string());
-            return read;
+            return Ok(read);
         }
     };
     let stamp = opened
@@ -743,19 +762,19 @@ fn read_disk(file: &ToRead, how: How) -> FileRead {
         Err(crate::chd::HeaderRefusal::Unread(why)) => {
             record_unreadable();
             read.error = Some(why);
-            return read;
+            return Ok(read);
         }
         Err(refusal) => {
             record_unreadable();
             read.members
                 .push((None, Ok(Known::NoDisk(refusal.as_disk()))));
-            return read;
+            return Ok(read);
         }
     };
     if let Some(parent) = header.parent_sha1 {
         record_unreadable();
         read.members.push((None, Ok(Known::Delta(parent))));
-        return read;
+        return Ok(read);
     }
     // A quick inventory only ever claims a Disk, by its header: never Payload Evidence, not even an earlier read's.
     if how.evidence == AuditEvidence::Quick {
@@ -763,7 +782,7 @@ fn read_disk(file: &ToRead, how: How) -> FileRead {
             reads.claimed(&file.rel, &stamp);
         }
         read.members.push((None, Ok(Known::Disk(header.sha1))));
-        return read;
+        return Ok(read);
     }
     if let (Some(reads), Some(now)) = (how.reads, stamp)
         && let Some(prior) = reads.prior(&file.rel)
@@ -773,8 +792,12 @@ fn read_disk(file: &ToRead, how: How) -> FileRead {
         reads.reused(&file.rel, &now);
         read.origin = Origin::Reused(prior.read_at);
         read.members.push((None, Ok(Known::Disk(sha1))));
-        return read;
+        return Ok(read);
     }
+    let _turn = match how.disks {
+        Some(disks) => turn(disks)?,
+        None => None,
+    };
     let read_at = jiff::Timestamp::now();
     read.origin = Origin::Read(read_at);
     let verified = match how.disks {
@@ -814,7 +837,7 @@ fn read_disk(file: &ToRead, how: How) -> FileRead {
             read.error = Some(why.why());
         }
     }
-    read
+    Ok(read)
 }
 
 /// A placed CHD's disc: whether it is a CD or a DVD, and the ROMs its tracks are, in order. Its cue sheet's read, or

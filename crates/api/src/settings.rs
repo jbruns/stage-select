@@ -77,11 +77,11 @@ impl Pace {
 
 /// The most worker threads a worker ceiling may be: the most Jobs at once, hash workers or readers on a Root.
 pub const MAX_WORKERS: u64 = 1024;
-/// The most 7z archives that may decode at once.
+/// The most 7z archives that may decode, and chdman processes run, at once.
 pub const MAX_ARCHIVE_WORKERS: u64 = 64;
 /// The largest byte-rate ceiling, in MiB/s: 1 TiB/s.
 pub const MAX_MIB_PER_S: u64 = 1 << 20;
-/// How many 7z archives decode at once unless the Operator says otherwise.
+/// How many 7z archives decode, and chdman processes run, at once unless the Operator says otherwise.
 pub const DEFAULT_ARCHIVE_WORKERS: u64 = 2;
 
 /// Where a Ceiling's value comes from: the first of these that has one (ADR 0022).
@@ -94,7 +94,7 @@ pub enum CeilingSource {
     Calibration,
     /// The CPUs the Service can use.
     Cpus,
-    /// A fixed default: 7z archive workers, which aren't measured.
+    /// A fixed default: archive workers, which aren't measured.
     Default,
 }
 
@@ -124,7 +124,7 @@ pub struct HostCeilings {
     /// Payload readers on each Root that sets none of its own: only ever the Operator's, as each Root is measured
     /// on its own.
     pub readers: Ceiling,
-    /// 7z archives decoded and chdman processes run at once, of either kind: one pool.
+    /// 7z archives decoded and chdman processes run at once, of either kind.
     pub archive_workers: Ceiling,
 }
 

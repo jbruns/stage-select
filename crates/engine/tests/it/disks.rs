@@ -678,8 +678,8 @@ fn counted(tmp: &Path) -> Vec<usize> {
 }
 
 #[test]
-fn a_full_audit_runs_no_more_chdman_at_once_than_the_archive_gate_has_permits_whatever_its_readers()
-{
+fn an_incremental_audit_runs_no_more_chdman_at_once_than_the_archive_gate_has_permits_whatever_its_readers()
+ {
     let f = Fixture::new();
     let dat = many_disks(&f, 12);
     let tmp = tempfile::tempdir().unwrap();
@@ -698,7 +698,7 @@ fn a_full_audit_runs_no_more_chdman_at_once_than_the_archive_gate_has_permits_wh
             },
             pools: None,
             progress: None,
-            evidence: AuditEvidence::Full,
+            evidence: AuditEvidence::Incremental,
             reads: None,
             tally: Default::default(),
             placed: &[],
@@ -786,4 +786,55 @@ fn readers_read_on_past_chds_waiting_for_the_archive_gate() {
     assert_eq!(seen, [1, 1, 1, 1]);
     assert_eq!(gate.most_at_once(), 1);
     assert_eq!(report.entries.len(), 8);
+}
+
+#[test]
+fn an_incremental_audit_reuses_an_unchanged_chds_verification_without_waiting_for_the_archive_gate()
+{
+    let f = Fixture::new();
+    let dat = many_disks(&f, 3);
+    let tmp = tempfile::tempdir().unwrap();
+    let gate = Arc::new(Gate::new(1));
+    let disks = gated_chd_audit(&fake("counts"), tmp.path(), gate.clone());
+    let reads = Reads {
+        prior: (0..3u8)
+            .map(|i| {
+                let rel = format!("disk{i:02}/disk{i:02}.chd");
+                let read = PayloadRead {
+                    stamp: stage_select_engine::FileStamp::of(&f.set_path(&rel)).unwrap(),
+                    read_at: jiff::Timestamp::now(),
+                    members: Vec::new(),
+                    header_rule: None,
+                    disk: Some(sha(i)),
+                };
+                (rel, read)
+            })
+            .collect(),
+        ..Reads::default()
+    };
+
+    // As a 7z decoding holds the gate's only permit throughout.
+    let decoding = gate.enter();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let report = run(
+                &dat,
+                f.set.path(),
+                AuditEvidence::Full,
+                Some(&disks),
+                Some(&reads),
+            );
+            tx.send(report).unwrap();
+        });
+        let report = rx.recv_timeout(std::time::Duration::from_secs(30));
+        // Given back first, so that a failure here doesn't leave the audit waiting.
+        drop(decoding);
+        let report = report.expect("an unchanged CHD waited for the gate");
+        for i in 0..3 {
+            let disk = entry(&report, &format!("disk{i:02}/disk{i:02}.chd"));
+            assert_eq!(disk.finding, Finding::Matched, "{disk:?}");
+        }
+    });
+    assert!(counted(tmp.path()).is_empty(), "chdman ran");
 }

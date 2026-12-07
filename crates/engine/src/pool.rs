@@ -147,9 +147,7 @@ impl Pool {
     /// Waits for a permit and takes it, unless `stop` says to give up first: then none. `stop` is asked about every
     /// [`RECHECK`] while waiting.
     pub fn enter_unless(&self, stop: impl Fn() -> bool) -> Option<Permit<'_>> {
-        if self.waiting.load(Ordering::SeqCst) == 0
-            && let Some(permit) = self.try_take()
-        {
+        if let Some(permit) = self.try_enter() {
             return Some(permit);
         }
         let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);

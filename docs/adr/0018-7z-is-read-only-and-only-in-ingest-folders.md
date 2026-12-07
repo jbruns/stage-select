@@ -47,8 +47,9 @@ chdman, and readers are sized for throughput, not memory.
   permit: one asked for while it holds another shares it, so a 7z decode leading into a chdman run, or a reader that
   took its permit early, never waits on the gate for a second.
 - The gate is waited for before a reader permit is taken, never after, as a 7z decoder holding a gate permit may
-  wait for a reader permit. An Audit's reader holding a reader permit takes a gate permit only if one is free; when
-  none is, it puts the CHD off and reads the files behind it, and reads the CHDs put off once no other file is left,
+  wait for a reader permit. An Audit's reader holding a reader permit, once it finds chdman must read a CHD (an
+  unchanged one's earlier read is reused without it), takes a gate permit only if one is free; when none is, it puts
+  the CHD off and reads the files behind it, and reads the CHDs put off once no other file is left,
   waiting for the gate before its reader permit.
 - The memory limit to set is about twice the measured peak without 7z or chdman, plus `archive_workers` × the larger
   of a 7z's cost (`max_dictionary_mib` + 24 MiB for its header) and a chdman run's (145 MiB, the largest measured).
