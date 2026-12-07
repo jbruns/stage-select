@@ -190,6 +190,7 @@ code and neither yet reproduced end to end:
 |---------:|--------------:|-------:|
 | 0.5 GB   | 37 MiB        | 39 s   |
 | 16.8 GB  | 145 MiB       | 17 min |
+| 25.1 GB  | 121 MiB       | 15 min |
 
 The off-Host peaks above were taken with 31 fake ZIPs, so they measured the DAT and none of this. A peak that is to
 set a limit has to come from a Source Set with the shape of a real one: its count of files, its shared ROMs, its CHDs.
