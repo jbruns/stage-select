@@ -1,6 +1,6 @@
 [package]
 name = "stage-select-test-fixtures"
-description = "Stage Select's test fixture writers: ZIP, TorrentZip, Logiqx DAT and ListXML. A dev-dependency only, never shipped"
+description = "Stage Select's test fixture writers: ZIP, TorrentZip, Logiqx DAT, ListXML and CHD. A dev-dependency only, never shipped"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 stage-select-engine.workspace = true
 crc32fast.workspace = true
+flate2.workspace = true
 md-5.workspace = true
 sha1.workspace = true
 sha2.workspace = true

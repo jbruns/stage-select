@@ -1,4 +1,4 @@
-//! The fixture writers the integration tests share: ZIPs, TorrentZips, Logiqx DATs and MAME ListXMLs, built from
+//! The fixture writers the integration tests share: ZIPs, TorrentZips, Logiqx DATs, MAME ListXMLs and CHDs, built from
 //! synthetic payloads at test time. A dev-dependency only, never shipped.
 //!
 //! Each writer's output is byte for byte what the copies it replaced wrote, so the tests that read it see the same
@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use sha1::Digest;
 use stage_select_engine::torrentzip;
+
+pub mod chd;
 
 /// A ROM as a DAT lists it: the checksums are computed from `payload` at test time.
 pub struct RomSpec {
