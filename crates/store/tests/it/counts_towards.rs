@@ -46,7 +46,6 @@ fn audit(
         reads: Some(&reads),
         tally: Default::default(),
         placed: &[],
-        disks: None,
     };
     let report = stage_select_engine::audit_with(dat, set, &options).unwrap();
     (report, reads.0.into_inner().unwrap())

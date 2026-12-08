@@ -962,7 +962,7 @@ fn stage(
         return stage_from_placed_chd((item, seq), file, placed, chd, built_at);
     }
     if item.disk {
-        return stage_disk((item, seq), file, staged, set_fd, chd, built_at);
+        return stage_disk(item, file, staged, set_fd, chd, built_at);
     }
     if item.chd {
         return stage_chd(item, seq, file, staged, set_fd, chd, built_at);
@@ -1120,11 +1120,12 @@ fn stage(
 }
 
 /// Copies `item`, the Build's item `seq`, a Disk of an Arcade DAT's Game, to `file`, new in the staging directory at
-/// `staged`, from the CHD its Source Set keeps, opened by descriptor. The copy is the Disk once `chdman verify` proves
-/// its data hashes to the SHA-1 its header records, and that SHA-1 is the DAT's: as a ZIP's members are checked against
-/// the DAT, never against the source's bytes, which may have changed since the Audit read them.
+/// `staged`, from the CHD its Source Set keeps, opened by descriptor. The copy is the Disk once reading every hunk of
+/// it proves its data hashes to the SHA-1 its header records (ADR 0035), and that SHA-1 is the DAT's: as a ZIP's
+/// members are checked against the DAT, never against the source's bytes, which may have changed since the Audit read
+/// them.
 fn stage_disk(
-    (item, seq): (&PlanItem, i64),
+    item: &PlanItem,
     file: &mut File,
     staged: &Path,
     set: &std::result::Result<FolderDir, String>,
@@ -1138,7 +1139,7 @@ fn stage_disk(
     };
     let at = |e: io::Error| Failure::Folder(format!("{}: {e}", staged.display()));
     let from = open_either(set, &chd.placed, source).map_err(Failure::Item)?;
-    // Hashed as it is copied: chdman's verify is then the one read of the copy.
+    // Hashed as it is copied: its verification is then the one read of the copy.
     let (sha256, size) = build::copy_hashed(&from, &chd.from, file, &chd.to)
         .map_err(|e| Failure::Item(format!("{}: {e}", source.path)))?;
     file.set_modified(built_at)
@@ -1152,17 +1153,9 @@ fn stage_disk(
             item.target, header.sha1
         )));
     }
-    let chdman = Chdman {
-        deadline: chd.limits.for_bytes(header.logical_bytes),
-        ..chd.chdman.clone().map_err(Failure::Item)?
-    };
-    let dir = chd_dir(&chd.tmp, chd.build, seq);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| Failure::Item(format!("{}: {e}", dir.display())))?;
-    let _scratch = Scratch(dir.clone());
-    let input = std::path::absolute(staged).map_err(at)?;
-    match chdman.verify_in_place(&dir, &input, chd.cancelled) {
-        Ok(()) => {}
+    // Read back through the descriptor it was written through, every hunk of it (ADR 0035): no other program runs.
+    match chd::verify_disk(file, &chd.to, chd.cancelled) {
+        Ok(_) => {}
         Err(_) if (chd.cancelled)() => return Err(Failure::Cancelled),
         Err(why) => {
             return Err(Failure::Item(format!(
@@ -2885,10 +2878,10 @@ impl Store {
             .map(|p| (stage_select_api::storage::placed_path(p.folder, &p.path), p))
             .collect();
         let chd_work = ChdWork {
-            // A CHD is made or verified with chdman, a return extracts any CHD it takes home, and an item read from a
-            // placed CHD reads it so.
+            // A CHD is made and checked with chdman, a return extracts any CHD it takes home, and an item read from a
+            // placed CHD reads it so; a Disk is copied and read without it (ADR 0035).
             chdman: match work.iter().any(|w| {
-                w.item.chd
+                (w.item.chd && !w.item.disk)
                     || w.item
                         .sources
                         .iter()

@@ -332,7 +332,7 @@ fn a_decode_waits_while_chdman_runs_in_the_gates_only_permit() {
     std::fs::write(dir.path().join("held"), "").unwrap();
 
     std::thread::scope(|s| {
-        let running = s.spawn(|| chdman.run(&run, &["verify"], &|| false));
+        let running = s.spawn(|| chdman.run(&run, &["extracthd"], &|| false));
         until_exists(&dir.path().join("seen"));
         let decoding = s.spawn(|| {
             let decoding = Decoding {
@@ -370,7 +370,7 @@ fn chdman_waits_while_a_7z_decodes_in_the_gates_only_permit() {
     // As a decode holds it, from its header to its last member.
     let decoding = gate.enter();
     std::thread::scope(|s| {
-        let running = s.spawn(|| chdman.run(&run, &["verify"], &|| false));
+        let running = s.spawn(|| chdman.run(&run, &["extracthd"], &|| false));
         until_waiting(&gate);
         assert!(
             !dir.path().join("seen").exists(),

@@ -15,5 +15,7 @@ crates/ui/bench/
 !tools/curated-list/fetch
 # Retool's licence, for the About page: the selection engine is a port of Retool.
 !third_party/retool/LICENSE
+# chd-rs's licence, for the About page: the CHD reader expands hunks with its codecs.
+!third_party/chd-rs/LICENSE.md
 # The stand-in for SDL that chdman is built with.
 !tools/chdman/sdl-stub.c

@@ -312,14 +312,15 @@ An audit against a DAT that names a header rule, here an Atari 7800 DAT, adds th
   even when a device it needs is `missing`.
 - A MAME ListXML's disks are kept as CHDs in the family's folder, `<parent>/<disk>.chd`, as a merged CHD set keeps them;
   a clone's disk counts from its parent's folder, by its name or by its SHA-1 under another name. A quick inventory
-  claims a disk by the SHA-1 in its CHD's header. A full audit proves it by running `chdman verify`, which reads the
-  whole CHD and must say its SHA-1 verified, and an incremental audit reuses that while the CHD is unchanged. At most
-  `archive_workers` chdman run at once (see "Memory"): a reader that reaches a CHD while none is free reads the files
-  after it first, and comes back to the CHD at the end. Without chdman, a full audit can't prove a disk, and the CHD
-  is unreadable. A CHD whose data doesn't give back its SHA-1, or an uncompressed CHD, which holds no SHA-1 of its
-  data to verify, is unreadable with what chdman said. So is a delta CHD, which can't be read without its parent
-  CHD: its `reason` names that parent's disk, and you replace it with a self-contained CHD. A CHD of a version before
-  5 is unmatched, with no evidence and a `reason`: update it with `chdman copy` and audit again. A disk the DAT
+  claims a disk by the SHA-1 in its CHD's header. A full audit proves it by reading the whole CHD itself: it expands
+  every hunk and checks its CRC, checks the CRC of the CHD's hunk map, and hashes the data, and the data with its
+  metadata, which must give back both SHA-1s its header records. An incremental audit reuses that while the CHD is
+  unchanged. A CHD is read like any other file, by a reader and a hash worker, under the same ceilings and byte caps;
+  it needs no chdman, and the audit's progress counts the bytes its hunks hold. A damaged CHD, one whose data doesn't
+  give back its SHA-1s, or an uncompressed CHD, which holds no SHA-1 of its data to verify, is unreadable, with what
+  the read found. So is a delta CHD, which can't be read without its parent CHD: its `reason` names that parent's
+  disk, and you replace it with a self-contained CHD. A CHD of version 4 or 5 can match a disk; one of an earlier
+  version is unmatched, with no evidence and a `reason`: update it with `chdman copy` and audit again. A disk the DAT
   marks `nodump` is never matched. A `.chd` beside a DAT that lists no disks is read as any other file.
 - A game's `disks` names its disks, `<disk>.chd`, in DAT order, nodump and optional ones included. A CHD's entry lists
   in `disks` each disk it counts for, `{"game", "name"}`: a disk counts by one CHD, the first with the strongest
@@ -685,7 +686,7 @@ one. There is no configuration file. A change takes effect when you restart the 
 | `--identity-header` | `STAGE_SELECT_IDENTITY_HEADER` | the header your authenticating reverse proxy names you in; see "Auth" | none |
 | `--trusted-proxies` | `STAGE_SELECT_TRUSTED_PROXIES` | the proxies that header is trusted from, as comma-separated CIDRs; see "Auth" | none |
 | `--dev-identity` | `STAGE_SELECT_DEV_IDENTITY` | for local development, the identity of a request with no credential; see "Auth" | none |
-| `--chdman` | `STAGE_SELECT_CHDMAN` | the chdman builds and audits run; see "Storage policy" | `chdman` on the `PATH`; the image's is `/usr/local/bin/chdman` |
+| `--chdman` | `STAGE_SELECT_CHDMAN` | the chdman a build runs to make a CHD, and an audit or a build runs to extract one it placed; see "Storage policy" | `chdman` on the `PATH`; the image's is `/usr/local/bin/chdman` |
 
 A flag you give wins over its environment variable. The service refuses to start, saying which flag and environment
 variable to fix, when it has no way to authenticate you, or when the auth settings don't fit together; see "Auth".
@@ -1365,7 +1366,7 @@ with these differences, each described where it applies:
 - **Set layout.** Its ZIPs are kept non-merged (the default), split or merged, as the storage policy's set layout
   says; an audit accepts any of them, and a repair repacks towards yours (see "Storage policy").
 - **Disks.** A machine's disks are CHDs, kept as a merged CHD set, in a folder named for the family's parent,
-  `<parent>/<disk>.chd`, whatever the set layout. A full audit proves each with chdman (see "Report"). A delta CHD,
+  `<parent>/<disk>.chd`, whatever the set layout. A full audit proves each by reading it whole (see "Report"). A delta CHD,
   which needs its parent CHD to be read, is unreadable: replace it with a self-contained CHD.
 - **Dependencies.** A machine's BIOS and devices are games of their own, each with its game status. A machine's own
   status never depends on them; its audit names them, and a play library lacking one is incomplete (see "Report" and
@@ -1820,9 +1821,9 @@ A library folder of a MAME ListXML holds each selected game ready to play, as MA
   merged one it is repacked from the family's ZIPs and its dependencies' ZIPs, and checked against the DAT, as any
   repack is. Both give the same bytes.
 - `<game>/<disk>.chd` for each of its disks, copied from where your source set keeps them, normally the family's
-  folder, `<parent>/`, and checked: `chdman verify` must prove the copy's data hashes to the SHA-1 its header records,
-  and that SHA-1 must be the disk's. A CHD damaged since the latest audit fails its build item, and nothing of its game
-  is put in place. A clone's disks go in the clone's own folder.
+  folder, `<parent>/`, and checked: the copy is read whole, every hunk expanded and checked, and must give back the
+  SHA-1s its header records, and that SHA-1 must be the disk's. No chdman runs for it. A CHD damaged since the latest
+  audit fails its build item, and nothing of its game is put in place. A clone's disks go in the clone's own folder.
 
 A game whose own ROMs are all there, but not every ROM of a dependency, such as a device's, isn't built: its plan item
 has no source and names the dependency, and the folder is incomplete as **missing dependency**. A disk your source set
@@ -2030,8 +2031,8 @@ Each item is one of:
 
 A folder named for a MAME game that holds nothing but CHDs, hidden files and partial downloads aside, is a folder of
 disks: each CHD in it is an item of its own, read as a disk of that game, of its parent or BIOS, or of a game it is the
-parent or BIOS of, and verified with `chdman verify` when it is assessed. A CHD chdman can't verify is unreadable, with
-what chdman said. A folder named for a MAME game that holds anything else is unsupported, and says which file in it
+parent or BIOS of, and verified when it is assessed, by reading every hunk of it as an audit does. A CHD that doesn't
+verify is unreadable, with what its read found. A folder named for a MAME game that holds anything else is unsupported, and says which file in it
 isn't a CHD.
 
 Items leave the folder only through a plan you approve. Only an item that has settled and been read can be in a
@@ -2106,7 +2107,7 @@ approving approves the plan as it was made, so it waits while you have changes y
   loose track is moved, or copied while another file it fills is still to be written, and deleted from the ingest folder only once what was written is exactly its ROM; a ZIP is
   kept in the ingest folder's kept files once every file it fills is written. What no file holds yet stays missing,
   and the plan says which ROMs;
-- a MAME game's missing disk is filed from an ingest folder's CHD that `chdman verify` proved, into its family's folder,
+- a MAME game's missing disk is filed from an ingest folder's CHD that its read proved, into its family's folder,
   `<parent>/<disk>.chd`, as a merged CHD set keeps it: the folder of the furthest of its parent and BIOS that lists it
   too, under that one's name for it, replacing a CHD there that can match no disk and setting that one aside. A disk the
   audit matched stays where it is: a repair never sets it aside, and never packs a CHD into a game's ZIP;
@@ -2528,7 +2529,7 @@ metadata selection reads (at `/opt/clone-lists`), the pinned curated list arcade
 `/opt/curated-list`), and chdman (at `/usr/local/bin/chdman`, from a pinned MAME release) on
 `gcr.io/distroless/cc-debian12:nonroot`, for linux/amd64. The licence texts the About page shows are at
 `/ui/licences`: Stage Select's, that of the project selection is derived from, the clone lists and metadata's, the
-curated list's, MAME's, which chdman is part of, and the Lucide icons'; the fonts' are beside them in `/ui/fonts`. It runs `serve` on `0.0.0.0:8080` as the nonroot user, with the store at the volume
+curated list's, chd-rs's, whose codecs the CHD reader uses, MAME's, which chdman is part of, and the Lucide icons'; the fonts' are beside them in `/ui/fonts`. It runs `serve` on `0.0.0.0:8080` as the nonroot user, with the store at the volume
 `/store`, and serves the workbench at `/`. It needs nothing else writable but your writable roots, not even `/tmp`, so you can
 run it with a read-only root filesystem. You set it up with environment variables alone (see "Starting the
 service"), and register your roots in the workbench once it runs:
@@ -2608,21 +2609,18 @@ Stage Select's memory grows with the DATs you select against and the files in a 
 [docs/memory.md](docs/memory.md) has the measurements and how to take them. `archive_workers` bounds the two kinds of
 work that each hold a lot of memory, 7z archives and chdman, together: at most that many run at once, of either kind,
 across every job. Reading a 7z holds its dictionary, up to `max_dictionary_mib`, and up to 24 MiB for its header. A
-chdman run, as an audit verifies a disk's CHD or a build makes or checks one, is a process of its own. `chdman verify`
-holds about 13 bytes for each hunk of the CHD it reads, whatever the file's size: 145 MiB or less for most CHDs, but
-up to about 480 MiB for a MAME hard disk of 39 million hunks. Making a CHD isn't measured yet, so treat 145 MiB as an
-estimate for it. That's why a calibration doesn't measure `archive_workers`: what limits it is memory,
-not the CPUs or the disks. Size the service's memory limit at about:
+chdman run, as a build makes a CHD, or a build or an audit extracts one it placed, is a process of its own. Its memory
+isn't measured yet, so treat 145 MiB as an estimate for it. Reading a disk's CHD, in an audit, an ingest scan or a
+build that copies it, runs no chdman and isn't an archive worker: it is a reader's work, and holds a few MiB however
+large the CHD. That's why a calibration doesn't measure `archive_workers`: what limits it is memory, not the CPUs or
+the disks. Size the service's memory limit at about:
 
 > 2 × the peak you measure without 7z or chdman + `archive_workers` × the larger of (`max_dictionary_mib` + 24 MiB) and chdman's cost
 
-With the defaults, 2 workers and 128 MiB, and no large hard-disk CHDs, a 7z's 152 MiB is the larger, so 7z and chdman
-add about 304 MiB. For a MAME source set with hard-disk CHDs, count 480 MiB for chdman: a full or incremental audit
-of one may not fit a limit under about 2G in this release. If you
+With the defaults, 2 workers and 128 MiB, a 7z's 152 MiB is the larger, so 7z and chdman add about 304 MiB. If you
 unpack many 7z archives, or ones made with large dictionaries, raise both settings and the memory limit with them. If
 you never drop 7z archives into an ingest folder, lowering `max_dictionary_mib` lowers the term only as far as
-`archive_workers` × chdman's cost, while you keep CHDs. More archive workers make a full audit of many
-CHDs faster, as each chdman verify takes minutes, at the cost of that term for each. A change to `archive_workers`
+`archive_workers` × chdman's estimate, while your builds make CHDs. A change to `archive_workers`
 takes effect at the next archive or chdman run, under the pace like the other ceilings; a change to
 `max_dictionary_mib` takes effect on the next scan.
 
@@ -2913,8 +2911,8 @@ Its screens:
   such as "may not play: most NES emulators need the iNES header", and its absent ROMs, each one inside another
   game's ZIP or folder marked "available in <other game>"; one not dumped, optional or a known bad dump is marked so.
   A MAME machine's detail sums up its dependencies in one line, "Needs 2 dependencies: 1 missing, 1 complete", which
-  opens to list each with its game status, and lists its disks, each with its CHD, its evidence (proved by chdman, or
-  claimed by its header's SHA-1), or, when absent, any CHD named for it that matches no disk, such as a delta CHD,
+  opens to list each with its game status, and lists its disks, each with its CHD, its evidence (proved by reading every
+  hunk of it, or claimed by its header's SHA-1), or, when absent, any CHD named for it that matches no disk, such as a delta CHD,
   which needs its parent. Selecting a CHD's entry says the same. A game with nothing to check says what that means,
   and the summary counts such games apart. Each game's placement shows beside its status: in your
   source set, or placed in a library folder as its only copy, which its detail links to. A game a build flagged as
@@ -3330,5 +3328,7 @@ list, Unlicense, with its licence. The workbench's icons are vendored from Lucid
 Plex Sans and Mono, subset and renamed Stage Sans and Stage Mono, all under the SIL Open Font License, each licence
 beside its fonts in [crates/ui/assets/fonts/](crates/ui/assets/fonts/). The Stage Select emblem and artwork are Stage
 Select's own, drawn by [crates/ui/assets/make-artwork.py](crates/ui/assets/make-artwork.py), and MIT like the rest. The
-image's chdman is built from MAME's source, GPL-2.0, at the release the Dockerfile pins. The image ships every licence
+CHD reader expands hunks with the codecs of chd-rs, by Ronny Chan, BSD-3-Clause
+([third_party/chd-rs/LICENSE.md](third_party/chd-rs/LICENSE.md)). The image's chdman is built from MAME's source,
+GPL-2.0, at the release the Dockerfile pins. The image ships every licence
 text under `/ui/licences` and `/ui/fonts`, and the workbench's About page lists them all.

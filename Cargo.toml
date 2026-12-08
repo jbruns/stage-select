@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 stage-select-api = { path = "crates/api" }
 stage-select-engine = { path = "crates/engine" }
+stage-select-chd = { path = "crates/chd" }
 stage-select-store = { path = "crates/store" }
 stage-select-server = { path = "crates/server" }
 stage-select-selection = { path = "crates/selection" }

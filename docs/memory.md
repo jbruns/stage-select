@@ -184,8 +184,8 @@ code and neither yet reproduced end to end:
   payload. The engine's `audit_memory` test pins the growth: on a generated family of one 8-ROM BIOS, doubling the
   family from 240 to 480 Games took a full Audit's peak from 40.8 MB to 154.5 MB before #499, and from 4.1 MB to
   8.1 MB after.
-- **One `chdman verify` ran for each reader.** An incremental or full Audit proves each CHD with chdman, as a child
-  process of the reader that reached it, so up to 48 ran at once. `memory.peak` and `memory.stat` count the whole
+- **One `chdman verify` ran for each reader.** On 0.18.0 an incremental or full Audit proved each CHD with chdman, as
+  a child process of the reader that reached it, so up to 48 ran at once. `memory.peak` and `memory.stat` count the whole
   container, child processes included. This killed the incremental Audit within 20 seconds. A quick Audit runs no
   chdman. Since #501 every chdman run takes a permit of the archive gate, so at most `archive_workers` run at once:
   see "7z and chdman: the archive gate" below.
@@ -217,6 +217,25 @@ more, and three of 447 MiB (39 million hunks), so about 480 MiB each for chdman.
 those at once beside the Service. ADR 0035 answers this by reading CHDs in process (#514): a prototype of that reader
 verified all 1,042 on the Host, twelve at once, in 86 min 37 s at a 55 MiB peak for its container.
 
+Since #515 an Audit, an Ingest scan and a Build that copies a Disk read its CHD with that reader, the
+`stage-select-chd` crate, and run no chdman for it. A compressed v5 map is decoded as the read goes, with a
+checkpoint every 4,096 hunks and at most 16 expanded hunks kept (4 MiB at most) for those that refer back; an
+uncompressed map, and a v4 one, are read through a 64 KiB window. Its reader hands its hash worker the stored hunks in
+batches of at most 256 hunks or 1 MiB, two batches ahead. So a read holds a few MiB, and grows by one checkpoint,
+about 40 bytes, each 4,096 hunks: about 10 KiB for the largest CHDs above. The crate's `memory` test pins it: from
+65,536 hunks to 3,000,000, the peak allocation grows by less than 128 KiB and stays under 2 MiB.
+
+Measured off the Host (an Apple M-series laptop, release build, one reader and one hash worker, `/usr/bin/time -l`),
+against `chdman verify` 0.289 on the same files:
+
+| Synthetic CHD                                                 | Stage Select    | `chdman verify`   |
+|---------------------------------------------------------------|-----------------|-------------------|
+| 512 MiB hard disk, 131,072 4 KiB hunks, LZMA, 128 MiB on disk | 1.0 s, 3.9 MiB  | 3.2 s, 36 MiB     |
+| 4.8 GiB of 10 million 512-byte hunks referring back, 29 MiB   | 11.0 s, 3.7 MiB | 31.0 s, 177 MiB   |
+
+Each is the whole audit, its DAT parsed and its report written, against chdman alone. The second is the shape that
+cost chdman 13 bytes a hunk on the Host.
+
 The off-Host peaks above were taken with 31 fake ZIPs, so they measured the DAT and none of this. A peak that is to
 set a limit has to come from a Source Set with the shape of a real one: its count of files, its shared ROMs, its CHDs.
 
@@ -243,25 +262,24 @@ window. The other memory 7z needs is small and fixed: members stream through the
   be read at once, across every ingest scan and Change Plan. The permit is taken before the header is read and held
   to the last member, so header decoding counts against it too.
 - The same gate bounds chdman (#501, ADR 0018's amendment of 2026-12-07). Every chdman run takes a permit before it
-  starts and holds it until chdman exits: an Audit's `chdman verify` of a Disk, an Audit's extraction of a placed
-  CHD, an Ingest scan's verification, and a Build's or a cleanup's create, extract and verify. It is one pool: at most
-  `archive_workers` 7z decodes and chdman processes run at once, of either kind. `chdman verify` holds about 13
-  bytes for each hunk of the CHD: 282 MiB at most where it was seen, and about 480 MiB for the largest of the Host's
-  CHDs (above). `createcd`, `extractcd` and their DVD forms are not yet measured. From #515 a Disk's verification
-  runs in process and takes no permit (ADR 0035).
+  starts and holds it until chdman exits: an Audit's extraction of a placed CHD, and a Build's or a cleanup's create,
+  extract and verify. It is one pool: at most `archive_workers` 7z decodes and chdman processes run at once, of either
+  kind. Since #515 a Disk's CHD is read in process, by an Audit, an Ingest scan or a Build that copies it, and runs no
+  chdman and takes no permit (ADR 0035). `createcd`, `extractcd` and their DVD forms are not yet measured.
 - A repack decodes each solid block once. Members needed later in the ZIP are staged in the Store's
   `tmp/7z-<id>` and bounded by their declared sizes while they stream, so this uses disk, not memory. Interrupted-move
   recovery at startup removes any staging a kill left behind.
 
 7z and chdman therefore add at most `archive_workers` × the larger of one 7z's cost, `max_dictionary_mib` + 24 MiB,
-and one chdman's, to the peaks above. The 145 MiB this rule gave for chdman until 2026-12-08 was wrong for a Source
-Set of MAME hard-disk CHDs: there one chdman costs about 13 bytes a hunk of the largest CHD, about 480 MiB on the
-Host. The Operator sizes the limit at about:
+and one chdman's, to the peaks above. Since #515 chdman runs only where a Build or a cleanup makes a CHD or extracts
+one, or an Audit extracts a placed CHD; no read of a Disk runs it. Its cost there is not measured: the 145 MiB the
+Settings page uses is an estimate, the largest `chdman verify` of a CD-sized CHD seen above, until it is. The
+Operator sizes the limit at about:
 
 > 2 × the largest peak without 7z or chdman + `archive_workers` × max(`max_dictionary_mib` + 24 MiB, chdman's cost)
 
-While an Audit still verifies Disks with chdman (0.18.0), that is about 2 × 475 + 2 × 480, near 1.9G, for the Host's
-MAME Source Set. Once it does not (#515), chdman's cost counts only where a Build makes a CHD, and is to be measured.
+On 0.18.0, while an Audit still verified Disks with chdman, that was about 2 × 475 + 2 × 480, near 1.9G, for the
+Host's MAME Source Set. A Disk's read now adds a few MiB for each reader at work instead.
 
 With the 400M limit above and the defaults, that is about 704M. Measure an ingest scan of a large solid 7z after
 release to confirm the term, and record it here.

@@ -1540,8 +1540,8 @@ fn fills_disks(dat: &Dat, c: &FillCandidate) -> bool {
         .any(|m| dat.lists_disk(&c.matched.game, &m.rom))
 }
 
-/// Proposes filling each Disk the Audit found missing from an Ingest Folder item that holds it, a CHD `chdman verify`
-/// proved when it was assessed (ADR 0026): moved as it is into a family's folder, `<parent>/<disk>.chd`, that of the
+/// Proposes filling each Disk the Audit found missing from an Ingest Folder item that holds it, a CHD its read proved
+/// when it was assessed (ADR 0026, ADR 0035): moved as it is into a family's folder, `<parent>/<disk>.chd`, that of the
 /// furthest of its ancestors that lists it, its parent or its BIOS, under that one's name for it. A file there that
 /// holds nothing of it, such as a delta or an older CHD, is kept aside for it; one the Audit didn't read as it is now
 /// leaves it as it is. Returns each Game a missing Disk no item holds leaves Incomplete, with what would fill it.

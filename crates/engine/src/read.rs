@@ -12,12 +12,15 @@
 //! worker permit ever waits for a reader permit, and Jobs sharing both pools can't deadlock. Jobs that read a Root
 //! without this pipeline take the same Root's permits through their [`Tally`] (see [`crate::meter`]), one at a time.
 //!
-//! A file chdman is to read, a Disk's CHD or a placed CHD in an Audit that reads payloads and can't reuse an earlier
-//! read, is read within a permit of the archive gate chdman runs in ([`crate::sevenz::Gate`]), which 7z decoding
-//! shares. Its reader, holding a reader permit, takes a gate permit only if one is free, and never waits for one, as a
-//! 7z decoder holding a gate permit may wait for a reader permit. Otherwise it puts the file off and reads on, so the
-//! files behind it aren't held up. Once no file is left to start, each reader takes the files put off, one at a time:
-//! it waits for a gate permit holding nothing, then for a reader permit, in the order every Job takes them.
+//! A Disk's CHD is read like any payload (ADR 0035): its reader walks the CHD's map and reads each hunk's stored bytes,
+//! and hands them to a hash worker, which expands each hunk, checks its CRC and hashes it. No other program runs.
+//!
+//! A placed CHD chdman is to extract, in an Audit that reads payloads and can't reuse an earlier read, is read within
+//! a permit of the archive gate chdman runs in ([`crate::sevenz::Gate`]), which 7z decoding shares. Its reader,
+//! holding a reader permit, takes a gate permit only if one is free, and never waits for one, as a 7z decoder holding
+//! a gate permit may wait for a reader permit. Otherwise it puts the file off and reads on, so the files behind it
+//! aren't held up. Once no file is left to start, each reader takes the files put off, one at a time: it waits for a
+//! gate permit holding nothing, then for a reader permit, in the order every Job takes them.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -44,11 +47,11 @@ pub enum Known {
     /// Its size and CRC32 as an archive's directory gives them.
     Claim { size: u64, crc: String },
     /// A CHD's combined SHA-1, as its header records it: what a Disk is listed by. Its Evidence is the file's
-    /// [`Origin`]: claimed from the header, or proven by `chdman verify`.
+    /// [`Origin`]: claimed from the header, or proven by reading every hunk of it.
     Disk(String),
     /// A delta CHD, which can't be read without the parent CHD whose combined SHA-1 this is.
     Delta(String),
-    /// A file read as a Disk that can match none, and why: a CHD older than version 5, or no CHD.
+    /// A file read as a Disk that can match none, and why: a CHD older than version 4 or newer than 5, or no CHD.
     NoDisk(String),
 }
 
@@ -182,16 +185,36 @@ pub struct How<'a> {
     pub might_be_headered: &'a (dyn Fn(u64) -> bool + Sync),
     /// Where each payload byte read is counted, and its Job's readers and hash workers at work.
     pub tally: &'a Tally,
-    /// How chdman verifies a Disk's CHD; none where there is none to run.
-    pub disks: Option<&'a crate::ChdAudit>,
 }
 
-/// One payload for a hash worker: its chunks, the Header Rule to hash them under, and where to send its checksums.
-struct HashJob {
-    chunks: Receiver<Vec<u8>>,
-    header: Option<HeaderRule>,
-    done: SyncSender<Checksums>,
+/// One payload for a hash worker.
+enum HashJob {
+    /// A file's or member's bytes: its chunks, the Header Rule to hash them under, and where to send its checksums.
+    Payload {
+        chunks: Receiver<Vec<u8>>,
+        header: Option<HeaderRule>,
+        done: SyncSender<Checksums>,
+    },
+    /// A Disk's CHD: each hunk's work, in order, in batches, to expand, check and hash with `digester`, counting the
+    /// bytes hashed in `tally`; and where to send its raw SHA-1, or why there is none.
+    Disk {
+        work: Receiver<Vec<stage_select_chd::Work>>,
+        digester: stage_select_chd::Digester,
+        tally: Tally,
+        done: SyncSender<Result<[u8; 20], stage_select_chd::Failure>>,
+    },
 }
+
+/// The batches of hunks a Disk's reader may get ahead of its hash worker.
+const BATCHES_IN_FLIGHT: usize = 2;
+
+/// The most hunks in a batch a Disk's reader hands its hash worker: a hunk that refers back to another is a few bytes of
+/// work, and handing each over alone would cost more than hashing it.
+const BATCH_HUNKS: usize = 256;
+
+/// The most stored bytes in a batch, past which it is handed over whatever its count: what the reader holds ahead of
+/// its hash worker is then a few MiB, however large a hunk.
+const BATCH_BYTES: usize = 1 << 20;
 
 /// Hands a payload to a free hash worker, waiting for one: false if none is running.
 type Hand<'h> = &'h dyn Fn(HashJob) -> bool;
@@ -477,19 +500,41 @@ impl<'a> Crew<'a> {
             self.hashers_free.fetch_sub(1, Ordering::SeqCst);
             // The hash workers stop once every reader has dropped its sender.
             let Ok(job) = job else { break };
-            let sums = {
-                // Taken only with a payload in hand: see the module's note on deadlock.
-                let _permit = self.pools.hashers.enter();
-                let _active = self.how.tally.job().map(JobMeter::hashing);
-                let mut hasher = Hasher::with_header(job.header);
-                for chunk in job.chunks {
-                    hasher.update(&chunk);
-                }
-                hasher.finish()
-            };
+            // Taken only with a payload in hand: see the module's note on deadlock.
+            let held = (
+                self.pools.hashers.enter(),
+                self.how.tally.job().map(JobMeter::hashing),
+            );
             // Free before its reader hears, so that its next payload doesn't start another hash worker.
-            self.hashers_free.fetch_add(1, Ordering::SeqCst);
-            let _ = job.done.send(sums);
+            let free = || {
+                drop(held);
+                self.hashers_free.fetch_add(1, Ordering::SeqCst);
+            };
+            match job {
+                HashJob::Payload {
+                    chunks,
+                    header,
+                    done,
+                } => {
+                    let mut hasher = Hasher::with_header(header);
+                    for chunk in chunks {
+                        hasher.update(&chunk);
+                    }
+                    let sums = hasher.finish();
+                    free();
+                    let _ = done.send(sums);
+                }
+                HashJob::Disk {
+                    work,
+                    digester,
+                    tally,
+                    done,
+                } => {
+                    let digested = digest(work, digester, &tally);
+                    free();
+                    let _ = done.send(digested);
+                }
+            }
         }
     }
 }
@@ -572,17 +617,13 @@ fn turn(audit: &crate::ChdAudit) -> Result<Option<crate::sevenz::Permit<'_>>, Pu
     }
 }
 
-/// The archive gate chdman runs in when it reads `file`, if it may: a placed CHD, or a Disk's CHD, in an Audit that
-/// reads payloads, with chdman to run. A quick Audit runs no chdman.
+/// The archive gate chdman runs in when it reads `file`, if it may: a placed CHD, in an Audit that reads payloads,
+/// with chdman to run. A quick Audit runs no chdman, and a Disk's CHD is read without it.
 fn chdman_gate<'h>(file: &'h ToRead, how: How<'h>) -> Option<&'h crate::sevenz::Gate> {
     if how.evidence == AuditEvidence::Quick {
         return None;
     }
-    let audit = match &file.chd {
-        Some(chd) => &chd.audit,
-        None if file.disk => how.disks?,
-        None => return None,
-    };
+    let audit = &file.chd.as_ref()?.audit;
     audit.chdman.as_ref().ok().map(|chdman| &*chdman.gate)
 }
 
@@ -594,7 +635,7 @@ fn read_or_reuse(file: &ToRead, how: How, jobs: Hand) -> Result<FileRead, PutOff
         return read_chd(file, chd, how, jobs);
     }
     if file.disk {
-        return read_disk(file, how);
+        return Ok(read_disk(file, how, jobs));
     }
     Ok(read_plain(file, how, jobs))
 }
@@ -732,9 +773,9 @@ fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> Result<FileRe
 }
 
 /// Reads the CHD `file` as a Disk (ADR 0026): its header's combined SHA-1, claimed from the header in a quick
-/// inventory, and otherwise proven by `chdman verify`, or by an earlier verification while the file's stamp holds. A
-/// delta CHD, or a file that is no CHD v5, is read no further.
-fn read_disk(file: &ToRead, how: How) -> Result<FileRead, PutOff> {
+/// inventory, and otherwise proven by reading every hunk of it (ADR 0035), or by an earlier read while the file's stamp
+/// holds. A delta CHD, or a file that is no CHD of version 4 or 5, is read no further.
+fn read_disk(file: &ToRead, how: How, jobs: Hand) -> FileRead {
     let mut read = FileRead {
         members: Vec::new(),
         error: None,
@@ -744,7 +785,7 @@ fn read_disk(file: &ToRead, how: How) -> Result<FileRead, PutOff> {
         Ok(opened) => opened,
         Err(e) => {
             read.error = Some(e.to_string());
-            return Ok(read);
+            return read;
         }
     };
     let stamp = opened
@@ -762,19 +803,19 @@ fn read_disk(file: &ToRead, how: How) -> Result<FileRead, PutOff> {
         Err(crate::chd::HeaderRefusal::Unread(why)) => {
             record_unreadable();
             read.error = Some(why);
-            return Ok(read);
+            return read;
         }
         Err(refusal) => {
             record_unreadable();
             read.members
                 .push((None, Ok(Known::NoDisk(refusal.as_disk()))));
-            return Ok(read);
+            return read;
         }
     };
     if let Some(parent) = header.parent_sha1 {
         record_unreadable();
         read.members.push((None, Ok(Known::Delta(parent))));
-        return Ok(read);
+        return read;
     }
     // A quick inventory only ever claims a Disk, by its header: never Payload Evidence, not even an earlier read's.
     if how.evidence == AuditEvidence::Quick {
@@ -782,7 +823,7 @@ fn read_disk(file: &ToRead, how: How) -> Result<FileRead, PutOff> {
             reads.claimed(&file.rel, &stamp);
         }
         read.members.push((None, Ok(Known::Disk(header.sha1))));
-        return Ok(read);
+        return read;
     }
     if let (Some(reads), Some(now)) = (how.reads, stamp)
         && let Some(prior) = reads.prior(&file.rel)
@@ -792,28 +833,19 @@ fn read_disk(file: &ToRead, how: How) -> Result<FileRead, PutOff> {
         reads.reused(&file.rel, &now);
         read.origin = Origin::Reused(prior.read_at);
         read.members.push((None, Ok(Known::Disk(sha1))));
-        return Ok(read);
+        return read;
     }
-    let _turn = match how.disks {
-        Some(disks) => turn(disks)?,
-        None => None,
-    };
     let read_at = jiff::Timestamp::now();
     read.origin = Origin::Read(read_at);
-    let verified = match how.disks {
-        Some(disks) => disks.verify(&file.path, &header),
-        None => Err(crate::chd::Unverified::Unchecked(
-            "chdman isn't available to this audit, so its CHD can't be verified".into(),
-        )),
-    };
+    let verified = read_hunks(&opened, how, jobs);
     how.tally.file_read();
-    // The file chdman read by its path is still the one held open, as it was before.
-    let still = stamp.is_some() && FileStamp::of(&file.path) == stamp && {
+    // What was read through the descriptor is the file as it was opened, while it held still throughout.
+    let still = stamp.is_some() && {
         let now = opened.metadata().ok();
         now.and_then(|m| FileStamp::from_metadata(&m)) == stamp
     };
     match verified {
-        Ok(()) if still => {
+        Ok(sha1) if still => {
             if let (Some(reads), Some(stamp)) = (how.reads, stamp) {
                 reads.record(
                     &file.rel,
@@ -822,22 +854,102 @@ fn read_disk(file: &ToRead, how: How) -> Result<FileRead, PutOff> {
                         read_at,
                         members: Vec::new(),
                         header_rule: how.header,
-                        disk: Some(header.sha1.clone()),
+                        disk: Some(sha1.clone()),
                     },
                 );
             }
-            read.members.push((None, Ok(Known::Disk(header.sha1))));
+            read.members.push((None, Ok(Known::Disk(sha1))));
         }
-        Ok(()) => {
+        Ok(_) => {
             record_unreadable();
-            read.error = Some("it changed while chdman verified it".into());
+            read.error = Some("it changed while it was read".into());
         }
         Err(why) => {
             record_unreadable();
             read.error = Some(why.why());
         }
     }
-    Ok(read)
+    read
+}
+
+/// Proves the Disk's CHD `file` holds what its header says, by reading it (ADR 0035): this reader walks its map and
+/// reads each hunk's stored bytes, paid for under the Root's read cap, and hands them to a hash worker, which expands
+/// each, checks its CRC and hashes it, counting what it hashed. Returns its overall SHA-1, as hex.
+fn read_hunks(file: &File, how: How, jobs: Hand) -> Result<String, crate::chd::Unverified> {
+    use crate::chd::{DiskFile, Unverified, unverified};
+    let source = DiskFile {
+        file,
+        tally: how.tally,
+    };
+    let header = stage_select_chd::read_header(file)
+        .map_err(|_| Unverified::Unchecked("its CHD header can't be read again".into()))?;
+    let mut walker = stage_select_chd::Walker::new(&source, &header).map_err(unverified)?;
+    let digester = walker.digester().map_err(unverified)?;
+    let (work, work_rx) = sync_channel(BATCHES_IN_FLIGHT);
+    let (done_tx, done) = sync_channel(1);
+    let handed = jobs(HashJob::Disk {
+        work: work_rx,
+        digester,
+        tally: how.tally.clone(),
+        done: done_tx,
+    });
+    if !handed {
+        return Err(Unverified::Unchecked("no hash worker is running".into()));
+    }
+    let cancelled = || how.tally.job().is_some_and(JobMeter::cancelled);
+    let (mut batch, mut bytes) = (Vec::with_capacity(BATCH_HUNKS), 0);
+    let walked = loop {
+        if cancelled() {
+            break Err(stage_select_chd::Failure::Cancelled);
+        }
+        let next = match walker.next() {
+            Ok(next) => next,
+            Err(failure) => break Err(failure),
+        };
+        let last = next.is_none();
+        if let Some(hunk) = next {
+            bytes += hunk.stored_bytes();
+            batch.push(hunk);
+        }
+        if (last && !batch.is_empty()) || batch.len() == BATCH_HUNKS || bytes >= BATCH_BYTES {
+            bytes = 0;
+            let full = std::mem::replace(&mut batch, Vec::with_capacity(BATCH_HUNKS));
+            // A hash worker that stopped sends why.
+            if work.send(full).is_err() {
+                break Ok(());
+            }
+        }
+        if last {
+            break Ok(());
+        }
+    };
+    drop(work);
+    let digested = done
+        .recv()
+        .map_err(|_| Unverified::Unchecked("the hash worker stopped".into()))?;
+    // The hash worker's failure is of an earlier hunk than any the reader went on to find.
+    let raw_sha1 = digested.map_err(unverified)?;
+    walked.map_err(unverified)?;
+    let verified = walker.finish(raw_sha1).map_err(unverified)?;
+    Ok(crate::hex(&verified.sha1))
+}
+
+/// Expands, checks and hashes each hunk's `work` with `digester`, as a hash worker does for a Disk's reader, counting
+/// the bytes hashed in `tally`. Returns its raw SHA-1, or why there is none: once a hunk fails, the rest are dropped,
+/// which stops its reader.
+fn digest(
+    work: Receiver<Vec<stage_select_chd::Work>>,
+    mut digester: stage_select_chd::Digester,
+    tally: &Tally,
+) -> Result<[u8; 20], stage_select_chd::Failure> {
+    for batch in work {
+        let mut hashed = 0;
+        for hunk in batch {
+            hashed += digester.digest(hunk)?;
+        }
+        tally.hashed(hashed);
+    }
+    Ok(digester.finish())
 }
 
 /// A placed CHD's disc: whether it is a CD or a DVD, and the ROMs its tracks are, in order. Its cue sheet's read, or
@@ -1162,7 +1274,7 @@ fn checksum(mut r: impl Read, jobs: Hand, header: Option<HeaderRule>) -> Result<
     let (chunks, chunks_rx) = sync_channel(CHUNKS_IN_FLIGHT);
     let (done_tx, done) = sync_channel(1);
     // Waits for a free hash worker.
-    let handed = jobs(HashJob {
+    let handed = jobs(HashJob::Payload {
         chunks: chunks_rx,
         header,
         done: done_tx,
@@ -1269,7 +1381,6 @@ mod tests {
                 header: None,
                 might_be_headered: &|_| false,
                 tally: &Default::default(),
-                disks: None,
             };
             let (readers, hashers) = (Pool::new(4), Pool::new(4));
             // Four at once for the first 12 files, one at a time to the 36th, then three at once.
@@ -1375,7 +1486,6 @@ mod tests {
                             header: None,
                             might_be_headered: &|_| false,
                             tally: &Default::default(),
-                            disks: None,
                         };
                         let read = read_files(&files, how, each, Some(pools), None).unwrap();
                         assert!(read.iter().all(|r| r.error.is_none()));
@@ -1418,7 +1528,6 @@ mod tests {
                             header: None,
                             might_be_headered: &|_| false,
                             tally: &Default::default(),
-                            disks: None,
                         };
                         let read = read_files(&files, how, each, Some(pools), None).unwrap();
                         assert!(read.iter().all(|r| r.error.is_none()));
@@ -1475,7 +1584,6 @@ mod tests {
                 header: None,
                 might_be_headered: &|_| false,
                 tally: &Default::default(),
-                disks: None,
             };
             let began = Workers {
                 readers: 4,
@@ -1518,7 +1626,6 @@ mod tests {
                 header: None,
                 might_be_headered: &|_| false,
                 tally: &Default::default(),
-                disks: None,
             };
             let each = Workers {
                 readers: 64,
@@ -1548,7 +1655,6 @@ mod tests {
                 header: None,
                 might_be_headered: &|_| false,
                 tally: &Default::default(),
-                disks: None,
             };
             let each = Workers {
                 readers: 8,
@@ -1595,7 +1701,6 @@ mod tests {
                 header: None,
                 might_be_headered: &|_| false,
                 tally: &Default::default(),
-                disks: None,
             };
             let each = Workers {
                 readers: 8,
@@ -1661,7 +1766,6 @@ mod tests {
                     header: None,
                     might_be_headered: &|_| false,
                     tally: &Default::default(),
-                    disks: None,
                 };
                 read_files(&files, how, each, Some(pools), None).unwrap()
             }));
@@ -1674,7 +1778,6 @@ mod tests {
                 header: None,
                 might_be_headered: &|_| false,
                 tally: &Default::default(),
-                disks: None,
             };
             let read = read_files(&files, how, each, Some(pools), None).unwrap();
             assert!(read.iter().all(|r| r.error.is_none()));
@@ -1693,13 +1796,20 @@ mod tests {
         let fed_ref = &fed;
         let sums = std::thread::scope(|s| {
             s.spawn(move || {
-                let job = queue.recv().unwrap();
-                let mut hasher = Hasher::with_header(job.header);
-                for chunk in job.chunks {
+                let HashJob::Payload {
+                    chunks,
+                    header,
+                    done,
+                } = queue.recv().unwrap()
+                else {
+                    panic!("a payload")
+                };
+                let mut hasher = Hasher::with_header(header);
+                for chunk in chunks {
                     fed_ref.fetch_add(chunk.len(), Ordering::Relaxed);
                     hasher.update(&chunk);
                 }
-                job.done.send(hasher.finish()).unwrap();
+                done.send(hasher.finish()).unwrap();
             });
             let counting = Counting {
                 bytes: &dump,

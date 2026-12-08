@@ -23,10 +23,11 @@ use stage_select_api::ingest::{
 };
 use stage_select_api::support::SupportFileKind;
 use stage_select_api::{AuditEvidence, ImportOutcome, Job, JobKind, JobState, Workers};
+use stage_select_engine::FileStamp;
 use stage_select_engine::build::{Payload, Probe, Probed, ZipLimits, probe_within};
 use stage_select_engine::dat::Dat;
+use stage_select_engine::meter::Tally;
 use stage_select_engine::sevenz::{self, Decoding};
-use stage_select_engine::{ChdAudit, FileStamp};
 
 use self::index::Index;
 use self::moves::{Destination, Move};
@@ -324,7 +325,7 @@ struct ItemRead {
     /// For a `.ini` file: why it is not a MAME Support File.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     refused_support: Option<String>,
-    /// For a CHD in a folder of a MAME family's Disks: what its header and `chdman verify` said of it.
+    /// For a CHD in a folder of a MAME family's Disks: what its header and its read said of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     disk: Option<DiskRead>,
 }
@@ -334,16 +335,16 @@ struct ItemRead {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum DiskRead {
-    /// `chdman verify` proved its data hashes to its header's combined SHA-1, this.
+    /// Reading every hunk of it proved its data and metadata hash to its header's combined SHA-1, this.
     Verified { sha1: String },
     /// It is a delta CHD, needing the parent CHD whose combined SHA-1 this is.
     Delta { parent: String },
-    /// It can match no Disk, and why: a CHD older than version 5, or no CHD.
+    /// It can match no Disk, and why: a CHD older than version 4 or newer than 5, or no CHD.
     NoDisk { why: String },
-    /// chdman's verdict is that it isn't Verified, and why.
+    /// Its read found it isn't what its header says, and why: damaged, or a SHA-1 its data doesn't hash to.
     Unverified { why: String },
-    /// Nothing was learnt of it, as its header couldn't be read or chdman couldn't run, and why: it is read again at the
-    /// next scan, never kept.
+    /// Nothing was learnt of it, as its header couldn't be read or its read failed for a reason that says nothing of
+    /// it, and why: it is read again at the next scan, never kept.
     Unchecked { why: String },
 }
 
@@ -354,8 +355,8 @@ impl DiskRead {
     }
 }
 
-/// Reads the CHD `file`, at `path`, of a folder of Disks: its header, and `chdman verify` as `disks` runs it.
-fn read_disk(file: &std::fs::File, path: &Path, disks: &ChdAudit) -> DiskRead {
+/// Reads the CHD `file` of a folder of Disks: its header, then every hunk of it (ADR 0035), counted in `tally`.
+fn read_disk(file: &std::fs::File, tally: &Tally) -> DiskRead {
     use stage_select_engine::chd::{HeaderRefusal, Unverified};
     match stage_select_engine::chd::read_header(file) {
         Err(HeaderRefusal::Unread(why)) => DiskRead::Unchecked { why },
@@ -364,11 +365,14 @@ fn read_disk(file: &std::fs::File, path: &Path, disks: &ChdAudit) -> DiskRead {
         },
         Ok(header) => match header.parent_sha1.clone() {
             Some(parent) => DiskRead::Delta { parent },
-            None => match disks.verify(path, &header) {
-                Ok(()) => DiskRead::Verified { sha1: header.sha1 },
-                Err(Unverified::Refuted(why)) => DiskRead::Unverified { why },
-                Err(Unverified::Unchecked(why)) => DiskRead::Unchecked { why },
-            },
+            None => {
+                let cancelled = || tally.job().is_some_and(|job| job.cancelled());
+                match stage_select_engine::chd::verify_disk(file, tally, &cancelled) {
+                    Ok(sha1) => DiskRead::Verified { sha1 },
+                    Err(Unverified::Refuted(why)) => DiskRead::Unverified { why },
+                    Err(Unverified::Unchecked(why)) => DiskRead::Unchecked { why },
+                }
+            }
         },
     }
 }
@@ -1234,7 +1238,7 @@ fn assess(store: &Store, matcher: &Matcher, name: &str, read: &ItemRead) -> Resu
         });
     }
     let archive = probe.zip || probe.sevenz;
-    // A CHD of a folder of Disks matches only by the combined SHA-1 chdman verified, and only its family's Disks; one
+    // A CHD of a folder of Disks matches only by the combined SHA-1 its read verified, and only its family's Disks; one
     // that wasn't verified, or can match none, stays put with why.
     let matches = match &read.disk {
         Some(DiskRead::Verified { sha1 }) => matcher.disk_matches(name, sha1)?,
@@ -1324,13 +1328,13 @@ fn assess(store: &Store, matcher: &Matcher, name: &str, read: &ItemRead) -> Resu
 /// member; parsed as a DAT when its name says it may be one. Trusted only if it is the same file, unchanged, before
 /// and after. A ZIP is judged from its directory, and a 7z from its header, before any member is decompressed, and
 /// its reading stops at the limits of a game's archive; one refused is `Ok(Err(why))`. A 7z decodes within
-/// `decoding`. A CHD of a folder of Disks is verified with chdman as `disks` runs it.
+/// `decoding`. A CHD of a folder of Disks, as `disk` says it is, is verified by reading every hunk of it.
 fn read_item(
     dir: &FolderDir,
     name: &str,
     seen: &Seen,
     decoding: &Decoding,
-    disks: Option<&ChdAudit>,
+    disk: bool,
 ) -> std::result::Result<std::result::Result<ItemRead, String>, String> {
     let changed = || "it changed while it was read".to_owned();
     let mut file = dir.open_file(name).map_err(|e| e.to_string())?;
@@ -1400,8 +1404,8 @@ fn read_item(
             }
         }
     }
-    // chdman reads it by its path, which is checked below to be the file read, unchanged, once it is done.
-    let disk = disks.map(|disks| read_disk(&file, &dir.path().join(name), disks));
+    // Read through the descriptor, which is checked below to be the file still there, unchanged, once it is done.
+    let disk = disk.then(|| read_disk(&file, decoding.read));
     let after = rustix::fs::fstat(&file).map_err(|e| e.to_string())?;
     match dir.stat(name) {
         Ok(Some(st)) if Seen::of(&after) == *seen && Seen::of(&st) == *seen => Ok(Ok(ItemRead {
@@ -1833,11 +1837,6 @@ impl Store {
                 Folder::Other => found.push((top, st, None)),
             }
         }
-        // chdman verifies each CHD of a folder of Disks before any plan moves it, reading it from the folder's Root.
-        let disks = self.disk_audit(
-            stage_select_engine::meter::this_thread()
-                .map_or_else(Default::default, |job| job.tally(Some(&row.root))),
-        )?;
         for (name, st, refused) in found {
             let seen = Seen::of(&st);
             let existing = items.remove(&name);
@@ -1911,21 +1910,23 @@ impl Store {
                 Some(matcher) => matcher,
                 None => matcher.insert(Matcher::load(self)?),
             };
-            // A ListXML read as MAME's before HBMAME's was refused is read again, to be refused.
+            // A ListXML read as MAME's before HBMAME's was refused is read again, to be refused. So is a CHD read as
+            // no Disk, which costs a header read: a release before ADR 0035 refused a version 4 CHD that is one now.
             let reused = existing
                 .read
                 .clone()
                 .filter(|_| existing.hashed.as_ref().map(stamp) == Some(stamp(&seen)))
-                .filter(|read| !read.dat.as_ref().is_some_and(ReadDat::is_hbmame));
+                .filter(|read| !read.dat.as_ref().is_some_and(ReadDat::is_hbmame))
+                .filter(|read| !matches!(read.disk, Some(DiskRead::NoDisk { .. })));
             let (read, fresh) = match reused {
                 Some(read) => (read, false),
                 None => {
                     self.fault_point(Fault::IngestRead);
                     let from = stage_select_engine::meter::this_thread()
                         .map_or_else(Default::default, |job| job.tally(Some(&row.root)));
-                    // Only a CHD of a folder of Disks is in a folder.
-                    let disks = name.contains('/').then_some(&disks);
-                    match read_item(&dir, &name, &seen, &self.decoding(&from), disks) {
+                    // Only a CHD of a folder of Disks is in a folder; each is read before any plan moves it.
+                    let disk = name.contains('/');
+                    match read_item(&dir, &name, &seen, &self.decoding(&from), disk) {
                         Ok(Ok(read)) => (read, true),
                         Ok(Err(why)) => {
                             let again = existing.item.state == ItemState::Unsupported
@@ -1951,7 +1952,7 @@ impl Store {
                 }
             };
             let mut found = assess(self, matcher, &name, &read)?;
-            // A CHD chdman couldn't verify is read again at the next scan, as chdman may be found by then.
+            // A CHD whose read learnt nothing of it is read again at the next scan.
             if fresh && read.disk.as_ref().is_none_or(DiskRead::lasts) {
                 found.read = Some((seen.clone(), read));
             }

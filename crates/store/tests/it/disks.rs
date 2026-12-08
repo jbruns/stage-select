@@ -1,10 +1,10 @@
-//! A MAME Source Set's Disks (ADR 0026): CHDs in their family's folder, `<parent>/<disk>.chd`. An Audit proves one with
-//! `chdman verify` and an incremental one reuses that; an Ingest Folder's folder named for a Game, holding only CHDs,
-//! is assessed CHD by CHD, each verified before a repair files it into its family's folder; and a repair never sets a
-//! Disk aside, nor writes one into a ZIP.
+//! A MAME Source Set's Disks (ADR 0026): CHDs in their family's folder, `<parent>/<disk>.chd`. An Audit proves one by
+//! reading every hunk of it with Stage Select's own reader (ADR 0035), and an incremental one reuses that; an Ingest
+//! Folder's folder named for a Game, holding only CHDs, is assessed CHD by CHD, each verified before a repair files it
+//! into its family's folder; and a repair never sets a Disk aside, nor writes one into a ZIP. None of it runs chdman.
 //!
-//! The tests that run chdman find it as the store does: `STAGE_SELECT_CHDMAN`, else `chdman` on the `PATH`. Where it is
-//! missing they are skipped, except in CI, where they fail.
+//! chdman makes the CHDs of these tests. It is found as the store finds it: `STAGE_SELECT_CHDMAN`, else `chdman` on the
+//! `PATH`. Where it is missing those tests are skipped, except in CI, where they fail.
 
 use std::path::{Path, PathBuf};
 
@@ -105,11 +105,6 @@ impl Env {
         crate::let_change(&store, "mame");
         store.register_ingest_folder("in").unwrap();
         Env { tmp, store }
-    }
-
-    /// Finds chdman at `chdman` from now on, as when the Operator corrects its path.
-    fn use_chdman(&mut self, chdman: &Path) {
-        self.store.use_chdman(Some(chdman.to_path_buf()));
     }
 
     fn set(&self) -> PathBuf {
@@ -418,7 +413,7 @@ fn a_chd_in_an_ingest_folder_that_doesnt_verify_or_is_a_delta_stays_put_with_why
     let raw = env.item("blaster/raw.chd");
     assert_eq!(raw.state, ItemState::Unreadable, "{raw:#?}");
     let why = raw.reason.unwrap();
-    assert!(why.contains("didn't confirm its SHA-1"), "{why}");
+    assert!(why.contains("records no SHA-1"), "{why}");
     assert!(why.contains("uncompressed"), "{why}");
     let mixed = env.item("blasterj");
     assert_eq!(mixed.state, ItemState::Unsupported);
@@ -616,11 +611,11 @@ fn a_disk_filed_from_an_ingest_folder_replaces_an_older_chd_which_is_kept_aside(
         &scratch.path().join("blaster"),
         &env.ingest_dir().join("blaster"),
     );
-    // A version 4 CHD's header: its tag, length and version, and nothing a disk can match.
+    // A version 3 CHD's header: its tag, length and version, and nothing a disk can match.
     let mut old = b"MComprHD".to_vec();
-    old.extend_from_slice(&108u32.to_be_bytes());
-    old.extend_from_slice(&4u32.to_be_bytes());
-    old.resize(108, 0);
+    old.extend_from_slice(&120u32.to_be_bytes());
+    old.extend_from_slice(&3u32.to_be_bytes());
+    old.resize(120, 0);
     write_file(&env.set().join("blaster/blaster.chd"), &old);
     let before = env.audit(AuditEvidence::Full);
     assert_eq!(
@@ -700,25 +695,131 @@ fn a_games_zip_of_its_roms_and_a_folder_of_its_disk_fill_it_together() {
     assert_eq!(status(&after, "blaster"), GameStatus::Complete);
 }
 
+/// A chdman that, run, leaves `ran` beside itself and fails: in `dir`, made there.
+fn tattling_chdman(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("chdman");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
 #[test]
-fn a_chd_chdman_couldnt_verify_is_verified_at_the_next_scan_once_chdman_is_found() {
+fn an_audit_and_a_scan_of_disks_start_no_chdman_and_take_no_archive_gate_permit() {
+    let Some(chdman) = chdman() else { return };
+    let scratch = tempfile::tempdir().unwrap();
+    let held = scratch.path().join("held");
+    let sha1 = make_chd(&chdman, &held.join("blaster.chd"), 1, &[]);
+    let clone_sha1 = make_chd(&chdman, &scratch.path().join("in/blasterj.chd"), 2, &[]);
+    let fake = tempfile::tempdir().unwrap();
+    let env = Env::new(
+        tattling_chdman(fake.path()),
+        &[
+            ("blaster", "", disk("blaster", &sha1)),
+            (
+                "blasterj",
+                r#"cloneof="blaster" romof="blaster""#,
+                disk("blasterj", &clone_sha1),
+            ),
+        ],
+    );
+    copy_dir(&held, &env.set().join("blaster"));
+    copy_dir(
+        &scratch.path().join("in"),
+        &env.ingest_dir().join("blasterj"),
+    );
+    let gate = env.store.archive_gate_seam();
+
+    let full = env.audit(AuditEvidence::Full);
+    let incremental = env.audit(AuditEvidence::Incremental);
+    env.scan();
+
+    for report in [&full, &incremental] {
+        let e = entry(report, "blaster/blaster.chd");
+        assert_eq!(e.finding, Finding::Matched, "{e:#?}");
+        assert_eq!(e.evidence.as_ref().unwrap().level, EvidenceLevel::Payload);
+    }
+    let item = env.item("blasterj/blasterj.chd");
+    assert_eq!(item.state, ItemState::Assessed, "{item:#?}");
+    assert!(!fake.path().join("ran").exists(), "chdman ran for a disk");
+    assert_eq!(gate.most_at_once(), 0, "a disk's read took a gate permit");
+}
+
+#[test]
+fn a_damaged_disk_put_right_is_read_again_by_the_next_incremental_audit() {
     let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
     let sha1 = make_chd(&chdman, &scratch.path().join("blaster/blaster.chd"), 1, &[]);
-    let missing = scratch.path().join("no-chdman");
-    let mut env = Env::new(missing, &[("blaster", "", disk("blaster", &sha1))]);
-    copy_dir(
-        &scratch.path().join("blaster"),
-        &env.ingest_dir().join("blaster"),
+    let env = Env::new(chdman, &[("blaster", "", disk("blaster", &sha1))]);
+    copy_dir(&scratch.path().join("blaster"), &env.set().join("blaster"));
+    // Damaged, it is refuted; put right, it is read again, never taken from the earlier read.
+    let good = std::fs::read(env.set().join("blaster/blaster.chd")).unwrap();
+    let mut bad = good.clone();
+    bad[200] ^= 0x5a;
+    std::fs::write(env.set().join("blaster/blaster.chd"), &bad).unwrap();
+    let unread = env.audit(AuditEvidence::Full);
+    let e = entry(&unread, "blaster/blaster.chd");
+    assert_eq!(e.finding, Finding::Unreadable);
+    assert!(
+        e.reason.as_deref().unwrap().contains("its CHD is damaged"),
+        "{e:#?}"
     );
+
+    std::fs::write(env.set().join("blaster/blaster.chd"), &good).unwrap();
+    let after = env.audit(AuditEvidence::Incremental);
+
+    let e = entry(&after, "blaster/blaster.chd");
+    assert_eq!(e.finding, Finding::Matched);
+    let evidence = e.evidence.as_ref().unwrap();
+    assert_eq!(evidence.level, EvidenceLevel::Payload);
+    assert_eq!(evidence.reused, None);
+    assert_eq!(status(&after, "blaster"), GameStatus::Complete);
+}
+
+/// A version 4 CHD of 32 hunks of noise, as chdman before version 5 made them; its bytes and its header's combined
+/// SHA-1. chdman makes none any more, so Stage Select's test fixture writes it.
+fn v4_chd() -> (Vec<u8>, String) {
+    let image: Vec<u8> = (0..32u64).flat_map(|i| noise(i % 5, 4096)).collect();
+    let bytes = stage_select_test_fixtures::chd::v4(&image, 4096);
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("v4.chd");
+    std::fs::write(&path, &bytes).unwrap();
+    let sha1 = stage_select_engine::chd::read_header(&std::fs::File::open(&path).unwrap())
+        .unwrap()
+        .sha1;
+    (bytes, sha1)
+}
+
+#[test]
+fn a_version_4_chd_an_earlier_release_refused_in_an_ingest_folder_is_read_again_as_a_disk() {
+    let (bytes, sha1) = v4_chd();
+    let scratch = tempfile::tempdir().unwrap();
+    let env = Env::new(
+        scratch.path().join("no-chdman"),
+        &[("blaster", "", disk("blaster", &sha1))],
+    );
+    write_file(&env.ingest_dir().join("blaster/blaster.chd"), &bytes);
     env.audit(AuditEvidence::Full);
     env.scan();
-    let unread = env.item("blaster/blaster.chd");
-    assert_eq!(unread.state, ItemState::Unreadable, "{unread:#?}");
-    assert!(unread.reason.unwrap().contains("chdman"));
+    assert_eq!(env.item("blaster/blaster.chd").state, ItemState::Assessed);
+    // As a release before version 4 CHDs were disks left it: read, and refused as no disk, its stamp unchanged since.
+    let db = rusqlite::Connection::open(env.store.dir().join("stage-select.sqlite")).unwrap();
+    let refused = db
+        .execute(
+            "UPDATE ingest_items SET probe = json_set(probe, '$.disk', json('{\"no_disk\": {\"why\": \"it is a \
+             version 4 CHD, and only a version 5 CHD can match a disk; update it outside Stage Select, with chdman \
+             copy, then audit again\"}}')), state = 'unsupported', reason = 'it is a version 4 CHD' \
+             WHERE name = 'blaster/blaster.chd'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(refused, 1);
+    drop(db);
 
-    // The CHD is as it was: only the chdman changed.
-    env.use_chdman(&chdman);
     env.scan();
 
     let item = env.item("blaster/blaster.chd");
@@ -733,29 +834,38 @@ fn a_chd_chdman_couldnt_verify_is_verified_at_the_next_scan_once_chdman_is_found
 }
 
 #[test]
-fn a_disk_chdman_couldnt_verify_is_verified_by_the_next_incremental_audit_once_chdman_is_found() {
-    let Some(chdman) = chdman() else { return };
+fn a_version_4_disk_an_earlier_release_found_unmatched_is_proven_by_the_next_incremental_audit() {
+    let (bytes, sha1) = v4_chd();
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("blaster/blaster.chd"), 1, &[]);
-    let mut env = Env::new(
+    let env = Env::new(
         scratch.path().join("no-chdman"),
         &[("blaster", "", disk("blaster", &sha1))],
     );
-    copy_dir(&scratch.path().join("blaster"), &env.set().join("blaster"));
-    let unread = env.audit(AuditEvidence::Full);
-    assert_eq!(
-        entry(&unread, "blaster/blaster.chd").finding,
-        Finding::Unreadable
-    );
+    write_file(&env.set().join("blaster/blaster.chd"), &bytes);
+    env.audit(AuditEvidence::Full);
+    // As a release before version 4 CHDs were disks left it: no read of it kept, only its stamp, as unreadable.
+    let db = rusqlite::Connection::open(env.store.dir().join("stage-select.sqlite")).unwrap();
+    let forgotten = db
+        .execute(
+            "DELETE FROM payload_reads WHERE path = 'blaster/blaster.chd'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(forgotten, 1);
+    db.execute(
+        "UPDATE audit_stamps SET unreadable = 1 WHERE path = 'blaster/blaster.chd'",
+        [],
+    )
+    .unwrap();
+    drop(db);
 
-    env.use_chdman(&chdman);
     let after = env.audit(AuditEvidence::Incremental);
 
     let e = entry(&after, "blaster/blaster.chd");
-    assert_eq!(e.finding, Finding::Matched);
+    assert_eq!(e.finding, Finding::Matched, "{e:#?}");
     let evidence = e.evidence.as_ref().unwrap();
     assert_eq!(evidence.level, EvidenceLevel::Payload);
-    assert_eq!(evidence.reused, None);
+    assert_eq!(evidence.reused, None, "it was read, not carried forward");
     assert_eq!(status(&after, "blaster"), GameStatus::Complete);
 }
 

@@ -496,15 +496,19 @@ fn a_clone_winners_disk_is_copied_into_a_folder_of_its_own_and_built_for_the_lis
         env.store.meter().root("sets") - sets,
         env.store.meter().root("play") - play,
     );
-    // The Disk is read once from the Source Set, hashed as it is copied, and its copy once, by chdman's verify: it is
-    // never read back to be stamped.
+    // The Disk is read once from the Source Set, hashed as it is copied, and its copy once, every hunk of it, counted
+    // as the 64 KiB its hunks expand to, beside the little of the folder's ZIP read back: it is never read back to be
+    // stamped.
     let chd = std::fs::metadata(env.library().join("blasterj/blaster.chd"))
         .unwrap()
         .len();
     assert!(sets.read >= chd && sets.read < 2 * chd, "{sets:?}");
-    assert!(play.read < chd, "{play:?}");
-    let by_chdman = stage_select_store::payload_read() - hashed - sets.read - play.read;
-    assert!(by_chdman >= chd && by_chdman < 2 * chd, "{by_chdman}");
+    assert!(
+        play.read >= 64 * 1024 && play.read < 64 * 1024 + 4096,
+        "{play:?}"
+    );
+    let read_back = stage_select_store::payload_read() - hashed - sets.read;
+    assert!(read_back >= chd && read_back < 2 * chd, "{read_back}");
     assert_eq!(
         std::fs::read(env.library().join("blasterj/blaster.chd")).unwrap(),
         std::fs::read(env.set().join("blaster/blaster.chd")).unwrap()
@@ -622,6 +626,35 @@ fn single_copy_places_no_game_whose_zip_isnt_yet_self_contained() {
         files(&env.set()),
         ["acmebios.zip", "acmesnd.zip", "blaster.zip", "blasterj.zip"]
     );
+}
+
+#[test]
+fn a_build_that_copies_disks_starts_no_chdman_and_takes_no_archive_gate_permit() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(env) = with_disk() else { return };
+    // From now on chdman is one that, run, leaves `ran` beside itself and fails.
+    let fake = tempfile::tempdir().unwrap();
+    let chdman = fake.path().join("chdman");
+    std::fs::write(
+        &chdman,
+        "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&chdman, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.store.use_chdman(Some(chdman));
+    let gate = env.store.archive_gate_seam();
+    env.audit();
+    let plan = env.plan(env.select(&["blaster"]));
+    let ended = env.build(&plan);
+
+    let disk = env.built_item(&ended, "blaster/blaster.chd");
+    assert_eq!(disk.state, ItemState::Applied, "{disk:?}");
+    assert_eq!(
+        files(&env.library()),
+        ["blaster.zip", "blaster/blaster.chd"]
+    );
+    assert!(!fake.path().join("ran").exists(), "chdman ran");
+    assert_eq!(gate.most_at_once(), 0, "a disk's copy took a gate permit");
 }
 
 #[test]

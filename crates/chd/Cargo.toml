@@ -1,0 +1,20 @@
+[package]
+name = "stage-select-chd"
+description = "Stage Select's CHD reader: verifies a CHD's hunks and SHA-1s in a few MiB, with chd-rs's codecs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# chd-rs (BSD-3-Clause), for its codecs alone: the header, the map, the CRCs and the SHA-1s are this crate's (ADR 0035).
+# Pinned exactly, its defaults off, so that nothing but pure Rust comes in through it; `tests/no_sys.rs` fails if a
+# `-sys` crate does. `cd_full` rebuilds a CD frame's sync, ECC and subcode, which the SHA-1s cover.
+chd = { version = "=0.4.0", default-features = false, features = ["std", "cd_full", "codec_api"] }
+crc32fast.workspace = true
+sha1.workspace = true
+
+[dev-dependencies]
+stage-select-test-fixtures.workspace = true
+tempfile.workspace = true

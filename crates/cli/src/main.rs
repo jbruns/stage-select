@@ -170,7 +170,8 @@ enum Command {
         /// `--listen` is a loopback address.
         #[arg(long, env = stage_select_server::DEV_IDENTITY.1)]
         dev_identity: Option<String>,
-        /// The chdman that builds and checks CHDs. Defaults to `chdman` on the `PATH`.
+        /// The chdman that makes CHDs and extracts them to check them. A disk's CHD is read without it. Defaults to
+        /// `chdman` on the `PATH`.
         #[arg(long, env = stage_select_engine::chd::CHDMAN_ENV)]
         chdman: Option<PathBuf>,
     },
@@ -870,7 +871,6 @@ fn run(cli: Cli) -> Result<(), String> {
                     reads: None,
                     tally: Default::default(),
                     placed: &[],
-                    disks: Some(&stage_select_engine::ChdAudit::located()),
                 },
             )
             .map_err(|e| e.to_string())?;

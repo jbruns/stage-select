@@ -426,7 +426,6 @@ mod tests {
             header: None,
             might_be_headered: &|_| false,
             tally: &Default::default(),
-            disks: None,
         };
         let workers = Workers {
             readers: 1,
@@ -650,7 +649,6 @@ mod tests {
             header: None,
             might_be_headered: &|_| false,
             tally: &Default::default(),
-            disks: None,
         };
         let workers = Workers {
             readers: 1,

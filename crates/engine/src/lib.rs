@@ -79,9 +79,6 @@ pub struct Options<'a> {
     pub tally: meter::Tally,
     /// The files of the Source Set's Placed Games, read as its Entries from the Library Folders that hold them.
     pub placed: &'a [Placed<'a>],
-    /// How chdman verifies the Source Set's Disks (ADR 0026), in an Audit that reads payloads; none where there is no
-    /// chdman to run, and each Disk's CHD such an Audit can't reuse an earlier read of is then Unreadable.
-    pub disks: Option<&'a ChdAudit>,
 }
 
 /// The recorded files of a Source Set's Placed Games in one Library Folder (ADR 0023). Only these are read of it,
@@ -122,73 +119,14 @@ pub struct PlacedChd {
     pub cue: Option<Result<Vec<u8>, String>>,
 }
 
-/// How an Audit runs chdman to read a placed CHD: chdman, or why it can't be run; how long each run may take; and the
-/// scratch directory it extracts into, a folder of its own for each CHD, removed once read.
+/// How an Audit runs chdman to extract a placed CHD: chdman, or why it can't be run; how long each run may take; and
+/// the scratch directory it extracts into, a folder of its own for each CHD, removed once read. A Disk's CHD is read
+/// without it, by Stage Select itself (ADR 0035).
 #[derive(Debug, Clone)]
 pub struct ChdAudit {
     pub chdman: Result<chd::Chdman, String>,
     pub limits: chd::Limits,
     pub tmp: std::path::PathBuf,
-}
-
-impl ChdAudit {
-    /// Verifies the CHD at `path`, whose header is `header`, where it is with `chdman verify` (ADR 0026), in a scratch
-    /// folder of its own that is removed once it is done: what makes a Disk Verified.
-    pub fn verify(&self, path: &Path, header: &chd::Header) -> Result<(), chd::Unverified> {
-        use chd::Unverified::Unchecked;
-        static SCRATCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let chdman = chd::Chdman {
-            deadline: self.limits.for_bytes(header.logical_bytes),
-            ..self
-                .chdman
-                .clone()
-                .map_err(|why| Unchecked(format!("its CHD can't be verified: {why}")))?
-        };
-        let dir = self.tmp.join(format!(
-            "verify-disk-{}-{}",
-            std::process::id(),
-            SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let _scratch = read::ChdScratch(dir.clone());
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).map_err(|e| Unchecked(format!("{}: {e}", dir.display())))?;
-        let input = std::path::absolute(path).map_err(|e| Unchecked(e.to_string()))?;
-        chdman.verify_in_place(&dir, &input, &|| false)
-    }
-
-    /// chdman as [`chd::locate`] finds it from the environment, with the default limits, its scratch directories in
-    /// the system's temporary directory, one run at a time: what an Audit without a store runs.
-    pub fn located() -> ChdAudit {
-        ChdAudit::verifying(
-            chd::locate(None),
-            std::sync::Arc::new(sevenz::Gate::new(1)),
-            Default::default(),
-            Default::default(),
-            std::env::temp_dir(),
-        )
-    }
-
-    /// Verifying Disks with `program`, as [`chd::locate`] found it, each run within a permit of `gate` and within
-    /// `limits`, counting what it reads in `tally`, its scratch directories in `tmp`.
-    pub fn verifying(
-        program: Result<std::path::PathBuf, String>,
-        gate: std::sync::Arc<sevenz::Gate>,
-        tally: meter::Tally,
-        limits: chd::Limits,
-        tmp: std::path::PathBuf,
-    ) -> ChdAudit {
-        ChdAudit {
-            chdman: program.map(|program| chd::Chdman {
-                program,
-                threads: None,
-                deadline: Default::default(),
-                tally,
-                gate,
-            }),
-            limits,
-            tmp,
-        }
-    }
 }
 
 /// A file as `stat` sees it: what the change test compares. An earlier read of a file is reused only while every
@@ -242,8 +180,8 @@ pub struct PayloadRead {
     pub members: Vec<(Option<String>, Checksums)>,
     /// The Header Rule the payloads were hashed under. A read is reused only under the same rule.
     pub header_rule: Option<HeaderRule>,
-    /// For a CHD read as a Disk, the combined SHA-1 `chdman verify` proved its data hashes to; it then has no
-    /// `members`. A read is reused as a Disk's only when it is one.
+    /// For a CHD read as a Disk, the combined SHA-1 its read proved its data and metadata hash to (ADR 0035); it then
+    /// has no `members`. A read is reused as a Disk's only when it is one.
     pub disk: Option<String>,
 }
 
@@ -292,7 +230,7 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Audits the Source Set at `root` against the DAT Revision at `dat_path`, reading every payload, and verifying each
-/// Disk's CHD with chdman as [`ChdAudit::located`] finds it.
+/// Disk's CHD by reading every hunk of it.
 pub fn audit(dat_path: &Path, root: &Path) -> Result<Report, Error> {
     let file = dat_path
         .file_name()
@@ -311,7 +249,6 @@ pub fn audit(dat_path: &Path, root: &Path) -> Result<Report, Error> {
             reads: None,
             tally: Default::default(),
             placed: &[],
-            disks: Some(&ChdAudit::located()),
         },
     )
 }
@@ -661,7 +598,6 @@ pub fn read_again(
         header,
         might_be_headered: &|_| false,
         tally,
-        disks: None,
     };
     let one = Workers {
         readers: 1,
@@ -713,7 +649,6 @@ pub fn audit_with(dat_path: &Path, root: &Path, options: &Options) -> Result<Rep
         header,
         might_be_headered: &might_be_headered,
         tally: &options.tally,
-        disks: options.disks,
     };
     // Progress counts every file read, the Source Set's own and its Placed Games' in each Library Folder.
     let total = files.len() + placed.iter().map(|w| w.files.len()).sum::<usize>();

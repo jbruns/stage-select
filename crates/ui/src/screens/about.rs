@@ -12,6 +12,7 @@ const CLONE_LISTS: &str = "https://github.com/unexpectedpanda/retool-clonelists-
 const PROGETTO_SNAPS: &str = "https://www.progettosnaps.net/support/";
 const SUPPORT_MIRROR: &str = "https://github.com/AntoPISA/MAME_SupportFiles";
 const CURATED_LIST: &str = "https://github.com/zr00da/curated-mame-arcade-romset";
+const CHD_RS: &str = "https://github.com/SnowflakePowered/chd-rs";
 
 /// A licence text shipped beside the workbench's bundle, under `/licences/`, or beside the fonts it covers.
 struct Licence {
@@ -38,6 +39,11 @@ const LICENCES: &[Licence] = &[
         upstream: Some(
             "https://github.com/unexpectedpanda/retool-clonelists-metadata/blob/main/LICENSE",
         ),
+    },
+    Licence {
+        title: "chd-rs, by Ronny Chan: BSD 3-Clause License",
+        file: "/licences/chd-rs.txt",
+        upstream: Some("https://github.com/SnowflakePowered/chd-rs/blob/master/LICENSE.md"),
     },
     Licence {
         title: "chdman, from MAME: GNU General Public License, version 2",
@@ -119,6 +125,14 @@ pub fn About() -> impl IntoView {
             <p>
                 "An arcade selection can keep to " <a href=CURATED_LIST>"curated-mame-arcade-romset"</a>
                 ", a hand-picked list of arcade games: when you turn it on, your selection keeps only the families it names, and prefers the machine it names in each. Stage Select ships a pinned copy of the list, which its author has released into the public domain under the Unlicense, shown below. Our thanks to its author."
+            </p>
+        </section>
+        <section id="chd" aria-labelledby="chd-title">
+            <h3 id="chd-title">"Reading CHDs"</h3>
+            <p>
+                "Stage Select reads a disk's CHD itself: it expands every hunk, checks each one's CRC and its map's, and hashes what it holds against the SHA-1s its header records. It expands each hunk with the codecs of "
+                <a href=CHD_RS>"chd-rs"</a>
+                ", by Ronny Chan, published under the BSD 3-Clause License, shown below. chdman, from MAME, makes the CHDs a build stores your discs as, and extracts them. Our thanks to both projects."
             </p>
         </section>
         <section id="default-orders" aria-labelledby="default-orders-title">
