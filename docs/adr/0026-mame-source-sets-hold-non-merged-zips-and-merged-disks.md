@@ -98,3 +98,18 @@ stays as it is, a Game's own file the plan leaves whole, and no applied item rea
 older name, say. What makes it spare is no write of this Repair, which could fail, so the 2026-11-21 amendment's reason
 for leaving it doesn't apply. A file whose copies depend on a write of the Repair, or that an item reads, is still left
 by default, with the note that says so.
+
+## Amendment (2026-12-08): Stage Select proves a Disk itself, and version 4 CHDs are Disks
+
+ADR 0035 replaces `chdman verify` as a Disk's Payload Evidence with Stage Select's own read: every hunk decompressed
+and its CRC checked, the map's CRC checked, and the raw and overall SHA-1s computed and equal to the header's. chdman
+held each CHD's whole hunk map, up to about 480 MiB for this Source Set's largest, and the M9 acceptance could not
+finish an Audit with it (#514).
+
+A self-contained CHD of version 4 or 5 is a Disk. Version 4 carries the same combined SHA-1 as version 5, the one a
+DAT lists. Version 3 and older remain Unmatched, to be updated outside Stage Select: a version 3 header's SHA-1 covers
+the raw data only. A delta CHD remains Unreadable.
+
+The Consequence above, about 170 MiB/s on one core, was chdman's. Measured with the new reader on the Host: about 1
+to 1.5 GB of logical data a second a core for a sparse hard disk, and about 40 MB a second for a laserdisc.
+
