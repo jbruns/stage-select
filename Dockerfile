@@ -137,6 +137,8 @@ COPY --from=clone-lists /opt/curated-list /opt/curated-list
 COPY third_party/retool/LICENSE /ui/licences/retool.txt
 COPY --from=clone-lists /opt/clone-lists/LICENSE /ui/licences/retool-clonelists-metadata.txt
 COPY --from=clone-lists /opt/curated-list/LICENSE /ui/licences/curated-mame-arcade-romset.txt
+# chd-rs's licence: the CHD reader expands each hunk with its codecs.
+COPY third_party/chd-rs/LICENSE.md /ui/licences/chd-rs.txt
 COPY --from=chdman-build /out/chdman /usr/local/bin/chdman
 COPY --from=chdman-build /out/mame.txt /ui/licences/mame.txt
 ENV STAGE_SELECT_STORE=/store \

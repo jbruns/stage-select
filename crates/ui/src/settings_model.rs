@@ -497,11 +497,12 @@ pub fn romm_releases(
 /// The most a 7z's header may take while it is read, beside its dictionary.
 const HEADER_MIB: u64 = 24;
 
-/// The most one chdman run was measured to take (`docs/memory.md`).
+/// What one chdman run is estimated to take as it makes or extracts a CHD: not measured (`docs/memory.md`). A Disk's
+/// read runs no chdman (ADR 0035).
 const CHDMAN_MIB: u64 = 145;
 
 /// What the archive workers may cost in memory with `draft`'s largest dictionary: about the archive workers Ceiling
-/// times the larger of a 7z's cost, its dictionary and the header's room, and a chdman run's, with the workers you typed
+/// times the larger of a 7z's cost, its dictionary and the header's room, and a chdman run's estimate, with the workers you typed
 /// or else those in `jobs`. None while either isn't a whole number.
 pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
     let mib: u64 = draft.max_dictionary_mib.trim().parse().ok()?;
@@ -526,10 +527,14 @@ pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
     let noun = if workers == 1 { "worker" } else { "workers" };
     let each = if sevenz >= CHDMAN_MIB {
         format!(
-            "({mib} MiB + {HEADER_MIB} MiB for its header) for a 7z, more than a chdman run's {CHDMAN_MIB} MiB"
+            "({mib} MiB + {HEADER_MIB} MiB for its header) for a 7z, more than the {CHDMAN_MIB} MiB estimated, \
+             not measured, for chdman making or extracting a CHD"
         )
     } else {
-        format!("{CHDMAN_MIB} MiB for a chdman run, more than a 7z's {mib} MiB + {HEADER_MIB} MiB")
+        format!(
+            "{CHDMAN_MIB} MiB, estimated and not measured, for chdman making or extracting a CHD, more than a 7z's \
+             {mib} MiB + {HEADER_MIB} MiB"
+        )
     };
     Some(format!(
         "Up to about {amount} of memory: {workers} archive {noun} × {each}."
@@ -948,7 +953,7 @@ mod tests {
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
                 "Up to about 304 MiB of memory: 2 archive workers × (128 MiB + 24 MiB for its header) for a 7z, more \
-                 than a chdman run's 145 MiB."
+                 than the 145 MiB estimated, not measured, for chdman making or extracting a CHD."
             )
         );
         draft
@@ -959,16 +964,16 @@ mod tests {
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
                 "Up to about 8.2 GiB of memory: 8 archive workers × (1024 MiB + 24 MiB for its header) for a 7z, \
-                 more than a chdman run's 145 MiB."
+                 more than the 145 MiB estimated, not measured, for chdman making or extracting a CHD."
             )
         );
-        // Below a chdman run's cost, the dictionary no longer sets it.
+        // Below a chdman run's estimate, the dictionary no longer sets it.
         draft.max_dictionary_mib = "64".into();
         assert_eq!(
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
-                "Up to about 1.1 GiB of memory: 8 archive workers × 145 MiB for a chdman run, more than a 7z's \
-                 64 MiB + 24 MiB."
+                "Up to about 1.1 GiB of memory: 8 archive workers × 145 MiB, estimated and not measured, for chdman \
+                 making or extracting a CHD, more than a 7z's 64 MiB + 24 MiB."
             )
         );
         draft.max_dictionary_mib = "lots".into();
