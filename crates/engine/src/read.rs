@@ -195,18 +195,26 @@ enum HashJob {
         header: Option<HeaderRule>,
         done: SyncSender<Checksums>,
     },
-    /// A Disk's CHD: each hunk's work, in order, to expand, check and hash with `digester`, counting the bytes hashed
-    /// in `tally`; and where to send its raw SHA-1, or why there is none.
+    /// A Disk's CHD: each hunk's work, in order, in batches, to expand, check and hash with `digester`, counting the
+    /// bytes hashed in `tally`; and where to send its raw SHA-1, or why there is none.
     Disk {
-        work: Receiver<stage_select_chd::Work>,
+        work: Receiver<Vec<stage_select_chd::Work>>,
         digester: stage_select_chd::Digester,
         tally: Tally,
         done: SyncSender<Result<[u8; 20], stage_select_chd::Failure>>,
     },
 }
 
-/// The hunks a Disk's reader may get ahead of its hash worker.
-const HUNKS_IN_FLIGHT: usize = 2;
+/// The batches of hunks a Disk's reader may get ahead of its hash worker.
+const BATCHES_IN_FLIGHT: usize = 2;
+
+/// The most hunks in a batch a Disk's reader hands its hash worker: a hunk that refers back to another is a few bytes of
+/// work, and handing each over alone would cost more than hashing it.
+const BATCH_HUNKS: usize = 256;
+
+/// The most stored bytes in a batch, past which it is handed over whatever its count: what the reader holds ahead of
+/// its hash worker is then a few MiB, however large a hunk.
+const BATCH_BYTES: usize = 1 << 20;
 
 /// Hands a payload to a free hash worker, waiting for one: false if none is running.
 type Hand<'h> = &'h dyn Fn(HashJob) -> bool;
@@ -877,7 +885,7 @@ fn verify_disk(file: &File, how: How, jobs: Hand) -> Result<String, crate::chd::
         .map_err(|_| Unverified::Unchecked("its CHD header can't be read again".into()))?;
     let mut walker = stage_select_chd::Walker::new(&source, &header).map_err(unverified)?;
     let digester = walker.digester().map_err(unverified)?;
-    let (work, work_rx) = sync_channel(HUNKS_IN_FLIGHT);
+    let (work, work_rx) = sync_channel(BATCHES_IN_FLIGHT);
     let (done_tx, done) = sync_channel(1);
     let handed = jobs(HashJob::Disk {
         work: work_rx,
@@ -889,19 +897,30 @@ fn verify_disk(file: &File, how: How, jobs: Hand) -> Result<String, crate::chd::
         return Err(Unverified::Unchecked("no hash worker is running".into()));
     }
     let cancelled = || how.tally.job().is_some_and(JobMeter::cancelled);
+    let (mut batch, mut bytes) = (Vec::with_capacity(BATCH_HUNKS), 0);
     let walked = loop {
         if cancelled() {
             break Err(stage_select_chd::Failure::Cancelled);
         }
-        match walker.next() {
-            Ok(Some(hunk)) => {
-                // A hash worker that stopped sends why.
-                if work.send(hunk).is_err() {
-                    break Ok(());
-                }
-            }
-            Ok(None) => break Ok(()),
+        let next = match walker.next() {
+            Ok(next) => next,
             Err(failure) => break Err(failure),
+        };
+        let last = next.is_none();
+        if let Some(hunk) = next {
+            bytes += hunk.stored_bytes();
+            batch.push(hunk);
+        }
+        if (last && !batch.is_empty()) || batch.len() == BATCH_HUNKS || bytes >= BATCH_BYTES {
+            bytes = 0;
+            let full = std::mem::replace(&mut batch, Vec::with_capacity(BATCH_HUNKS));
+            // A hash worker that stopped sends why.
+            if work.send(full).is_err() {
+                break Ok(());
+            }
+        }
+        if last {
+            break Ok(());
         }
     };
     drop(work);
@@ -919,12 +938,16 @@ fn verify_disk(file: &File, how: How, jobs: Hand) -> Result<String, crate::chd::
 /// the bytes hashed in `tally`. Returns its raw SHA-1, or why there is none: once a hunk fails, the rest are dropped,
 /// which stops its reader.
 fn digest(
-    work: Receiver<stage_select_chd::Work>,
+    work: Receiver<Vec<stage_select_chd::Work>>,
     mut digester: stage_select_chd::Digester,
     tally: &Tally,
 ) -> Result<[u8; 20], stage_select_chd::Failure> {
-    for hunk in work {
-        tally.hashed(digester.digest(hunk)?);
+    for batch in work {
+        let mut hashed = 0;
+        for hunk in batch {
+            hashed += digester.digest(hunk)?;
+        }
+        tally.hashed(hashed);
     }
     Ok(digester.finish())
 }
