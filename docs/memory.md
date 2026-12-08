@@ -198,6 +198,25 @@ code and neither yet reproduced end to end:
 | 16.8 GB  | 145 MiB       | 17 min |
 | 25.1 GB  | 121 MiB       | 15 min |
 
+Those three were too few, and the wrong kind. chdman holds a CHD's whole hunk map, about 13 bytes a hunk, so its
+memory follows the number of hunks, not the file's size: a sparse 80 GB hard disk of 19.5 million 4,096-byte hunks is
+91.5 MB on disk and cost 257 MiB for over six minutes. On 0.18.0, with the gate holding chdman to two runs, the
+incremental Audit was killed at the 1G limit after 56 seconds, and its second attempt ran 2 h 33 min at a peak of
+1,024 MiB (898 MiB anonymous) with one chdman run OOM-killed, before the Operator stopped it. The Service's own
+anonymous memory stayed between 432 and 474 MiB throughout. Single `chdman verify` runs seen by a sampler:
+
+| CHD                                 | Hunks      | Resident memory |
+|-------------------------------------|-----------:|----------------:|
+| `cutrope/cutrope.chd`               | not read   | 282 MiB         |
+| `acedriv3/adt1005-na-hdd0a.chd`     | 19,537,686 | 257 MiB         |
+| `chasehq2/chase_hq_2_v2.0.6.jp.chd` | not read   | 257 MiB         |
+| `chamrx1/chamrx1.chd`               | not read   | 201 MiB         |
+
+By their headers, 78 of the Source Set's 1,042 CHDs have maps of 100 MiB or more at 12 bytes a hunk, 15 of 200 MiB or
+more, and three of 447 MiB (39 million hunks), so about 480 MiB each for chdman. No limit sized by a rule fits two of
+those at once beside the Service. ADR 0035 answers this by reading CHDs in process (#514): a prototype of that reader
+verified all 1,042 on the Host, twelve at once, in 86 min 37 s at a 55 MiB peak for its container.
+
 The off-Host peaks above were taken with 31 fake ZIPs, so they measured the DAT and none of this. A peak that is to
 set a limit has to come from a Source Set with the shape of a real one: its count of files, its shared ROMs, its CHDs.
 
@@ -226,18 +245,23 @@ window. The other memory 7z needs is small and fixed: members stream through the
 - The same gate bounds chdman (#501, ADR 0018's amendment of 2026-12-07). Every chdman run takes a permit before it
   starts and holds it until chdman exits: an Audit's `chdman verify` of a Disk, an Audit's extraction of a placed
   CHD, an Ingest scan's verification, and a Build's or a cleanup's create, extract and verify. It is one pool: at most
-  `archive_workers` 7z decodes and chdman processes run at once, of either kind. `chdman verify` peaked at 145 MiB at
-  most on the Host (the table above); `createcd`, `extractcd` and their DVD forms are not yet measured, and are taken
-  to cost no more until they are.
+  `archive_workers` 7z decodes and chdman processes run at once, of either kind. `chdman verify` holds about 13
+  bytes for each hunk of the CHD: 282 MiB at most where it was seen, and about 480 MiB for the largest of the Host's
+  CHDs (above). `createcd`, `extractcd` and their DVD forms are not yet measured. From #515 a Disk's verification
+  runs in process and takes no permit (ADR 0035).
 - A repack decodes each solid block once. Members needed later in the ZIP are staged in the Store's
   `tmp/7z-<id>` and bounded by their declared sizes while they stream, so this uses disk, not memory. Interrupted-move
   recovery at startup removes any staging a kill left behind.
 
 7z and chdman therefore add at most `archive_workers` × the larger of one 7z's cost, `max_dictionary_mib` + 24 MiB,
-and one chdman's, 145 MiB, to the peaks above: about 304 MiB with the defaults, where a 7z's 152 MiB is the larger.
-The Operator sizes the limit at about:
+and one chdman's, to the peaks above. The 145 MiB this rule gave for chdman until 2026-12-08 was wrong for a Source
+Set of MAME hard-disk CHDs: there one chdman costs about 13 bytes a hunk of the largest CHD, about 480 MiB on the
+Host. The Operator sizes the limit at about:
 
-> 2 × the largest peak without 7z or chdman + `archive_workers` × max(`max_dictionary_mib` + 24 MiB, 145 MiB)
+> 2 × the largest peak without 7z or chdman + `archive_workers` × max(`max_dictionary_mib` + 24 MiB, chdman's cost)
+
+While an Audit still verifies Disks with chdman (0.18.0), that is about 2 × 475 + 2 × 480, near 1.9G, for the Host's
+MAME Source Set. Once it does not (#515), chdman's cost counts only where a Build makes a CHD, and is to be measured.
 
 With the 400M limit above and the defaults, that is about 704M. Measure an ingest scan of a large solid 7z after
 release to confirm the term, and record it here.

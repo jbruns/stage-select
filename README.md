@@ -2608,16 +2608,20 @@ Stage Select's memory grows with the DATs you select against and the files in a 
 [docs/memory.md](docs/memory.md) has the measurements and how to take them. `archive_workers` bounds the two kinds of
 work that each hold a lot of memory, 7z archives and chdman, together: at most that many run at once, of either kind,
 across every job. Reading a 7z holds its dictionary, up to `max_dictionary_mib`, and up to 24 MiB for its header. A
-chdman run, as an audit verifies a disk's CHD or a build makes or checks one, is a process of its own: `chdman verify`
-took up to 145 MiB where it was measured, and making a CHD isn't measured yet, so treat 145 MiB as an estimate for it. That's why a calibration doesn't measure `archive_workers`: what limits it is memory,
+chdman run, as an audit verifies a disk's CHD or a build makes or checks one, is a process of its own. `chdman verify`
+holds about 13 bytes for each hunk of the CHD it reads, whatever the file's size: 145 MiB or less for most CHDs, but
+up to about 480 MiB for a MAME hard disk of 39 million hunks. Making a CHD isn't measured yet, so treat 145 MiB as an
+estimate for it. That's why a calibration doesn't measure `archive_workers`: what limits it is memory,
 not the CPUs or the disks. Size the service's memory limit at about:
 
-> 2 × the peak you measure without 7z or chdman + `archive_workers` × the larger of (`max_dictionary_mib` + 24 MiB) and 145 MiB
+> 2 × the peak you measure without 7z or chdman + `archive_workers` × the larger of (`max_dictionary_mib` + 24 MiB) and chdman's cost
 
-With the defaults, 2 workers and 128 MiB, a 7z's 152 MiB is the larger, so 7z and chdman add about 304 MiB. If you
+With the defaults, 2 workers and 128 MiB, and no large hard-disk CHDs, a 7z's 152 MiB is the larger, so 7z and chdman
+add about 304 MiB. For a MAME source set with hard-disk CHDs, count 480 MiB for chdman: a full or incremental audit
+of one may not fit a limit under about 2G in this release. If you
 unpack many 7z archives, or ones made with large dictionaries, raise both settings and the memory limit with them. If
 you never drop 7z archives into an ingest folder, lowering `max_dictionary_mib` lowers the term only as far as
-`archive_workers` × 145 MiB, chdman's share, while you keep CHDs. More archive workers make a full audit of many
+`archive_workers` × chdman's cost, while you keep CHDs. More archive workers make a full audit of many
 CHDs faster, as each chdman verify takes minutes, at the cost of that term for each. A change to `archive_workers`
 takes effect at the next archive or chdman run, under the pace like the other ceilings; a change to
 `max_dictionary_mib` takes effect on the next scan.

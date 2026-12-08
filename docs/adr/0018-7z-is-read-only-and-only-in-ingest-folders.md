@@ -56,3 +56,15 @@ chdman, and readers are sized for throughput, not memory.
   With the defaults the 7z's 152 MiB is the larger, so the term stays about 304 MiB.
 - A full or incremental Audit of many CHDs is slower: at most the Pace's share of `archive_workers` CHDs are verified
   at once, one under the default Pace with the default of 2.
+
+## Amendment (2026-12-08): CHD reads leave the gate as chdman stops reading them
+
+The 145 MiB above was wrong: chdman holds a CHD's whole hunk map, about 13 bytes a hunk, and single `chdman verify`
+runs reached 282 MiB at the M9 acceptance, with about 480 MiB expected for the largest CHDs (#514). ADR 0035 has
+Stage Select read CHDs itself in a few MiB each, as ordinary payload reads under the reader and hash-worker Ceilings.
+
+As each kind of read moves in process (a Disk's verification with #515, a placed CHD's extraction with #516) it stops
+taking a permit, and once no Audit waits at the gate the put-off pass goes. Until then, and for `createcd` and
+`createdvd` until ADR 0035's second stage, a chdman run takes its permit as the amendment above says, and the memory
+rule's chdman term is `archive_workers` × what the largest such run holds, not 145 MiB.
+
