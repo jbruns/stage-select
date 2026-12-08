@@ -74,7 +74,6 @@ fn audit(games: usize, bios_zip: bool, evidence: AuditEvidence) -> (Counted, Rep
             reads: None,
             tally: Default::default(),
             placed: &[],
-            disks: None,
         },
     )
     .unwrap();

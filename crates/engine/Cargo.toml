@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 stage-select-api.workspace = true
+stage-select-chd.workspace = true
 crc32fast.workspace = true
 flate2.workspace = true
 libz-sys.workspace = true

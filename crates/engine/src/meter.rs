@@ -614,6 +614,34 @@ impl Tally {
         Ok(n)
     }
 
+    /// Reads from `file` at `offset` into `buf`, paid for under the Root's read cap as [`Tally::read_from`] pays, but
+    /// not counted: a CHD's stored hunks, whose read is counted as the bytes they expand to once hashed
+    /// ([`Tally::hashed`]), so that its progress is the data it holds and its pace the bytes it takes on disk.
+    #[cfg(unix)]
+    pub fn read_uncounted_at(&self, file: &File, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        use std::os::unix::fs::FileExt;
+        let n = match self
+            .0
+            .as_ref()
+            .and_then(|s| Some((s, s.capped(Way::Read)?)))
+        {
+            None => file.read_at(buf, offset)?,
+            Some((sinks, bucket)) => sinks.capped_io(bucket, Way::Read, buf.len(), |len| {
+                file.read_at(&mut buf[..len], offset)
+            })?,
+        };
+        seen_read(n as u64);
+        Ok(n)
+    }
+
+    /// Counts `n` bytes a CHD's hunks expanded to, once hashed, as read, charging no cap: their stored bytes were paid
+    /// for as they were read ([`Tally::read_uncounted_at`]).
+    pub fn hashed(&self, n: u64) {
+        if let Some(sinks) = &self.0 {
+            count(&sinks.flow, |s| Slot::add(&s.read, n));
+        }
+    }
+
     /// Writes `buf` to `inner`, counting the bytes written, as [`Tally::read_from`] reads.
     #[inline]
     pub fn write_to<W: Write + ?Sized>(&self, inner: &mut W, buf: &[u8]) -> io::Result<usize> {
@@ -2438,6 +2466,31 @@ pub(crate) mod tests {
         });
         assert!(!caps.read.untouched() && !caps.write.untouched());
         assert_eq!((caps.read.waited(), caps.write.waited()), (0, 0));
+    }
+
+    #[test]
+    fn a_chds_stored_bytes_are_charged_uncounted_and_what_they_expand_to_counted_uncharged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("disk.chd");
+        std::fs::write(&path, vec![7u8; 4096]).unwrap();
+        let file = File::open(&path).unwrap();
+
+        let (meter, caps) = capped(Some(MIB), None);
+        let tally = meter.start(1, workers()).tally(Some("roms"));
+        let mut buf = vec![0; 4096];
+        assert_eq!(tally.read_uncounted_at(&file, &mut buf, 0).unwrap(), 4096);
+        assert_eq!(buf, vec![7u8; 4096]);
+        assert!(!caps.read.untouched(), "its stored bytes are paid for");
+        assert_eq!(meter.root("roms").read, 0, "and not counted");
+
+        let (meter, caps) = capped(Some(MIB), None);
+        let tally = meter.start(1, workers()).tally(Some("roms"));
+        tally.hashed(1 << 30);
+        assert!(
+            caps.read.untouched(),
+            "what they expand to is never paid for"
+        );
+        assert_eq!(meter.root("roms").read, 1 << 30, "but counted");
     }
 
     #[test]

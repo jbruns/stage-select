@@ -63,18 +63,7 @@ pub fn chdman_verifies(chdman: &Path, path: &Path) -> bool {
         && String::from_utf8_lossy(&out.stdout).contains("Overall SHA1 verification successful!")
 }
 
-/// `len` bytes of deterministic noise from `seed`.
-pub fn noise(seed: u64, len: usize) -> Vec<u8> {
-    let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
-    (0..len)
-        .map(|_| {
-            x ^= x << 13;
-            x ^= x >> 7;
-            x ^= x << 17;
-            (x >> 24) as u8
-        })
-        .collect()
-}
+pub use stage_select_test_fixtures::chd::noise;
 
 /// The header of the CHD at `path`.
 pub fn header(path: &Path) -> Header {

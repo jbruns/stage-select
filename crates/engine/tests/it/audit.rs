@@ -379,7 +379,6 @@ fn a_symlinked_file_or_folder_is_unreadable_naming_the_symlink_and_counts_toward
             reads: None,
             tally: Default::default(),
             placed: &[],
-            disks: None,
         };
         let report = stage_select_engine::audit_with(&dat, f.set.path(), &options).unwrap();
 
@@ -463,7 +462,6 @@ fn many_workers_produce_the_same_report_and_report_progress_for_every_file() {
             reads: None,
             tally: Default::default(),
             placed: &[],
-            disks: None,
         };
         let report = stage_select_engine::audit_with(&dat, fx.set.path(), &options).unwrap();
         (report, seen.into_inner().unwrap())
@@ -1168,7 +1166,6 @@ fn an_audit_counts_every_payload_byte_it_reads_for_its_job_its_root_and_in_total
         reads: None,
         tally: job.tally(Some("sets")),
         placed: &[],
-        disks: None,
     };
 
     stage_select_engine::audit_with(&dat, fx.set.path(), &options).unwrap();

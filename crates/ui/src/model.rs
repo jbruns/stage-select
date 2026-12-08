@@ -138,10 +138,10 @@ pub fn disk_text(entry: &Entry) -> Option<String> {
     }
     Some(match entry.evidence.as_ref()?.level {
         EvidenceLevel::Payload => {
-            "A disk's CHD: chdman verify proved its data hashes to the SHA-1 its header records.".into()
+            "A disk's CHD: every hunk of it was read, its CRCs checked, and its data and metadata hash to the SHA-1 its header records.".into()
         }
         EvidenceLevel::Claim => {
-            "A disk's CHD, claimed by the SHA-1 its header records: a full audit proves it with chdman verify."
+            "A disk's CHD, claimed by the SHA-1 its header records: a full audit proves it by reading every hunk of it."
                 .into()
         }
     })
@@ -1878,13 +1878,13 @@ mod tests {
         assert_eq!(
             disk_text(&proved).as_deref(),
             Some(
-                "A disk's CHD: chdman verify proved its data hashes to the SHA-1 its header records."
+                "A disk's CHD: every hunk of it was read, its CRCs checked, and its data and metadata hash to the SHA-1 its header records."
             )
         );
         assert_eq!(
             disk_text(&claimed).as_deref(),
             Some(
-                "A disk's CHD, claimed by the SHA-1 its header records: a full audit proves it with chdman verify."
+                "A disk's CHD, claimed by the SHA-1 its header records: a full audit proves it by reading every hunk of it."
             )
         );
         let delta = delta("kinst/kinst2.chd");

@@ -29,7 +29,6 @@ fn run(
             reads,
             tally: Default::default(),
             placed: &[],
-            disks: None,
         },
     )
     .unwrap()

@@ -1,6 +1,7 @@
 //! CHD (MAME's Compressed Hunks of Data): what a Play Library stores a disc as when its Storage Policy says so. chdman
 //! builds each one as a subprocess, and extracts it once to check every track against the DAT before it is published;
-//! afterwards only its v5 header is read, never its compressed data.
+//! afterwards only its v5 header is read, never its compressed data. A Disk's CHD (ADR 0026) is read without chdman,
+//! every hunk of it, by Stage Select's own reader (ADR 0035): see [`verify_disk`].
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -26,13 +27,6 @@ pub const V5_HEADER: usize = 124;
 
 /// The bytes of a cue sheet read to find its tracks; a Redump sheet is a few kilobytes.
 pub const CUE_MAX: u64 = 1 << 20;
-
-/// What `chdman verify` says once a CHD's data and checksummed metadata hash to its header's combined SHA-1.
-pub const VERIFIED: &str = "Overall SHA1 verification successful!";
-
-/// What `chdman verify` says, exiting 0, of a CHD it read but didn't verify: that a SHA-1 its header records isn't
-/// its data's, or that it is uncompressed, which it doesn't verify.
-const REFUTED: [&str; 2] = ["SHA1 in header", "No verification to be done"];
 
 /// The bytes of chdman's output kept for an error.
 const LOG_TAIL: u64 = 2048;
@@ -80,7 +74,7 @@ fn over_budget<T>(verb: &str, budget: Option<(&Path, u64)>) -> Result<T, Stop> {
     )))
 }
 
-/// What a CHD v5 header says of its data.
+/// What a CHD's header says of its data.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
     /// The bytes its hunks expand to.
@@ -99,83 +93,128 @@ pub struct Header {
 /// Why a CHD's header can't be taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeaderRefusal {
-    /// Its first bytes can't be read.
+    /// Its first bytes can't be read, or its header is cut short.
     Unread(String),
     /// It is no CHD.
     NotChd,
-    /// It is a CHD of this version, not 5: what it holds is never compared with a DAT.
+    /// It is a CHD of this version, one that isn't read where it was found.
     Version(u32),
 }
 
 impl HeaderRefusal {
-    /// Why a CHD read as a Disk (ADR 0026) can match none, telling you to update an older one.
+    /// Why a CHD read as a Disk (ADR 0026, ADR 0035) can match none: one older than version 4 says to update it, and
+    /// one newer than 5 that Stage Select doesn't read it yet.
     pub fn as_disk(self) -> String {
         match self {
+            HeaderRefusal::Version(version) if version < 4 => format!(
+                "it is a version {version} CHD, and only a version 4 or 5 CHD can match a disk; update it outside \
+                 Stage Select, with chdman copy, then audit again"
+            ),
             HeaderRefusal::Version(version) => format!(
-                "it is a version {version} CHD, and only a version 5 CHD can match a disk; update it outside Stage \
-                 Select, with chdman copy, then audit again"
+                "it is a version {version} CHD, which this Stage Select doesn't read; only a version 4 or 5 CHD can \
+                 match a disk"
             ),
             refusal => refusal.why(),
         }
     }
 
-    /// Why the CHD's header isn't read.
+    /// Why the CHD's header isn't read, where only versions 4 and 5 are.
     pub fn why(self) -> String {
         match self {
             HeaderRefusal::Unread(why) => why,
             HeaderRefusal::NotChd => "it is not a CHD".into(),
             HeaderRefusal::Version(version) => {
-                format!("it is a version {version} CHD, and only version 5 is read")
+                format!("it is a version {version} CHD, and only versions 4 and 5 are read")
             }
         }
     }
 }
 
-/// The v5 header of `file`, read from its first [`V5_HEADER`] bytes alone: its tag, length and version are checked,
-/// nothing past it is read.
+/// The header of `file`, a CHD of version 4 or 5, read from its header's bytes alone: its tag, length and version are
+/// checked, nothing past it is read. What a Build makes, and what a placed CHD is, is version 5; a Disk it copies
+/// may be version 4 (ADR 0035).
 pub fn header(file: &File) -> Result<Header, String> {
     read_header(file).map_err(HeaderRefusal::why)
 }
 
-/// As [`header`], telling a header that can't be read from one that is no CHD v5's.
+/// The header of `file`, a CHD of version 4 or 5, as a Disk may be (ADR 0035), telling a header that can't be read
+/// from one that is no CHD of those versions. Its tag, length and version are checked, nothing past it is read.
 pub fn read_header(file: &File) -> Result<Header, HeaderRefusal> {
-    let mut raw = [0u8; V5_HEADER];
-    // An older CHD's header is shorter than a v5's: as much of it as the file holds is read, and its tag and version
-    // say what it is.
-    let mut n = 0;
-    while n < V5_HEADER {
-        match file.read_at(&mut raw[n..], n as u64) {
-            Ok(0) => break,
-            Ok(read) => n += read,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => {
-                return Err(HeaderRefusal::Unread(format!(
-                    "its CHD header can't be read: {e}"
-                )));
-            }
+    crate_header(file).map(of)
+}
+
+/// What the CHD reader's header says, as hex.
+fn of(h: stage_select_chd::Header) -> Header {
+    Header {
+        logical_bytes: h.logical_bytes,
+        raw_sha1: hex(&h.raw_sha1),
+        sha1: hex(&h.sha1),
+        parent_sha1: h.parent_sha1.map(|p| hex(&p)),
+    }
+}
+
+/// The header of `file` as the CHD reader reads it.
+fn crate_header(file: &File) -> Result<stage_select_chd::Header, HeaderRefusal> {
+    use stage_select_chd::Refusal;
+    stage_select_chd::read_header(file).map_err(|refusal| match refusal {
+        Refusal::Unread(e) => HeaderRefusal::Unread(format!("its CHD header can't be read: {e}")),
+        Refusal::NotChd => HeaderRefusal::NotChd,
+        Refusal::Version(version) => HeaderRefusal::Version(version),
+        Refusal::CutShort => HeaderRefusal::Unread(
+            "its CHD header can't be read: it is cut short, or its length isn't its version's header's".into(),
+        ),
+    })
+}
+
+/// The CHD `file`, read for its Disk: every byte of it, its header, map and metadata as well as its hunks, paid for
+/// under the read cap of the Root it is counted in by `tally`, as a ZIP's central directory is with its members; but
+/// counted as read only once its hunks are expanded and hashed ([`Tally::hashed`]), so that a disk's progress is the
+/// bytes it holds, and its pace the bytes it takes on disk.
+pub(crate) struct DiskFile<'a> {
+    pub file: &'a File,
+    pub tally: &'a Tally,
+}
+
+impl stage_select_chd::Source for DiskFile<'_> {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+        self.tally.read_uncounted_at(self.file, buf, offset)
+    }
+}
+
+/// What Stage Select's read of a Disk's CHD found, as its outcome (ADR 0035): what it holds not being what its header
+/// says is a verdict on the file; a read stopped, or failing for a reason that says nothing of the file, is none.
+pub(crate) fn unverified(failure: stage_select_chd::Failure) -> Unverified {
+    use stage_select_chd::Failure;
+    match failure {
+        Failure::Io(e) if crate::meter::is_cancelled(&e) => {
+            Unverified::Unchecked("you cancelled it before its CHD was read".into())
+        }
+        Failure::Cancelled => {
+            Unverified::Unchecked("you cancelled it before its CHD was read".into())
+        }
+        Failure::Io(_) => Unverified::Unchecked(failure.why()),
+        Failure::Damaged(_) | Failure::Unsupported(_) | Failure::NoSha1 | Failure::Mismatch(_) => {
+            Unverified::Refuted(failure.why())
         }
     }
-    if n < 16 || &raw[0..8] != b"MComprHD" {
-        return Err(HeaderRefusal::NotChd);
-    }
-    let be32 = |at: usize| u32::from_be_bytes(raw[at..at + 4].try_into().expect("4 bytes"));
-    let be64 = |at: usize| u64::from_be_bytes(raw[at..at + 8].try_into().expect("8 bytes"));
-    let (length, version) = (be32(8), be32(12));
-    if version != 5 {
-        return Err(HeaderRefusal::Version(version));
-    }
-    if length as usize != V5_HEADER || n < V5_HEADER {
-        return Err(HeaderRefusal::Unread(
-            "its CHD header can't be read: it is cut short, or its length isn't a version 5 header's".into(),
-        ));
-    }
-    let parent = &raw[104..124];
-    Ok(Header {
-        logical_bytes: be64(32),
-        raw_sha1: hex(&raw[64..84]),
-        sha1: hex(&raw[84..104]),
-        parent_sha1: parent.iter().any(|b| *b != 0).then(|| hex(parent)),
-    })
+}
+
+/// Verifies the Disk's CHD `file` on this thread, with Stage Select's own reader (ADR 0035): every hunk expanded and
+/// its CRC checked, its map's CRC checked, and its raw and overall SHA-1s computed and found to be its header's. Its
+/// hunks are read as payload under a permit of the Root's readers, as `tally` says, and `cancelled` is asked before
+/// each. Returns the overall SHA-1, as hex. Nothing is written, and no other program runs.
+pub fn verify_disk(
+    file: &File,
+    tally: &Tally,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<String, Unverified> {
+    let header = crate_header(file).map_err(|r| Unverified::Unchecked(r.as_disk()))?;
+    let _reading = tally.reader();
+    let source = DiskFile { file, tally };
+    let verified = stage_select_chd::verify(&source, &header, cancelled, &mut |n| tally.hashed(n))
+        .map_err(unverified)?;
+    tally.file_read();
+    Ok(hex(&verified.sha1))
 }
 
 /// The file each track of the cue sheet `cue` is read from, in order: one `FILE` per track, each naming a plain file
@@ -659,14 +698,15 @@ impl Stop {
     }
 }
 
-/// Why `chdman verify` didn't prove a CHD's data hashes to its header's combined SHA-1 (ADR 0026).
+/// Why a Disk's CHD isn't proven to hold the data its header's SHA-1s say (ADR 0026, ADR 0035).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unverified {
-    /// chdman read the CHD and said it isn't verified, as when its SHA-1 doesn't match, it is uncompressed, or it is
-    /// damaged: a verdict on the file, which holds while it is unchanged.
+    /// It was read, and isn't what its header says: a SHA-1 its data doesn't hash to, a hunk or map that fails its
+    /// CRC, a damaged or cut short file, no SHA-1 to check, as an uncompressed CHD has, or a codec or parent CHD it
+    /// can't be read without. A verdict on the file, which holds while it is unchanged.
     Refuted(String),
-    /// Nothing was learnt of the CHD, as when chdman isn't there, couldn't start, was stopped, or ended without a
-    /// verdict: it may verify once that is put right, so it is never kept as the file's read.
+    /// Nothing was learnt of it, as when it couldn't be read for a reason that says nothing of what it holds, or its
+    /// read was stopped: it may verify once that is put right, so it is never kept as the file's read.
     Unchecked(String),
 }
 
@@ -1007,38 +1047,6 @@ impl Chdman {
         }
         Ok(given)
     }
-
-    /// Verifies the CHD at `input`, an absolute path, where it is, with `chdman verify` run in `dir`, a scratch
-    /// folder its log is written in: chdman decompresses every hunk and hashes them with the checksummed metadata.
-    /// It succeeds only when chdman exits 0 and says [`VERIFIED`], since it exits 0 too when a SHA-1 doesn't match,
-    /// and for an uncompressed CHD, which it doesn't verify. chdman is never given `-f`, which rewrites the header,
-    /// so the CHD is only read. Only an exit 0 saying [`VERIFIED`] or one of [`REFUTED`], or an exit chdman chose
-    /// saying the CHD is damaged, is a verdict on it: a program that exits 0 saying neither read nothing of it.
-    pub fn verify_in_place(
-        &self,
-        dir: &Path,
-        input: &Path,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<(), Unverified> {
-        let args: [&OsStr; 3] = ["verify".as_ref(), "-i".as_ref(), input.as_os_str()];
-        match self.run(dir, &args, cancelled) {
-            Ok(()) => {}
-            Err(Stop::Corrupt(why)) => return Err(Unverified::Refuted(why)),
-            Err(stop) => return Err(Unverified::Unchecked(stop.why())),
-        }
-        let said = tail(&dir.join("chdman.log"));
-        if said.contains(VERIFIED) {
-            Ok(())
-        } else if REFUTED.iter().any(|r| said.contains(r)) {
-            Err(Unverified::Refuted(format!(
-                "chdman verify didn't confirm its SHA-1: {said}"
-            )))
-        } else {
-            Err(Unverified::Unchecked(format!(
-                "chdman verify ended without saying whether its SHA-1 matched: {said}"
-            )))
-        }
-    }
 }
 
 /// The disc a placed CHD holds, as its ROMs `roms` of Game `game` say: whether it is a CD or a DVD, a CD's cue sheet,
@@ -1200,10 +1208,10 @@ mod tests {
     }
 
     #[test]
-    fn anything_but_a_v5_chd_is_refused() {
-        let mut v4 = v5([0; 20], [0; 20]);
-        v4[12..16].copy_from_slice(&4u32.to_be_bytes());
-        assert!(header(&file_of(&v4)).unwrap_err().contains("version 4"));
+    fn anything_but_a_v4_or_v5_chd_is_refused() {
+        let mut v3 = v5([0; 20], [0; 20]);
+        v3[12..16].copy_from_slice(&3u32.to_be_bytes());
+        assert!(header(&file_of(&v3)).unwrap_err().contains("version 3"));
         assert_eq!(
             header(&file_of(&[0u8; V5_HEADER])).unwrap_err(),
             "it is not a CHD"

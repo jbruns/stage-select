@@ -54,8 +54,6 @@ pub(super) struct RunningAudit {
     resumes: Option<i64>,
     /// The files of the Source Set's Placed Games, by the Library Folder that holds them.
     placed: Vec<PlacedRead>,
-    /// How chdman verifies the Source Set's Disks (ADR 0026).
-    disks: stage_select_engine::ChdAudit,
 }
 
 /// What an Audit reads of the Placed Games one Library Folder holds: their recorded files, through the folder's Root.
@@ -365,7 +363,8 @@ fn counts_from(row: &Row, first: usize) -> rusqlite::Result<Counts> {
 pub(crate) type MemberSums = Vec<(Option<String>, Checksums)>;
 
 /// A file's read as [`payloads_as_stamped`] gives it: its members' checksums, and for a CHD read as a Disk, the
-/// combined SHA-1 `chdman verify` proved, which is its payload (ADR 0026); its `members` are then empty.
+/// combined SHA-1 reading every hunk of it proved, which is its payload (ADR 0026, ADR 0035); its `members` are then
+/// empty.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct StampedRead {
     pub members: MemberSums,
@@ -1058,11 +1057,6 @@ impl Store {
             .transpose()?;
         let source_set_path = resolved.path.display().to_string();
         let placed = self.placed_reads(set.id, how.job)?;
-        // chdman, found as a Build finds it, reads a Disk's CHD from the Source Set's Root, so is counted against it.
-        let tally = how.job.map_or_else(Default::default, |job| {
-            self.meter.job(job).tally(Some(&set.record.root))
-        });
-        let disks = self.disk_audit(tally)?;
         let (id, revision) = self.write(|tx| {
             crate::repairs::check_no_repair(tx, set.id, &set.record.name)?;
             crate::placements::check_no_holding_build(tx, set.id, &set.record.name)?;
@@ -1094,23 +1088,7 @@ impl Store {
             evidence: how.evidence,
             resumes: how.resumes,
             placed,
-            disks,
         })
-    }
-
-    /// How a Disk's CHD is verified (ADR 0026): with chdman as [`Store::use_chdman`] finds it, counting what it reads in
-    /// `tally`, within the CHD time limits, in the store's `tmp/`.
-    pub(crate) fn disk_audit(
-        &self,
-        tally: stage_select_engine::meter::Tally,
-    ) -> Result<stage_select_engine::ChdAudit> {
-        Ok(stage_select_engine::ChdAudit::verifying(
-            self.chdman(),
-            self.archive_gate().clone(),
-            tally,
-            self.settings()?.chd_limits(),
-            self.dir().join(crate::TMP),
-        ))
     }
 
     /// What an Audit of Source Set `set` reads of its Placed Games, by the Library Folder that holds them, with the
@@ -1266,7 +1244,6 @@ impl Store {
                     self.meter.job(job).tally(Some(&running.resolved.root))
                 }),
                 placed: &placed,
-                disks: Some(&running.disks),
             },
         )?;
         if let Some(err) = reads
