@@ -7,6 +7,7 @@
 mod damage;
 mod hand_made;
 mod made_by_chdman;
+mod mutation;
 mod no_sys;
 
 use std::path::{Path, PathBuf};
