@@ -1,6 +1,6 @@
 //! CHD (MAME's Compressed Hunks of Data): what a Play Library stores a disc as when its Storage Policy says so. chdman
 //! builds each one as a subprocess, and extracts it once to check every track against the DAT before it is published;
-//! afterwards only its v5 header is read, never its compressed data. A Disk's CHD (ADR 0026) is read without chdman,
+//! afterwards only its header is read, never its compressed data. A Disk's CHD (ADR 0026) is read without chdman,
 //! every hunk of it, by Stage Select's own reader (ADR 0035): see [`verify_disk`].
 
 use std::ffi::{OsStr, OsString};
@@ -441,7 +441,7 @@ pub fn layout_difference(dat: &[TrackLayout], given: &[TrackLayout]) -> Option<S
 }
 
 /// One track of a CD's CHD, as its metadata says.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 struct ChdTrack {
     number: u64,
     kind: String,
@@ -458,12 +458,9 @@ const META_MAX: usize = 256;
 const GD_HIGH_DENSITY: u64 = 45_000;
 
 /// The tracks a CD's CHD lists in its metadata, by number, and whether it is a GD-ROM; only the metadata is read,
-/// never its hunks.
+/// never its hunks. Its header, of version 4 or 5, says where the metadata starts.
 fn chd_tracks(file: &File) -> Result<(bool, Vec<ChdTrack>), String> {
-    let mut raw = [0u8; 8];
-    file.read_exact_at(&mut raw, 48)
-        .map_err(|e| format!("its CHD header can't be read: {e}"))?;
-    let mut at = u64::from_be_bytes(raw);
+    let mut at = crate_header(file).map_err(HeaderRefusal::why)?.meta_offset;
     let (mut cd, mut gd) = (Vec::new(), Vec::new());
     for _ in 0..META_MAX {
         if at == 0 {
@@ -1369,6 +1366,16 @@ mod tests {
             why.contains("its header says it expands to 1233793 bytes"),
             "{why}"
         );
+    }
+
+    #[test]
+    fn a_version_4_chds_metadata_is_found_where_its_header_says() {
+        // A version 4 hard disk: its one metadata entry is its geometry, which lists no track.
+        let image: Vec<u8> = (0..8u8).flat_map(|i| vec![i; 4096]).collect();
+        let file = file_of(&stage_select_test_fixtures::chd::v4(&image, 4096));
+        assert_eq!(chd_tracks(&file).unwrap(), (false, Vec::new()));
+        let error = fits(&file, ChdKind::Cd, &[&rom("a.bin")]).unwrap_err();
+        assert_eq!(error, "it has 0 tracks, and the DAT's cue sheet lists 1");
     }
 
     #[test]

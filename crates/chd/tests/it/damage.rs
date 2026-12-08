@@ -157,3 +157,20 @@ fn a_chd_whose_header_sha1s_its_data_doesnt_hash_to_is_a_mismatch_once_every_hun
         assert!(!chdman_verifies(&chdman, &path));
     }
 }
+
+#[test]
+fn a_chd_recording_data_past_the_end_any_file_can_have_is_damaged_not_unread() {
+    let image: Vec<u8> = (0..16).flat_map(|i| noise(i, 4096)).collect();
+    let dir = tempfile::tempdir().unwrap();
+    // A version 4 map follows its header: its first entry's offset, past what `pread` takes.
+    let mut hunk = v4(&image, 4096);
+    hunk[108..116].copy_from_slice(&0xffff_ffff_ffff_0000u64.to_be_bytes());
+    // Its metadata's offset, where adding the entry's header would overflow.
+    let mut meta = v4(&image, 4096);
+    meta[36..44].copy_from_slice(&(u64::MAX - 4).to_be_bytes());
+    for (name, bytes) in [("hunk", hunk), ("meta", meta)] {
+        let path = dir.path().join(format!("{name}.chd"));
+        std::fs::write(&path, bytes).unwrap();
+        assert_damaged(&path, "past the end any file can have");
+    }
+}

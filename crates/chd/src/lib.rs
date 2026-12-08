@@ -111,13 +111,19 @@ pub(crate) fn damaged<T>(why: impl Into<String>) -> Result<T, Failure> {
 }
 
 /// Reads exactly `buf.len()` bytes of `src` from `offset`, a hunk's stored bytes when `hunk` says so: a file that ends
-/// first is damaged.
+/// first is damaged, and so is a place past the end any file can have, which the system would refuse to read.
 pub(crate) fn read_exact(
     src: &impl Source,
     buf: &mut [u8],
     mut offset: u64,
     hunk: bool,
 ) -> Result<(), Failure> {
+    if offset
+        .checked_add(buf.len() as u64)
+        .is_none_or(|end| end > i64::MAX as u64)
+    {
+        return damaged("it records data past the end any file can have");
+    }
     let mut done = 0;
     while done < buf.len() {
         let read = match hunk {

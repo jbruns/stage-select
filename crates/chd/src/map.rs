@@ -77,7 +77,12 @@ impl<'s, S: Source> Bits<'s, S> {
         let end = (b + 8).min(self.len);
         if self.at == u64::MAX || b < self.at || end > self.at + self.held as u64 {
             let n = (WINDOW as u64).min(self.len - b) as usize;
-            read_exact(self.src, &mut self.buf[..n], self.base + b, false)?;
+            read_exact(
+                self.src,
+                &mut self.buf[..n],
+                self.base.saturating_add(b),
+                false,
+            )?;
             self.buf[n..].fill(0);
             self.at = b;
             self.held = n;
@@ -262,7 +267,7 @@ impl V5Params {
         if length_bits > 32 || self_bits > 48 || parent_bits > 48 {
             return damaged("its hunk map's header gives its fields more bits than they can take");
         }
-        let base = offset + 16;
+        let base = offset.saturating_add(16);
         let mut bits = Bits::new(src, base, len, 0);
         let lut = read_tree(&mut bits)?;
         let mut params = V5Params {
@@ -503,7 +508,7 @@ impl<'s, S: Source> FixedMap<'s, S> {
         if hunk < self.first || hunk >= self.first + self.held {
             let n = FIXED_WINDOW.min(self.count - hunk);
             let bytes = n as usize * self.entry_bytes;
-            let at = self.base + hunk * self.entry_bytes as u64;
+            let at = self.base.saturating_add(hunk * self.entry_bytes as u64);
             read_exact(self.src, &mut self.buf[..bytes], at, false)?;
             self.first = hunk;
             self.held = n;
@@ -520,7 +525,7 @@ impl<'s, S: Source> FixedMap<'s, S> {
             return damaged(format!("it refers to hunk {hunk}, past its last"));
         }
         let mut raw = [0u8; 16];
-        let at = self.base + hunk * self.entry_bytes as u64;
+        let at = self.base.saturating_add(hunk * self.entry_bytes as u64);
         read_exact(self.src, &mut raw[..self.entry_bytes], at, false)?;
         self.decode(&raw)
     }

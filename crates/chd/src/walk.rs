@@ -357,7 +357,7 @@ impl<'s, S: Source> Walker<'s, S> {
                 let mut done = 0u64;
                 while done < u64::from(length) {
                     let n = (u64::from(length) - done).min(buf.len() as u64) as usize;
-                    read_exact(self.src, &mut buf[..n], at + 16 + done, false)?;
+                    read_exact(self.src, &mut buf[..n], at.saturating_add(16 + done), false)?;
                     sha.update(&buf[..n]);
                     done += n as u64;
                 }
