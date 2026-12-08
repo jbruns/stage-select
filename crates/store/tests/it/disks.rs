@@ -780,6 +780,95 @@ fn a_damaged_disk_put_right_is_read_again_by_the_next_incremental_audit() {
     assert_eq!(status(&after, "blaster"), GameStatus::Complete);
 }
 
+/// A version 4 CHD of 32 hunks of noise, as chdman before version 5 made them; its bytes and its header's combined
+/// SHA-1. chdman makes none any more, so Stage Select's test fixture writes it.
+fn v4_chd() -> (Vec<u8>, String) {
+    let image: Vec<u8> = (0..32u64).flat_map(|i| noise(i % 5, 4096)).collect();
+    let bytes = stage_select_test_fixtures::chd::v4(&image, 4096);
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("v4.chd");
+    std::fs::write(&path, &bytes).unwrap();
+    let sha1 = stage_select_engine::chd::read_header(&std::fs::File::open(&path).unwrap())
+        .unwrap()
+        .sha1;
+    (bytes, sha1)
+}
+
+#[test]
+fn a_version_4_chd_an_earlier_release_refused_in_an_ingest_folder_is_read_again_as_a_disk() {
+    let (bytes, sha1) = v4_chd();
+    let scratch = tempfile::tempdir().unwrap();
+    let env = Env::new(
+        scratch.path().join("no-chdman"),
+        &[("blaster", "", disk("blaster", &sha1))],
+    );
+    write_file(&env.ingest_dir().join("blaster/blaster.chd"), &bytes);
+    env.audit(AuditEvidence::Full);
+    env.scan();
+    assert_eq!(env.item("blaster/blaster.chd").state, ItemState::Assessed);
+    // As a release before version 4 CHDs were disks left it: read, and refused as no disk, its stamp unchanged since.
+    let db = rusqlite::Connection::open(env.store.dir().join("stage-select.sqlite")).unwrap();
+    let refused = db
+        .execute(
+            "UPDATE ingest_items SET probe = json_set(probe, '$.disk', json('{\"no_disk\": {\"why\": \"it is a \
+             version 4 CHD, and only a version 5 CHD can match a disk; update it outside Stage Select, with chdman \
+             copy, then audit again\"}}')), state = 'unsupported', reason = 'it is a version 4 CHD' \
+             WHERE name = 'blaster/blaster.chd'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(refused, 1);
+    drop(db);
+
+    env.scan();
+
+    let item = env.item("blaster/blaster.chd");
+    assert_eq!(item.state, ItemState::Assessed, "{item:#?}");
+    assert!(matches!(
+        item.assessment.proposal,
+        Some(Proposal::SourceSet {
+            need: Need::Missing,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_version_4_disk_an_earlier_release_found_unmatched_is_proven_by_the_next_incremental_audit() {
+    let (bytes, sha1) = v4_chd();
+    let scratch = tempfile::tempdir().unwrap();
+    let env = Env::new(
+        scratch.path().join("no-chdman"),
+        &[("blaster", "", disk("blaster", &sha1))],
+    );
+    write_file(&env.set().join("blaster/blaster.chd"), &bytes);
+    env.audit(AuditEvidence::Full);
+    // As a release before version 4 CHDs were disks left it: no read of it kept, only its stamp, as unreadable.
+    let db = rusqlite::Connection::open(env.store.dir().join("stage-select.sqlite")).unwrap();
+    let forgotten = db
+        .execute(
+            "DELETE FROM payload_reads WHERE path = 'blaster/blaster.chd'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(forgotten, 1);
+    db.execute(
+        "UPDATE audit_stamps SET unreadable = 1 WHERE path = 'blaster/blaster.chd'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    let after = env.audit(AuditEvidence::Incremental);
+
+    let e = entry(&after, "blaster/blaster.chd");
+    assert_eq!(e.finding, Finding::Matched, "{e:#?}");
+    let evidence = e.evidence.as_ref().unwrap();
+    assert_eq!(evidence.level, EvidenceLevel::Payload);
+    assert_eq!(evidence.reused, None, "it was read, not carried forward");
+    assert_eq!(status(&after, "blaster"), GameStatus::Complete);
+}
+
 /// Copies the files of the folder `from` into `to`.
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();

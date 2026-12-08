@@ -1238,7 +1238,7 @@ fn assess(store: &Store, matcher: &Matcher, name: &str, read: &ItemRead) -> Resu
         });
     }
     let archive = probe.zip || probe.sevenz;
-    // A CHD of a folder of Disks matches only by the combined SHA-1 chdman verified, and only its family's Disks; one
+    // A CHD of a folder of Disks matches only by the combined SHA-1 its read verified, and only its family's Disks; one
     // that wasn't verified, or can match none, stays put with why.
     let matches = match &read.disk {
         Some(DiskRead::Verified { sha1 }) => matcher.disk_matches(name, sha1)?,
@@ -1910,12 +1910,14 @@ impl Store {
                 Some(matcher) => matcher,
                 None => matcher.insert(Matcher::load(self)?),
             };
-            // A ListXML read as MAME's before HBMAME's was refused is read again, to be refused.
+            // A ListXML read as MAME's before HBMAME's was refused is read again, to be refused. So is a CHD read as
+            // no Disk, which costs a header read: a release before ADR 0035 refused a version 4 CHD that is one now.
             let reused = existing
                 .read
                 .clone()
                 .filter(|_| existing.hashed.as_ref().map(stamp) == Some(stamp(&seen)))
-                .filter(|read| !read.dat.as_ref().is_some_and(ReadDat::is_hbmame));
+                .filter(|read| !read.dat.as_ref().is_some_and(ReadDat::is_hbmame))
+                .filter(|read| !matches!(read.disk, Some(DiskRead::NoDisk { .. })));
             let (read, fresh) = match reused {
                 Some(read) => (read, false),
                 None => {
