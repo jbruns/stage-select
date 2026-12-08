@@ -107,11 +107,6 @@ impl Env {
         Env { tmp, store }
     }
 
-    /// Finds chdman at `chdman` from now on, as when the Operator corrects its path.
-    fn use_chdman(&mut self, chdman: &Path) {
-        self.store.use_chdman(Some(chdman.to_path_buf()));
-    }
-
     fn set(&self) -> PathBuf {
         self.tmp.path().join("roots/sets/mame")
     }

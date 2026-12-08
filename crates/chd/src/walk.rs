@@ -106,12 +106,13 @@ impl Kept {
 }
 
 enum Map<'s, S> {
+    /// Each cursor holds its window of the map, and its parameters their decoding tables, so they are boxed.
     Compressed {
-        pass: V5Map<'s, S>,
+        pass: Box<V5Map<'s, S>>,
         /// A second cursor, to find an earlier hunk's entry from the checkpoint before it.
-        aside: V5Map<'s, S>,
+        aside: Box<V5Map<'s, S>>,
         checkpoints: Vec<State>,
-        params: V5Params,
+        params: Box<V5Params>,
     },
     Fixed(FixedMap<'s, S>),
 }
@@ -166,10 +167,10 @@ impl<'s, S: Source> Walker<'s, S> {
                 let params =
                     V5Params::read(src, header.map_offset, hunks, hunk_bytes, header.unit_bytes)?;
                 Map::Compressed {
-                    pass: V5Map::new(src, &params, true),
-                    aside: V5Map::new(src, &params, false),
+                    pass: Box::new(V5Map::new(src, &params, true)),
+                    aside: Box::new(V5Map::new(src, &params, false)),
                     checkpoints: Vec::new(),
-                    params,
+                    params: Box::new(params),
                 }
             }
             (5, false) => Map::Fixed(FixedMap::v5(src, header.map_offset, hunks, hunk_bytes)),
