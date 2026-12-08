@@ -2,7 +2,7 @@
 """Generate synthetic inputs for the #514 prototype comparison (never commit the outputs).
 
   gen.py hd   OUT.img GIB      sparse hard-disk image with scattered random and repeated blocks
-  gen.py cd   OUTDIR           cue/bin with a data track and an audio track
+  gen.py cd   OUTDIR [SCALE]   cue/bin with a data track and an audio track
   gen.py v4   IN.img OUT.chd   hand-written CHD v4 (zlib) from a raw image: compressed,
                                uncompressed, mini and self hunks, CRC32s, GDDD metadata
 """
@@ -62,10 +62,10 @@ def hd(out, gib):
                                          int(8000 * math.sin((n * 1024 + k) / 53.0))) for k in range(1024)))
 
 
-def cd(outdir):
+def cd(outdir, scale=1):
     os.makedirs(outdir, exist_ok=True)
     rnd = random.Random(1514)
-    data_frames, audio_frames = 9000, 12000
+    data_frames, audio_frames = 9000 * scale, 12000 * scale
     with open(os.path.join(outdir, "cd.bin"), "wb") as f:
         for i in range(data_frames):
             if i % 7 == 0:
@@ -78,7 +78,7 @@ def cd(outdir):
                 body = bytes([i % 7]) * 2352
             f.write(body[:2352])
         for i in range(audio_frames):
-            if 4000 <= i < 5000:
+            if 4000 <= i % 12000 < 5000:
                 f.write(bytes(2352))  # silence
                 continue
             f.write(b"".join(struct.pack("<hh", int(9000 * math.sin((i * 588 + k) / 23.0)),
@@ -138,6 +138,6 @@ if __name__ == "__main__":
     if cmd == "hd":
         hd(sys.argv[2], int(sys.argv[3]))
     elif cmd == "cd":
-        cd(sys.argv[2])
+        cd(sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 1)
     elif cmd == "v4":
         v4(sys.argv[2], sys.argv[3])

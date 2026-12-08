@@ -22,6 +22,10 @@ memory whatever its hunk count, and how fast?
   an 8-bit lookup. Nothing of chd-rs's `Map` or `Chd` is used.
 - Each stored hunk's CRC is checked (CRC16 for v5, CRC32 for v3/v4 unless the entry says it has
   none), as chdman does.
+- **`--threads N`** (within one CHD): the calling thread decodes the map and decides cache
+  hits, misses and slots; N workers read and decompress stored hunks; one hasher thread hashes
+  hunks in order and keeps the cache slots. At most 4N+4 hunk buffers are in flight.
+  `--jobs N` instead verifies N CHDs at once, each on its own thread(s).
 - Not covered: parents (reported `skipped: has a parent`), CHD v1/v2 (`skipped`).
 
 ## Run
@@ -31,14 +35,16 @@ cargo build --release                       # macOS
 CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
   cargo build --release --target x86_64-unknown-linux-musl   # static Linux binary
 
-chd-compact verify [--jobs N] [--list FILE | PATH...]
+chd-compact verify [--jobs N] [--threads N] [--list FILE | PATH...]
 chd-compact stats PATH...
 ```
 
 `verify` opens each CHD read-only and prints one tab-separated line per CHD: path, version, hunk
 count, hunk bytes, codecs, result (`ok`, `mismatch raw`, `mismatch overall`, `skipped: …`,
 `error: …`), stored and computed raw SHA-1, seconds, logical MB/s, the process's peak resident
-memory so far (`VmHWM`, Linux only; 0 elsewhere), self-reference cache misses and checkpoints.
+memory so far (`VmHWM`, Linux only; 0 elsewhere), threads, self-reference cache misses,
+checkpoints, and seconds spent in map decode, file reads, decompression, CRC, SHA-1 and copying
+(read/decomp/crc are only timed with one thread).
 Then a `TOTAL` line.
 
 `stats` walks only the map: entries by type and codec, distinct self-reference targets, how far

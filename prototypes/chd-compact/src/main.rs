@@ -499,35 +499,7 @@ fn open_map<'f>(file: &'f File, info: &Info, crc: bool) -> R<MapKind<'f>> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Small LRU of decompressed hunks, keyed by hunk number.
-
-struct Lru {
-    keys: Vec<(u64, u64)>, // (hunk, last use); u64::MAX = empty
-    data: Vec<u8>,
-    hb: usize,
-    clock: u64,
-}
-
-impl Lru {
-    fn new(k: usize, hb: usize) -> Self {
-        Lru { keys: vec![(u64::MAX, 0); k.max(1)], data: vec![0; k.max(1) * hb], hb, clock: 0 }
-    }
-    fn get(&mut self, h: u64) -> Option<&[u8]> {
-        self.clock += 1;
-        let i = self.keys.iter().position(|k| k.0 == h)?;
-        self.keys[i].1 = self.clock;
-        Some(&self.data[i * self.hb..(i + 1) * self.hb])
-    }
-    fn put(&mut self, h: u64, d: &[u8]) {
-        self.clock += 1;
-        let i = match self.keys.iter().position(|k| k.0 == h) {
-            Some(i) => i,
-            None => (0..self.keys.len()).min_by_key(|&i| self.keys[i].1).unwrap(),
-        };
-        self.keys[i] = (h, self.clock);
-        self.data[i * self.hb..(i + 1) * self.hb].copy_from_slice(d);
-    }
-}
+// LRU simulation for `stats`.
 
 /// Simulated LRU over hunk numbers only (for `stats`).
 struct LruSim {
@@ -569,6 +541,8 @@ struct Outcome {
     logical: u64,
     misses: u64,
     checkpoints: u64,
+    threads: usize,
+    times: Times,
 }
 
 fn hex(b: &[u8]) -> String {
@@ -585,11 +559,14 @@ struct Reader<'f> {
 
 impl<'f> Reader<'f> {
     /// Read a stored (non-reference) hunk into `out` and check its CRC.
-    fn load(&mut self, h: u64, e: &Ent, out: &mut [u8]) -> R<()> {
+    fn load(&mut self, h: u64, e: &Ent, out: &mut [u8], mut tm: Option<&mut Times>) -> R<()> {
+        let t0 = Instant::now();
+        let mut t1 = t0;
         match e.kind {
             Kind::Codec(i) => {
                 self.cbuf.resize(e.len as usize, 0);
                 self.file.read_exact_at(&mut self.cbuf, e.off)?;
+                t1 = Instant::now();
                 let c = self.codecs.get_mut(i as usize).and_then(|c| c.as_mut());
                 let Some(c) = c else { bail!("hunk {h}: codec slot {i} is empty") };
                 c.decompress(&self.cbuf, out).map_err(|err| E(format!("hunk {h}: {err}")))?;
@@ -599,6 +576,7 @@ impl<'f> Reader<'f> {
                     bail!("hunk {h}: uncompressed length {} is not the hunk size", e.len);
                 }
                 self.file.read_exact_at(out, e.off)?;
+                t1 = Instant::now();
             }
             Kind::Zero => out.fill(0),
             Kind::Mini => {
@@ -609,22 +587,28 @@ impl<'f> Reader<'f> {
             }
             Kind::SelfRef(_) | Kind::Parent => unreachable!(),
         }
+        let t2 = Instant::now();
         if let Some(crc) = e.crc {
             let ok = if self.v5 { CRC16.checksum(out) as u32 == crc } else { CRC32.checksum(out) == crc };
             if !ok {
                 bail!("hunk {h}: CRC mismatch");
             }
         }
+        if let Some(t) = tm.as_deref_mut() {
+            t.read += (t1 - t0).as_secs_f64();
+            t.decomp += (t2 - t1).as_secs_f64();
+            t.crc += t2.elapsed().as_secs_f64();
+        }
         Ok(())
     }
 }
 
-fn verify_one(path: &Path) -> Outcome {
+fn verify_one(path: &Path, threads: usize) -> Outcome {
     let start = Instant::now();
     let mut o = Outcome {
         path: path.to_owned(), version: 0, hunks: 0, hunk_bytes: 0, codecs: String::new(),
         result: String::new(), stored: "-".into(), computed: "-".into(), secs: 0.0, logical: 0,
-        misses: 0, checkpoints: 0,
+        misses: 0, checkpoints: 0, threads, times: Times::default(),
     };
     if let Err(E(msg)) = verify_inner(path, &mut o) {
         o.result = match msg.strip_prefix("skip:") {
@@ -655,95 +639,38 @@ fn verify_inner(path: &Path, o: &mut Outcome) -> R<()> {
         bail!("skip:has a parent");
     }
 
-    let mut map = open_map(&file, &info, true)?;
-    let mut rd = Reader {
+    let map = open_map(&file, &info, true)?;
+    let make_reader = || Reader {
         file: &file,
         codecs: info.codecs.iter().map(|&c| if c == 0 && !legacy { None } else { make_codec(c, legacy, info.hunk_bytes).ok() }).collect(),
         cbuf: Vec::new(),
         v5: !legacy,
         hunk_bytes: info.hunk_bytes,
     };
-    let cp_every = env_usize("CHD_CP", 4096) as u64;
-    let mut cache = Lru::new(env_usize("CHD_CACHE", 16), info.hunk_bytes as usize);
-    let mut checkpoints: Vec<State> = Vec::new();
     // A second cursor over the v5 map, to resolve self references from a checkpoint.
-    let mut resolver = match &map {
+    let resolver = match &map {
         MapKind::V5C(_, p) => Some(V5Map::new(&file, p, info.hunk_bytes, info.unit_bytes, false)),
         _ => None,
     };
-    let mut buf = vec![0u8; info.hunk_bytes as usize];
-    let mut sha = Sha1::new();
-    let mut remaining = info.logical;
-
-    for hunk in 0..info.hunks {
-        let e = match &mut map {
-            MapKind::V5C(m, _) => {
-                if hunk % cp_every == 0 {
-                    checkpoints.push(m.snapshot());
-                }
-                m.next_entry()?
-            }
-            MapKind::Fixed(m) => m.next(hunk)?,
-        };
-        match e.kind {
-            Kind::Parent => bail!("skip:has a parent reference"),
-            Kind::SelfRef(target) => {
-                if let Some(d) = cache.get(target) {
-                    buf.copy_from_slice(d);
-                } else {
-                    o.misses += 1;
-                    // Follow the reference (and any chain) to a stored hunk.
-                    let (mut t, mut depth) = (target, 0);
-                    let te = loop {
-                        if t >= hunk {
-                            bail!("hunk {hunk}: self reference forward to {t}");
-                        }
-                        let te = match (&map, resolver.as_mut()) {
-                            (MapKind::V5C(..), Some(r)) => {
-                                r.restore(checkpoints[(t / cp_every) as usize]);
-                                while r.s.hunk < t {
-                                    r.next_entry()?;
-                                }
-                                r.next_entry()?
-                            }
-                            (MapKind::Fixed(m), _) => {
-                                let mut raw = [0u8; 16];
-                                m.raw_direct(t, &mut raw)?;
-                                m.decode(&raw[..m.entry_bytes])?
-                            }
-                            _ => unreachable!(),
-                        };
-                        match te.kind {
-                            Kind::SelfRef(n) if depth < 16 => {
-                                t = n;
-                                depth += 1;
-                            }
-                            Kind::SelfRef(_) => bail!("hunk {hunk}: self reference chain too long"),
-                            Kind::Parent => bail!("skip:has a parent reference"),
-                            _ => break te,
-                        }
-                    };
-                    rd.load(t, &te, &mut buf)?;
-                    cache.put(target, &buf);
-                }
-            }
-            _ => {
-                rd.load(hunk, &e, &mut buf)?;
-                cache.put(hunk, &buf);
-            }
-        }
-        let n = remaining.min(buf.len() as u64) as usize;
-        sha.update(&buf[..n]);
-        remaining -= n as u64;
-    }
-    o.checkpoints = checkpoints.len() as u64;
-    if let MapKind::V5C(m, p) = &mut map {
+    let k = env_usize("CHD_CACHE", 16).max(1);
+    let mut dec = Decoder {
+        map, resolver, checkpoints: Vec::new(), cp_every: env_usize("CHD_CP", 4096) as u64,
+        keys: LruKeys::new(k), misses: 0,
+    };
+    let sha = if o.threads <= 1 {
+        verify_single(&mut dec, make_reader(), &info, k, &mut o.times)?
+    } else {
+        verify_threaded(&mut dec, &make_reader, &info, k, o.threads, &mut o.times)?
+    };
+    o.misses = dec.misses;
+    o.checkpoints = dec.checkpoints.len() as u64;
+    if let MapKind::V5C(m, p) = &mut dec.map {
         let crc = m.crc.take().unwrap().finalize();
         if crc != p.map_crc {
             bail!("map CRC mismatch");
         }
     }
-    let computed: [u8; 20] = sha.finalize().into();
+    let computed: [u8; 20] = sha;
     o.computed = hex(&computed);
     // chdman refuses these (uncompressed CHDs carry no SHA-1); we still read every hunk.
     let Some(stored) = stored else { bail!("skip:no SHA-1 in the header (data read; computed SHA-1 shown)") };
@@ -793,6 +720,287 @@ fn verify_inner(path: &Path, o: &mut Outcome) -> R<()> {
     Ok(())
 }
 
+#[derive(Default, Clone, Copy)]
+struct Times {
+    map: f64,
+    read: f64,
+    decomp: f64,
+    crc: f64,
+    sha: f64,
+    copy: f64,
+}
+
+/// LRU bookkeeping over hunk numbers; the hunk data lives in slots owned by whoever hashes.
+/// The decoder decides hits, misses and slots, so a pipelined hasher needs no lookups.
+struct LruKeys {
+    keys: Vec<(u64, u64)>,
+    clock: u64,
+}
+
+impl LruKeys {
+    fn new(k: usize) -> Self {
+        LruKeys { keys: vec![(u64::MAX, 0); k], clock: 0 }
+    }
+    fn get(&mut self, h: u64) -> Option<usize> {
+        self.clock += 1;
+        let i = self.keys.iter().position(|k| k.0 == h)?;
+        self.keys[i].1 = self.clock;
+        Some(i)
+    }
+    fn put(&mut self, h: u64) -> usize {
+        self.clock += 1;
+        let i = match self.keys.iter().position(|k| k.0 == h) {
+            Some(i) => i,
+            None => (0..self.keys.len()).min_by_key(|&i| self.keys[i].1).unwrap(),
+        };
+        self.keys[i] = (h, self.clock);
+        i
+    }
+}
+
+/// What the hasher does for one hunk, in order: hash a stored hunk once it is loaded (and keep
+/// it in `slot`), or hash the hunk already in `slot`.
+enum Item {
+    Load { hunk: u64, ent: Ent, slot: usize },
+    Hit { slot: usize },
+}
+
+struct Decoder<'f> {
+    map: MapKind<'f>,
+    resolver: Option<V5Map<'f>>,
+    checkpoints: Vec<State>,
+    cp_every: u64,
+    keys: LruKeys,
+    misses: u64,
+}
+
+impl<'f> Decoder<'f> {
+    fn next(&mut self, hunk: u64) -> R<Item> {
+        let e = match &mut self.map {
+            MapKind::V5C(m, _) => {
+                if hunk % self.cp_every == 0 {
+                    self.checkpoints.push(m.snapshot());
+                }
+                m.next_entry()?
+            }
+            MapKind::Fixed(m) => m.next(hunk)?,
+        };
+        let target = match e.kind {
+            Kind::Parent => bail!("skip:has a parent reference"),
+            Kind::SelfRef(t) => t,
+            _ => return Ok(Item::Load { hunk, ent: e, slot: self.keys.put(hunk) }),
+        };
+        if let Some(slot) = self.keys.get(target) {
+            return Ok(Item::Hit { slot });
+        }
+        self.misses += 1;
+        // Follow the reference (and any chain) to a stored hunk.
+        let (mut t, mut depth) = (target, 0);
+        loop {
+            if t >= hunk {
+                bail!("hunk {hunk}: self reference forward to {t}");
+            }
+            let te = match (&self.map, self.resolver.as_mut()) {
+                (MapKind::V5C(..), Some(r)) => {
+                    r.restore(self.checkpoints[(t / self.cp_every) as usize]);
+                    while r.s.hunk < t {
+                        r.next_entry()?;
+                    }
+                    r.next_entry()?
+                }
+                (MapKind::Fixed(m), _) => {
+                    let mut raw = [0u8; 16];
+                    m.raw_direct(t, &mut raw)?;
+                    m.decode(&raw[..m.entry_bytes])?
+                }
+                _ => unreachable!(),
+            };
+            match te.kind {
+                Kind::SelfRef(n) if depth < 16 => {
+                    t = n;
+                    depth += 1;
+                }
+                Kind::SelfRef(_) => bail!("hunk {hunk}: self reference chain too long"),
+                Kind::Parent => bail!("skip:has a parent reference"),
+                _ => return Ok(Item::Load { hunk: t, ent: te, slot: self.keys.put(target) }),
+            }
+        }
+    }
+}
+
+fn hash_part(sha: &mut Sha1, remaining: &mut u64, data: &[u8]) {
+    let n = (*remaining).min(data.len() as u64) as usize;
+    sha.update(&data[..n]);
+    *remaining -= n as u64;
+}
+
+fn verify_single(dec: &mut Decoder, mut rd: Reader, info: &Info, k: usize, tm: &mut Times) -> R<[u8; 20]> {
+    let hb = info.hunk_bytes as usize;
+    let mut cache = vec![0u8; k * hb];
+    let mut buf = vec![0u8; hb];
+    let mut sha = Sha1::new();
+    let mut remaining = info.logical;
+    for hunk in 0..info.hunks {
+        let t0 = Instant::now();
+        let item = dec.next(hunk)?;
+        tm.map += t0.elapsed().as_secs_f64();
+        match item {
+            Item::Load { hunk: h, ent, slot } => {
+                rd.load(h, &ent, &mut buf, Some(tm))?;
+                let t0 = Instant::now();
+                cache[slot * hb..(slot + 1) * hb].copy_from_slice(&buf);
+                let t1 = Instant::now();
+                hash_part(&mut sha, &mut remaining, &buf);
+                tm.copy += (t1 - t0).as_secs_f64();
+                tm.sha += t1.elapsed().as_secs_f64();
+            }
+            Item::Hit { slot } => {
+                let t0 = Instant::now();
+                hash_part(&mut sha, &mut remaining, &cache[slot * hb..(slot + 1) * hb]);
+                tm.sha += t0.elapsed().as_secs_f64();
+            }
+        }
+    }
+    Ok(sha.finalize().into())
+}
+
+/// One CHD on several threads: this thread decodes the map and hands stored hunks to
+/// `threads` decompress workers; one hasher thread consumes the hunks in order. At most
+/// 4 * threads + 4 hunk buffers are in flight.
+fn verify_threaded<'f>(
+    dec: &mut Decoder<'f>,
+    make_reader: &(dyn Fn() -> Reader<'f> + Sync),
+    info: &Info,
+    k: usize,
+    threads: usize,
+    tm: &mut Times,
+) -> R<[u8; 20]> {
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
+    let hb = info.hunk_bytes as usize;
+    let failed = AtomicBool::new(false);
+    let (job_tx, job_rx) = mpsc::channel::<(u64, u64, Ent, Vec<u8>)>();
+    let job_rx = Mutex::new(job_rx);
+    let (data_tx, data_rx) = mpsc::channel::<(u64, Option<String>, Vec<u8>)>();
+    let (item_tx, item_rx) = mpsc::sync_channel::<Vec<(u64, Option<usize>, usize)>>(64);
+    let (free_tx, free_rx) = mpsc::channel::<Vec<u8>>();
+    for _ in 0..4 * threads + 4 {
+        free_tx.send(vec![0u8; hb]).unwrap();
+    }
+    let logical = info.logical;
+    let mut dec_err: Option<E> = None;
+    let (sha, hash_err, sha_secs, copy_secs) = std::thread::scope(|sc| {
+        for _ in 0..threads {
+            let data_tx = data_tx.clone();
+            let job_rx = &job_rx;
+            sc.spawn(move || {
+                let mut rd = make_reader();
+                loop {
+                    let job = job_rx.lock().unwrap().recv();
+                    let Ok((seq, h, ent, mut buf)) = job else { break };
+                    let r = rd.load(h, &ent, &mut buf, None).err().map(|e| e.0);
+                    if data_tx.send((seq, r, buf)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(data_tx);
+        let failed = &failed;
+        let hasher = sc.spawn(move || {
+            let mut cache = vec![0u8; k * hb];
+            let mut pending: HashMap<u64, (Option<String>, Vec<u8>)> = HashMap::new();
+            let mut sha = Sha1::new();
+            let mut remaining = logical;
+            let mut err: Option<String> = None;
+            let (mut sha_s, mut copy_s) = (0.0, 0.0);
+            // (seq, Some(slot) = loaded hunk to keep in slot | None = hit, slot)
+            for (seq, load, slot) in item_rx.into_iter().flatten() {
+                if load.is_some() {
+                    let (e, buf) = loop {
+                        if let Some(x) = pending.remove(&seq) {
+                            break x;
+                        }
+                        match data_rx.recv() {
+                            Ok((s, e, b)) => {
+                                pending.insert(s, (e, b));
+                            }
+                            Err(_) => break (Some("worker gone".into()), vec![0u8; hb]),
+                        }
+                    };
+                    if err.is_none() {
+                        if let Some(e) = e {
+                            err = Some(e);
+                            failed.store(true, Ordering::Relaxed);
+                        } else {
+                            let t0 = Instant::now();
+                            cache[slot * hb..(slot + 1) * hb].copy_from_slice(&buf);
+                            let t1 = Instant::now();
+                            hash_part(&mut sha, &mut remaining, &buf);
+                            copy_s += (t1 - t0).as_secs_f64();
+                            sha_s += t1.elapsed().as_secs_f64();
+                        }
+                    }
+                    let _ = free_tx.send(buf);
+                } else if err.is_none() {
+                    let t0 = Instant::now();
+                    hash_part(&mut sha, &mut remaining, &cache[slot * hb..(slot + 1) * hb]);
+                    sha_s += t0.elapsed().as_secs_f64();
+                }
+            }
+            let out: [u8; 20] = sha.finalize().into();
+            (out, err, sha_s, copy_s)
+        });
+        let mut batch = Vec::with_capacity(4096);
+        for hunk in 0..info.hunks {
+            if batch.len() >= 4096 {
+                let _ = item_tx.send(std::mem::replace(&mut batch, Vec::with_capacity(4096)));
+            }
+            if failed.load(Ordering::Relaxed) {
+                break;
+            }
+            let t0 = Instant::now();
+            let item = dec.next(hunk);
+            tm.map += t0.elapsed().as_secs_f64();
+            match item {
+                Ok(Item::Load { hunk: h, ent, slot }) => {
+                    // Items go to the hasher in batches; flush before waiting for a buffer,
+                    // since the hasher frees buffers only as it reaches their items.
+                    let buf = match free_rx.try_recv() {
+                        Ok(b) => b,
+                        Err(_) => {
+                            let _ = item_tx.send(std::mem::take(&mut batch));
+                            let Ok(b) = free_rx.recv() else { break };
+                            b
+                        }
+                    };
+                    let _ = job_tx.send((hunk, h, ent, buf));
+                    batch.push((hunk, Some(slot), slot));
+                }
+                Ok(Item::Hit { slot }) => batch.push((hunk, None, slot)),
+                Err(e) => {
+                    dec_err = Some(e);
+                    break;
+                }
+            }
+        }
+        let _ = item_tx.send(batch);
+        drop(job_tx);
+        drop(item_tx);
+        hasher.join().unwrap()
+    });
+    tm.sha = sha_secs;
+    tm.copy = copy_secs;
+    if let Some(e) = dec_err {
+        return Err(e);
+    }
+    if let Some(e) = hash_err {
+        return Err(E(e));
+    }
+    Ok(sha)
+}
+
 fn peak_rss_mib() -> f64 {
     std::fs::read_to_string("/proc/self/status")
         .ok()
@@ -805,7 +1013,7 @@ fn peak_rss_mib() -> f64 {
         .unwrap_or(0.0)
 }
 
-fn cmd_verify(paths: Vec<PathBuf>, jobs: usize) {
+fn cmd_verify(paths: Vec<PathBuf>, jobs: usize, threads: usize) {
     let wall = Instant::now();
     let next = AtomicUsize::new(0);
     let results = Mutex::new(Vec::new());
@@ -814,12 +1022,13 @@ fn cmd_verify(paths: Vec<PathBuf>, jobs: usize) {
             sc.spawn(|| loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
                 let Some(p) = paths.get(i) else { break };
-                let o = verify_one(p);
+                let o = verify_one(p, threads);
                 let mbs = if o.secs > 0.0 { o.logical as f64 / 1e6 / o.secs } else { 0.0 };
                 let line = format!(
-                    "{}\tv{}\thunks={}\thunk_bytes={}\tcodecs={}\t{}\tstored={}\tcomputed={}\t{:.2}s\t{:.1}MB/s\tpeak_rss={:.1}MiB\tmisses={}\tcheckpoints={}",
+                    "{}\tv{}\thunks={}\thunk_bytes={}\tcodecs={}\t{}\tstored={}\tcomputed={}\t{:.2}s\t{:.1}MB/s\tpeak_rss={:.1}MiB\tthreads={}\tmisses={}\tcheckpoints={}\ttimes(s): map={:.2} read={:.2} decomp={:.2} crc={:.2} sha1={:.2} copy={:.2}",
                     o.path.display(), o.version, o.hunks, o.hunk_bytes, o.codecs, o.result,
-                    o.stored, o.computed, o.secs, mbs, peak_rss_mib(), o.misses, o.checkpoints
+                    o.stored, o.computed, o.secs, mbs, peak_rss_mib(), o.threads, o.misses, o.checkpoints,
+                    o.times.map, o.times.read, o.times.decomp, o.times.crc, o.times.sha, o.times.copy
                 );
                 {
                     let mut out = std::io::stdout().lock();
@@ -838,8 +1047,8 @@ fn cmd_verify(paths: Vec<PathBuf>, jobs: usize) {
     let logical: u64 = r.iter().map(|o| o.logical).sum();
     let secs = wall.elapsed().as_secs_f64();
     println!(
-        "TOTAL\tchds={}\tok={}\tmismatches={}\tskipped={}\terrors={}\twall={:.2}s\tlogical={:.1}GB\t{:.1}MB/s\tjobs={}\tpeak_rss={:.1}MiB",
-        r.len(), ok, mism, skip, err, secs, logical as f64 / 1e9, logical as f64 / 1e6 / secs, jobs, peak_rss_mib()
+        "TOTAL\tchds={}\tok={}\tmismatches={}\tskipped={}\terrors={}\twall={:.2}s\tlogical={:.1}GB\t{:.1}MB/s\tjobs={}\tthreads={}\tpeak_rss={:.1}MiB",
+        r.len(), ok, mism, skip, err, secs, logical as f64 / 1e9, logical as f64 / 1e6 / secs, jobs, threads, peak_rss_mib()
     );
 }
 
@@ -943,7 +1152,7 @@ fn stats_one(path: &Path) -> R<String> {
 // ---------------------------------------------------------------------------------------------
 
 fn usage() -> ! {
-    eprintln!("usage: chd-compact verify [--jobs N] [--list FILE | PATH...]\n       chd-compact stats PATH...\nenv: CHD_CP (checkpoint interval, 4096), CHD_CACHE (hunk LRU size, 16)");
+    eprintln!("usage: chd-compact verify [--jobs N] [--threads N] [--list FILE | PATH...]\n       chd-compact stats PATH...\nenv: CHD_CP (checkpoint interval, 4096), CHD_CACHE (hunk LRU size, 16)");
     std::process::exit(2);
 }
 
@@ -951,9 +1160,11 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let cmd = args.next().unwrap_or_else(|| usage());
     let mut jobs = 1;
+    let mut threads = 1;
     let mut paths: Vec<PathBuf> = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
+            "--threads" => threads = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage()),
             "--jobs" => jobs = args.next().and_then(|v| v.parse().ok()).unwrap_or_else(|| usage()),
             "--list" => {
                 let f = args.next().unwrap_or_else(|| usage());
@@ -971,7 +1182,7 @@ fn main() {
         }
     }
     match cmd.as_str() {
-        "verify" => cmd_verify(paths, jobs),
+        "verify" => cmd_verify(paths, jobs, threads),
         "stats" => {
             for p in paths {
                 match stats_one(&p) {
