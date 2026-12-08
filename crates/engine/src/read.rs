@@ -837,7 +837,7 @@ fn read_disk(file: &ToRead, how: How, jobs: Hand) -> FileRead {
     }
     let read_at = jiff::Timestamp::now();
     read.origin = Origin::Read(read_at);
-    let verified = verify_disk(&opened, how, jobs);
+    let verified = read_hunks(&opened, how, jobs);
     how.tally.file_read();
     // What was read through the descriptor is the file as it was opened, while it held still throughout.
     let still = stamp.is_some() && {
@@ -875,7 +875,7 @@ fn read_disk(file: &ToRead, how: How, jobs: Hand) -> FileRead {
 /// Proves the Disk's CHD `file` holds what its header says, by reading it (ADR 0035): this reader walks its map and
 /// reads each hunk's stored bytes, paid for under the Root's read cap, and hands them to a hash worker, which expands
 /// each, checks its CRC and hashes it, counting what it hashed. Returns its overall SHA-1, as hex.
-fn verify_disk(file: &File, how: How, jobs: Hand) -> Result<String, crate::chd::Unverified> {
+fn read_hunks(file: &File, how: How, jobs: Hand) -> Result<String, crate::chd::Unverified> {
     use crate::chd::{DiskFile, Unverified, unverified};
     let source = DiskFile {
         file,

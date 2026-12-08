@@ -111,7 +111,7 @@ impl HeaderRefusal {
                  Stage Select, with chdman copy, then audit again"
             ),
             HeaderRefusal::Version(version) => format!(
-                "it is a version {version} CHD, which this Stage Select doesn't read; only a version 4 or 5 CHD can \
+                "it is a version {version} CHD, which Stage Select doesn't read yet; only a version 4 or 5 CHD can \
                  match a disk"
             ),
             refusal => refusal.why(),
@@ -186,13 +186,12 @@ impl stage_select_chd::Source for DiskFile<'_> {
 pub(crate) fn unverified(failure: stage_select_chd::Failure) -> Unverified {
     use stage_select_chd::Failure;
     match failure {
-        Failure::Io(e) if crate::meter::is_cancelled(&e) => {
+        Failure::Io(ref e) if !crate::meter::is_cancelled(e) => {
+            Unverified::Unchecked(failure.why())
+        }
+        Failure::Io(_) | Failure::Cancelled => {
             Unverified::Unchecked("you cancelled it before its CHD was read".into())
         }
-        Failure::Cancelled => {
-            Unverified::Unchecked("you cancelled it before its CHD was read".into())
-        }
-        Failure::Io(_) => Unverified::Unchecked(failure.why()),
         Failure::Damaged(_) | Failure::Unsupported(_) | Failure::NoSha1 | Failure::Mismatch(_) => {
             Unverified::Refuted(failure.why())
         }

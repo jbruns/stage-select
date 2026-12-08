@@ -378,12 +378,15 @@ impl<'s, S: Source> Walker<'s, S> {
     }
 }
 
+/// Why hunk `hunk`, which refers to a parent CHD, can't be read: the walker refuses a CHD with a parent before it reads
+/// a hunk, so one that refers to a parent all the same is damaged.
 fn parent(hunk: u64) -> Failure {
     Failure::Damaged(format!(
         "hunk {hunk} refers to a parent CHD its header doesn't name"
     ))
 }
 
+/// `bytes` as lowercase hex.
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

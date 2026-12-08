@@ -80,7 +80,7 @@ pub enum Failure {
 }
 
 impl Failure {
-    /// Why it isn't verified, as a clause about the file: "its CHD ...".
+    /// Why it isn't verified, as a clause about the file: "its CHD ...", or for a mismatch "its data ...".
     pub fn why(&self) -> String {
         match self {
             Failure::Io(e) => format!("its CHD can't be read: {e}"),

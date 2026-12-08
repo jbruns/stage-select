@@ -5,7 +5,7 @@ use std::path::Path;
 
 use sha1::{Digest, Sha1};
 
-use crate::{assert_verifies, chdman, noise, ours, run};
+use crate::{assert_verifies, chdman, header, noise, ours, run};
 use stage_select_chd::Failure;
 use stage_select_test_fixtures::chd::{avi, cd, hard_disk};
 
@@ -103,6 +103,51 @@ fn an_uncompressed_chd_records_no_sha1_so_it_is_never_verified() {
     let (verified, hashed) = ours(&dir.path().join("hd.chd"));
     assert!(matches!(verified, Err(Failure::NoSha1)), "{verified:?}");
     assert_eq!(hashed, 0, "nothing is read to no purpose");
+}
+
+#[test]
+fn an_uncompressed_chd_given_its_compressed_twins_sha1s_verifies_through_its_uncompressed_map() {
+    let Some(chdman) = chdman() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("hd.img"), hard_disk(8192)).unwrap();
+    run(
+        &chdman,
+        dir.path(),
+        &[
+            "createraw",
+            "-i",
+            "hd.img",
+            "-o",
+            "c.chd",
+            "-hs",
+            "512",
+            "-us",
+            "512",
+        ],
+    );
+    run(
+        &chdman,
+        dir.path(),
+        &["copy", "-i", "c.chd", "-o", "u.chd", "-c", "none"],
+    );
+    // chdman records no SHA-1 in an uncompressed CHD: the same data's, from its compressed twin, make one that has
+    // something to verify, read through an uncompressed map.
+    let twin = std::fs::read(dir.path().join("c.chd")).unwrap();
+    let mut bytes = std::fs::read(dir.path().join("u.chd")).unwrap();
+    bytes[64..104].copy_from_slice(&twin[64..104]);
+    std::fs::write(dir.path().join("u.chd"), &bytes).unwrap();
+    assert!(!header(&dir.path().join("u.chd")).compressed());
+    assert_verifies(&dir.path().join("u.chd"));
+
+    // A byte of its data changed is a mismatch, once every hunk is read: its map records no CRC to fail first.
+    let at = bytes.len() / 2;
+    bytes[at] ^= 0x5a;
+    std::fs::write(dir.path().join("u.chd"), &bytes).unwrap();
+    let (verified, _) = ours(&dir.path().join("u.chd"));
+    assert!(
+        matches!(verified, Err(Failure::Mismatch(_))),
+        "{verified:?}"
+    );
 }
 
 fn cd_case(codecs: Option<&str>, used: &[&str]) {

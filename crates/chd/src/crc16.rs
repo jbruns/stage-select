@@ -26,10 +26,12 @@ const TABLE: [u16; 256] = {
 pub struct Crc16(u16);
 
 impl Crc16 {
+    /// A CRC with nothing added yet.
     pub fn new() -> Crc16 {
         Crc16(0xffff)
     }
 
+    /// Adds `bytes`.
     pub fn update(&mut self, bytes: &[u8]) {
         let mut crc = self.0;
         for &b in bytes {
@@ -38,6 +40,7 @@ impl Crc16 {
         self.0 = crc;
     }
 
+    /// The CRC of every byte added.
     pub fn finish(self) -> u16 {
         self.0
     }

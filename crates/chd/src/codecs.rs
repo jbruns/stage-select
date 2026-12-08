@@ -91,6 +91,7 @@ impl Codec {
     }
 }
 
+/// Why a CHD whose header names codec `name`, which this reader doesn't know, isn't read: never guessed at.
 fn unknown(name: &str) -> Failure {
     Failure::Unsupported(format!(
         "it is compressed with a codec Stage Select doesn't read ({name})"
