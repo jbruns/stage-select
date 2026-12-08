@@ -264,6 +264,10 @@ pub fn stale_causes(stale: &[SourceSetStale]) -> Vec<(StaleCause, String)> {
                     n => format!("{n} kept files restored"),
                 },
             ),
+            SourceSetStale::EarlierReport { .. } => (
+                StaleCause::EarlierReport,
+                "Audited by an earlier version: audit again".to_string(),
+            ),
         })
         .collect()
 }
@@ -799,6 +803,7 @@ mod tests {
             games: BTreeMap::new(),
             nothing_to_check_found: 0,
             pruned: false,
+            earlier_report: false,
             evidence: Default::default(),
             claimed: Some(0),
             warnings: BTreeMap::new(),

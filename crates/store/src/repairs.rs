@@ -1148,7 +1148,7 @@ impl Store {
             return Ok(Vec::new());
         };
         let incomplete = audit.games.get(&stage_select_api::GameStatus::Incomplete);
-        if audit.pruned || incomplete.is_none_or(|n| *n == 0) {
+        if audit.pruned || audit.earlier_report || incomplete.is_none_or(|n| *n == 0) {
             return Ok(Vec::new());
         }
         let bound: bool = self.read(|c| {
@@ -1299,6 +1299,12 @@ impl Store {
             .into_iter()
             .next()
             .ok_or_else(|| Error::Refused(format!("audit {name} before you repair it")))?;
+        if audit.earlier_report {
+            return Err(Error::Refused(crate::audits::audit_again_before(
+                name,
+                "repair it",
+            )));
+        }
         let audited: Option<String> = self.read(|c| {
             Ok(c.query_row(
                 "SELECT d.provider || '/' || d.name FROM audits a JOIN dat_revisions r ON r.id = a.dat_revision_id
@@ -5711,6 +5717,26 @@ pub(crate) fn audit_stamps(
             ))
         })?
         .collect::<rusqlite::Result<HashMap<_, _>>>()?)
+}
+
+/// The stamp Audit `audit` recorded for `path` when it read its payloads, by the stamps' primary key: one file's, as
+/// [`audit_stamps`] gives every one.
+pub(crate) fn audit_stamp(c: &Connection, audit: i64, path: &str) -> Result<Option<FileStamp>> {
+    Ok(c.query_row(
+        "SELECT dev, ino, size, mtime_ns, ctime_ns FROM audit_stamps
+         WHERE audit_id = ?1 AND unreadable = 0 AND path = ?2",
+        params![audit, path],
+        |r| {
+            Ok(FileStamp {
+                dev: r.get::<_, i64>(0)? as u64,
+                ino: r.get::<_, i64>(1)? as u64,
+                size: r.get::<_, i64>(2)? as u64,
+                mtime_ns: r.get::<_, i64>(3)? as i128,
+                ctime_ns: r.get::<_, i64>(4)? as i128,
+            })
+        },
+    )
+    .optional()?)
 }
 
 /// Whether the file seen as `seen` is still as `stamp` recorded it when its payloads were read.

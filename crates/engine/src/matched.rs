@@ -27,23 +27,28 @@ pub enum Payload {
 }
 
 impl Payload {
+    /// A read payload, with every checksum `sums` give.
+    pub fn read(sums: &Checksums) -> Payload {
+        Payload::Read {
+            size: sums.size,
+            crc: Some(sums.crc.to_ascii_lowercase()),
+            md5: Some(sums.md5.to_ascii_lowercase()),
+            sha1: Some(sums.sha1.to_ascii_lowercase()),
+            sha256: Some(sums.sha256.to_ascii_lowercase()),
+        }
+    }
+
     /// What the payload of `entry` is: as the ROMs it lists give it, each of which it matched, or, when it lists none,
-    /// as `read` gives it, the Audit's read of it. None for an Entry whose payload matches no ROM, and for one that
-    /// lists no ROM whose read isn't given.
-    pub fn of(dat: &Dat, entry: &Entry, read: Option<&Checksums>) -> Option<Payload> {
+    /// as `read` gives it, the Audit's read of it: its members' checksums, or a CHD's proved SHA-1. None for an Entry
+    /// whose payload matches no ROM, and for one that lists no ROM whose read isn't given.
+    pub fn of(dat: &Dat, entry: &Entry, read: Option<Payload>) -> Option<Payload> {
         if !matched(entry.finding) {
             return None;
         }
         let claim = (entry.evidence.as_ref()).is_some_and(|e| e.level == EvidenceLevel::Claim);
         let listed = listed(dat, entry);
         let Some(first) = listed.first() else {
-            return read.map(|sums| Payload::Read {
-                size: sums.size,
-                crc: Some(sums.crc.to_ascii_lowercase()),
-                md5: Some(sums.md5.to_ascii_lowercase()),
-                sha1: Some(sums.sha1.to_ascii_lowercase()),
-                sha256: Some(sums.sha256.to_ascii_lowercase()),
-            });
+            return read;
         };
         let lower = |s: &Option<String>| s.as_ref().map(|s| s.to_ascii_lowercase());
         // The first ROM listed that gives each checksum: every ROM listed agrees with the payload on each it gives.
@@ -354,7 +359,7 @@ impl<'d> Matches<'d> {
     pub fn new<'e>(
         dat: &'d Dat,
         entries: impl IntoIterator<Item = &'e Entry>,
-        read: impl Fn(&Entry) -> Option<&'e Checksums>,
+        read: impl Fn(&Entry) -> Option<Payload>,
     ) -> Self {
         let payloads = (entries.into_iter())
             .filter(|e| matched(e.finding))
@@ -525,10 +530,30 @@ mod tests {
             sha256: "00".into(),
             header: None,
         };
-        let read_only = Matches::new(&dat, [&e], |_| Some(&read));
+        let read_only = Matches::new(&dat, [&e], |_| Some(Payload::read(&read)));
         assert_eq!(games(&dat, read_only.roms(&e)), ["D"]);
         let unread = Matches::new(&dat, [&e], |_| None);
         assert!(unread.roms(&e).is_empty());
+    }
+
+    #[test]
+    fn a_chd_listing_no_disk_holds_the_disk_its_proved_sha1_gives() {
+        let xml = format!(
+            r#"<?xml version="1.0"?>
+<mame build="0.289">
+  <machine name="blaster"><description>B</description><disk name="blaster" sha1="{a}"/></machine>
+  <machine name="rival"><description>R</description><disk name="rival" sha1="{b}"/></machine>
+</mame>"#,
+            a = "a".repeat(40),
+            b = "b".repeat(40)
+        );
+        let dat = Dat::parse(xml.as_bytes(), std::path::Path::new("mame.xml")).unwrap();
+        let e = entry("blaster/rival.chd", Finding::Matched, &[], false);
+        let disk = Payload::Disk {
+            sha1: "b".repeat(40),
+        };
+        let matches = Matches::new(&dat, [&e], |_| Some(disk.clone()));
+        assert_eq!(games(&dat, matches.roms(&e)), ["rival"]);
     }
 
     #[test]

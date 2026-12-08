@@ -1,4 +1,4 @@
-//! The `stage-select.audit/1` Audit report (see GLOSSARY.md and ADR 0002).
+//! The `stage-select.audit/2` Audit report (see GLOSSARY.md and ADR 0002).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 
 /// The report shape this version writes: its name, then its version, which goes up with each breaking change
-/// (ADR 0028).
-pub const SCHEMA: &str = "stage-select.audit/1";
+/// (ADR 0028). Version 2 lists in an Entry's ROMs only those it Counts Towards, and names one Game for each ROM
+/// Available Elsewhere with how many more there are (ADR 0017's amendment of 2026-12-07).
+pub const SCHEMA: &str = "stage-select.audit/2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -357,7 +358,9 @@ pub struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub member: Option<String>,
     pub finding: Finding,
-    /// The ROMs this Entry's payload matches.
+    /// The ROMs this Entry Counts Towards, in DAT order: never every ROM its payload matches, which the DAT Revision
+    /// tells by its checksums (the engine's `matched` module). An Entry that matches a ROM but Counts Towards none, such
+    /// as one inside another Game's ZIP, lists none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roms: Vec<RomRef>,
     /// For a Conflicting or Mismatched Entry, the ROM its name gives.
@@ -451,12 +454,20 @@ pub fn games_found<'a>(
 }
 
 /// A Game's ROM present only inside other Games' ZIPs or folders: it doesn't count towards the Game's status, but a
-/// Repair may fill the Game from it.
+/// Repair may fill the Game from it. It names one of those Games and counts the rest, so that a ROM every Game of a
+/// large family lists is not followed by the whole family for each Game missing it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AvailableElsewhere {
     pub rom: String,
-    /// The Games whose ZIP or folder holds it, in DAT order.
-    pub games: Vec<String>,
+    /// The first Game, in DAT order, whose ZIP or folder holds it.
+    pub game: String,
+    /// How many other Games' ZIPs or folders hold it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub other_games: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A Dependency of a Game, with the Game Status the same Audit found for it. It is satisfied when that is Complete or

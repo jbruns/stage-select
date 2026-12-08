@@ -466,7 +466,7 @@ fn a_stored_audits_report_equals_the_stateless_audits_apart_from_times() {
         .iter()
         .find(|g| g.name == "Breakout (USA)")
         .unwrap();
-    assert_eq!(breakout.available_elsewhere[0].games, ["Pong (USA)"]);
+    assert_eq!(breakout.available_elsewhere[0].game, "Pong (USA)");
     let stateless = stage_select_engine::audit(&env.dat(2), &set).unwrap();
 
     let without_times = |report: &stage_select_engine::Report| {

@@ -257,7 +257,7 @@ struct Inputs {
     reread: HashMap<String, Option<FileStamp>>,
     /// The latest Audit's read of each file holding an Entry whose payload matched a ROM but that lists none, while it
     /// is the read on record ([`crate::audits::unlisted`]): what such an Entry holds.
-    reads: HashMap<String, crate::audits::MemberSums>,
+    reads: crate::audits::StampedReads,
     /// The games removed from the folder, and those this plan removes, with what becomes of their files.
     removed: BTreeMap<String, RemoveAction>,
     /// The games this plan removes that its Selection or Additions would otherwise build, so removing them leaves
@@ -359,6 +359,17 @@ fn load(
         )
         .optional()?,
     };
+    // Nothing is planned from an Audit made by an earlier version, whose Entries listed every ROM their payload
+    // matched (#499).
+    if let Some((id, ..)) = &audit
+        && !choices.remove_all
+        && crate::audits::is_earlier_report(c, *id)?
+    {
+        return Err(Error::Refused(crate::audits::audit_again_before(
+            &set.record.name,
+            "build",
+        )));
+    }
     let entries = match &audit {
         Some((id, audit_revision, _)) if *audit_revision == revision_id && !choices.remove_all => {
             let mut stmt = c.prepare(&format!(

@@ -34,7 +34,7 @@ pub(crate) const SET_QUERY: &str =
             ch.changed_at,
             (SELECT CASE WHEN u.audit_id = a.id THEN u.unconfirmed END FROM stat_walks u
              WHERE u.source_set_id = s.id ORDER BY u.id DESC LIMIT 1),
-            k.id, k.finished_at, k.restored
+            k.id, k.finished_at, k.restored, CASE WHEN a.earlier_report THEN a.id END
      FROM source_sets s
      JOIN dats d ON d.id = s.dat_id
      LEFT JOIN audits a ON a.id = (SELECT id FROM audits
@@ -113,6 +113,9 @@ fn set_from_row(row: &Row) -> rusqlite::Result<SourceSetRow> {
             restored_at: row.get::<_, Option<String>>(27)?.unwrap_or_default(),
             files: row.get::<_, i64>(28)? as u64,
         });
+    }
+    if let Some(audit) = row.get::<_, Option<i64>>(29)? {
+        stale.push(SourceSetStale::EarlierReport { audit });
     }
     let coverage = coverage_from_row(row, 19)?;
     Ok(SourceSetRow {

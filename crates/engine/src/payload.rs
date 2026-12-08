@@ -9,7 +9,7 @@ use crate::hex;
 
 /// A payload's checksums. When a Header Rule found a Header at its start, they are of the bytes after it, and
 /// `header` is its size.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Checksums {
     pub size: u64,
     pub crc: String,

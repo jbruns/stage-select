@@ -688,6 +688,7 @@ mod tests {
             ]),
             nothing_to_check_found: 0,
             pruned: false,
+            earlier_report: false,
             evidence: AuditEvidence::Full,
             claimed: Some(0),
             warnings: BTreeMap::new(),

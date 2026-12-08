@@ -187,6 +187,10 @@ pub fn router(state: AppState, auth: Arc<Auth>, ui: Option<&std::path::Path>) ->
         .route("/audits/{id}/report", get(report))
         .route("/audits/{id}/entries", get(entries))
         .route("/audits/{id}/entries.ndjson", get(entries_ndjson))
+        .route(
+            "/audits/{id}/entries/{seq}/identical-roms",
+            get(identical_roms),
+        )
         .route("/audits/{id}/games", get(games))
         .route("/vocabulary", get(vocabulary))
         .route("/systems", get(systems))
@@ -2361,7 +2365,7 @@ async fn audit(
     Ok(Json(blocking(&state, move |store| store.audit(id)).await?))
 }
 
-/// The full `stage-select.audit/1` report.
+/// The full `stage-select.audit/2` report.
 async fn report(
     State(state): State<AppState>,
     id: Result<Path<i64>, PathRejection>,
@@ -2420,6 +2424,17 @@ async fn entries(
     })
     .await?;
     Ok(to_page(page))
+}
+
+/// How many other Games list a ROM identical to an Entry's payload, looked up in the DAT Revision as it is asked.
+async fn identical_roms(
+    State(state): State<AppState>,
+    path: Result<Path<(i64, u64)>, PathRejection>,
+) -> ApiResult<Json<stage_select_api::IdenticalRoms>> {
+    let Path((id, seq)) = path?;
+    Ok(Json(
+        blocking(&state, move |store| store.identical_roms(id, seq)).await?,
+    ))
 }
 
 async fn games(

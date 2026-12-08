@@ -364,6 +364,7 @@ pub(crate) mod tests {
             games: BTreeMap::from([(GameStatus::Complete, 3)]),
             nothing_to_check_found: 0,
             pruned: false,
+            earlier_report: false,
             evidence: AuditEvidence::Full,
             claimed: Some(0),
             warnings: BTreeMap::new(),

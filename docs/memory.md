@@ -178,7 +178,12 @@ code and neither yet reproduced end to end:
   listing about 29 million ROMs between them, 6.9 million in the `aristmk6` family alone: gigabytes, built once every
   file had been read. This killed the quick Audit, which had grown by only 22 MiB a minute until then. A split set
   keeps a shared ROM in one ZIP, which is why FinalBurn Neo's stayed flat. ADR 0017's amendment of 2026-12-07 narrows
-  the list.
+  the list, and since #499 an Entry lists only what it Counts Towards, and the full list is never built. Counted
+  statically from the 0.289 non-merged DAT (its own Game's and its ancestors' ROMs of its name and payload), its
+  384,825 Entries list about 396,000 ROMs, against about 40 million when each listed every ROM of its name and
+  payload. The engine's `audit_memory` test pins the growth: on a generated family of one 8-ROM BIOS, doubling the
+  family from 240 to 480 Games took a full Audit's peak from 40.8 MB to 154.5 MB before #499, and from 4.1 MB to
+  8.1 MB after.
 - **One `chdman verify` ran for each reader.** An incremental or full Audit proves each CHD with chdman, as a child
   process of the reader that reached it, so up to 48 ran at once. `memory.peak` and `memory.stat` count the whole
   container, child processes included. This killed the incremental Audit within 20 seconds. A quick Audit runs no

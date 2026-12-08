@@ -986,3 +986,108 @@ fn a_disk_isnt_restored_into_a_folder_a_scan_would_skip_for_its_other_files() {
     assert_eq!(env.store.ingest_kept_files("in").unwrap().len(), 1);
     assert!(!family.join("blaster.chd").exists());
 }
+
+/// A CHD in another Game's folder Counts Towards nothing there, so its Entry lists no Disk (ADR 0017's amendment of
+/// 2026-12-07); its payload is still the Disk its read proved. A repair never sets a Disk aside: it leaves the CHD, the
+/// only copy of the other Game's Disk, where it is, read in full or by a quick inventory.
+#[test]
+fn a_chd_in_another_games_folder_is_never_set_aside_as_a_spare() {
+    let Some(chdman) = chdman() else { return };
+    let scratch = tempfile::tempdir().unwrap();
+    let blaster = make_chd(&chdman, &scratch.path().join("blaster.chd"), 1, &[]);
+    let rival = make_chd(&chdman, &scratch.path().join("rival.chd"), 2, &[]);
+    let env = Env::new(
+        chdman,
+        &[
+            ("blaster", "", disk("blaster", &blaster)),
+            ("rival", "", disk("rival", &rival)),
+        ],
+    );
+    std::fs::create_dir_all(env.set().join("blaster")).unwrap();
+    for name in ["blaster", "rival"] {
+        std::fs::copy(
+            scratch.path().join(format!("{name}.chd")),
+            env.set().join(format!("blaster/{name}.chd")),
+        )
+        .unwrap();
+    }
+
+    for evidence in [AuditEvidence::Full, AuditEvidence::Quick] {
+        let report = env.audit(evidence);
+        let held = entry(&report, "blaster/rival.chd");
+        assert_eq!(held.finding, Finding::Matched, "{evidence:?}");
+        assert!(held.roms.is_empty(), "{evidence:?}: {held:?}");
+        assert_eq!(
+            status(&report, "rival"),
+            GameStatus::Missing,
+            "{evidence:?}"
+        );
+        let elsewhere = &(report.games.iter())
+            .find(|g| g.name == "rival")
+            .unwrap()
+            .available_elsewhere;
+        assert_eq!(
+            elsewhere
+                .iter()
+                .map(|a| (a.rom.as_str(), a.game.as_str(), a.other_games))
+                .collect::<Vec<_>>(),
+            [("rival.chd", "blaster", 0)],
+            "{evidence:?}"
+        );
+
+        let plan = env.plan();
+
+        assert!(
+            plan.content.items.iter().all(|i| {
+                i.path.as_deref() != Some("blaster/rival.chd")
+                    || i.default != RepairChoice::KeepAside
+            }),
+            "{evidence:?}: {:#?}",
+            plan.content.items
+        );
+    }
+}
+
+/// An Entry listing no ROM whose read is no longer on record holds what nothing tells: never spare, so a repair leaves
+/// its file where it is, rather than taking an empty list of what it holds for one other files cover.
+#[test]
+fn a_file_whose_entry_lists_nothing_and_whose_read_is_gone_is_never_set_aside_as_a_spare() {
+    let Some(chdman) = chdman() else { return };
+    let scratch = tempfile::tempdir().unwrap();
+    let blaster = make_chd(&chdman, &scratch.path().join("blaster.chd"), 1, &[]);
+    let rival = make_chd(&chdman, &scratch.path().join("rival.chd"), 2, &[]);
+    let env = Env::new(
+        chdman,
+        &[
+            ("blaster", "", disk("blaster", &blaster)),
+            ("rival", "", disk("rival", &rival)),
+        ],
+    );
+    std::fs::create_dir_all(env.set().join("blaster")).unwrap();
+    for name in ["blaster", "rival"] {
+        std::fs::copy(
+            scratch.path().join(format!("{name}.chd")),
+            env.set().join(format!("blaster/{name}.chd")),
+        )
+        .unwrap();
+    }
+    env.audit(AuditEvidence::Full);
+    let db =
+        rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
+    db.execute(
+        "DELETE FROM payload_reads WHERE path = 'blaster/rival.chd'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    let plan = env.plan();
+
+    assert!(
+        plan.content.items.iter().all(|i| {
+            i.path.as_deref() != Some("blaster/rival.chd") || i.default != RepairChoice::KeepAside
+        }),
+        "{:#?}",
+        plan.content.items
+    );
+}

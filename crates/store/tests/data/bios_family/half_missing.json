@@ -1,0 +1,1454 @@
+{
+  "build": {
+    "blockers": [],
+    "items": [
+      {
+        "game": "g0000",
+        "group": "g0000",
+        "kind": "no_source",
+        "reason": "the latest audit found no source for g0000.prog",
+        "roms": [
+          {
+            "crc": "06baeed4",
+            "name": "bios0.u1",
+            "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+            "size": 10
+          },
+          {
+            "crc": "71bdde42",
+            "name": "bios1.u1",
+            "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+            "size": 10
+          },
+          {
+            "crc": "4c78afb3",
+            "name": "g0000.gfx",
+            "sha1": "bddf1fb893736e8d4ee30d5633b94ee79ec23a22",
+            "size": 14
+          },
+          {
+            "crc": "f0826fda",
+            "name": "g0000.prog",
+            "sha1": "f8899688db7350ae12b0b6a70e23421016c8b9b9",
+            "size": 13
+          }
+        ],
+        "target": "g0000.zip"
+      },
+      {
+        "game": "g0001",
+        "group": "g0001",
+        "kind": "repack",
+        "roms": [
+          {
+            "crc": "06baeed4",
+            "name": "bios0.u1",
+            "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+            "size": 10
+          },
+          {
+            "crc": "71bdde42",
+            "name": "bios1.u1",
+            "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+            "size": 10
+          },
+          {
+            "crc": "4c78afb3",
+            "name": "g0000.gfx",
+            "sha1": "bddf1fb893736e8d4ee30d5633b94ee79ec23a22",
+            "size": 14
+          },
+          {
+            "crc": "e7f97b99",
+            "name": "g0001.prog",
+            "sha1": "6447002a94ca05291d72f8870d66f20d502e8430",
+            "size": 13
+          }
+        ],
+        "sources": [
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "bios0.u1",
+            "path": "g0001.zip",
+            "rom": "bios0.u1"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "bios1.u1",
+            "path": "g0001.zip",
+            "rom": "bios1.u1"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "g0000.gfx",
+            "path": "g0001.zip",
+            "rom": "g0000.gfx"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "g0001.prog",
+            "path": "g0001.zip",
+            "rom": "g0001.prog"
+          }
+        ],
+        "target": "g0001.zip"
+      },
+      {
+        "game": "g0002",
+        "group": "g0002",
+        "kind": "no_source",
+        "reason": "the latest audit found no source for g0002.prog",
+        "roms": [
+          {
+            "crc": "06baeed4",
+            "name": "bios0.u1",
+            "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+            "size": 10
+          },
+          {
+            "crc": "71bdde42",
+            "name": "bios1.u1",
+            "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+            "size": 10
+          },
+          {
+            "crc": "4c78afb3",
+            "name": "g0000.gfx",
+            "sha1": "bddf1fb893736e8d4ee30d5633b94ee79ec23a22",
+            "size": 14
+          },
+          {
+            "crc": "de74475c",
+            "name": "g0002.prog",
+            "sha1": "a972ff7b734e34cb2ae78535c018d54441ffe77b",
+            "size": 13
+          }
+        ],
+        "target": "g0002.zip"
+      },
+      {
+        "game": "g0003",
+        "group": "g0003",
+        "kind": "repack",
+        "roms": [
+          {
+            "crc": "06baeed4",
+            "name": "bios0.u1",
+            "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+            "size": 10
+          },
+          {
+            "crc": "71bdde42",
+            "name": "bios1.u1",
+            "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+            "size": 10
+          },
+          {
+            "crc": "4c78afb3",
+            "name": "g0000.gfx",
+            "sha1": "bddf1fb893736e8d4ee30d5633b94ee79ec23a22",
+            "size": 14
+          },
+          {
+            "crc": "c90f531f",
+            "name": "g0003.prog",
+            "sha1": "b11a3f96bef9ea84d09fcdad1750ef73a1debc81",
+            "size": 13
+          }
+        ],
+        "sources": [
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "bios0.u1",
+            "path": "g0001.zip",
+            "rom": "bios0.u1"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "bios1.u1",
+            "path": "g0001.zip",
+            "rom": "bios1.u1"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "g0000.gfx",
+            "path": "g0001.zip",
+            "rom": "g0000.gfx"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "g0003.prog",
+            "path": "g0003.zip",
+            "rom": "g0003.prog"
+          }
+        ],
+        "target": "g0003.zip"
+      },
+      {
+        "game": "g0004",
+        "group": "g0004",
+        "kind": "no_source",
+        "reason": "the latest audit found no source for g0004.prog",
+        "roms": [
+          {
+            "crc": "06baeed4",
+            "name": "bios0.u1",
+            "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+            "size": 10
+          },
+          {
+            "crc": "71bdde42",
+            "name": "bios1.u1",
+            "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+            "size": 10
+          },
+          {
+            "crc": "45930fc9",
+            "name": "g0004.gfx",
+            "sha1": "6eb9548b64ad7b85d643978bf7dc664d59dd2006",
+            "size": 14
+          },
+          {
+            "crc": "ad6e3ed6",
+            "name": "g0004.prog",
+            "sha1": "630e94f30fb400fcea1cf69cf0dfce1c0af2fbd5",
+            "size": 13
+          }
+        ],
+        "target": "g0004.zip"
+      },
+      {
+        "game": "g0005",
+        "group": "g0005",
+        "kind": "repack",
+        "roms": [
+          {
+            "crc": "06baeed4",
+            "name": "bios0.u1",
+            "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+            "size": 10
+          },
+          {
+            "crc": "71bdde42",
+            "name": "bios1.u1",
+            "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+            "size": 10
+          },
+          {
+            "crc": "45930fc9",
+            "name": "g0004.gfx",
+            "sha1": "6eb9548b64ad7b85d643978bf7dc664d59dd2006",
+            "size": 14
+          },
+          {
+            "crc": "ba152a95",
+            "name": "g0005.prog",
+            "sha1": "4add7bc9507a75642ecdb071c438bcc42f639bd6",
+            "size": 13
+          }
+        ],
+        "sources": [
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "bios0.u1",
+            "path": "g0001.zip",
+            "rom": "bios0.u1"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "bios1.u1",
+            "path": "g0001.zip",
+            "rom": "bios1.u1"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 451
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "g0004.gfx",
+            "path": "g0005.zip",
+            "rom": "g0004.gfx"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 451
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "g0005.prog",
+            "path": "g0005.zip",
+            "rom": "g0005.prog"
+          }
+        ],
+        "target": "g0005.zip"
+      },
+      {
+        "game": "g0006",
+        "group": "g0006",
+        "kind": "no_source",
+        "reason": "the latest audit found no source for g0006.prog",
+        "roms": [
+          {
+            "crc": "06baeed4",
+            "name": "bios0.u1",
+            "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+            "size": 10
+          },
+          {
+            "crc": "71bdde42",
+            "name": "bios1.u1",
+            "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+            "size": 10
+          },
+          {
+            "crc": "45930fc9",
+            "name": "g0004.gfx",
+            "sha1": "6eb9548b64ad7b85d643978bf7dc664d59dd2006",
+            "size": 14
+          },
+          {
+            "crc": "83981650",
+            "name": "g0006.prog",
+            "sha1": "74c989c5aa2003ebfc92bce0b97bdc4084b759db",
+            "size": 13
+          }
+        ],
+        "target": "g0006.zip"
+      },
+      {
+        "game": "g0007",
+        "group": "g0007",
+        "kind": "repack",
+        "roms": [
+          {
+            "crc": "06baeed4",
+            "name": "bios0.u1",
+            "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+            "size": 10
+          },
+          {
+            "crc": "71bdde42",
+            "name": "bios1.u1",
+            "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+            "size": 10
+          },
+          {
+            "crc": "45930fc9",
+            "name": "g0004.gfx",
+            "sha1": "6eb9548b64ad7b85d643978bf7dc664d59dd2006",
+            "size": 14
+          },
+          {
+            "crc": "94e30213",
+            "name": "g0007.prog",
+            "sha1": "9bb6f2b03772148baf77535313fa7db68605070f",
+            "size": 13
+          }
+        ],
+        "sources": [
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "bios0.u1",
+            "path": "g0001.zip",
+            "rom": "bios0.u1"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 449
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "bios1.u1",
+            "path": "g0001.zip",
+            "rom": "bios1.u1"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 451
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "g0004.gfx",
+            "path": "g0005.zip",
+            "rom": "g0004.gfx"
+          },
+          {
+            "evidence": "payload",
+            "file": {
+              "size": 451
+            },
+            "finding": "matched",
+            "identity": {},
+            "member": "g0007.prog",
+            "path": "g0007.zip",
+            "rom": "g0007.prog"
+          }
+        ],
+        "target": "g0007.zip"
+      }
+    ],
+    "notes": []
+  },
+  "games": [
+    {
+      "available_elsewhere": [
+        {
+          "game": "g0001",
+          "other_games": 3,
+          "rom": "bios0.u1"
+        },
+        {
+          "game": "g0001",
+          "other_games": 3,
+          "rom": "bios1.u1"
+        }
+      ],
+      "missing_roms": [
+        "bios0.u1",
+        "bios1.u1"
+      ],
+      "name": "fambios",
+      "status": "missing"
+    },
+    {
+      "available_elsewhere": [
+        {
+          "game": "g0001",
+          "other_games": 3,
+          "rom": "bios0.u1"
+        },
+        {
+          "game": "g0001",
+          "other_games": 3,
+          "rom": "bios1.u1"
+        },
+        {
+          "game": "g0001",
+          "other_games": 1,
+          "rom": "g0000.gfx"
+        }
+      ],
+      "dependencies": [
+        {
+          "game": "fambios",
+          "status": "missing"
+        }
+      ],
+      "missing_roms": [
+        "bios0.u1",
+        "bios1.u1",
+        "g0000.gfx",
+        "g0000.prog"
+      ],
+      "name": "g0000",
+      "status": "missing"
+    },
+    {
+      "dependencies": [
+        {
+          "game": "fambios",
+          "status": "missing"
+        }
+      ],
+      "name": "g0001",
+      "status": "complete"
+    },
+    {
+      "available_elsewhere": [
+        {
+          "game": "g0001",
+          "other_games": 3,
+          "rom": "bios0.u1"
+        },
+        {
+          "game": "g0001",
+          "other_games": 3,
+          "rom": "bios1.u1"
+        },
+        {
+          "game": "g0001",
+          "other_games": 1,
+          "rom": "g0000.gfx"
+        }
+      ],
+      "dependencies": [
+        {
+          "game": "fambios",
+          "status": "missing"
+        }
+      ],
+      "missing_roms": [
+        "bios0.u1",
+        "bios1.u1",
+        "g0000.gfx",
+        "g0002.prog"
+      ],
+      "name": "g0002",
+      "status": "missing"
+    },
+    {
+      "dependencies": [
+        {
+          "game": "fambios",
+          "status": "missing"
+        }
+      ],
+      "name": "g0003",
+      "status": "complete"
+    },
+    {
+      "available_elsewhere": [
+        {
+          "game": "g0001",
+          "other_games": 3,
+          "rom": "bios0.u1"
+        },
+        {
+          "game": "g0001",
+          "other_games": 3,
+          "rom": "bios1.u1"
+        },
+        {
+          "game": "g0005",
+          "other_games": 1,
+          "rom": "g0004.gfx"
+        }
+      ],
+      "dependencies": [
+        {
+          "game": "fambios",
+          "status": "missing"
+        }
+      ],
+      "missing_roms": [
+        "bios0.u1",
+        "bios1.u1",
+        "g0004.gfx",
+        "g0004.prog"
+      ],
+      "name": "g0004",
+      "status": "missing"
+    },
+    {
+      "dependencies": [
+        {
+          "game": "fambios",
+          "status": "missing"
+        }
+      ],
+      "name": "g0005",
+      "status": "complete"
+    },
+    {
+      "available_elsewhere": [
+        {
+          "game": "g0001",
+          "other_games": 3,
+          "rom": "bios0.u1"
+        },
+        {
+          "game": "g0001",
+          "other_games": 3,
+          "rom": "bios1.u1"
+        },
+        {
+          "game": "g0005",
+          "other_games": 1,
+          "rom": "g0004.gfx"
+        }
+      ],
+      "dependencies": [
+        {
+          "game": "fambios",
+          "status": "missing"
+        }
+      ],
+      "missing_roms": [
+        "bios0.u1",
+        "bios1.u1",
+        "g0004.gfx",
+        "g0006.prog"
+      ],
+      "name": "g0006",
+      "status": "missing"
+    },
+    {
+      "dependencies": [
+        {
+          "game": "fambios",
+          "status": "missing"
+        }
+      ],
+      "name": "g0007",
+      "status": "complete"
+    }
+  ],
+  "repairs": {
+    "Merged": {
+      "creates_marker": true,
+      "dat_revision": "9ae1618ff0485c05414054ae589881ad330d661b18adaee4a6f09817f3fef0f4",
+      "fingerprint": [
+        {
+          "file": {
+            "size": 449
+          },
+          "identity": {},
+          "name": "g0001.zip",
+          "nlink": 1
+        },
+        {
+          "file": {
+            "size": 449
+          },
+          "identity": {},
+          "name": "g0003.zip",
+          "nlink": 1
+        },
+        {
+          "file": {
+            "size": 451
+          },
+          "identity": {},
+          "name": "g0005.zip",
+          "nlink": 1
+        },
+        {
+          "file": {
+            "size": 451
+          },
+          "identity": {},
+          "name": "g0007.zip",
+          "nlink": 1
+        }
+      ],
+      "generation": 1,
+      "items": [
+        {
+          "choices": [
+            "apply",
+            "leave"
+          ],
+          "chosen": "leave",
+          "default": "apply",
+          "from": [
+            "g0001.zip"
+          ],
+          "game": "fambios",
+          "key": "game:fambios",
+          "kind": "repack",
+          "note": "left as it is: it would set aside the only copy of a ROM no repair in this plan writes",
+          "path": "fambios.zip",
+          "summary": "repack g0001.zip as fambios.zip, stored TorrentZip, as a merged set"
+        }
+      ],
+      "path": "mame",
+      "root": "sets",
+      "set_id": 1,
+      "source_set": "mame",
+      "steps": [],
+      "storage": {
+        "delete_originals": false,
+        "format": "torrent_zip",
+        "set_layout": "merged"
+      }
+    },
+    "NonMerged": {
+      "creates_marker": true,
+      "dat_revision": "9ae1618ff0485c05414054ae589881ad330d661b18adaee4a6f09817f3fef0f4",
+      "fingerprint": [
+        {
+          "file": {
+            "size": 449
+          },
+          "identity": {},
+          "name": "g0001.zip",
+          "nlink": 1
+        },
+        {
+          "file": {
+            "size": 449
+          },
+          "identity": {},
+          "name": "g0003.zip",
+          "nlink": 1
+        },
+        {
+          "file": {
+            "size": 451
+          },
+          "identity": {},
+          "name": "g0005.zip",
+          "nlink": 1
+        },
+        {
+          "file": {
+            "size": 451
+          },
+          "identity": {},
+          "name": "g0007.zip",
+          "nlink": 1
+        }
+      ],
+      "generation": 1,
+      "items": [
+        {
+          "choices": [
+            "apply",
+            "leave"
+          ],
+          "chosen": "apply",
+          "default": "apply",
+          "from": [
+            "g0001.zip"
+          ],
+          "game": "fambios",
+          "key": "game:fambios",
+          "kind": "repack",
+          "path": "fambios.zip",
+          "summary": "repack g0001.zip as fambios.zip, stored TorrentZip, as a non-merged set"
+        },
+        {
+          "choices": [
+            "apply",
+            "leave"
+          ],
+          "chosen": "apply",
+          "default": "apply",
+          "from": [
+            "g0001.zip"
+          ],
+          "game": "g0001",
+          "key": "game:g0001",
+          "kind": "repack",
+          "path": "g0001.zip",
+          "summary": "repack g0001.zip as g0001.zip, stored TorrentZip, as a non-merged set"
+        },
+        {
+          "choices": [
+            "apply",
+            "leave"
+          ],
+          "chosen": "apply",
+          "default": "apply",
+          "from": [
+            "g0003.zip"
+          ],
+          "game": "g0003",
+          "key": "game:g0003",
+          "kind": "repack",
+          "path": "g0003.zip",
+          "summary": "repack g0003.zip as g0003.zip, stored TorrentZip, as a non-merged set"
+        },
+        {
+          "choices": [
+            "apply",
+            "leave"
+          ],
+          "chosen": "apply",
+          "default": "apply",
+          "from": [
+            "g0005.zip"
+          ],
+          "game": "g0005",
+          "key": "game:g0005",
+          "kind": "repack",
+          "path": "g0005.zip",
+          "summary": "repack g0005.zip as g0005.zip, stored TorrentZip, as a non-merged set"
+        },
+        {
+          "choices": [
+            "apply",
+            "leave"
+          ],
+          "chosen": "apply",
+          "default": "apply",
+          "from": [
+            "g0007.zip"
+          ],
+          "game": "g0007",
+          "key": "game:g0007",
+          "kind": "repack",
+          "path": "g0007.zip",
+          "summary": "repack g0007.zip as g0007.zip, stored TorrentZip, as a non-merged set"
+        }
+      ],
+      "path": "mame",
+      "root": "sets",
+      "set_id": 1,
+      "source_set": "mame",
+      "steps": [
+        {
+          "item": "game:fambios",
+          "step": {
+            "build": {
+              "roms": [
+                {
+                  "from": "g0001.zip",
+                  "member": "bios0.u1",
+                  "rom": {
+                    "crc": "06baeed4",
+                    "name": "bios0.u1",
+                    "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+                    "size": 10
+                  }
+                },
+                {
+                  "from": "g0001.zip",
+                  "member": "bios1.u1",
+                  "rom": {
+                    "crc": "71bdde42",
+                    "name": "bios1.u1",
+                    "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+                    "size": 10
+                  }
+                }
+              ],
+              "sources": {
+                "g0001.zip": {
+                  "file": {
+                    "size": 449
+                  },
+                  "identity": {}
+                }
+              },
+              "target": "fambios.zip"
+            }
+          }
+        },
+        {
+          "item": "game:g0001",
+          "step": {
+            "build": {
+              "roms": [
+                {
+                  "from": "g0001.zip",
+                  "member": "bios0.u1",
+                  "rom": {
+                    "crc": "06baeed4",
+                    "name": "bios0.u1",
+                    "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+                    "size": 10
+                  }
+                },
+                {
+                  "from": "g0001.zip",
+                  "member": "bios1.u1",
+                  "rom": {
+                    "crc": "71bdde42",
+                    "name": "bios1.u1",
+                    "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+                    "size": 10
+                  }
+                },
+                {
+                  "from": "g0001.zip",
+                  "member": "g0000.gfx",
+                  "rom": {
+                    "crc": "4c78afb3",
+                    "name": "g0000.gfx",
+                    "sha1": "bddf1fb893736e8d4ee30d5633b94ee79ec23a22",
+                    "size": 14
+                  }
+                },
+                {
+                  "from": "g0001.zip",
+                  "member": "g0001.prog",
+                  "rom": {
+                    "crc": "e7f97b99",
+                    "name": "g0001.prog",
+                    "sha1": "6447002a94ca05291d72f8870d66f20d502e8430",
+                    "size": 13
+                  }
+                }
+              ],
+              "sources": {
+                "g0001.zip": {
+                  "file": {
+                    "size": 449
+                  },
+                  "identity": {}
+                }
+              },
+              "target": "g0001.zip"
+            }
+          }
+        },
+        {
+          "item": "game:g0003",
+          "step": {
+            "build": {
+              "roms": [
+                {
+                  "from": "g0003.zip",
+                  "member": "bios0.u1",
+                  "rom": {
+                    "crc": "06baeed4",
+                    "name": "bios0.u1",
+                    "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+                    "size": 10
+                  }
+                },
+                {
+                  "from": "g0003.zip",
+                  "member": "bios1.u1",
+                  "rom": {
+                    "crc": "71bdde42",
+                    "name": "bios1.u1",
+                    "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+                    "size": 10
+                  }
+                },
+                {
+                  "from": "g0003.zip",
+                  "member": "g0000.gfx",
+                  "rom": {
+                    "crc": "4c78afb3",
+                    "name": "g0000.gfx",
+                    "sha1": "bddf1fb893736e8d4ee30d5633b94ee79ec23a22",
+                    "size": 14
+                  }
+                },
+                {
+                  "from": "g0003.zip",
+                  "member": "g0003.prog",
+                  "rom": {
+                    "crc": "c90f531f",
+                    "name": "g0003.prog",
+                    "sha1": "b11a3f96bef9ea84d09fcdad1750ef73a1debc81",
+                    "size": 13
+                  }
+                }
+              ],
+              "sources": {
+                "g0003.zip": {
+                  "file": {
+                    "size": 449
+                  },
+                  "identity": {}
+                }
+              },
+              "target": "g0003.zip"
+            }
+          }
+        },
+        {
+          "item": "game:g0005",
+          "step": {
+            "build": {
+              "roms": [
+                {
+                  "from": "g0005.zip",
+                  "member": "bios0.u1",
+                  "rom": {
+                    "crc": "06baeed4",
+                    "name": "bios0.u1",
+                    "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+                    "size": 10
+                  }
+                },
+                {
+                  "from": "g0005.zip",
+                  "member": "bios1.u1",
+                  "rom": {
+                    "crc": "71bdde42",
+                    "name": "bios1.u1",
+                    "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+                    "size": 10
+                  }
+                },
+                {
+                  "from": "g0005.zip",
+                  "member": "g0004.gfx",
+                  "rom": {
+                    "crc": "45930fc9",
+                    "name": "g0004.gfx",
+                    "sha1": "6eb9548b64ad7b85d643978bf7dc664d59dd2006",
+                    "size": 14
+                  }
+                },
+                {
+                  "from": "g0005.zip",
+                  "member": "g0005.prog",
+                  "rom": {
+                    "crc": "ba152a95",
+                    "name": "g0005.prog",
+                    "sha1": "4add7bc9507a75642ecdb071c438bcc42f639bd6",
+                    "size": 13
+                  }
+                }
+              ],
+              "sources": {
+                "g0005.zip": {
+                  "file": {
+                    "size": 451
+                  },
+                  "identity": {}
+                }
+              },
+              "target": "g0005.zip"
+            }
+          }
+        },
+        {
+          "item": "game:g0007",
+          "step": {
+            "build": {
+              "roms": [
+                {
+                  "from": "g0007.zip",
+                  "member": "bios0.u1",
+                  "rom": {
+                    "crc": "06baeed4",
+                    "name": "bios0.u1",
+                    "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+                    "size": 10
+                  }
+                },
+                {
+                  "from": "g0007.zip",
+                  "member": "bios1.u1",
+                  "rom": {
+                    "crc": "71bdde42",
+                    "name": "bios1.u1",
+                    "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+                    "size": 10
+                  }
+                },
+                {
+                  "from": "g0007.zip",
+                  "member": "g0004.gfx",
+                  "rom": {
+                    "crc": "45930fc9",
+                    "name": "g0004.gfx",
+                    "sha1": "6eb9548b64ad7b85d643978bf7dc664d59dd2006",
+                    "size": 14
+                  }
+                },
+                {
+                  "from": "g0007.zip",
+                  "member": "g0007.prog",
+                  "rom": {
+                    "crc": "94e30213",
+                    "name": "g0007.prog",
+                    "sha1": "9bb6f2b03772148baf77535313fa7db68605070f",
+                    "size": 13
+                  }
+                }
+              ],
+              "sources": {
+                "g0007.zip": {
+                  "file": {
+                    "size": 451
+                  },
+                  "identity": {}
+                }
+              },
+              "target": "g0007.zip"
+            }
+          }
+        },
+        {
+          "item": "game:g0001",
+          "step": {
+            "keep": {
+              "kept_name": "g0001.zip.kept",
+              "needs": [
+                1,
+                0,
+                2,
+                3,
+                4
+              ],
+              "path": "g0001.zip",
+              "reason": "its ROMs were written to g0001.zip",
+              "seen": {
+                "file": {
+                  "size": 449
+                },
+                "identity": {}
+              }
+            }
+          }
+        },
+        {
+          "item": "game:g0003",
+          "step": {
+            "keep": {
+              "kept_name": "g0003.zip.kept",
+              "needs": [
+                2,
+                0,
+                1,
+                3,
+                4
+              ],
+              "path": "g0003.zip",
+              "reason": "its ROMs were written to g0003.zip",
+              "seen": {
+                "file": {
+                  "size": 449
+                },
+                "identity": {}
+              }
+            }
+          }
+        },
+        {
+          "item": "game:g0005",
+          "step": {
+            "keep": {
+              "kept_name": "g0005.zip.kept",
+              "needs": [
+                3,
+                0,
+                1,
+                2,
+                4
+              ],
+              "path": "g0005.zip",
+              "reason": "its ROMs were written to g0005.zip",
+              "seen": {
+                "file": {
+                  "size": 451
+                },
+                "identity": {}
+              }
+            }
+          }
+        },
+        {
+          "item": "game:g0007",
+          "step": {
+            "keep": {
+              "kept_name": "g0007.zip.kept",
+              "needs": [
+                4,
+                0,
+                1,
+                2,
+                3
+              ],
+              "path": "g0007.zip",
+              "reason": "its ROMs were written to g0007.zip",
+              "seen": {
+                "file": {
+                  "size": 451
+                },
+                "identity": {}
+              }
+            }
+          }
+        },
+        {
+          "item": "game:fambios",
+          "step": {
+            "publish": {
+              "build": 0,
+              "target": "fambios.zip"
+            }
+          }
+        },
+        {
+          "item": "game:g0001",
+          "step": {
+            "publish": {
+              "build": 1,
+              "target": "g0001.zip"
+            }
+          }
+        },
+        {
+          "item": "game:g0003",
+          "step": {
+            "publish": {
+              "build": 2,
+              "target": "g0003.zip"
+            }
+          }
+        },
+        {
+          "item": "game:g0005",
+          "step": {
+            "publish": {
+              "build": 3,
+              "target": "g0005.zip"
+            }
+          }
+        },
+        {
+          "item": "game:g0007",
+          "step": {
+            "publish": {
+              "build": 4,
+              "target": "g0007.zip"
+            }
+          }
+        }
+      ],
+      "storage": {
+        "delete_originals": false,
+        "format": "torrent_zip",
+        "set_layout": "non_merged"
+      }
+    },
+    "Split": {
+      "creates_marker": true,
+      "dat_revision": "9ae1618ff0485c05414054ae589881ad330d661b18adaee4a6f09817f3fef0f4",
+      "fingerprint": [
+        {
+          "file": {
+            "size": 449
+          },
+          "identity": {},
+          "name": "g0001.zip",
+          "nlink": 1
+        },
+        {
+          "file": {
+            "size": 449
+          },
+          "identity": {},
+          "name": "g0003.zip",
+          "nlink": 1
+        },
+        {
+          "file": {
+            "size": 451
+          },
+          "identity": {},
+          "name": "g0005.zip",
+          "nlink": 1
+        },
+        {
+          "file": {
+            "size": 451
+          },
+          "identity": {},
+          "name": "g0007.zip",
+          "nlink": 1
+        }
+      ],
+      "generation": 1,
+      "items": [
+        {
+          "choices": [
+            "apply",
+            "leave"
+          ],
+          "chosen": "apply",
+          "default": "apply",
+          "from": [
+            "g0001.zip"
+          ],
+          "game": "fambios",
+          "key": "game:fambios",
+          "kind": "repack",
+          "path": "fambios.zip",
+          "summary": "repack g0001.zip as fambios.zip, stored TorrentZip, as a split set"
+        },
+        {
+          "choices": [
+            "apply",
+            "leave"
+          ],
+          "chosen": "leave",
+          "default": "apply",
+          "from": [
+            "g0001.zip"
+          ],
+          "game": "g0001",
+          "key": "game:g0001",
+          "kind": "repack",
+          "note": "left as it is: it would set aside the only copy of a ROM no repair in this plan writes",
+          "path": "g0001.zip",
+          "summary": "repack g0001.zip as g0001.zip, stored TorrentZip, as a split set"
+        },
+        {
+          "choices": [
+            "apply",
+            "leave"
+          ],
+          "chosen": "leave",
+          "default": "apply",
+          "from": [
+            "g0003.zip"
+          ],
+          "game": "g0003",
+          "key": "game:g0003",
+          "kind": "repack",
+          "note": "left as it is: g0001, of the same family, is left as it is, and a family is repacked into your set layout whole",
+          "path": "g0003.zip",
+          "summary": "repack g0003.zip as g0003.zip, stored TorrentZip, as a split set"
+        },
+        {
+          "choices": [
+            "apply",
+            "leave"
+          ],
+          "chosen": "leave",
+          "default": "apply",
+          "from": [
+            "g0005.zip"
+          ],
+          "game": "g0005",
+          "key": "game:g0005",
+          "kind": "repack",
+          "note": "left as it is: it would set aside the only copy of a ROM no repair in this plan writes",
+          "path": "g0005.zip",
+          "summary": "repack g0005.zip as g0005.zip, stored TorrentZip, as a split set"
+        },
+        {
+          "choices": [
+            "apply",
+            "leave"
+          ],
+          "chosen": "leave",
+          "default": "apply",
+          "from": [
+            "g0007.zip"
+          ],
+          "game": "g0007",
+          "key": "game:g0007",
+          "kind": "repack",
+          "note": "left as it is: g0005, of the same family, is left as it is, and a family is repacked into your set layout whole",
+          "path": "g0007.zip",
+          "summary": "repack g0007.zip as g0007.zip, stored TorrentZip, as a split set"
+        }
+      ],
+      "path": "mame",
+      "root": "sets",
+      "set_id": 1,
+      "source_set": "mame",
+      "steps": [
+        {
+          "item": "game:fambios",
+          "step": {
+            "build": {
+              "roms": [
+                {
+                  "from": "g0001.zip",
+                  "member": "bios0.u1",
+                  "rom": {
+                    "crc": "06baeed4",
+                    "name": "bios0.u1",
+                    "sha1": "bd6c98cd157056ff59d3d608d4a4e247521bd3e0",
+                    "size": 10
+                  }
+                },
+                {
+                  "from": "g0001.zip",
+                  "member": "bios1.u1",
+                  "rom": {
+                    "crc": "71bdde42",
+                    "name": "bios1.u1",
+                    "sha1": "88baeb1e8116377e107e54b408873dfc5e7ed636",
+                    "size": 10
+                  }
+                }
+              ],
+              "sources": {
+                "g0001.zip": {
+                  "file": {
+                    "size": 449
+                  },
+                  "identity": {}
+                }
+              },
+              "target": "fambios.zip"
+            }
+          }
+        },
+        {
+          "item": "game:fambios",
+          "step": {
+            "publish": {
+              "build": 0,
+              "target": "fambios.zip"
+            }
+          }
+        }
+      ],
+      "storage": {
+        "delete_originals": false,
+        "format": "torrent_zip",
+        "set_layout": "split"
+      }
+    }
+  },
+  "summary": {
+    "findings": {
+      "conflicting": 0,
+      "matched": 16,
+      "mismatched": 0,
+      "misnamed": 0,
+      "unmatched": 0,
+      "unreadable": 0
+    },
+    "games": {
+      "complete": 4,
+      "incomplete": 0,
+      "missing": 5,
+      "nothing_to_check": 0
+    }
+  }
+}

@@ -22,8 +22,8 @@ use crate::model::{
     EntryColumn, EntryFilter, FINDING, GameColumn, GameDisk, GameFilter, NO_GAME,
     NOTHING_TO_CHECK_NOTE, STATE, STATUS, absent_roms, audit_evidence_label, dependency_line,
     disk_text, entry_name, evidence_text, finding_label, game_status_label, games_found,
-    header_rule_text, header_text, parse_ndjson, payload_read_text, unneeded, warning_counts,
-    warning_text, when,
+    header_rule_text, header_text, identical_roms_text, parse_ndjson, payload_matched,
+    payload_read_text, unneeded, warning_counts, warning_text, when,
 };
 use crate::parts::help::Help;
 use crate::parts::layout::Crumbs;
@@ -61,7 +61,8 @@ pub async fn load(id: i64) -> Result<Loaded, String> {
     let placed = game_placements(&rows);
     let found = games_found(&rows, &games);
     let disks = Disks::of(&rows);
-    let entries = AuditEntries::new(rows, &games);
+    let mut entries = AuditEntries::new(rows, &games);
+    entries.audit = Some(id);
     Ok(Loaded {
         entries: Arc::new(entries),
         games: Arc::new(
@@ -171,9 +172,16 @@ pub fn AuditScreen() -> impl IntoView {
 fn AuditView(audit: AuditSummary) -> impl IntoView {
     let id = audit.id;
     let pruned = audit.pruned;
+    // An earlier version's Audit lists its Entries another way, so they aren't given: only its counts are shown.
+    let earlier = audit.earlier_report;
     let set = StoredValue::new(audit.source_set.clone());
-    let data =
-        LocalResource::new(move || async move { if pruned { None } else { Some(load(id).await) } });
+    let data = LocalResource::new(move || async move {
+        if pruned || earlier {
+            None
+        } else {
+            Some(load(id).await)
+        }
+    });
     let reaudit = ReAudit::new(
         audit.source_set.clone(),
         audit.dat_revision_sha256.clone(),
@@ -231,7 +239,7 @@ fn AuditView(audit: AuditSummary) -> impl IntoView {
             <div class="actions">
                 <NextFromAudit audit=id source_set=audit.source_set.clone() proposal />
                 {reaudit.button()}
-                {(!pruned)
+                {(!pruned && !earlier)
                     .then(|| {
                         view! {
                             <a
@@ -270,6 +278,12 @@ fn AuditView(audit: AuditSummary) -> impl IntoView {
                         <p class="note">
                             "This audit is pruned: only its counts are kept, so its entries and game statuses are gone."
                         </p>
+                    }
+                })}
+            {(earlier && !pruned)
+                .then(|| {
+                    view! {
+                        <p class="note">{EARLIER_AUDIT_NOTE}</p>
                     }
                 })}
 
@@ -829,6 +843,10 @@ pub(crate) fn entry_detail(row: &EntryItem) -> AnyView {
             <dd><StatusBadge status /> {flag}</dd>
         }
     });
+    // Looked up in the DAT Revision as the Entry is opened: the Entry lists only what it Counts Towards.
+    let identical = (row.entries.audit)
+        .filter(|_| payload_matched(entry.finding))
+        .map(|audit| view! { <IdenticalRoms audit seq=row.row().seq /> });
     let roms = entry
         .roms
         .iter()
@@ -890,12 +908,13 @@ pub(crate) fn entry_detail(row: &EntryItem) -> AnyView {
             {(!entry.roms.is_empty())
                 .then(|| {
                     view! {
-                        <dt>"Its payload matches"</dt>
+                        <dt>"Counts towards"</dt>
                         <dd>
                             <ul>{roms}</ul>
                         </dd>
                     }
                 })}
+            {identical}
             {game_status}
             {entry
                 .complete_in
@@ -920,6 +939,30 @@ pub(crate) fn entry_detail(row: &EntryItem) -> AnyView {
     }
     .into_any()
 }
+
+/// How many other Games list a ROM identical to Entry `seq`'s payload, asked of the Service as the Entry is opened.
+#[component]
+fn IdenticalRoms(audit: i64, seq: u64) -> impl IntoView {
+    let path = format!("/audits/{audit}/entries/{seq}/identical-roms");
+    let found = LocalResource::new(move || {
+        let path = path.clone();
+        async move { api::get::<stage_select_api::IdenticalRoms>(&path).await }
+    });
+    view! {
+        <dt>"Identical ROMs"</dt>
+        <dd>
+            {move || match found.get() {
+                None => view! { <Loading what="the other games" /> }.into_any(),
+                Some(Err(message)) => view! { <Problem message /> }.into_any(),
+                Some(Ok(found)) => identical_roms_text(found.other_games).into_any(),
+            }}
+        </dd>
+    }
+}
+
+/// What an Audit made by an earlier version shows in place of its Entries and Game Statuses.
+pub(crate) const EARLIER_AUDIT_NOTE: &str = "An earlier version of Stage Select made this audit, so you see only \
+    its counts, and you can't repair or build from it. Audit again to list its entries and games.";
 
 /// A Game's Dependencies in one line, which opens to list each with its own Game Status; nothing when it has none.
 fn dependencies_view(game: &Game, games: &AuditGames) -> Option<AnyView> {

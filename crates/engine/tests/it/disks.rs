@@ -340,7 +340,7 @@ fn a_disk_of_another_family_is_available_elsewhere_and_never_present() {
 
     let rival = game(&report, "rival");
     assert_eq!(rival.status, GameStatus::Missing);
-    assert_eq!(rival.available_elsewhere[0].games, ["blaster"]);
+    assert_eq!(rival.available_elsewhere[0].game, "blaster");
 }
 
 #[test]

@@ -829,8 +829,10 @@ fn a_repair_keeps_another_games_rom_under_a_nodump_roms_name_in_its_games_file_b
         .iter()
         .find(|e| e.member.as_deref() == Some("pal.u1"))
         .unwrap();
+    // Matched by name and payload with Alpha's ROM, which it Counts Towards nowhere, inside Beta's ZIP: it lists none
+    // (ADR 0017's amendment of 2026-12-07), and planning reads its payload from the Audit's read of it.
     assert_eq!(pal.finding, Finding::Matched);
-    assert_eq!(pal.roms[0].game, "Alpha (USA)");
+    assert!(pal.roms.is_empty(), "{pal:?}");
 
     let plan = env.plan();
 
@@ -6626,7 +6628,7 @@ pub(crate) fn a_game_whose_track_is_only_inside_another_games_zip_is_filled_from
         .find(|g| g.name == "Wrestle (Europe)")
         .unwrap();
     assert_eq!(before.status, GameStatus::Incomplete);
-    assert_eq!(before.available_elsewhere[0].games, ["Ball (USA)"]);
+    assert_eq!(before.available_elsewhere[0].game, "Ball (USA)");
 
     let plan = env.plan();
     let fill = item(&plan, "game:Wrestle (Europe)");

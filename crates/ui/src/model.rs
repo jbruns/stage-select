@@ -84,11 +84,20 @@ fn absent_notes(game: &Game, rom: &str) -> Vec<String> {
             .then(|| "not dumped: no good dump known, so no file can match it".to_owned()),
         has(&game.optional_roms).then(|| "optional".to_owned()),
         has(&game.bad_dumps).then(|| "known bad dump".to_owned()),
-        elsewhere.map(|a| format!("available in {}", a.games.join(" or "))),
+        elsewhere.map(elsewhere_note),
     ]
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// Where an absent ROM Available Elsewhere is: "available in Pong (USA)", "available in Pong (USA) and 2 other games".
+fn elsewhere_note(a: &stage_select_api::AvailableElsewhere) -> String {
+    match a.other_games {
+        0 => format!("available in {}", a.game),
+        1 => format!("available in {} and 1 other game", a.game),
+        n => format!("available in {} and {n} other games", a.game),
+    }
 }
 
 /// A Game's Dependencies summed up in one line, "Needs 2 dependencies: 1 missing, 1 complete", with how many rest on
@@ -417,10 +426,32 @@ fn status_bit(status: GameStatus) -> u8 {
     }
 }
 
+/// How many other Games list a ROM identical to an Entry's, as its detail says it: unknown when it can't be told.
+pub fn identical_roms_text(other_games: Option<u64>) -> String {
+    match other_games {
+        None => "Unknown: its payload matched no ROM, or its DAT revision's file is no longer kept"
+            .into(),
+        Some(0) => "No other game lists an identical ROM".into(),
+        Some(1) => "1 other game lists an identical ROM".into(),
+        Some(n) => format!("{n} other games list an identical ROM"),
+    }
+}
+
+/// Whether an Entry with `finding` has a payload that matched a ROM, so that other Games may list an identical one.
+pub fn payload_matched(finding: Finding) -> bool {
+    matches!(
+        finding,
+        Finding::Matched | Finding::Misnamed | Finding::Conflicting
+    )
+}
+
 /// An Audit's Entries with the keys filtering and sorting use, computed once when they load.
 #[derive(Debug, Default)]
 pub struct AuditEntries {
     pub rows: Vec<EntryRow>,
+    /// The Audit they are of, which an Entry's detail asks for the other Games listing an identical ROM; none on the
+    /// bench, which has no service to ask.
+    pub audit: Option<i64>,
     /// The lowercase text the filter searches: the name, member and the Games the Entry counts towards.
     search: Vec<String>,
     /// The lowercase name, for sorting.
@@ -450,6 +481,7 @@ impl AuditEntries {
             algorithms: Vec::with_capacity(n),
             derived: Vec::with_capacity(n),
             rows: Vec::new(),
+            audit: None,
         };
         for row in &rows {
             let entry = &row.entry;
@@ -1083,19 +1115,45 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_rom_available_elsewhere_names_the_games_holding_it() {
+    fn an_entrys_other_games_with_an_identical_rom_are_counted_in_a_sentence() {
+        assert_eq!(
+            identical_roms_text(Some(0)),
+            "No other game lists an identical ROM"
+        );
+        assert_eq!(
+            identical_roms_text(Some(1)),
+            "1 other game lists an identical ROM"
+        );
+        assert_eq!(
+            identical_roms_text(Some(3)),
+            "3 other games list an identical ROM"
+        );
+        assert!(identical_roms_text(None).starts_with("Unknown"));
+        assert!(payload_matched(Finding::Misnamed));
+        assert!(!payload_matched(Finding::Unmatched));
+    }
+
+    #[test]
+    fn an_absent_rom_available_elsewhere_names_the_first_game_holding_it_and_counts_the_others() {
         let mut b = game("Game B (Europe)", GameStatus::Missing).game;
-        b.missing_roms = vec!["Track 1.bin".into(), "Track 2.bin".into()];
-        b.available_elsewhere = vec![AvailableElsewhere {
-            rom: "Track 2.bin".into(),
-            games: vec!["Game A (USA)".into(), "Game A (Japan)".into()],
-        }];
+        b.missing_roms = vec![
+            "Track 1.bin".into(),
+            "Track 2.bin".into(),
+            "Track 3.bin".into(),
+        ];
+        let elsewhere = |rom: &str, other_games| AvailableElsewhere {
+            rom: rom.into(),
+            game: "Game A (USA)".into(),
+            other_games,
+        };
+        b.available_elsewhere = vec![elsewhere("Track 2.bin", 1), elsewhere("Track 3.bin", 0)];
 
         assert_eq!(
             absent_roms(&b),
             [
                 "Track 1.bin",
-                "Track 2.bin: available in Game A (USA) or Game A (Japan)"
+                "Track 2.bin: available in Game A (USA) and 1 other game",
+                "Track 3.bin: available in Game A (USA)"
             ]
         );
     }
@@ -1642,6 +1700,7 @@ mod tests {
             games: BTreeMap::new(),
             nothing_to_check_found: 0,
             pruned: false,
+            earlier_report: false,
             evidence: AuditEvidence::Incremental,
             claimed: Some(0),
             warnings: BTreeMap::new(),

@@ -2,7 +2,7 @@ use crate::common::*;
 use crate::sevenz_fixtures;
 use sha2::Digest;
 use stage_select_engine::{
-    AvailableElsewhere, CompleteIn, EvidenceLevel, Finding, GameStatus, audit,
+    AvailableElsewhere, CompleteIn, EvidenceLevel, Finding, GameStatus, RomRef, audit,
 };
 
 #[test]
@@ -616,18 +616,26 @@ fn a_track_inside_another_games_zip_leaves_the_game_missing_with_that_rom_availa
         b.available_elsewhere,
         [AvailableElsewhere {
             rom: "Game B (Europe) (Track 2).bin".into(),
-            games: vec!["Game A (USA)".into()],
+            game: "Game A (USA)".into(),
+            other_games: 0,
         }]
     );
     assert_eq!(report.summary.games[&GameStatus::Missing], 1);
-    // Per-Entry Findings are unchanged: the shared member still matches both ROMs.
+    // Per-Entry Findings are unchanged: the shared member is still Misnamed. It lists the one ROM it Counts Towards,
+    // Game A's, not Game B's, whose copy it holds only inside Game A's ZIP (ADR 0017's amendment of 2026-12-07).
     let shared = report
         .entries
         .iter()
         .find(|e| e.member.as_deref() == Some("Old Title (USA) (Track 2).bin"))
         .unwrap();
     assert_eq!(shared.finding, Finding::Misnamed);
-    assert_eq!(shared.roms.len(), 2);
+    assert_eq!(
+        shared.roms,
+        [RomRef {
+            game: "Game A (USA)".into(),
+            name: "Game A (USA) (Track 2).bin".into(),
+        }]
+    );
 }
 
 #[test]
@@ -654,7 +662,8 @@ fn a_misnamed_track_in_another_games_folder_is_available_elsewhere() {
         b.available_elsewhere,
         [AvailableElsewhere {
             rom: "Game B (Europe) (Track 2).bin".into(),
-            games: vec!["Game A (USA)".into()],
+            game: "Game A (USA)".into(),
+            other_games: 0,
         }]
     );
 }
@@ -698,7 +707,8 @@ fn a_track_named_for_its_own_game_inside_another_games_zip_is_available_elsewher
         b.available_elsewhere,
         [AvailableElsewhere {
             rom: "Game B (Europe) (Track 2).bin".into(),
-            games: vec!["Game A (USA)".into()],
+            game: "Game A (USA)".into(),
+            other_games: 0,
         }]
     );
 }
@@ -718,7 +728,7 @@ fn a_file_nested_deeper_in_another_games_folder_is_available_elsewhere() {
     assert_eq!(status_of(&report, "Game A (USA)"), GameStatus::Complete);
     let b = game_of(&report, "Game B (Europe)");
     assert_eq!(b.status, GameStatus::Missing);
-    assert_eq!(b.available_elsewhere[0].games, ["Game A (USA)"]);
+    assert_eq!(b.available_elsewhere[0].game, "Game A (USA)");
 }
 
 /// Three Redump-style Games whose second tracks are byte-identical, as a common audio track is.
@@ -772,14 +782,48 @@ fn a_zip_named_for_no_game_counts_its_entries_for_the_one_game_they_single_out()
         assert_eq!(g.status, GameStatus::Missing, "{game}");
         assert!(g.available_elsewhere.is_empty(), "{game}");
     }
-    // The Entry still lists every ROM its payload matches.
+    // The Entry lists only the ROM it Counts Towards, of the one Game its ZIP singles out (ADR 0017's amendment of
+    // 2026-12-07), though its payload is the other Games' too.
     let common = report
         .entries
         .iter()
         .find(|e| e.member.as_deref() == Some("Quarterback 97 (USA) (Track 2).bin"))
         .unwrap();
     assert_eq!(common.finding, Finding::Misnamed);
-    assert_eq!(common.roms.len(), 3);
+    assert_eq!(
+        common.roms,
+        [RomRef {
+            game: "Quarterback '97 (USA)".into(),
+            name: "Quarterback '97 (USA) (Track 2).bin".into(),
+        }]
+    );
+}
+
+#[test]
+fn a_rom_available_in_several_games_names_the_first_and_counts_the_others() {
+    let f = Fixture::new();
+    let dat = common_track_dat(&f);
+    for game in ["Quarterback '97 (USA)", "House (Europe)"] {
+        write_file(
+            &f.set_path(&format!("{game}/{game} (Track 2).bin")),
+            b"common audio",
+        );
+    }
+
+    let report = audit(&dat, f.set.path()).unwrap();
+
+    let rally = game_of(&report, "Rally (Japan)");
+    assert_eq!(rally.status, GameStatus::Missing);
+    assert_eq!(
+        serde_json::to_value(&rally.available_elsewhere).unwrap(),
+        serde_json::json!([
+            { "rom": "Rally (Japan) (Track 2).bin", "game": "Quarterback '97 (USA)", "other_games": 1 }
+        ])
+    );
+    // Each track Counts Towards its own Game's alone.
+    for e in &report.entries {
+        assert_eq!(e.roms.len(), 1, "{e:?}");
+    }
 }
 
 #[test]
@@ -1036,7 +1080,8 @@ fn a_clone_in_a_merged_set_is_complete_from_its_parents_zip_and_an_unrelated_gam
         other.available_elsewhere,
         [AvailableElsewhere {
             rom: "gfx.bin".into(),
-            games: vec!["Fighter (World)".into()],
+            game: "Fighter (World)".into(),
+            other_games: 0,
         }]
     );
 }

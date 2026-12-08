@@ -1,5 +1,5 @@
 //! The types of Stage Select's versioned JSON API (`/api/v1`), shared by the Service, the headless client and the UI
-//! (ADR 0005). Every response body is one of these, or the `stage-select.audit/1` [`Report`].
+//! (ADR 0005). Every response body is one of these, or the `stage-select.audit/2` [`Report`].
 
 pub mod additions;
 pub mod arcade;
@@ -428,6 +428,9 @@ pub enum SourceSetStale {
         restored_at: String,
         files: u64,
     },
+    /// Its latest Audit, `audit`, was made by an earlier version, under the report `stage-select.audit/1`, which
+    /// nothing is planned from (ADR 0017's amendment of 2026-12-07). An Audit now ends this.
+    EarlierReport { audit: i64 },
 }
 
 /// What a stat walk of a Source Set found, compared with the Audit it names: files whose stamp changed, files the
@@ -626,6 +629,11 @@ pub struct AuditSummary {
     /// the Source Set's Coverage.
     pub nothing_to_check_found: usize,
     pub pruned: bool,
+    /// Whether it was made by an earlier version, under the report `stage-select.audit/1`, whose Entries listed every
+    /// ROM their payload matched (ADR 0017's amendment of 2026-12-07): its Source Set is Stale until audited again,
+    /// nothing is planned from it, and its report and Entries are no longer given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub earlier_report: bool,
     /// How the Audit got its Entries' checksums.
     pub evidence: AuditEvidence,
     /// How many of its Entries rest on Claim Evidence rather than Payload Evidence; unknown once it is pruned.
@@ -1399,6 +1407,16 @@ pub struct EntryRow {
     pub seq: u64,
     #[serde(flatten)]
     pub entry: Entry,
+}
+
+/// How many Games list a ROM identical to an Entry's payload besides those it Counts Towards: looked up in its Audit's
+/// DAT Revision by size and checksums when asked, as the Entry lists only what it Counts Towards (ADR 0017's
+/// amendment of 2026-12-07).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IdenticalRoms {
+    /// Absent when it can't be told: the Entry's payload matched no ROM, or the DAT revision's file is no longer kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_games: Option<u64>,
 }
 
 /// An Audit's Game Status with its position in the report's `games`.

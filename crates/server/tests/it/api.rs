@@ -1095,7 +1095,7 @@ fn the_api_uploads_a_dat_registers_a_source_set_and_audits_it_end_to_end() {
     );
 
     let report: Report = client.json(&format!("/audits/{audit_id}/report"));
-    assert_eq!(report.schema, stage_select_api::SCHEMA);
+    assert_eq!(report.schema, "stage-select.audit/2");
     assert_eq!(report.entries.len(), 3);
 
     let first: Page<EntryRow> = client.json(&format!("/audits/{audit_id}/entries?limit=2"));
@@ -1119,6 +1119,23 @@ fn the_api_uploads_a_dat_registers_a_source_set_and_audits_it_end_to_end() {
     let missing: Page<GameRow> = client.json(&format!("/audits/{audit_id}/games?status=missing"));
     assert_eq!(missing.items.len(), 1);
     assert_eq!(missing.items[0].game.name, "Breakout (USA)");
+    // A Matched Entry's other Games with an identical ROM are looked up as it is asked: none lists it.
+    let matched: Page<EntryRow> = client.json(&format!(
+        "/audits/{audit_id}/entries?finding=matched&limit=1"
+    ));
+    let matched = matched.items[0].seq;
+    let identical: stage_select_api::IdenticalRoms = client.json(&format!(
+        "/audits/{audit_id}/entries/{matched}/identical-roms"
+    ));
+    assert_eq!(identical.other_games, Some(0));
+    assert_eq!(
+        status_of(
+            client
+                .get(&format!("/audits/{audit_id}/entries/99/identical-roms"))
+                .call()
+        ),
+        404
+    );
 
     assert_eq!(status_of(client.get("/audits/999").call()), 404);
     assert_eq!(
@@ -4931,6 +4948,78 @@ fn a_coverage_counts_only_covered_games_and_reports_the_rest_beside_them_without
 
     put_coverage(&client, serde_json::Value::Null);
     assert_eq!(summary(), whole, "clearing the coverage reads as before");
+}
+
+/// A disc track two Games list, in the folder of the Game a Coverage leaves out, Counts Towards only that Game (ADR
+/// 0017's amendment of 2026-12-07): its Entry is outside the Coverage, though the covered Game lists the same track.
+/// Before #499 its Entry listed both Games' tracks, and counted as covered.
+#[test]
+fn a_shared_track_in_an_uncovered_games_folder_is_left_out_of_the_covered_entries() {
+    let env = Env::new();
+    let set = env.tmp.path().join("roots/sets").join(SET);
+    write_file(
+        &set.join("Quarterback (USA)/Quarterback (USA) (Track 1).bin"),
+        b"qb data",
+    );
+    write_file(
+        &set.join("Quarterback (USA)/Quarterback (USA) (Track 2).bin"),
+        b"common audio",
+    );
+    let dat = write_dat_version(
+        &env.tmp.path().join("in"),
+        "Test - System (20260101).dat",
+        "20260101-000000",
+        &[
+            (
+                "Quarterback (USA)",
+                vec![
+                    rom("Quarterback (USA) (Track 1).bin", b"qb data"),
+                    rom("Quarterback (USA) (Track 2).bin", b"common audio"),
+                ],
+            ),
+            (
+                "Rally (Europe)",
+                vec![
+                    rom("Rally (Europe) (Track 1).bin", b"rally data"),
+                    rom("Rally (Europe) (Track 2).bin", b"common audio"),
+                ],
+            ),
+        ],
+    );
+    let service = env.start();
+    let client = Client::new(&service);
+    let (status, _) = client.upload("Test - System (20260101).dat", &std::fs::read(dat).unwrap());
+    assert_eq!(status, 201);
+    client.add_set();
+    let job: Job = client.start_audit().body_mut().read_json().unwrap();
+    assert_eq!(client.follow(job.id).1.state, JobState::Succeeded);
+    let summary = || {
+        let mut summaries: Vec<stage_select_api::SourceSetSummary> =
+            client.json("/source-set-summaries");
+        summaries.remove(0)
+    };
+
+    let (status, body) = put_coverage(&client, serde_json::json!(["Europe"]));
+    assert_eq!(status, 200, "{body}");
+
+    let covered = summary();
+    assert_eq!(
+        covered.latest.as_ref().unwrap().games,
+        statuses(0, 0, 1),
+        "Rally, its common track only in Quarterback's folder"
+    );
+    assert_eq!(
+        covered.outside_coverage,
+        Some(stage_select_api::OutsideCoverage {
+            games: statuses(1, 0, 0),
+            unknown_region: 0,
+        }),
+        "Quarterback"
+    );
+    // The set's other files belong to no Game, and count; both tracks Count Towards Quarterback alone, and don't.
+    let entries = covered.covered_entries.unwrap();
+    assert_eq!(entries.findings.get(&Finding::Matched), None, "{entries:?}");
+    assert_eq!(entries.claimed, 0);
 }
 
 #[test]

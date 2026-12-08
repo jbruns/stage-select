@@ -129,7 +129,7 @@ pub(crate) fn index_unindexed(store: &Store) -> Result<()> {
 }
 
 /// One DAT Revision's Ingest index, read as a scan needs it.
-pub(super) struct Index {
+pub(crate) struct Index {
     revision: i64,
     /// Whether its DAT lists Disks, so that a folder named for one of its Games may hold a family's CHDs.
     pub has_disks: bool,
@@ -152,6 +152,10 @@ const CANDIDATES_WITHOUT_CRC: &str = "SELECT game, name, size, crc, md5, sha1, s
 const DISKS_WITH_SHA1: &str = "SELECT game, name, size, crc, md5, sha1, sha256, needed, disk
      FROM ingest_index_roms INDEXED BY ingest_index_roms_by_disk
      WHERE revision_id = ?1 AND disk = 1 AND sha1 = ?2 ORDER BY rom";
+/// A Game's ROM or Disk of a name, the first in DAT order.
+const ROM_NAMED: &str = "SELECT game, name, size, crc, md5, sha1, sha256, needed, disk
+     FROM ingest_index_roms INDEXED BY ingest_index_roms_by_game
+     WHERE revision_id = ?1 AND game = ?2 AND name = ?3 ORDER BY rom LIMIT 1";
 /// The names of a Game's needed ROMs or Disks, in DAT order.
 const NEEDED: &str = "SELECT name FROM ingest_index_roms INDEXED BY ingest_index_roms_by_game
      WHERE revision_id = ?1 AND game = ?2 AND needed = 1 AND disk = ?3 ORDER BY rom";
@@ -225,6 +229,15 @@ impl Index {
         let mut stmt = c.prepare_cached(DISKS_WITH_SHA1)?;
         let rows = stmt.query_map(params![self.revision, sha1], rom_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Game `game`'s ROM or Disk named `name`, the first of that name; none when it lists none, as the index leaves out
+    /// a nodump one.
+    pub fn rom_named(&self, c: &Connection, game: usize, name: &str) -> Result<Option<Rom>> {
+        let mut stmt = c.prepare_cached(ROM_NAMED)?;
+        Ok(stmt
+            .query_row(params![self.revision, game as i64, name], rom_from_row)
+            .optional()?)
     }
 
     /// The names of the ROMs, or with `disks` the Disks, Game `game` needs.
