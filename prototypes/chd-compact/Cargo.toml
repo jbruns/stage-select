@@ -1,0 +1,21 @@
+[package]
+name = "chd-compact"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Throwaway prototype for #514: verify a CHD holding its hunk map compactly"
+
+# Not a member of the Stage Select workspace.
+[workspace]
+
+[dependencies]
+# BSD-3-Clause. Codecs and the Huffman tree reader only; the map is our own.
+chd = { version = "=0.4.0", default-features = false, features = ["std", "cd_full", "codec_api", "huffman_api"] }
+bitreader = "0.3.6"
+sha1 = "0.10"
+crc = "3"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "none"
