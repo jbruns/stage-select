@@ -705,10 +705,17 @@ fn an_ingest_folder_is_registered_scanned_and_its_items_listed() {
     let unregistered = ts().args(["ingest", "scan", "in"]).output().unwrap();
     assert!(!unregistered.status.success());
     run_ok(ts().args(["ingest", "register", "in"]));
+    let before = jiff::Timestamp::now();
     let first = run_ok(ts().args(["ingest", "scan", "in"]));
+    let after = jiff::Timestamp::now();
+    let (_, from) = first
+        .trim_end()
+        .split_once("1 item is still settling; scan again from ")
+        .unwrap_or_else(|| panic!("{first}"));
+    let from: jiff::Timestamp = from.parse().unwrap_or_else(|e| panic!("{from}: {e}"));
     assert!(
-        first.contains("1 item is still settling; scan again from "),
-        "{first}"
+        from >= before && from <= after,
+        "it settles at once, so it can be assessed once the scan ends: {from}"
     );
     let arriving = run_ok(ts().args(["ingest", "items", "in"]));
     assert!(arriving.contains("\tarriving\tmystery.bin"), "{arriving}");

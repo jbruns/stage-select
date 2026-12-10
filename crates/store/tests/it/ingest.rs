@@ -329,18 +329,19 @@ fn a_follow_up_is_due_once_the_earliest_arriving_item_could_have_settled() {
 fn a_scan_records_how_many_items_it_left_settling_and_when_the_earliest_could_settle() {
     let env = Env::new();
     let slow = env.dir("slow");
+    let settle = jiff::SignedDuration::from_secs(60);
     let before = jiff::Timestamp::now();
     write_file(&slow.join("pong.a26"), b"pong");
+    env.scan_root("slow");
+    let between = jiff::Timestamp::now();
     write_file(&slow.join("combat.a26"), b"combat");
     let ended = env.scan_root("slow");
     let settling = ended.settling.expect("two items are settling");
     assert_eq!(settling.items, 2);
     let at: jiff::Timestamp = settling.settles_at.parse().unwrap();
-    assert!(at >= before + jiff::SignedDuration::from_secs(60), "{at}");
-    assert_eq!(
-        Some(at),
-        env.store.ingest_follow_up_at("slow").unwrap(),
-        "when the follow-up is due"
+    assert!(
+        at >= before + settle && at <= between + settle,
+        "pong, seen first, is the earliest: {at}"
     );
     let listed = env.store.job(ended.id).unwrap();
     assert_eq!(listed.settling, Some(settling), "it is kept with the job");
@@ -350,6 +351,25 @@ fn a_scan_records_how_many_items_it_left_settling_and_when_the_earliest_could_se
     env.put("pong.a26", b"pong");
     assert_eq!(env.scan().settling.map(|s| s.items), Some(1));
     assert_eq!(env.scan().settling, None);
+}
+
+#[test]
+fn the_soonest_a_settling_item_could_be_assessed_is_never_before_its_scan_ended() {
+    let env = Env::new();
+    // `in` settles at once, so what its scan saw arrive could have settled as the scan began.
+    env.put("pong.a26", b"pong");
+    let ended = env.scan();
+    let at: jiff::Timestamp = ended
+        .settling
+        .expect("pong is settling")
+        .settles_at
+        .parse()
+        .unwrap();
+    let finished: jiff::Timestamp = ended.finished_at.unwrap().parse().unwrap();
+    assert!(
+        at >= finished,
+        "{at} is before the scan ended at {finished}"
+    );
 }
 
 #[test]

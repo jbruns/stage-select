@@ -23,5 +23,6 @@ serde_json.workspace = true
 ureq = { version = "3.5.0", features = ["json"] }
 
 [dev-dependencies]
+jiff.workspace = true
 stage-select-test-fixtures.workspace = true
 tempfile.workspace = true

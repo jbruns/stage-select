@@ -1791,10 +1791,8 @@ impl Store {
         })?;
         let outcome = self.scan_ingest(folder);
         // What the scan left settling, so that its Job can say so; nothing, for a scan that failed.
-        // The earliest could have settled during a long scan; it is assessed no sooner than the next scan.
-        let ended = jiff::Timestamp::now();
         let left = match &outcome {
-            Ok(()) => self.settling(folder)?.map(|(n, at)| (n, at.max(ended))),
+            Ok(()) => self.settling(folder)?,
             Err(_) => None,
         };
         self.write(|tx| {
@@ -1807,6 +1805,21 @@ impl Store {
                 Err(err) => return Err(err),
             }
             if let Some((items, at)) = left {
+                // The earliest could have settled during the scan, but no scan assesses it before this one has
+                // ended: the soonest is when it finished, as recorded in this write.
+                let finished: Option<String> = tx
+                    .query_row(
+                        "SELECT finished_at FROM jobs WHERE id = ?1 AND state = 'succeeded'",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                let finished = finished
+                    .map(|f| f.parse::<jiff::Timestamp>())
+                    .transpose()
+                    .map_err(|e| Error::Io(e.to_string()))?;
+                let at = finished.map_or(at, |f| at.max(f));
                 tx.execute(
                     "UPDATE jobs SET settling_items = ?2, settles_at = ?3 WHERE id = ?1 AND state = 'succeeded'",
                     params![id, items as i64, at.to_string()],
@@ -2088,7 +2101,9 @@ impl Store {
         let settle = self.settings()?.ingest(&root).settle_secs;
         let (items, earliest): (i64, Option<String>) = self.read(|c| {
             Ok(c.query_row(
-                "SELECT count(*), min(stable_since) FROM ingest_items
+                // By time, not text: "…:01.7Z" sorts before "…:01Z". SQLite takes the bare column from the row
+                // min() chose.
+                "SELECT count(*), stable_since, min(julianday(stable_since)) FROM ingest_items
                  WHERE folder_id = ?1 AND state IN ('arriving', 'stale')",
                 [folder],
                 |r| Ok((r.get(0)?, r.get(1)?)),
