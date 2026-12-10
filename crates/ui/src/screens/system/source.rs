@@ -13,6 +13,7 @@ use leptos_router::components::{A, Redirect};
 use leptos_router::hooks::use_query_map;
 use stage_select_api::additions::AdditionsSet;
 use stage_select_api::build::{BuildSummary, LibraryFolder};
+use stage_select_api::dat::shown_version;
 use stage_select_api::ingest::IngestPlan;
 use stage_select_api::repair::{RepairPlan, SourceKeptFile};
 use stage_select_api::{AuditSummary, FollowedRevision, StatWalk};
@@ -160,7 +161,7 @@ fn Main(cx: SystemContext) -> impl IntoView {
                 <dt>"Last verified against"</dt>
                 <dd>
                     {set.last_verified_against.clone().map_or("Never".to_string(), |last| {
-                        format!("{} ({})", last.version, when(&last.finished_at))
+                        format!("{} ({})", shown_version(&last.version), when(&last.finished_at))
                     })}
                 </dd>
                 <dt>"Kept files"</dt>
@@ -276,7 +277,8 @@ impl MomentRow {
                 pruned,
                 ..
             } => format!(
-                "Against {revision}; {needs_review} {} review{}",
+                "Against {}; {needs_review} {} review{}",
+                shown_version(revision),
                 if *needs_review == 1 {
                     "entry needs"
                 } else {
@@ -333,7 +335,10 @@ impl MomentRow {
                 model::change_counts(*changed, *added, *removed)
             ),
             Happened::NewerRevision { version, .. } => {
-                format!("Revision {version} of its DAT made it stale")
+                format!(
+                    "Revision {} of its DAT made it stale",
+                    shown_version(version)
+                )
             }
         }
     }
@@ -380,7 +385,8 @@ impl ListRow for MomentRow {
     }
 
     fn search(&self) -> String {
-        format!("{} {}", self.what(), self.detail())
+        let recorded = self.moment.recorded_version().unwrap_or_default();
+        format!("{} {} {recorded}", self.what(), self.detail())
     }
 
     fn href(&self) -> Option<String> {
@@ -473,5 +479,47 @@ fn History(name: String) -> impl IntoView {
                 view! { <p>{row.detail()}</p> }.into_any()
             })
         />
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_history_shows_a_mame_build_by_its_version_and_finds_it_by_the_build_as_recorded() {
+        let row = |what| MomentRow {
+            moment: Moment {
+                at: "2026-01-01T00:00:00Z".into(),
+                what,
+            },
+            set: "MAME".into(),
+        };
+        let audited = row(Happened::Audit {
+            id: 1,
+            revision: "0.289 (mame0289)".into(),
+            needs_review: 0,
+            pruned: false,
+        });
+        assert!(
+            audited.detail().starts_with("Against 0.289;"),
+            "{}",
+            audited.detail()
+        );
+        assert!(
+            audited.search().contains("0.289 (mame0289)"),
+            "{}",
+            audited.search()
+        );
+        let newer = row(Happened::NewerRevision {
+            sha256: "s".into(),
+            version: "0.290 (unknown)".into(),
+        });
+        assert_eq!(newer.detail(), "Revision 0.290 of its DAT made it stale");
+        assert!(
+            newer.search().contains("0.290 (unknown)"),
+            "{}",
+            newer.search()
+        );
     }
 }

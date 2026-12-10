@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use stage_select_api::dat::shown_version;
 use stage_select_api::{
     ALGORITHMS, AuditEvidence, AuditSummary, Dat, DatRevisionRecord, Entry, EntryRow,
     EvidenceLevel, Finding, Game, GameRow, GameStatus, GameWarning, HeaderRule, ImportOutcome,
@@ -893,7 +894,26 @@ pub fn audit_choices<'a>(
     }
 }
 
-/// What importing a DAT did, naming the DAT, its provider and its version as the DAT gives them.
+/// The Start audit picker's options: the default's label, then each newer revision's SHA-256 and label, as
+/// [`audit_choices`] chooses them. Each names its revision by [`revision_choice`], so two builds of one MAME version stay
+/// apart.
+pub fn audit_options(
+    history: &[AuditSummary],
+    revisions: &[DatRevisionRecord],
+) -> (String, Vec<(String, String)>) {
+    let (default, newer) = audit_choices(history, revisions);
+    let default = match default {
+        Some(r) => format!("{}, the default", revision_choice(r)),
+        None => "The default".to_string(),
+    };
+    let newer = (newer.into_iter())
+        .map(|r| (r.sha256.clone(), format!("{}, newer", revision_choice(r))))
+        .collect();
+    (default, newer)
+}
+
+/// What importing a DAT did, naming the DAT and its provider as the DAT gives them, and its version, a MAME build by
+/// its version alone.
 pub fn imported_message(outcome: ImportOutcome, r: &DatRevisionRecord) -> String {
     let what = match outcome {
         ImportOutcome::Added => "Imported ",
@@ -904,20 +924,30 @@ pub fn imported_message(outcome: ImportOutcome, r: &DatRevisionRecord) -> String
         Some(provider) => format!(" from {provider}"),
         None => ", provider unknown".to_owned(),
     };
-    let version = match r.version.as_str() {
+    let version = match r.shown_version() {
         "" => "no version".to_owned(),
         version => format!("version {version}"),
     };
     format!("{what}{}{provider}, {version}.", r.name)
 }
 
-/// A DAT Revision as the Operator knows it: its DAT's name and version, or else the header's date, or else when it was
-/// imported. Never its SHA-256, which stays an internal identity.
+/// A DAT Revision as the Operator knows it: its DAT's name and version, a MAME build by its version alone, or else the
+/// header's date, or else when it was imported. Never its SHA-256, which stays an internal identity.
 pub fn revision_label(r: &DatRevisionRecord) -> String {
-    match (r.version.as_str(), r.date.as_deref()) {
+    match (r.shown_version(), r.date.as_deref()) {
         ("", Some(date)) if !date.is_empty() => format!("{}, dated {date}", r.name),
         ("", _) => format!("{}, imported {}", r.name, when(&r.imported_at)),
         (version, _) => format!("{} {version}", r.name),
+    }
+}
+
+/// A DAT Revision as a choice or a deletion names it: as [`revision_label`], but by its version as recorded, such as
+/// `MAME 0.289 (unknown)`, where that is shown shortened, so two builds of one MAME version never read the same where
+/// you choose between them.
+pub fn revision_choice(r: &DatRevisionRecord) -> String {
+    match r.recorded_version() {
+        Some(recorded) => format!("{} {recorded}", r.name),
+        None => revision_label(r),
     }
 }
 
@@ -930,7 +960,7 @@ pub fn revision_named(dats: Option<&[Dat]>, sha256: &str, version: Option<&str>)
     });
     match (found, version) {
         (Some(r), _) => revision_label(r),
-        (None, Some(v)) if !v.is_empty() => format!("version {v}"),
+        (None, Some(v)) if !v.is_empty() => format!("version {}", shown_version(v)),
         (None, _) if dats.is_some() => "a DAT revision no longer in the store".to_string(),
         (None, _) => "…".to_string(),
     }
@@ -1662,6 +1692,28 @@ mod tests {
     }
 
     #[test]
+    fn a_mame_build_is_named_by_its_version_alone() {
+        let listxml = DatRevisionRecord {
+            dat: "MAME/MAME".into(),
+            format: stage_select_api::DatFormat::Listxml,
+            provider: Some("MAME".into()),
+            name: "MAME".into(),
+            version: "0.289 (unknown)".into(),
+            ..revision("m")
+        };
+        assert_eq!(
+            imported_message(ImportOutcome::Added, &listxml),
+            "Imported MAME from MAME, version 0.289."
+        );
+        assert_eq!(revision_label(&listxml), "MAME 0.289");
+        let m = "m".repeat(64);
+        assert_eq!(
+            revision_named(None, &m, Some("0.289 (mame0289)")),
+            "version 0.289"
+        );
+    }
+
+    #[test]
     fn a_dat_revision_found_by_its_sha256_or_else_its_version() {
         let dats = vec![Dat {
             dat: "No-Intro/Atari - 2600".into(),
@@ -1745,6 +1797,41 @@ mod tests {
         assert_eq!(
             payload_read_text(&reused).as_deref(),
             Some("2026-01-02 03:04:05 UTC, reused because the file looked unchanged (a heuristic)")
+        );
+    }
+
+    #[test]
+    fn the_audit_picker_tells_two_builds_of_one_mame_version_apart() {
+        let listxml = |sha: &str, version: &str| DatRevisionRecord {
+            dat: "MAME/MAME".into(),
+            format: stage_select_api::DatFormat::Listxml,
+            name: "MAME".into(),
+            version: version.into(),
+            ..revision(sha)
+        };
+        let revisions = [
+            listxml("a", "0.288 (mame0288)"),
+            listxml("b", "0.289 (unknown)"),
+            listxml("c", "0.289 (mame0289)"),
+        ];
+        let (default, newer) = audit_options(&[audit("a")], &revisions);
+        assert_eq!(default, "MAME 0.288 (mame0288), the default");
+        assert_eq!(
+            newer,
+            [
+                ("b".repeat(64), "MAME 0.289 (unknown), newer".to_string()),
+                ("c".repeat(64), "MAME 0.289 (mame0289), newer".to_string()),
+            ]
+        );
+        // With none, the picker offers the service's default.
+        assert_eq!(
+            audit_options(&[], &[]),
+            ("The default".to_string(), Vec::new())
+        );
+        // A version shown as recorded reads as everywhere else.
+        assert_eq!(
+            revision_choice(&revision("a")),
+            revision_label(&revision("a"))
         );
     }
 

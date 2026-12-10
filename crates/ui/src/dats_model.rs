@@ -10,7 +10,7 @@ use stage_select_api::{
 };
 
 use crate::fetch_model::{FetchRow, Fetched, fetch_rows};
-use crate::model::revision_label;
+use crate::model::revision_choice;
 use crate::parts::plan_model::Does;
 use crate::parts::review_model::DirectReview;
 use crate::parts::status::CuePackStatus;
@@ -569,7 +569,7 @@ pub fn deletion(deleting: &Deleting, rows: &[DatRow]) -> (DirectReview, Vec<Dele
                 DeletionItem {
                     key: r.sha256.clone(),
                     dat: r.dat.clone(),
-                    title: revision_label(r),
+                    title: revision_choice(r),
                     revision: Some(r.clone()),
                 },
                 deletion_refusal(r.blockers.as_deref()),

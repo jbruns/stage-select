@@ -153,6 +153,38 @@ pub fn hbmame_version(build: &str) -> Option<&str> {
     (versioned || named || tagged).then_some(version)
 }
 
+/// A DAT Revision's version as the workbench and CLI show it: a MAME build, as ListXML records it, by its version
+/// alone, `0.289`; any other version as recorded. A build is `<version> (<revision>)`, with a revision MAME or HBMAME
+/// prints: `unknown` from a build outside a release tree, MAME's `mame0289` (and `mame0289-12-g0123abc` between
+/// releases), or HBMAME's `tag24532` or `hbmame180`. Any other tag stays, as it may be what tells two revisions apart,
+/// such as `0.78 (split)` and `0.78 (merged)`. For a record whose DAT Format is known, use
+/// [`DatRevisionRecord::shown_version`](crate::DatRevisionRecord::shown_version), which shortens ListXML's alone.
+/// Display only: the store keeps the build as the DAT wrote it, and every comparison parses the recorded string
+/// ([`version_number`](crate::support::version_number), [`hbmame_version`]).
+pub fn shown_version(version: &str) -> &str {
+    let trimmed = version.trim();
+    let Some((word, rest)) = trimmed.split_once(char::is_whitespace) else {
+        return version;
+    };
+    let Some(tag) = rest
+        .trim()
+        .strip_prefix('(')
+        .and_then(|t| t.strip_suffix(')'))
+    else {
+        return version;
+    };
+    let tag = tag.to_ascii_lowercase();
+    let printed = tag == "unknown"
+        || tag.starts_with("mame0")
+        || tag.starts_with("hbmame")
+        || tag
+            .strip_prefix("tag")
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let mame = word.starts_with("0.")
+        && (crate::support::version_number(word).is_some() || hbmame_version(trimmed).is_some());
+    if printed && mame { word } else { version }
+}
+
 /// Whether `text` is `domain`, a host under it, or a URL on either, ignoring case.
 fn names_host(text: &str, domain: &str) -> bool {
     let text = text.trim().to_ascii_lowercase();
@@ -357,6 +389,72 @@ mod tests {
             "unknown-logiqx/FinalBurn Neo - Arcade Games"
         ));
         assert!(!is_arcade_key(DatFormat::SoftwareList, "MAME/nes"));
+    }
+
+    #[test]
+    fn a_mame_build_shows_as_its_version_and_any_other_version_as_recorded() {
+        // MAME's ListXML build: a release, a build outside a release tree (#504), and one between releases.
+        assert_eq!(shown_version("0.289 (mame0289)"), "0.289");
+        assert_eq!(shown_version("0.289 (unknown)"), "0.289");
+        assert_eq!(shown_version("0.289 (mame0289-12-g0123abc-dirty)"), "0.289");
+        assert_eq!(shown_version("0.149u1 (mame0149u1)"), "0.149u1");
+        // HBMAME's.
+        assert_eq!(shown_version("0.289.6x (tag24532)"), "0.289.6x");
+        // Already bare, or not a MAME build: as recorded.
+        assert_eq!(shown_version("0.289"), "0.289");
+        assert_eq!(shown_version(""), "");
+        assert_eq!(shown_version("20240101-123456"), "20240101-123456");
+        assert_eq!(shown_version("2024-01-01 12-34-56"), "2024-01-01 12-34-56");
+        assert_eq!(shown_version("v1.0.0.03"), "v1.0.0.03");
+        assert_eq!(shown_version("1.2 (beta)"), "1.2 (beta)");
+        assert_eq!(shown_version("0.289 ()"), "0.289 ()");
+        assert_eq!(shown_version("0.289 unknown"), "0.289 unknown");
+        // A tag MAME and HBMAME never print stays: it may be what tells two revisions apart.
+        assert_eq!(shown_version("0.78 (split)"), "0.78 (split)");
+        assert_eq!(shown_version("0.78 (merged)"), "0.78 (merged)");
+        assert_eq!(shown_version("1.2.3 (beta)"), "1.2.3 (beta)");
+        assert_eq!(shown_version("0.289.1 (beta)"), "0.289.1 (beta)");
+        assert_eq!(shown_version("0.289 (tagged)"), "0.289 (tagged)");
+        // HBMAME's older tags.
+        assert_eq!(shown_version("0.180 (hbmame180)"), "0.180");
+        assert_eq!(shown_version("0.181 (tag181)"), "0.181");
+    }
+
+    #[test]
+    fn only_a_listxml_revision_is_shown_by_its_version_alone() {
+        let revision = |format, version: &str| crate::DatRevisionRecord {
+            sha256: "s".into(),
+            dat: "d/n".into(),
+            format,
+            provider: None,
+            name: "n".into(),
+            description: None,
+            author: None,
+            homepage: None,
+            header_url: None,
+            version: version.into(),
+            date: None,
+            file: "f".into(),
+            imported_at: "t".into(),
+            source_url: None,
+            blob_present: true,
+            cue_sheets: None,
+            cue_sheets_uncovered: None,
+            blockers: None,
+        };
+        assert_eq!(
+            revision(DatFormat::Listxml, "0.289 (unknown)").shown_version(),
+            "0.289"
+        );
+        // A Logiqx DAT, such as one a tool wrote from MAME, keeps its version whole.
+        assert_eq!(
+            revision(DatFormat::Logiqx, "0.289 (mame0289)").shown_version(),
+            "0.289 (mame0289)"
+        );
+        assert_eq!(
+            revision(DatFormat::SoftwareList, "0.289 (unknown)").shown_version(),
+            "0.289 (unknown)"
+        );
     }
 
     #[test]

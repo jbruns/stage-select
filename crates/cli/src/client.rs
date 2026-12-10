@@ -6,6 +6,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use stage_select_api::calibration::Calibration;
+use stage_select_api::dat::shown_version;
 use stage_select_api::{
     AuditEvidence, ErrorBody, Finding, GameStatus, Health, Job, JobEvent, JobKind, JobProgress,
     JobState, PREFIX, Report, SSE_KEEP_ALIVE, StartAudit,
@@ -345,7 +346,7 @@ pub fn audit(request: Request) -> Result<Report, String> {
         "audit {audit} of {} against {} ({}): {}",
         job.source_set,
         report.dat_revision.sha256,
-        report.dat_revision.version,
+        shown_version(&report.dat_revision.version),
         counts.join(" ")
     );
     eprintln!("{}", crate::payloads_line(&report));

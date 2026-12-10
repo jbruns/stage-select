@@ -33,6 +33,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::blobs::remove_blob;
 use super::{Error, Result, Store, now};
+use stage_select_api::dat::shown_version;
 use stage_select_api::{DeletedDatRevision, DeletionBlocker, DeletionBlockerKind};
 
 /// What still depends on the catalogued DAT Revision `id`, by kind, in [`DeletionBlockerKind`] order; empty when it
@@ -215,7 +216,7 @@ impl Store {
                 let named = if version.is_empty() {
                     dat
                 } else {
-                    format!("{dat} {version}")
+                    format!("{dat} {}", shown_version(&version))
                 };
                 return Err(in_use(&named, found));
             }

@@ -146,6 +146,21 @@ pub struct DatRevisionRecord {
 }
 
 impl DatRevisionRecord {
+    /// Its version as the workbench and CLI show it: a ListXML's build by its version alone, as
+    /// [`dat::shown_version`] reads it; any other format's version as recorded.
+    pub fn shown_version(&self) -> &str {
+        match self.format {
+            DatFormat::Listxml => dat::shown_version(&self.version),
+            DatFormat::Logiqx | DatFormat::SoftwareList => &self.version,
+        }
+    }
+
+    /// Its version as the DAT wrote it, such as ListXML's `0.289 (unknown)`, when [`shown_version`](Self::shown_version)
+    /// shortens it; `None` when it is shown as recorded.
+    pub fn recorded_version(&self) -> Option<&str> {
+        (self.shown_version() != self.version).then_some(self.version.as_str())
+    }
+
     /// Whether it is a revision of an Arcade DAT, by which DAT it is (ADR 0027, amendment of 2026-12-05).
     pub fn is_arcade(&self) -> bool {
         dat::is_arcade_key(self.format, &self.dat)

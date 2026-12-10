@@ -2,6 +2,7 @@
 //! tabs, and one timeline of what happened to it.
 
 use stage_select_api::build::{BuildState, BuildSummary};
+use stage_select_api::dat::shown_version;
 use stage_select_api::ingest::{IngestAction, IngestPlan};
 use stage_select_api::repair::{RepairPlan, RepairStep};
 use stage_select_api::roots::VoidedPlan;
@@ -252,7 +253,7 @@ pub fn stale_causes(stale: &[SourceSetStale]) -> Vec<(StaleCause, String)> {
             ),
             SourceSetStale::NewerRevision { version, .. } => (
                 StaleCause::NewerRevision,
-                format!("DAT revision {version} waits"),
+                format!("DAT revision {} waits", shown_version(version)),
             ),
             SourceSetStale::DatChanged { from, .. } => {
                 (StaleCause::DatChanged, format!("DAT changed from {from}"))
@@ -368,6 +369,16 @@ impl Moment {
             Happened::Build { id, .. } => format!("build-{id}"),
             Happened::FilesChanged { walk, .. } => format!("walk-{walk}"),
             Happened::NewerRevision { sha256, .. } => format!("revision-{sha256}"),
+        }
+    }
+
+    /// The version of the DAT Revision it names, as recorded, such as `0.289 (mame0289)`, which the History shows
+    /// shortened but still finds by; `None` when it names none.
+    pub fn recorded_version(&self) -> Option<&str> {
+        match &self.what {
+            Happened::Audit { revision, .. } => Some(revision),
+            Happened::NewerRevision { version, .. } => Some(version),
+            _ => None,
         }
     }
 }

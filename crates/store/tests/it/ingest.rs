@@ -1252,6 +1252,47 @@ fn an_hbmame_listxml_is_assessed_as_refused_and_never_planned_for_import_and_say
 }
 
 #[test]
+fn a_mame_listxml_built_outside_a_release_is_planned_and_imported_as_its_version_and_keeps_its_build()
+ {
+    let env = Env::new();
+    let listxml = listxml_built(
+        "0.289 (unknown)",
+        &[(
+            "pong",
+            "",
+            r#"<rom name="pong.bin" size="4" crc="00000000"/>"#,
+        )],
+    );
+    env.put("mame.xml", listxml.as_bytes());
+    env.scan();
+    env.scan();
+
+    let plan = env.plan(IngestAction::DatImport, &["mame.xml"]);
+    assert_eq!(
+        plan.content.items[0].reason,
+        "imported as a DAT revision of MAME/MAME (0.289), then kept"
+    );
+    let applied = env
+        .store
+        .approve_ingest_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    let detail = applied.outcomes[0].detail.clone().unwrap_or_default();
+    assert!(
+        detail.contains("imported MAME/MAME revision 0.289"),
+        "{detail}"
+    );
+    assert!(!detail.contains("unknown"), "{detail}");
+    let revision = env
+        .store
+        .dat_revisions()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.dat == "MAME/MAME")
+        .unwrap();
+    assert_eq!(revision.version, "0.289 (unknown)", "the build as recorded");
+}
+
+#[test]
 fn an_hbmame_listxml_read_as_a_dat_before_hbmame_was_refused_is_read_again_and_refused() {
     let env = Env::new();
     let hbmame = listxml_built(

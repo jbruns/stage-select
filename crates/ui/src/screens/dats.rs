@@ -64,12 +64,11 @@ fn given_or(text: Option<&str>) -> &str {
     given(text.unwrap_or_default())
 }
 
-/// A revision as its Newest revision cell says it: its version, else its date.
+/// A revision as its Newest revision cell says it: its version, a MAME build by its version alone, else its date.
 fn version_or_date(r: &DatRevisionRecord) -> &str {
-    if r.version.is_empty() {
-        given_or(r.date.as_deref())
-    } else {
-        &r.version
+    match r.shown_version() {
+        "" => given_or(r.date.as_deref()),
+        version => version,
     }
 }
 
@@ -853,7 +852,11 @@ fn revision_section(
             {shown.then(|| view! { <p class="note">"The revision your link opened."</p> })}
             <dl class="facts">
                 <dt>"Version"</dt>
-                <dd>{given(&r.version).to_string()}</dd>
+                <dd>{given(r.shown_version()).to_string()}</dd>
+                {r.recorded_version().map(|recorded| view! {
+                    <dt>"Recorded version"</dt>
+                    <dd>{recorded.to_string()}</dd>
+                })}
                 <dt>"Date"</dt>
                 <dd>{given_or(r.date.as_deref()).to_string()}</dd>
                 <dt>"Description"</dt>
@@ -1772,6 +1775,23 @@ mod tests {
             &[],
         );
         assert_eq!(dated.newest_text(), "2026-11-01");
+    }
+
+    #[test]
+    fn a_listxml_build_shows_as_its_version_and_keeps_the_build_as_recorded() {
+        let listxml = DatRevisionRecord {
+            format: DatFormat::Listxml,
+            ..revision("MAME", Some("MAME"), "0.289 (unknown)", None)
+        };
+        let row = dat_row(vec![listxml.clone()], &[]);
+        assert_eq!(row.newest_text(), "0.289");
+        assert_eq!(version_or_date(&listxml), "0.289");
+        assert_eq!(listxml.recorded_version(), Some("0.289 (unknown)"));
+        // The recorded build stays searchable.
+        assert!(row.search().contains("0.289 (unknown)"));
+        // A version shown as recorded isn't repeated.
+        let logiqx = revision("Atari - 2600", Some("No-Intro"), "20261101-101010", None);
+        assert_eq!(logiqx.recorded_version(), None);
     }
 
     #[test]

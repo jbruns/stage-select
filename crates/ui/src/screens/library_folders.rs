@@ -17,6 +17,7 @@ use stage_select_api::build::{
     ItemState, KeptFile, LibraryFolder, PlacedFile, Plan, PlanBuild, PlanChoices, RemoveAction,
     RemoveGames, RemovedGame, RestoreGames, UnfinishedBuild,
 };
+use stage_select_api::dat::shown_version;
 use stage_select_api::planning::PlanningKind;
 use stage_select_api::{
     Dat, ErrorBody, Job, JobKind, JobState, PathTemplateDefaults, ProfileRecord, Root,
@@ -231,7 +232,7 @@ impl OlderSelection {
         } else {
             format!(
                 "DAT revision {}, not the latest audited",
-                s.dat_revision_version
+                shown_version(&s.dat_revision_version)
             )
         };
         OlderSelection {
@@ -2134,7 +2135,7 @@ fn PlanForm(folder: LibraryFolder) -> impl IntoView {
                                                 "#{}, version {}, DAT revision {}, {}",
                                                 s.id,
                                                 s.profile.version,
-                                                s.dat_revision_version,
+                                                shown_version(&s.dat_revision_version),
                                                 when(&s.created_at),
                                             );
                                             view! { <option value=s.id.to_string()>{label}</option> }
