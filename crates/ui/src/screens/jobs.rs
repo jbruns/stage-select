@@ -9,11 +9,12 @@ use leptos_router::components::A;
 use leptos_router::hooks::{use_location, use_navigate, use_query_map};
 use stage_select_api::build::LibraryFolder;
 use stage_select_api::romm::{RommAdditions, RommAdditionsOutcome, RommScan};
-use stage_select_api::{Job, JobKind, JobLoad, JobState, Rates};
+use stage_select_api::{Job, JobKind, JobLoad, JobState, Rates, ServiceMemory, ServiceStatus};
 
 use crate::activity_model::{
-    Counts, Outcome, Subject, average_fact, capped_rate, counts, cpu_label, files_rate, listed,
-    opened_failure, throughput_cell, workers_fact,
+    Counts, MemoryFact, Outcome, Subject, average_fact, capped_rate, counts, cpu_label, files_rate,
+    listed, memory_now, memory_while_it_ran, moving, opened_failure, strip_memory, throughput_cell,
+    workers_fact,
 };
 use crate::api;
 use crate::app::{Loading, use_seen_jobs};
@@ -498,15 +499,34 @@ fn load_of(live: Live, job: i64) -> Option<JobLoad> {
     })
 }
 
-/// The Service's throughput now, with its CPU use and the pace Jobs follow, once it has published any.
+/// The Service's throughput now, with its CPU use and the pace Jobs follow, once it has published any; and the memory
+/// it holds against its limit, from the latest throughput event or else its status, where it can read it.
 #[component]
 fn ThroughputStrip() -> impl IntoView {
     let live = use_live();
+    // While Jobs work, each throughput event carries the memory now. At rest none is published, so the memory comes
+    // from the status, fetched again as the Service comes to rest, as Jobs end and as the stream resyncs.
+    let working = Memo::new(move |_| live.throughput.with(|t| moving(t.as_ref())));
+    let status = LocalResource::new(move || {
+        live.settled.track();
+        working.track();
+        async { api::get::<ServiceStatus>("/status").await }
+    });
+    let memory = move || -> Option<ServiceMemory> {
+        let fetched = status.get().and_then(Result::ok).and_then(|s| s.memory);
+        live.throughput.with(|t| strip_memory(t.as_ref(), fetched))
+    };
     move || {
-        live.throughput.get().map(|t| {
-            let pace = pace_label(t.pace).split(':').next().unwrap_or_default();
-            view! {
-                <div class="throughput-strip" role="group" aria-label="Throughput">
+        let throughput = live.throughput.get();
+        let memory = memory();
+        (throughput.is_some() || memory.is_some()).then(|| {
+            let rates = throughput.map(|t| {
+                let pace = pace_label(t.pace)
+                    .split(':')
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                view! {
                     <span>
                         "Reading "
                         <span class="data">
@@ -528,9 +548,27 @@ fn ThroughputStrip() -> impl IntoView {
                         }
                     })}
                     <A href="/settings/jobs?setting=pace">{format!("Pace: {pace}")}</A>
+                }
+            });
+            view! {
+                <div class="throughput-strip" role="group" aria-label="Throughput and memory">
+                    {rates}
+                    {memory.map(|m| memory_now(&m).map(memory_fact))}
                 </div>
             }
         })
+    }
+}
+
+/// One fact of the strip's memory: its label and value, with what it means in its tooltip.
+fn memory_fact(fact: MemoryFact) -> impl IntoView {
+    let label = format!("{}: {}. {}", fact.label, fact.value, fact.means);
+    view! {
+        <Tooltip label=fact.means.clone() focusable=true>
+            <span aria-label=label>
+                {format!("{} ", fact.label)} <span class="data">{fact.value}</span>
+            </span>
+        </Tooltip>
     }
 }
 
@@ -574,10 +612,27 @@ fn throughput_facts(live: Live, row: LiveJob) -> impl IntoView {
     }
 }
 
+/// The most memory the Service held while a Job ran, what it held itself first. Recorded as it ran, so one a stop cut
+/// off keeps what it saw; the strip above shows the memory now.
+fn memory_facts(job: &Job) -> Option<impl IntoView + use<>> {
+    let memory = job.memory?;
+    Some(memory_while_it_ran(&memory).map(|fact| {
+        view! {
+            <dt>{fact.label}</dt>
+            <dd>
+                <Tooltip label=fact.means.clone() focusable=true>
+                    <span aria-label=format!("{}. {}", fact.value, fact.means)>{fact.value.clone()}</span>
+                </Tooltip>
+            </dd>
+        }
+    }))
+}
+
 fn job_detail(row: JobRow) -> AnyView {
     let live = row.live.clone();
     let job = live.job.clone();
     let throughput = throughput_facts(use_live(), live.clone());
+    let memory = memory_facts(&job);
     let set_href = Subject::SourceSet(job.source_set.clone()).href();
     view! {
         // A failed job's detail leads with why it failed.
@@ -673,6 +728,7 @@ fn job_detail(row: JobRow) -> AnyView {
                         </dd>
                     }
                 })}
+            {memory}
             {job.romm_scan.clone().map(romm_scan_fact)}
         </dl>
     }

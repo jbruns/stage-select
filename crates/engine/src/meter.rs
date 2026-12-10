@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-use stage_select_api::{Rates, Workers};
+use stage_select_api::{JobMemory, Rates, ServiceMemory, Workers};
 
 use crate::cap::{Bucket, Caps, Clock, Monotonic, Receipt, copy_chunk, piece};
 use crate::pool::{OwnedPermit, Pool};
@@ -765,6 +765,8 @@ pub struct Meter {
     jobs: Mutex<BTreeMap<i64, JobMeter>>,
     ended: Mutex<Left>,
     root_limits: std::sync::OnceLock<Arc<dyn RootLimits>>,
+    /// Where the Service's memory is read.
+    memory: Mutex<crate::memory::Files>,
 }
 
 /// What the Jobs that ended counted, in total and for each Root.
@@ -795,6 +797,35 @@ struct JobShared {
     pools: std::sync::OnceLock<(Arc<Pool>, Arc<Pool>)>,
     /// Each Root's shared readers pool and caps, which its tallies take their permits and tokens from.
     root_limits: Option<Arc<dyn RootLimits>>,
+    /// The most memory the Service held while it was metered, and what of that was last handed out to record.
+    memory: Mutex<Peaks>,
+}
+
+/// How far a Job's memory peak rises before it is recorded again: small against any limit worth measuring.
+pub const MEMORY_RISE: u64 = 1 << 20;
+
+/// A Job's memory peaks: as sampled, and as last handed out to record.
+#[derive(Debug, Default)]
+struct Peaks {
+    seen: Option<JobMemory>,
+    recorded: Option<JobMemory>,
+}
+
+impl Peaks {
+    /// `seen`, if it differs from what was recorded enough to record again: either peak up by [`MEMORY_RISE`] or
+    /// more, or another limit or source. A Job whose memory holds steady is never recorded again.
+    fn risen(&self) -> Option<JobMemory> {
+        let seen = self.seen?;
+        let Some(recorded) = self.recorded else {
+            return Some(seen);
+        };
+        let above = |now: u64, then: u64| now >= then.saturating_add(MEMORY_RISE);
+        (above(seen.anon_peak_bytes, recorded.anon_peak_bytes)
+            || above(seen.total_peak_bytes, recorded.total_peak_bytes)
+            || seen.limit != recorded.limit
+            || seen.source != recorded.source)
+            .then_some(seen)
+    }
 }
 
 impl JobShared {
@@ -878,6 +909,7 @@ impl Meter {
                     cancelled: AtomicBool::new(false),
                     pools: std::sync::OnceLock::new(),
                     root_limits: self.root_limits.get().cloned(),
+                    memory: Mutex::default(),
                 }))
             })
             .clone()
@@ -925,6 +957,83 @@ impl Meter {
             counted,
             duration: job.0.started.elapsed(),
         })
+    }
+
+    /// Reads the Service's memory from now on from `files`, in place of the cgroup's and the process's own.
+    #[cfg(feature = "test-seams")]
+    pub fn read_memory_from(&self, files: crate::memory::Files) {
+        *self.memory.lock().unwrap_or_else(PoisonError::into_inner) = files;
+    }
+
+    /// The Service's memory now, taken into the peaks of every Job metered now; none where it can't be read.
+    pub fn sample_memory(&self) -> Option<ServiceMemory> {
+        let memory = self
+            .memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .read()?;
+        for job in self
+            .jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+        {
+            let mut peaks = job.0.memory.lock().unwrap_or_else(PoisonError::into_inner);
+            peaks.seen = Some(match peaks.seen {
+                Some(seen) => seen.with(&memory),
+                None => JobMemory::of(&memory),
+            });
+        }
+        Some(memory)
+    }
+
+    /// The most memory the Service held while Job `id` was metered, as sampled; none if it isn't metered or no
+    /// sample read.
+    pub fn memory_of(&self, id: i64) -> Option<JobMemory> {
+        let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+        let peaks = jobs
+            .get(&id)?
+            .0
+            .memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        peaks.seen
+    }
+
+    /// The peaks of each metered Job that have risen enough since last recorded to record again. They stay risen
+    /// until [`Meter::memory_recorded`] says they were written, so a write that fails is tried again.
+    pub fn memory_to_record(&self) -> Vec<(i64, JobMemory)> {
+        self.jobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter_map(|(id, job)| {
+                let peaks = job.0.memory.lock().unwrap_or_else(PoisonError::into_inner);
+                Some((*id, peaks.risen()?))
+            })
+            .collect()
+    }
+
+    /// Notes that `written`, from [`Meter::memory_to_record`], are now in the store.
+    pub fn memory_recorded(&self, written: &[(i64, JobMemory)]) {
+        let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
+        for (id, memory) in written {
+            if let Some(job) = jobs.get(id) {
+                job.0
+                    .memory
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .recorded = Some(*memory);
+            }
+        }
+    }
+
+    /// The Service's memory now, read without taking it into any Job's peaks; none where it can't be read.
+    pub fn read_memory(&self) -> Option<ServiceMemory> {
+        self.memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .read()
     }
 
     /// Everything counted so far.
@@ -1531,6 +1640,51 @@ fn copy_range(_: &File, _: &File, _: usize) -> io::Result<InKernel> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_jobs_memory_is_handed_out_to_record_once_a_peak_rises_by_a_mebibyte() {
+        use stage_select_api::{MemoryLimit, MemorySource};
+        let mib = 1u64 << 20;
+        let meter = Meter::default();
+        meter.start(1, crate::ONE_WORKER_EACH);
+        let tmp = tempfile::tempdir().unwrap();
+        let files = crate::memory::Files::under(tmp.path());
+        std::fs::create_dir_all(&files.cgroup).unwrap();
+        *meter.memory.lock().unwrap() = files.clone();
+        let at = |anon: u64, max: &str| {
+            std::fs::write(
+                files.cgroup.join("memory.current"),
+                format!("{}", 8000 * mib),
+            )
+            .unwrap();
+            std::fs::write(files.cgroup.join("memory.stat"), format!("anon {anon}\n")).unwrap();
+            std::fs::write(files.cgroup.join("memory.max"), max).unwrap();
+            meter.sample_memory().unwrap();
+            let risen = meter.memory_to_record();
+            meter.memory_recorded(&risen);
+            risen
+        };
+        let limit = "8589934592";
+        let first = at(7000 * mib, limit);
+        assert_eq!(first.len(), 1, "the first sample is recorded");
+        assert_eq!(first[0].1.limit, Some(MemoryLimit::Bytes(8 << 30)));
+        assert_eq!(first[0].1.source, MemorySource::Cgroup);
+        assert!(
+            at(7000 * mib, limit).is_empty(),
+            "steady: nothing to record"
+        );
+        assert!(
+            at(7000 * mib + mib - 1, limit).is_empty(),
+            "under a mebibyte"
+        );
+        assert_eq!(at(7000 * mib + mib, limit)[0].1.anon_peak_bytes, 7001 * mib);
+        assert!(at(6000 * mib, limit).is_empty(), "a fall leaves the peak");
+        assert_eq!(
+            at(6000 * mib, "max")[0].1.limit,
+            Some(MemoryLimit::Max),
+            "a new limit"
+        );
+    }
 
     fn workers() -> Workers {
         Workers {

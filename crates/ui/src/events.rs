@@ -13,7 +13,7 @@ use web_sys::{EventSource, MessageEvent};
 use stage_select_api::{JobEvent, Throughput};
 
 use crate::api;
-use crate::jobs::{Applied, JobBook, parse_event};
+use crate::jobs::{Applied, JobBook, parse_event, throughput_after};
 
 /// How long to wait before opening a stream the browser gave up on.
 const RECONNECT_MS: i32 = 2000;
@@ -100,6 +100,9 @@ fn apply(live: Live, name: &str, data: &str) {
             live.settled.update(|n| *n += 1);
         }
         Some(Applied::Resynced) => {
+            // Events were missed: a throughput from before is no longer now.
+            live.throughput
+                .update(|t| *t = throughput_after(Applied::Resynced, t.take()));
             live.book.notify();
             live.settled.update(|n| *n += 1);
             live.settings.update(|n| *n += 1);
