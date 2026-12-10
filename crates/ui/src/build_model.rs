@@ -881,6 +881,31 @@ pub fn plan_blockers(blockers: &[Blocker], select: Option<&str>) -> Vec<PlanBloc
         .collect()
 }
 
+/// Where a build plan says why single copy places nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlacesNothing {
+    /// In its Single copy section, above Approve, while the plan waits on your approval.
+    pub beside_approve: Option<String>,
+    /// Under "About this plan", once it is approved.
+    pub about: Option<String>,
+}
+
+/// Where the build plan `content`, `open` while it waits on approval, says why single copy places nothing: beside
+/// Approve, where the Operator decides, and afterwards under "About this plan", so an approved plan keeps it.
+pub fn places_nothing_said(content: &PlanContent, open: bool) -> PlacesNothing {
+    let why = content.places_nothing.clone();
+    match open {
+        true => PlacesNothing {
+            beside_approve: why,
+            about: None,
+        },
+        false => PlacesNothing {
+            beside_approve: None,
+            about: why,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1374,6 +1399,32 @@ mod tests {
             .into_iter()
             .find(|(k, _)| *k == kind)
             .map_or(0, |(_, n)| n)
+    }
+
+    /// Why single copy places nothing shows beside Approve while the plan is open, and under "About this plan" once it
+    /// is approved, never both.
+    #[test]
+    fn why_single_copy_places_nothing_shows_beside_approve_then_about_the_plan() {
+        let plan = PlanContent {
+            places_nothing: Some("Single copy places nothing: why.".into()),
+            ..content(Vec::new(), Vec::new())
+        };
+        let why = Some("Single copy places nothing: why.");
+        let open = places_nothing_said(&plan, true);
+        assert_eq!(
+            (open.beside_approve.as_deref(), open.about.as_deref()),
+            (why, None)
+        );
+        let approved = places_nothing_said(&plan, false);
+        assert_eq!(
+            (
+                approved.beside_approve.as_deref(),
+                approved.about.as_deref()
+            ),
+            (None, why)
+        );
+        let none = places_nothing_said(&content(Vec::new(), Vec::new()), true);
+        assert_eq!((none.beside_approve, none.about), (None, None));
     }
 
     fn content(items: Vec<PlanItem>, removals: Vec<PlanRemoval>) -> PlanContent {

@@ -89,7 +89,8 @@ Every plan (repair, build, cleanup, ingest, deleting or restoring kept files, se
    applied. A plan without a choice or a reason keeps the rest in that order; its other facts (a size, a place) go
    after what changes and before why.
 6. What the plan binds, and how the storage policy shaped it, go in `Help`. A build plan says why single copy places
-   nothing (`places_nothing`) beside Approve as well, in its Single copy section, as the Operator decides there.
+   nothing (`places_nothing`) beside Approve instead, in its Single copy section, as the Operator decides there; once
+   approved, under `Help` (`build_model::places_nothing_said`).
 
 Approve is never below the list, and no paragraph sits above it.
 

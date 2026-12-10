@@ -1625,7 +1625,10 @@ fn compute(
         None => (None, None),
     };
     let retained = retained(inputs, &items, check.as_ref());
-    let places_nothing = (!items.is_empty())
+    // Said only of a plan that copies a game: one that builds nothing has nothing to place.
+    let places_nothing = items
+        .iter()
+        .any(|i| matches!(i.kind, ItemKind::Copy | ItemKind::Repack))
         .then(|| place::places_nothing(roots, inputs))
         .flatten();
     let mut notes = storage_notes(inputs.storage, dat, &items);

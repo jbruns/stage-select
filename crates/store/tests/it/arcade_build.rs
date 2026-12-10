@@ -606,6 +606,85 @@ fn single_copy_places_nothing_from_a_split_source_set_and_says_so_beside_approve
     assert!(why.contains("uses the split set layout"), "{why}");
 }
 
+impl Env {
+    /// Binds a second Library Folder to the Source Set, `play/arcade-too`.
+    fn second_folder(&self) -> LibraryFolder {
+        self.store
+            .add_library_folder(&AddLibraryFolder {
+                root: "play".into(),
+                path: Some("arcade-too".into()),
+                template: None,
+                source_set: "mame".into(),
+                profile: "Mine".into(),
+            })
+            .unwrap()
+    }
+}
+
+/// The reason a plan of `folder` gives for single copy placing nothing.
+fn places_nothing(env: &Env, folder: i64, selection: i64) -> String {
+    env.store
+        .plan_build(folder, selection)
+        .unwrap()
+        .content
+        .places_nothing
+        .unwrap_or_default()
+}
+
+/// The layout alone rules placing out, whatever else does: no fix but the layout is offered, from any folder bound to
+/// the source set.
+#[test]
+fn a_split_source_set_gives_its_layout_as_the_reason_and_offers_no_fix_that_wouldnt_place() {
+    let env = Env::new(SetLayout::Split);
+    env.single_copy();
+    env.audit();
+    let selection = env.select(&["blaster"]);
+    let layout = |why: &str| {
+        assert!(why.contains("uses the split set layout"), "{why}");
+        assert!(!why.contains("Choose that folder"), "{why}");
+        assert!(!why.contains("Stage Select may change"), "{why}");
+    };
+
+    // Two folders bound and none chosen to hold its games: each plan gives the layout.
+    let other = env.second_folder();
+    layout(&places_nothing(&env, env.folder.id, selection));
+    layout(&places_nothing(&env, other.id, selection));
+
+    // One chosen: the other folder's plan still gives the layout.
+    env.store
+        .set_holding_folder("mame", Some(env.folder.id))
+        .unwrap();
+    layout(&places_nothing(&env, other.id, selection));
+
+    // Stage Select may not change it: the layout still.
+    env.store
+        .set_repairs_may_change("mame", false, "test")
+        .unwrap();
+    layout(&places_nothing(&env, env.folder.id, selection));
+}
+
+/// A non-merged source set that Stage Select may not change, with no folder chosen to hold its games, names both fixes:
+/// either alone wouldn't place them.
+#[test]
+fn with_no_holding_folder_and_a_read_only_set_the_reason_names_both_fixes() {
+    let env = Env::new(SetLayout::NonMerged);
+    env.single_copy();
+    env.audit();
+    let selection = env.select(&["blaster"]);
+    env.second_folder();
+    env.store
+        .set_repairs_may_change("mame", false, "test")
+        .unwrap();
+
+    let why = places_nothing(&env, env.folder.id, selection);
+    assert!(
+        why.contains("you haven't chosen the one that holds its games"),
+        "{why}"
+    );
+    assert!(why.contains("Stage Select may not change"), "{why}");
+    assert!(why.contains("Choose that folder and turn on"), "{why}");
+}
+
 #[test]
 fn a_library_folder_lacking_a_selected_games_bios_is_incomplete_for_that_dependency() {
     let env = Env::with(listxml(None), None);

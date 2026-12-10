@@ -1175,6 +1175,12 @@ fn with_several_folders_bound_and_none_chosen_to_hold_its_games_a_build_places_n
         "{why}"
     );
 
+    // Built as planned, the same selection planned again copies nothing, so it says nothing of copying.
+    env.build(&plan);
+    let again = env.plan(&env.folder, selection);
+    assert_eq!(item(&again, "Pong (USA)").kind, ItemKind::Unchanged);
+    assert_eq!(again.content.places_nothing, None);
+
     // Once one is chosen, it places the game, and the other copies it from where it is placed.
     env.store
         .set_holding_folder(SET, Some(env.folder.id))
