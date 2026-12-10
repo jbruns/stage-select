@@ -204,9 +204,9 @@ pub enum RepairStep {
         /// Written as a loose file, its one ROM, rather than a TorrentZip.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         loose: bool,
-        /// The item is left where it is once this file is written, as a later Fill step reads it too, such as a ZIP
-        /// more files of a loose folder are extracted from, or a CHD more Disks are copied from; the last disposes of
-        /// it.
+        /// The item is left where it is once this file is written, as another Fill step reads it too, such as a ZIP
+        /// more files of a loose folder are extracted from, or a CHD more Disks are copied from. The last of them moves
+        /// it, unless a fill from it is left, when every one copies it and it stays for that one.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         leave: bool,
     },
@@ -425,8 +425,8 @@ impl LeftIncomplete {
             ),
             // A scan matches a Disk by its CHD's header alone, and never opens a CHD inside a ZIP or 7z.
             Fill::IngestDisk => format!(
-                "Add a folder named {} holding its CHD to an ingest folder: the CHD itself, extracted from any ZIP or \
-                 7z, as a scan reads no CHD inside one. {SCAN}.",
+                "Add a folder named {} holding its CHD to an ingest folder. Put the CHD itself in the folder, \
+                 extracted from any ZIP or 7z: a scan reads only a CHD on its own. {SCAN}.",
                 self.game
             ),
             Fill::SourceSetFile => format!(
@@ -710,9 +710,9 @@ mod tests {
         );
         assert_eq!(
             q.fill_line(Fill::IngestDisk),
-            "Add a folder named blaster holding its CHD to an ingest folder: the CHD itself, extracted from any ZIP or \
-             7z, as a scan reads no CHD inside one. Then choose Scan now on that ingest folder, and plan again once the \
-             item shows Matches source set."
+            "Add a folder named blaster holding its CHD to an ingest folder. Put the CHD itself in the folder, \
+             extracted from any ZIP or 7z: a scan reads only a CHD on its own. Then choose Scan now on that ingest \
+             folder, and plan again once the item shows Matches source set."
         );
     }
 

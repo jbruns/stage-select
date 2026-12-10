@@ -872,7 +872,7 @@ fn leaving_one_disk_an_ingest_item_fills_copies_it_into_the_other_and_keeps_it_f
             "leaving {left}"
         );
 
-        // The next repair fills the disk you left from it.
+        // The next repair fills the Disk the Operator left from it.
         let next = env.plan();
         assert_fills(&env, &next, &[&format!("disk:{left}")]);
         let after = env.approve(&next);
@@ -900,7 +900,7 @@ fn a_disk_whose_copy_fails_leaves_the_item_for_the_next_repair_while_the_other_i
             .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
             .unwrap();
         let job = approved.job.expect("an approved repair has a job");
-        // A file put in the first fill's place since you approved it, which a fill never replaces.
+        // A file put in the first fill's place since the Operator approved it, which a fill never replaces.
         write_file(&env.set().join(&j), b"in the way");
         assert_eq!(env.store.claim_job().unwrap().unwrap().id, job);
         env.store.run_repair_job(job, None).unwrap();
@@ -917,7 +917,7 @@ fn a_disk_whose_copy_fails_leaves_the_item_for_the_next_repair_while_the_other_i
         // The fill that would have moved it copied it, as the first didn't.
         assert_eq!(files(&env.ingest_dir()), ["blaster/disc.chd"], "{kin:?}");
 
-        // The audit the repair owes.
+        // The Audit the repair owes.
         env.store.fulfil_repair_audits().unwrap();
         let audit = (env.store.repair_plan(plan.id).unwrap())
             .audit_job
@@ -991,6 +991,44 @@ fn one_ingest_item_fills_two_disks_of_one_sha1_a_game_lists_under_two_names() {
     assert_eq!(chds(&env.set()), ["blaster/disc1.chd", "blaster/disc2.chd"]);
     assert_eq!(status(&after, "blaster"), GameStatus::Complete);
     assert_eq!(files(&env.ingest_dir()), Vec::<String>::new());
+}
+
+#[test]
+fn a_disk_whose_chd_is_only_in_a_zip_in_an_ingest_folder_says_to_extract_it() {
+    let Some(chdman) = chdman() else { return };
+    let scratch = tempfile::tempdir().unwrap();
+    let sha1 = make_chd(&chdman, &scratch.path().join("disc.chd"), 1, &[]);
+    let env = Env::new(
+        chdman,
+        &[(
+            "blaster",
+            "",
+            format!("{}\n{}", named_rom("prog.u1"), disk("disc", &sha1)),
+        )],
+    );
+    write_zip(&env.set().join("blaster.zip"), &[("prog.u1", b"prog.u1")]);
+    let chd = std::fs::read(scratch.path().join("disc.chd")).unwrap();
+    write_zip(&env.ingest_dir().join("blaster.zip"), &[("disc.chd", &chd)]);
+    env.audit(AuditEvidence::Full);
+    env.scan();
+
+    let plan = env.plan();
+
+    let left = &plan.content.left_incomplete;
+    assert_eq!(left.len(), 1, "{left:#?}");
+    assert_eq!(
+        left[0].lacks,
+        [LackedRom {
+            name: "disc.chd".into(),
+            fill: Fill::IngestDisk
+        }]
+    );
+    assert!(
+        left[0]
+            .fill_line(Fill::IngestDisk)
+            .contains("Put the CHD itself in the folder, extracted from any ZIP or 7z"),
+        "{left:#?}"
+    );
 }
 
 #[test]

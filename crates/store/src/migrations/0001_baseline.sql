@@ -1563,8 +1563,8 @@ CREATE TABLE ingest_moves (
     -- A move that writes one ROM as a loose file, extracted from its ZIP, rather than a TorrentZip.
     loose INTEGER NOT NULL DEFAULT 0,
     -- A move that leaves its original where it is once its copy is published: one of several from one item, such as
-    -- those extracting the ROMs of a ZIP into a loose folder, or copying a CHD to several Disks, the last of which
-    -- disposes of it.
+    -- those extracting the ROMs of a ZIP into a loose folder, or copying a CHD to several Disks. The last moves it,
+    -- unless a fill from it was left, or failed, when it stays.
     leave_original INTEGER NOT NULL DEFAULT 0,
     -- A move into a folder at a path records, before anything is moved there, the device and inode of that folder and
     -- of each folder below it down to the one its file goes in (dest_chain, a JSON array of [dev, ino]): its original

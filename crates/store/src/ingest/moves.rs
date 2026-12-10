@@ -102,7 +102,7 @@ pub(crate) struct Move<'a> {
     pub loose: bool,
     /// Whether the original is left where it is once the copy is published, and its item still to move: an item that
     /// several Fill steps of a repair read, such as a ZIP several ROMs of a loose folder are extracted from, or a CHD
-    /// several Disks are, one move each, until the last disposes of it.
+    /// several Disks are, one move each. The last moves it, unless a fill from it was left, or failed, when it stays.
     pub leave: bool,
 }
 
@@ -879,7 +879,7 @@ impl Store {
     }
 
     /// Records move `m` done once its copy is published, leaving its original, and its item, as they are: another
-    /// move of the same item disposes of it.
+    /// move of the same item disposes of it, if one does.
     fn finish_left(&self, m: &MoveRow, dest_sha256: Option<String>) -> Outcome {
         self.write(|tx| {
             tx.execute(

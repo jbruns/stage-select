@@ -4467,7 +4467,7 @@ fn folder_fill_of(p: &Proposed, target: &str, rom: &ExpectedRom, c: &FillCandida
 /// leaving it in place: each but the last copies it, and the last moves it, unless a fill left as it is reads it too,
 /// when every one copies it and it stays for that fill. Worked out over every plan item, whichever plan item each step
 /// is of, so that leaving one plan item never moves the Ingest Folder item away before another's copy reads it, nor
-/// away from a fill you left. The Fill steps are built with `leave` unset, for this to set.
+/// away from a fill the Operator left. The Fill steps are built with `leave` unset, for this to set.
 fn leave_for_later_fills(steps: &mut [PlannedStep], stays: BTreeSet<i64>) {
     let mut later = stays;
     for s in steps.iter_mut().rev() {
