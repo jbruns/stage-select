@@ -153,6 +153,22 @@ pub fn hbmame_version(build: &str) -> Option<&str> {
     (versioned || named || tagged).then_some(version)
 }
 
+/// A DAT Revision's version as the workbench and CLI show it: a MAME build, such as ListXML's `0.289 (mame0289)`,
+/// `0.289 (unknown)` from a MAME built outside a release tree, or HBMAME's `0.289.6x (tag24532)`, as its version alone,
+/// `0.289`; any other version as recorded. Display only: the store keeps the build as the DAT wrote it, and every
+/// comparison parses the recorded string ([`version_number`](crate::support::version_number), [`hbmame_version`]).
+pub fn shown_version(version: &str) -> &str {
+    let trimmed = version.trim();
+    let Some((word, rest)) = trimmed.split_once(char::is_whitespace) else {
+        return version;
+    };
+    let rest = rest.trim();
+    let tagged = rest.len() > 2 && rest.starts_with('(') && rest.ends_with(')');
+    let mame = crate::support::version_number(word).is_some_and(|(major, _, _)| major == 0)
+        || hbmame_version(trimmed).is_some();
+    if tagged && mame { word } else { version }
+}
+
 /// Whether `text` is `domain`, a host under it, or a URL on either, ignoring case.
 fn names_host(text: &str, domain: &str) -> bool {
     let text = text.trim().to_ascii_lowercase();
@@ -357,6 +373,26 @@ mod tests {
             "unknown-logiqx/FinalBurn Neo - Arcade Games"
         ));
         assert!(!is_arcade_key(DatFormat::SoftwareList, "MAME/nes"));
+    }
+
+    #[test]
+    fn a_mame_build_shows_as_its_version_and_any_other_version_as_recorded() {
+        // MAME's ListXML build: a release, a build outside a release tree (#504), and one between releases.
+        assert_eq!(shown_version("0.289 (mame0289)"), "0.289");
+        assert_eq!(shown_version("0.289 (unknown)"), "0.289");
+        assert_eq!(shown_version("0.289 (mame0289-12-g0123abc-dirty)"), "0.289");
+        assert_eq!(shown_version("0.149u1 (mame0149u1)"), "0.149u1");
+        // HBMAME's.
+        assert_eq!(shown_version("0.289.6x (tag24532)"), "0.289.6x");
+        // Already bare, or not a MAME build: as recorded.
+        assert_eq!(shown_version("0.289"), "0.289");
+        assert_eq!(shown_version(""), "");
+        assert_eq!(shown_version("20240101-123456"), "20240101-123456");
+        assert_eq!(shown_version("2024-01-01 12-34-56"), "2024-01-01 12-34-56");
+        assert_eq!(shown_version("v1.0.0.03"), "v1.0.0.03");
+        assert_eq!(shown_version("1.2 (beta)"), "1.2 (beta)");
+        assert_eq!(shown_version("0.289 ()"), "0.289 ()");
+        assert_eq!(shown_version("0.289 unknown"), "0.289 unknown");
     }
 
     #[test]

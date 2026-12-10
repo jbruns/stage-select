@@ -2,6 +2,7 @@
 //! tabs, and one timeline of what happened to it.
 
 use stage_select_api::build::{BuildState, BuildSummary};
+use stage_select_api::dat::shown_version;
 use stage_select_api::ingest::{IngestAction, IngestPlan};
 use stage_select_api::repair::{RepairPlan, RepairStep};
 use stage_select_api::roots::VoidedPlan;
@@ -252,7 +253,7 @@ pub fn stale_causes(stale: &[SourceSetStale]) -> Vec<(StaleCause, String)> {
             ),
             SourceSetStale::NewerRevision { version, .. } => (
                 StaleCause::NewerRevision,
-                format!("DAT revision {version} waits"),
+                format!("DAT revision {} waits", shown_version(version)),
             ),
             SourceSetStale::DatChanged { from, .. } => {
                 (StaleCause::DatChanged, format!("DAT changed from {from}"))
@@ -390,7 +391,7 @@ pub fn timeline(
             at: a.finished_at.clone(),
             what: Happened::Audit {
                 id: a.id,
-                revision: a.dat_revision_version.clone(),
+                revision: shown_version(&a.dat_revision_version).to_owned(),
                 needs_review: needs_review_from_counts(&a.findings),
                 pruned: a.pruned,
             },
@@ -472,7 +473,7 @@ pub fn timeline(
         at: r.found_at.clone(),
         what: Happened::NewerRevision {
             sha256: r.sha256.clone(),
-            version: r.version.clone(),
+            version: shown_version(&r.version).to_owned(),
         },
     }));
     // Timestamps are ISO 8601 in UTC, so they sort as text.

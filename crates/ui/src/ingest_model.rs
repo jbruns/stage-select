@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use stage_select_api::additions::NewAddition;
+use stage_select_api::dat::shown_version;
 use stage_select_api::ingest::{
     Assessment, IngestAction, IngestFolder, IngestItem, IngestOutcome, IngestPlan, IngestPlanItem,
     ItemState, Need, PlanIngest, Proposal,
@@ -105,7 +106,7 @@ pub fn proposed(status: IngestStatus, item: &IngestItem, arriving: &str) -> Stri
             _ => "Addition; choose its system".into(),
         },
         IngestStatus::ImportFile => match (&item.assessment.dat, &item.assessment.support_file) {
-            (Some(d), _) => format!("Import DAT {} {}", d.name, d.version),
+            (Some(d), _) => format!("Import DAT {} {}", d.name, shown_version(&d.version)),
             (None, Some(f)) => format!("Import {} {}", f.kind.file_name(), f.mame_version),
             (None, None) => "Import it".into(),
         },
@@ -1158,6 +1159,21 @@ mod tests {
             let status = status(&item).unwrap();
             assert_eq!(proposed(status, &item, ""), expected, "{item:?}");
         }
+    }
+
+    #[test]
+    fn a_listxml_to_import_is_proposed_by_its_mame_version_alone() {
+        let listxml = item(
+            1,
+            "mame0289.xml",
+            "assessed",
+            serde_json::json!({"dat": {"name": "MAME", "version": "0.289 (unknown)", "sha256": "d",
+                "dat": "MAME/MAME", "provider": "MAME", "imported": false},
+                "proposal": {"kind": "dat_import"}}),
+        );
+        let status = status(&listxml).unwrap();
+        assert_eq!(status, IngestStatus::ImportFile);
+        assert_eq!(proposed(status, &listxml, ""), "Import DAT MAME 0.289");
     }
 
     #[test]

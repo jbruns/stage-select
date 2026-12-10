@@ -14,6 +14,7 @@ use leptos_router::components::{A, Redirect};
 use leptos_router::hooks::{use_params_map, use_query_map};
 use stage_select_api::Job;
 use stage_select_api::additions::{AdditionsSet, NewAddition};
+use stage_select_api::dat::shown_version;
 use stage_select_api::ingest::{
     Assessment, DismissIngestItems, IngestFolder, IngestItem, IngestPlan, Proposal,
     RegisterIngestFolder,
@@ -452,7 +453,7 @@ fn evidence(a: &Assessment) -> AnyView {
         } else {
             format!(", a DAT you don't have yet: {}", d.dat)
         };
-        view! { <li>{format!("DAT {} version {}{imported}", d.name, d.version)}</li> }
+        view! { <li>{format!("DAT {} version {}{imported}", d.name, shown_version(&d.version))}</li> }
     });
     let support = a.support_file.as_ref().map(|f| {
         let imported = if f.imported { ", already imported" } else { "" };

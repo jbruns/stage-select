@@ -16,6 +16,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use rustix::fs::{FileType, Stat};
 use serde::{Deserialize, Serialize};
 use stage_select_api::build::{Approval, ExpectedRom, FileStat, MARKER, RETENTION, kept_name};
+use stage_select_api::dat::shown_version;
 use stage_select_api::ingest::{
     Assessment, FolderEntry, FoundDat, FoundSupportFile, IngestAction, IngestFolder, IngestItem,
     IngestKeptFile, IngestMarker, IngestOutcome, IngestPlan, IngestPlanContent, IngestPlanItem,
@@ -2257,7 +2258,8 @@ impl Store {
                     (
                         format!(
                             "imported as a DAT revision of {} ({}), then kept",
-                            dat.dat, dat.version
+                            dat.dat,
+                            shown_version(&dat.version)
                         ),
                         Some(dat.dat.clone()),
                     )
@@ -2634,15 +2636,21 @@ impl Store {
         let (revision, outcome) = imported?;
         let mut done = vec![match outcome {
             ImportOutcome::Added => {
-                format!("imported {} revision {}", revision.dat, revision.version)
+                format!(
+                    "imported {} revision {}",
+                    revision.dat,
+                    shown_version(&revision.version)
+                )
             }
             ImportOutcome::AlreadyImported => format!(
                 "{} revision {} was already imported",
-                revision.dat, revision.version
+                revision.dat,
+                shown_version(&revision.version)
             ),
             ImportOutcome::Restored => format!(
                 "{} revision {} was imported before; its file is kept again",
-                revision.dat, revision.version
+                revision.dat,
+                shown_version(&revision.version)
             ),
         }];
         self.fulfil_ingest_reaudits()?;

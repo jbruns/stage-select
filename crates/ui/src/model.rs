@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use stage_select_api::dat::shown_version;
 use stage_select_api::{
     ALGORITHMS, AuditEvidence, AuditSummary, Dat, DatRevisionRecord, Entry, EntryRow,
     EvidenceLevel, Finding, Game, GameRow, GameStatus, GameWarning, HeaderRule, ImportOutcome,
@@ -893,7 +894,8 @@ pub fn audit_choices<'a>(
     }
 }
 
-/// What importing a DAT did, naming the DAT, its provider and its version as the DAT gives them.
+/// What importing a DAT did, naming the DAT, its provider and its version as the DAT gives them, a MAME build by its
+/// version alone.
 pub fn imported_message(outcome: ImportOutcome, r: &DatRevisionRecord) -> String {
     let what = match outcome {
         ImportOutcome::Added => "Imported ",
@@ -904,17 +906,17 @@ pub fn imported_message(outcome: ImportOutcome, r: &DatRevisionRecord) -> String
         Some(provider) => format!(" from {provider}"),
         None => ", provider unknown".to_owned(),
     };
-    let version = match r.version.as_str() {
+    let version = match shown_version(&r.version) {
         "" => "no version".to_owned(),
         version => format!("version {version}"),
     };
     format!("{what}{}{provider}, {version}.", r.name)
 }
 
-/// A DAT Revision as the Operator knows it: its DAT's name and version, or else the header's date, or else when it was
-/// imported. Never its SHA-256, which stays an internal identity.
+/// A DAT Revision as the Operator knows it: its DAT's name and version, a MAME build by its version alone, or else the
+/// header's date, or else when it was imported. Never its SHA-256, which stays an internal identity.
 pub fn revision_label(r: &DatRevisionRecord) -> String {
-    match (r.version.as_str(), r.date.as_deref()) {
+    match (shown_version(&r.version), r.date.as_deref()) {
         ("", Some(date)) if !date.is_empty() => format!("{}, dated {date}", r.name),
         ("", _) => format!("{}, imported {}", r.name, when(&r.imported_at)),
         (version, _) => format!("{} {version}", r.name),
@@ -930,7 +932,7 @@ pub fn revision_named(dats: Option<&[Dat]>, sha256: &str, version: Option<&str>)
     });
     match (found, version) {
         (Some(r), _) => revision_label(r),
-        (None, Some(v)) if !v.is_empty() => format!("version {v}"),
+        (None, Some(v)) if !v.is_empty() => format!("version {}", shown_version(v)),
         (None, _) if dats.is_some() => "a DAT revision no longer in the store".to_string(),
         (None, _) => "…".to_string(),
     }
@@ -1658,6 +1660,28 @@ mod tests {
         assert_eq!(
             revision_label(&bare),
             "Atari - 2600, imported 2026-01-01 00:00:00 UTC"
+        );
+    }
+
+    #[test]
+    fn a_mame_build_is_named_by_its_version_alone() {
+        let listxml = DatRevisionRecord {
+            dat: "MAME/MAME".into(),
+            format: stage_select_api::DatFormat::Listxml,
+            provider: Some("MAME".into()),
+            name: "MAME".into(),
+            version: "0.289 (unknown)".into(),
+            ..revision("m")
+        };
+        assert_eq!(
+            imported_message(ImportOutcome::Added, &listxml),
+            "Imported MAME from MAME, version 0.289."
+        );
+        assert_eq!(revision_label(&listxml), "MAME 0.289");
+        let m = "m".repeat(64);
+        assert_eq!(
+            revision_named(None, &m, Some("0.289 (mame0289)")),
+            "version 0.289"
         );
     }
 

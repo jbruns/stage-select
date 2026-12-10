@@ -13,6 +13,7 @@ use leptos_router::components::{A, Redirect};
 use leptos_router::hooks::use_query_map;
 use stage_select_api::additions::AdditionsSet;
 use stage_select_api::build::{BuildSummary, LibraryFolder};
+use stage_select_api::dat::shown_version;
 use stage_select_api::ingest::IngestPlan;
 use stage_select_api::repair::{RepairPlan, SourceKeptFile};
 use stage_select_api::{AuditSummary, FollowedRevision, StatWalk};
@@ -160,7 +161,7 @@ fn Main(cx: SystemContext) -> impl IntoView {
                 <dt>"Last verified against"</dt>
                 <dd>
                     {set.last_verified_against.clone().map_or("Never".to_string(), |last| {
-                        format!("{} ({})", last.version, when(&last.finished_at))
+                        format!("{} ({})", shown_version(&last.version), when(&last.finished_at))
                     })}
                 </dd>
                 <dt>"Kept files"</dt>

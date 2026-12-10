@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use stage_select_api::dat::shown_version;
 use stage_select_api::ingest::Proposal;
 use stage_select_api::lifecycle::{Holds, RegistrationKind, Unregistration};
 use stage_select_api::roots::{RootKind, RootSpec, VoidedPlanKind};
@@ -1005,7 +1006,9 @@ fn run(cli: Cli) -> Result<(), String> {
             let what = imported(outcome);
             println!(
                 "{}: DAT revision {} (version {}) {what}",
-                revision.dat, revision.sha256, revision.version
+                revision.dat,
+                revision.sha256,
+                shown_version(&revision.version)
             );
             if revision.provider.is_none() {
                 println!(
@@ -1699,7 +1702,11 @@ fn run(cli: Cli) -> Result<(), String> {
                 .map_err(|e| e.to_string())?
             {
                 let last = match &set.last_verified_against {
-                    Some(l) => format!("last verified against {} ({})", l.sha256, l.version),
+                    Some(l) => format!(
+                        "last verified against {} ({})",
+                        l.sha256,
+                        shown_version(&l.version)
+                    ),
                     None => "never audited".to_owned(),
                 };
                 println!(

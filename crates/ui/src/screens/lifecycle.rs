@@ -9,6 +9,7 @@ use leptos::tachys::view::any_view::AnyView;
 use leptos_router::components::A;
 use serde::Deserialize;
 use stage_select_api::build::PlanKeptDeletion;
+use stage_select_api::dat::shown_version;
 use stage_select_api::lifecycle::{
     AdditionsSetAside, FolderMove, Forgotten, Holds, PlanFolderMove, RegistrationHistory,
     RegistrationKind, UnregisteredRecord, Unregistration,
@@ -315,7 +316,7 @@ fn history_view(h: RegistrationHistory) -> AnyView {
                 {h.audits.into_iter().map(|a| view! {
                     <li>
                         <A href=format!("/audits/{}", a.id)>{format!("Audit #{}", a.id)}</A>
-                        {format!(" finished {}, against DAT revision {}", when(&a.finished_at), a.dat_revision_version)}
+                        {format!(" finished {}, against DAT revision {}", when(&a.finished_at), shown_version(&a.dat_revision_version))}
                     </li>
                 }).collect_view()}
             </ul>
