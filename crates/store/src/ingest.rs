@@ -1790,15 +1790,27 @@ impl Store {
             )?)
         })?;
         let outcome = self.scan_ingest(folder);
+        // What the scan left settling, so that its Job can say so; nothing, for a scan that failed.
+        let left = match &outcome {
+            Ok(()) => self.settling(folder)?,
+            Err(_) => None,
+        };
         self.write(|tx| {
             let (state, error) = match &outcome {
                 Ok(()) => (JobState::Succeeded, None),
                 Err(err) => (JobState::Failed, Some(err.to_string())),
             };
             match finish_running(tx, &self.meter, id, state, error.as_deref()) {
-                Err(Error::Io(_)) | Ok(()) => Ok(()),
-                Err(err) => Err(err),
+                Err(Error::Io(_)) | Ok(()) => {}
+                Err(err) => return Err(err),
             }
+            if let Some((items, at)) = left {
+                tx.execute(
+                    "UPDATE jobs SET settling_items = ?2, settles_at = ?3 WHERE id = ?1 AND state = 'succeeded'",
+                    params![id, items as i64, at.to_string()],
+                )?;
+            }
+            Ok(())
         })?;
         self.job(id)
     }
@@ -2061,16 +2073,23 @@ impl Store {
     pub fn ingest_follow_up_at(&self, root: &str) -> Result<Option<jiff::Timestamp>> {
         let roots = &*self.roots();
         ingest_root(roots, root).map_err(Error::NotFound)?;
-        let settle = self.settings()?.ingest(root).settle_secs;
-        let earliest: Option<String> = self.read(|c| {
-            let Some(row) = ingest_by_root(c, root)? else {
-                return Ok(None);
-            };
+        let Some(row) = self.read(|c| ingest_by_root(c, root))? else {
+            return Ok(None);
+        };
+        Ok(self.settling(row.id)?.map(|(_, at)| at))
+    }
+
+    /// How many items of the Ingest Folder `folder` are still settling, arriving or changed since they were
+    /// assessed, and when the earliest of them could have settled; none when none is.
+    fn settling(&self, folder: i64) -> Result<Option<(u64, jiff::Timestamp)>> {
+        let root = self.read(|c| ingest_by_id(c, folder))?.root;
+        let settle = self.settings()?.ingest(&root).settle_secs;
+        let (items, earliest): (i64, Option<String>) = self.read(|c| {
             Ok(c.query_row(
-                "SELECT min(stable_since) FROM ingest_items
+                "SELECT count(*), min(stable_since) FROM ingest_items
                  WHERE folder_id = ?1 AND state IN ('arriving', 'stale')",
-                [row.id],
-                |r| r.get(0),
+                [folder],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?)
         })?;
         earliest
@@ -2080,7 +2099,10 @@ impl Store {
                     .map_err(|e: jiff::Error| Error::Io(e.to_string()))?;
                 let settle =
                     jiff::SignedDuration::from_secs(i64::try_from(settle).unwrap_or(i64::MAX));
-                Ok(since.checked_add(settle).unwrap_or(jiff::Timestamp::MAX))
+                Ok((
+                    items as u64,
+                    since.checked_add(settle).unwrap_or(jiff::Timestamp::MAX),
+                ))
             })
             .transpose()
     }

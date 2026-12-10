@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use super::audits::{check_blob_present, choose_revision, delete_audits};
 use super::sets::set_by_name;
 use super::{Error, Result, Store, now};
+use stage_select_api::ingest::IngestSettling;
 use stage_select_api::{Job, JobKind, JobState, JobThroughput, ProfileVersionRef, Workers};
 use stage_select_engine::meter::Meter;
 use stage_select_engine::{AuditEvidence, Progress};
@@ -47,7 +48,7 @@ pub(super) const JOB_QUERY: &str =
             j.kind, p.name, v.version, j.selection_id, j.library_folder_id, j.plan_id, i.root, j.evidence,
             j.repair_plan_id, j.cancel_requested_at, ad.provider || '/' || ad.name, rs.platform, rs.outcome,
             rs.task_id, rs.detail, rs.requested_at, rs.ended_at, rs.additions, j.bytes_read, j.bytes_written,
-            j.duration_ms, b.id
+            j.duration_ms, b.id, j.settling_items, j.settles_at
      FROM jobs j
      LEFT JOIN source_sets s ON s.id = j.source_set_id
      LEFT JOIN dat_revisions r ON r.id = j.dat_revision_id
@@ -92,6 +93,13 @@ pub(super) fn job_from_row(row: &Row) -> rusqlite::Result<Job> {
         plan: row.get(20)?,
         build: row.get(36)?,
         ingest_folder: row.get(21)?,
+        settling: match (row.get::<_, Option<i64>>(37)?, row.get(38)?) {
+            (Some(items), Some(settles_at)) => Some(IngestSettling {
+                items: items as u64,
+                settles_at,
+            }),
+            _ => None,
+        },
         evidence: match row.get::<_, Option<String>>(22)? {
             Some(text) => Some(AuditEvidence::parse(&text).ok_or_else(|| {
                 rusqlite::Error::FromSqlConversionFailure(

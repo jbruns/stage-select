@@ -145,8 +145,8 @@ impl Env {
         path
     }
 
-    /// Queues, claims and runs a scan of `root`.
-    fn scan_root(&self, root: &str) {
+    /// Queues, claims and runs a scan of `root`, and returns its Job as it ended.
+    fn scan_root(&self, root: &str) -> stage_select_api::Job {
         let job = self.store.enqueue_ingest_scan(root, "Operator").unwrap();
         assert_eq!(job.kind, JobKind::IngestScan);
         assert_eq!(job.ingest_folder.as_deref(), Some(root));
@@ -158,10 +158,11 @@ impl Env {
             stage_select_api::JobState::Succeeded,
             "{ended:?}"
         );
+        ended
     }
 
-    fn scan(&self) {
-        self.scan_root("in");
+    fn scan(&self) -> stage_select_api::Job {
+        self.scan_root("in")
     }
 
     fn items(&self) -> Vec<IngestItem> {
@@ -322,6 +323,32 @@ fn a_follow_up_is_due_once_the_earliest_arriving_item_could_have_settled() {
     env.scan();
     assert_eq!(env.state("pong.a26"), ItemState::Assessed);
     assert_eq!(env.store.ingest_follow_up_at("in").unwrap(), None);
+}
+
+#[test]
+fn a_scan_records_how_many_items_it_left_settling_and_when_the_earliest_could_settle() {
+    let env = Env::new();
+    let slow = env.dir("slow");
+    let before = jiff::Timestamp::now();
+    write_file(&slow.join("pong.a26"), b"pong");
+    write_file(&slow.join("combat.a26"), b"combat");
+    let ended = env.scan_root("slow");
+    let settling = ended.settling.expect("two items are settling");
+    assert_eq!(settling.items, 2);
+    let at: jiff::Timestamp = settling.settles_at.parse().unwrap();
+    assert!(at >= before + jiff::SignedDuration::from_secs(60), "{at}");
+    assert_eq!(
+        Some(at),
+        env.store.ingest_follow_up_at("slow").unwrap(),
+        "when the follow-up is due"
+    );
+    let listed = env.store.job(ended.id).unwrap();
+    assert_eq!(listed.settling, Some(settling), "it is kept with the job");
+
+    // A scan that leaves nothing settling records nothing.
+    env.put("pong.a26", b"pong");
+    env.scan();
+    assert_eq!(env.scan().settling, None);
 }
 
 #[test]

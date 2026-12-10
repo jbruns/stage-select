@@ -705,10 +705,15 @@ fn an_ingest_folder_is_registered_scanned_and_its_items_listed() {
     let unregistered = ts().args(["ingest", "scan", "in"]).output().unwrap();
     assert!(!unregistered.status.success());
     run_ok(ts().args(["ingest", "register", "in"]));
-    run_ok(ts().args(["ingest", "scan", "in"]));
+    let first = run_ok(ts().args(["ingest", "scan", "in"]));
+    assert!(
+        first.contains("1 item is still settling; scan again from "),
+        "{first}"
+    );
     let arriving = run_ok(ts().args(["ingest", "items", "in"]));
     assert!(arriving.contains("\tarriving\tmystery.bin"), "{arriving}");
-    run_ok(ts().args(["ingest", "scan", "in"]));
+    let second = run_ok(ts().args(["ingest", "scan", "in"]));
+    assert!(!second.contains("settling"), "{second}");
     let assessed = run_ok(ts().args(["ingest", "items", "in"]));
     assert!(
         assessed.contains("\tassessed\tmystery.bin\taddition"),

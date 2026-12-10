@@ -25,6 +25,7 @@ use crate::parts::legend::{Legend, present};
 use crate::parts::list::{Clip, Column, Keep, List, ListRow, RowAction, ToolAction, Width};
 use crate::parts::message::{Live as MessageLive, Message, MessageKind, Problem};
 use crate::parts::meter::ProgressMeter;
+use crate::parts::outcome::settling;
 use crate::parts::overlay::Tooltip;
 use crate::parts::status::{Status, StatusBadge, StatusIcon};
 use crate::parts::tabs::RouteTabs;
@@ -657,6 +658,15 @@ fn job_detail(row: JobRow) -> AnyView {
             <dt>"Finished"</dt>
             <dd>{job.finished_at.as_deref().map(when)}</dd>
             {throughput}
+            {job
+                .settling
+                .as_ref()
+                .map(|left| {
+                    view! {
+                        <dt>"Still settling"</dt>
+                        <dd>{settling(left)}</dd>
+                    }
+                })}
             {job.romm_scan.clone().map(romm_scan_fact)}
         </dl>
     }

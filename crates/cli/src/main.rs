@@ -1293,7 +1293,20 @@ fn run(cli: Cli) -> Result<(), String> {
                     Err(format!("the scan of {root} failed: {error}"))
                 }
                 _ => {
-                    println!("{root}: scanned (job {})", job.id);
+                    // No Service scans the folder again on its own here, so say when another scan could assess
+                    // what this one left settling.
+                    match job.settling {
+                        Some(left) => println!(
+                            "{root}: scanned (job {}); {} still settling; scan again from {}",
+                            job.id,
+                            match left.items {
+                                1 => "1 item is".to_owned(),
+                                n => format!("{n} items are"),
+                            },
+                            left.settles_at
+                        ),
+                        None => println!("{root}: scanned (job {})", job.id),
+                    }
                     Ok(())
                 }
             }

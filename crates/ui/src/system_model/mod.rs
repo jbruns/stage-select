@@ -387,6 +387,7 @@ pub(crate) mod tests {
             selection: None,
             library_folder: None,
             ingest_folder: None,
+            settling: None,
             repair: None,
             additions_set: None,
             cancel_requested_at: None,
