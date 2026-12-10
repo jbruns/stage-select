@@ -695,41 +695,68 @@ fn a_games_zip_of_its_roms_and_a_folder_of_its_disk_fill_it_together() {
     assert_eq!(status(&after, "blaster"), GameStatus::Complete);
 }
 
-/// A store whose Games `blasterj` and `blasteru`, Incomplete clones of `blaster`, each list a Disk of one SHA-1 that
-/// their parent lists none of, under names of their own, `discj` and `discu`, both missing, and whose Ingest Folder
-/// holds one CHD of it, `blaster/disc.chd`: one item that fills both, each in its own place in the family's folder.
-fn two_disks_of_one_chd(chdman: PathBuf) -> Env {
+/// How the Games `blasterj` and `blasteru` of [`two_disks_of_one_chd`] are of one family with `blaster`.
+#[derive(Debug, Clone, Copy)]
+enum Kin {
+    /// Clones of `blaster`: both Disks are in its folder, where each counts for both Games.
+    Clones,
+    /// Parents of their own whose BIOS is `blaster`: each Disk is in its own Game's folder.
+    Bios,
+}
+
+impl Kin {
+    /// Where the Disk `disk` of Game `game` goes.
+    fn target(self, game: &str, disk: &str) -> String {
+        match self {
+            Kin::Clones => format!("blaster/{disk}.chd"),
+            Kin::Bios => format!("{game}/{disk}.chd"),
+        }
+    }
+}
+
+/// A ROM named `name`, whose bytes are its name.
+fn named_rom(name: &str) -> String {
+    format!(
+        r#"    <rom name="{name}" size="{}" crc="{:08x}"/>"#,
+        name.len(),
+        crc32fast::hash(name.as_bytes())
+    )
+}
+
+/// A store whose Games `blasterj` and `blasteru`, Incomplete, of one family with `blaster` as `kin` says, each list a
+/// Disk of one SHA-1 that `blaster` lists none of, under names of their own, `discj` and `discu`, both missing, and
+/// whose Ingest Folder holds one CHD of it, `blaster/disc.chd`: one item that fills both.
+fn two_disks_of_one_chd(chdman: PathBuf, kin: Kin) -> Env {
     let scratch = tempfile::tempdir().unwrap();
     let sha1 = make_chd(&chdman, &scratch.path().join("chds/disc.chd"), 1, &[]);
-    let rom = |name: &str| {
-        format!(
-            r#"    <rom name="{name}" size="7" crc="{:08x}"/>"#,
-            crc32fast::hash(b"program")
-        )
+    let (parent, child) = match kin {
+        Kin::Clones => ("", r#"cloneof="blaster" romof="blaster""#),
+        Kin::Bios => (r#"isbios="yes""#, r#"romof="blaster""#),
     };
-    let clone = r#"cloneof="blaster" romof="blaster""#;
     let env = Env::new(
         chdman,
         &[
-            ("blaster", "", rom("prog.u1")),
+            ("blaster", parent, named_rom("prog.u1")),
             (
                 "blasterj",
-                clone,
-                format!("{}\n{}", rom("progj.u1"), disk("discj", &sha1)),
+                child,
+                format!("{}\n{}", named_rom("progj.u1"), disk("discj", &sha1)),
             ),
             (
                 "blasteru",
-                clone,
-                format!("{}\n{}", rom("progu.u1"), disk("discu", &sha1)),
+                child,
+                format!("{}\n{}", named_rom("progu.u1"), disk("discu", &sha1)),
             ),
         ],
     );
-    for (zip, name) in [
-        ("blaster", "prog.u1"),
-        ("blasterj", "progj.u1"),
-        ("blasteru", "progu.u1"),
-    ] {
-        write_zip(&env.set().join(format!("{zip}.zip")), &[(name, b"program")]);
+    write_zip(&env.set().join("blaster.zip"), &[("prog.u1", b"prog.u1")]);
+    for (game, rom) in [("blasterj", "progj.u1"), ("blasteru", "progu.u1")] {
+        // A non-merged ZIP holds its BIOS's ROMs too.
+        let mut roms: Vec<(&str, &[u8])> = vec![(rom, rom.as_bytes())];
+        if let Kin::Bios = kin {
+            roms.push(("prog.u1", b"prog.u1"));
+        }
+        write_zip(&env.set().join(format!("{game}.zip")), &roms);
     }
     copy_dir(
         &scratch.path().join("chds"),
@@ -737,7 +764,11 @@ fn two_disks_of_one_chd(chdman: PathBuf) -> Env {
     );
     let report = env.audit(AuditEvidence::Full);
     for game in ["blasterj", "blasteru"] {
-        assert_eq!(status(&report, game), GameStatus::Incomplete, "{game}");
+        assert_eq!(
+            status(&report, game),
+            GameStatus::Incomplete,
+            "{kin:?}: {game}"
+        );
     }
     env.scan();
     let item = env.item("blaster/disc.chd");
@@ -768,52 +799,84 @@ fn plan_leaving(env: &Env, left: &[&str]) -> RepairPlan {
         .unwrap()
 }
 
-#[test]
-fn one_ingest_item_holding_two_missing_disks_of_a_family_fills_both_in_one_repair() {
-    let Some(chdman) = chdman() else { return };
-    let env = two_disks_of_one_chd(chdman);
-
-    let plan = env.plan();
-
-    for key in ["disk:blaster/discj.chd", "disk:blaster/discu.chd"] {
+/// Asserts that `plan` fills each of `keys`, and leaves no Game Incomplete, as the Source Set's summary says too.
+fn assert_fills(env: &Env, plan: &RepairPlan, keys: &[&str]) {
+    for key in keys {
         let item = (plan.content.items.iter())
-            .find(|i| i.key == key)
+            .find(|i| i.key == *key)
             .unwrap_or_else(|| panic!("no item {key} in {:#?}", plan.content.items));
-        assert_eq!(item.kind, RepairKind::Fill, "{item:#?}");
+        assert!(
+            matches!(item.kind, RepairKind::Fill | RepairKind::Replace),
+            "{item:#?}"
+        );
         assert_eq!(item.chosen, RepairChoice::Apply, "{item:#?}");
     }
     assert_eq!(plan.content.left_incomplete, [], "{plan:#?}");
-    // The Source Set's summary agrees.
     assert_eq!(
         &env.store.unfillable_games("mame").unwrap(),
         &plan.content.left_incomplete
     );
-
-    let after = env.approve(&plan);
-
-    assert_eq!(chds(&env.set()), ["blaster/discj.chd", "blaster/discu.chd"]);
-    for game in ["blasterj", "blasteru"] {
-        assert_eq!(status(&after, game), GameStatus::Complete, "{game}");
-    }
-    // The last fill moved the item out of the Ingest Folder.
-    assert_eq!(files(&env.ingest_dir()), Vec::<String>::new());
 }
 
 #[test]
-fn leaving_either_disk_one_ingest_item_fills_moves_the_item_into_the_other() {
-    for (left, filled, game) in [
-        ("disk:blaster/discj.chd", "blaster/discu.chd", "blasteru"),
-        ("disk:blaster/discu.chd", "blaster/discj.chd", "blasterj"),
+fn one_ingest_item_holding_two_missing_disks_of_a_family_fills_both_in_one_repair() {
+    for kin in [Kin::Clones, Kin::Bios] {
+        let Some(chdman) = chdman() else { return };
+        let env = two_disks_of_one_chd(chdman, kin);
+        let (j, u) = (
+            kin.target("blasterj", "discj"),
+            kin.target("blasteru", "discu"),
+        );
+
+        let plan = env.plan();
+        assert_fills(&env, &plan, &[&format!("disk:{j}"), &format!("disk:{u}")]);
+        let after = env.approve(&plan);
+
+        let mut both = vec![j.clone(), u.clone()];
+        both.sort();
+        assert_eq!(chds(&env.set()), both, "{kin:?}");
+        for game in ["blasterj", "blasteru"] {
+            assert_eq!(
+                status(&after, game),
+                GameStatus::Complete,
+                "{kin:?}: {game}"
+            );
+        }
+        // The last fill moved the item out of the Ingest Folder.
+        assert_eq!(files(&env.ingest_dir()), Vec::<String>::new(), "{kin:?}");
+    }
+}
+
+#[test]
+fn leaving_one_disk_an_ingest_item_fills_copies_it_into_the_other_and_keeps_it_for_the_next_repair()
+{
+    for (left_game, left_disk, other_game, other_disk) in [
+        ("blasterj", "discj", "blasteru", "discu"),
+        ("blasteru", "discu", "blasterj", "discj"),
     ] {
         let Some(chdman) = chdman() else { return };
-        let env = two_disks_of_one_chd(chdman);
+        let env = two_disks_of_one_chd(chdman, Kin::Bios);
+        let left = Kin::Bios.target(left_game, left_disk);
+        let filled = Kin::Bios.target(other_game, other_disk);
 
-        let plan = plan_leaving(&env, &[left]);
+        let plan = plan_leaving(&env, &[&format!("disk:{left}")]);
         let after = env.approve(&plan);
 
         assert_eq!(chds(&env.set()), [filled], "leaving {left}");
-        assert_eq!(status(&after, game), GameStatus::Complete, "leaving {left}");
-        // The one fill that runs is the last from the item, so it moves it.
+        assert_eq!(status(&after, other_game), GameStatus::Complete);
+        assert_eq!(status(&after, left_game), GameStatus::Incomplete);
+        // A fill from it was left, so the item stays for it.
+        assert_eq!(
+            files(&env.ingest_dir()),
+            ["blaster/disc.chd"],
+            "leaving {left}"
+        );
+
+        // The next repair fills the disk you left from it.
+        let next = env.plan();
+        assert_fills(&env, &next, &[&format!("disk:{left}")]);
+        let after = env.approve(&next);
+        assert_eq!(status(&after, left_game), GameStatus::Complete);
         assert_eq!(
             files(&env.ingest_dir()),
             Vec::<String>::new(),
@@ -824,34 +887,149 @@ fn leaving_either_disk_one_ingest_item_fills_moves_the_item_into_the_other() {
 
 #[test]
 fn a_disk_whose_copy_fails_leaves_the_item_for_the_next_repair_while_the_other_is_filled() {
-    let Some(chdman) = chdman() else { return };
-    let env = two_disks_of_one_chd(chdman);
-    let plan = env.plan();
-    let approved = env
-        .store
-        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
-        .unwrap();
-    let job = approved.job.expect("an approved repair has a job");
-    // A file put in the first fill's place since you approved it, which a fill never replaces.
-    write_file(&env.set().join("blaster/discj.chd"), b"in the way");
-    assert_eq!(env.store.claim_job().unwrap().unwrap().id, job);
-    env.store.run_repair_job(job, None).unwrap();
+    for kin in [Kin::Clones, Kin::Bios] {
+        let Some(chdman) = chdman() else { return };
+        let env = two_disks_of_one_chd(chdman, kin);
+        let (j, u) = (
+            kin.target("blasterj", "discj"),
+            kin.target("blasteru", "discu"),
+        );
+        let plan = env.plan();
+        let approved = env
+            .store
+            .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+            .unwrap();
+        let job = approved.job.expect("an approved repair has a job");
+        // A file put in the first fill's place since you approved it, which a fill never replaces.
+        write_file(&env.set().join(&j), b"in the way");
+        assert_eq!(env.store.claim_job().unwrap().unwrap().id, job);
+        env.store.run_repair_job(job, None).unwrap();
 
-    let done = env.store.repair_plan(plan.id).unwrap();
-    let outcome = |key: &str| {
-        (done.outcomes.iter())
-            .find(|o| o.item == key)
-            .unwrap_or_else(|| panic!("no outcome {key} in {:#?}", done.outcomes))
-    };
-    assert!(!outcome("disk:blaster/discj.chd").done, "{done:#?}");
-    assert!(outcome("disk:blaster/discu.chd").done, "{done:#?}");
-    assert_eq!(chds(&env.set()), ["blaster/discj.chd", "blaster/discu.chd"]);
-    assert_eq!(
-        std::fs::read(env.set().join("blaster/discj.chd")).unwrap(),
-        b"in the way"
+        let done = env.store.repair_plan(plan.id).unwrap();
+        let outcome = |key: &str| {
+            (done.outcomes.iter())
+                .find(|o| o.item == key)
+                .unwrap_or_else(|| panic!("no outcome {key} in {:#?}", done.outcomes))
+        };
+        assert!(!outcome(&format!("disk:{j}")).done, "{done:#?}");
+        assert!(outcome(&format!("disk:{u}")).done, "{done:#?}");
+        assert_eq!(std::fs::read(env.set().join(&j)).unwrap(), b"in the way");
+        // The fill that would have moved it copied it, as the first didn't.
+        assert_eq!(files(&env.ingest_dir()), ["blaster/disc.chd"], "{kin:?}");
+
+        // The audit the repair owes.
+        env.store.fulfil_repair_audits().unwrap();
+        let audit = (env.store.repair_plan(plan.id).unwrap())
+            .audit_job
+            .expect("a repair queues an audit");
+        assert_eq!(env.store.claim_job().unwrap().unwrap().id, audit);
+        env.store.run_audit_job(audit, None).unwrap();
+        let next = env.plan();
+        match kin {
+            // A clone's Disk counts from its parent's folder under any name of the family (ADR 0025), so the CHD the
+            // other fill wrote is blasterj's too: nothing is missing, and the next repair fills nothing.
+            Kin::Clones => {
+                let report = env.audit(AuditEvidence::Incremental);
+                for game in ["blasterj", "blasteru"] {
+                    assert_eq!(status(&report, game), GameStatus::Complete, "{game}");
+                }
+                assert!(
+                    !next
+                        .content
+                        .items
+                        .iter()
+                        .any(|i| i.key.starts_with("disk:")),
+                    "{:#?}",
+                    next.content.items
+                );
+            }
+            // In its own Game's folder, it is filled from the item that stayed, the file in its way kept aside.
+            Kin::Bios => {
+                assert_fills(&env, &next, &[&format!("disk:{j}")]);
+                let after = env.approve(&next);
+                assert_eq!(status(&after, "blasterj"), GameStatus::Complete);
+                assert_eq!(files(&env.ingest_dir()), Vec::<String>::new());
+            }
+        }
+    }
+}
+
+#[test]
+fn one_ingest_item_fills_two_disks_of_one_sha1_a_game_lists_under_two_names() {
+    let Some(chdman) = chdman() else { return };
+    let scratch = tempfile::tempdir().unwrap();
+    let sha1 = make_chd(&chdman, &scratch.path().join("chds/disc.chd"), 1, &[]);
+    let env = Env::new(
+        chdman,
+        &[(
+            "blaster",
+            "",
+            format!(
+                "{}\n{}\n{}",
+                named_rom("prog.u1"),
+                disk("disc1", &sha1),
+                disk("disc2", &sha1)
+            ),
+        )],
     );
-    // The fill that would have moved it copied it, as the first didn't, so the next repair can fill discj from it.
-    assert_eq!(files(&env.ingest_dir()), ["blaster/disc.chd"]);
+    write_zip(&env.set().join("blaster.zip"), &[("prog.u1", b"prog.u1")]);
+    copy_dir(
+        &scratch.path().join("chds"),
+        &env.ingest_dir().join("blaster"),
+    );
+    env.audit(AuditEvidence::Full);
+    env.scan();
+
+    let plan = env.plan();
+    assert_fills(
+        &env,
+        &plan,
+        &["disk:blaster/disc1.chd", "disk:blaster/disc2.chd"],
+    );
+    let after = env.approve(&plan);
+
+    assert_eq!(chds(&env.set()), ["blaster/disc1.chd", "blaster/disc2.chd"]);
+    assert_eq!(status(&after, "blaster"), GameStatus::Complete);
+    assert_eq!(files(&env.ingest_dir()), Vec::<String>::new());
+}
+
+#[test]
+fn a_folder_of_a_games_two_chds_fills_both_its_disks() {
+    let Some(chdman) = chdman() else { return };
+    let scratch = tempfile::tempdir().unwrap();
+    let one = make_chd(&chdman, &scratch.path().join("chds/disc1.chd"), 1, &[]);
+    let two = make_chd(&chdman, &scratch.path().join("chds/disc2.chd"), 2, &[]);
+    let env = Env::new(
+        chdman,
+        &[(
+            "blaster",
+            "",
+            format!(
+                "{}\n{}\n{}",
+                named_rom("prog.u1"),
+                disk("disc1", &one),
+                disk("disc2", &two)
+            ),
+        )],
+    );
+    write_zip(&env.set().join("blaster.zip"), &[("prog.u1", b"prog.u1")]);
+    copy_dir(
+        &scratch.path().join("chds"),
+        &env.ingest_dir().join("blaster"),
+    );
+    env.audit(AuditEvidence::Full);
+    env.scan();
+
+    let plan = env.plan();
+    assert_fills(
+        &env,
+        &plan,
+        &["disk:blaster/disc1.chd", "disk:blaster/disc2.chd"],
+    );
+    let after = env.approve(&plan);
+
+    assert_eq!(chds(&env.set()), ["blaster/disc1.chd", "blaster/disc2.chd"]);
+    assert_eq!(status(&after, "blaster"), GameStatus::Complete);
 }
 
 /// A chdman that, run, leaves `ran` beside itself and fails: in `dir`, made there.

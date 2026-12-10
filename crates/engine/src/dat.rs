@@ -1323,20 +1323,26 @@ impl Dat {
 
     /// Where a merged CHD set keeps the Disk `disk`'s CHD, `<folder>/<file>`: under the name the furthest of its
     /// Game's ancestors that lists it gives it, its parent or BIOS (ADR 0025), in the folder of that one's family.
+    /// A Game listing several Disks of one SHA-1 keeps a CHD for each: its nth of them is that ancestor's nth, or, where
+    /// the ancestor lists fewer, its own.
     pub fn disk_home(&self, disk: &Rom) -> String {
         // A Disk without a SHA-1, a nodump one, is listed by no ancestor: it is its own Game's.
         let sha1 = disk.sha1.as_deref().unwrap_or_default();
+        let alike = |game: usize| {
+            self.disks_with_sha1(sha1)
+                .iter()
+                .map(|r| &self.roms[*r])
+                .filter(move |d| d.game == game)
+        };
+        let nth = alike(disk.game)
+            .position(|d| d.name == disk.name)
+            .unwrap_or(0);
         let (holder, name) = self
             .ancestors(disk.game)
             .into_iter()
             .rev()
-            .find_map(|a| {
-                self.disks_with_sha1(sha1)
-                    .iter()
-                    .map(|r| &self.roms[*r])
-                    .find(|d| d.game == a)
-                    .map(|d| (a, d.name.as_str()))
-            })
+            .find(|&a| alike(a).next().is_some())
+            .and_then(|a| alike(a).nth(nth).map(|d| (a, d.name.as_str())))
             .unwrap_or((disk.game, disk.name.as_str()));
         let family = self.cloneof[holder]
             .as_deref()
