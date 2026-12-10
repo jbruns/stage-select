@@ -1867,8 +1867,8 @@ How a game moves depends on where the folders are:
 For a MAME ListXML or FinalBurn Neo's arcade DAT, single copy places a game only from a non-merged source set, where
 its ZIP is the game's own: a split or merged ZIP holds more than one game's ROMs, so under those set layouts nothing is
 placed, each game is copied, and the plan says why beside Approve, before you approve it; the storage policy says
-single copy has no effect for the system. A game whose ZIP doesn't yet hold every ROM it needs, before a repair has repacked it, is copied too, and so is one whose ZIP another game in
-the plan is written from, such as the only ZIP holding a device's ROM: the ZIP stays in the source set for that game. A
+single copy has no effect for the system. A game whose ZIP doesn't yet hold every ROM it needs, before a repair has
+repacked it, is copied too, and so is one whose ZIP another game in the plan is written from, such as the only ZIP holding a device's ROM: the ZIP stays in the source set for that game. A
 game's disks are always copied, never placed, as one family's disk folder may serve several games. A placed game goes
 back to your source set as the ZIP it is, its BIOS's and devices' ROMs inside, with the audit's evidence for each of
 them carried over.

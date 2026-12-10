@@ -881,10 +881,10 @@ pub fn plan_blockers(blockers: &[Blocker], select: Option<&str>) -> Vec<PlanBloc
         .collect()
 }
 
-/// Where a build plan says why single copy places nothing.
+/// Where a build plan says why Single Copy places nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlacesNothing {
-    /// In its Single copy section, above Approve, while the plan waits on your approval.
+    /// In its Single copy section, above Approve, while the plan waits on the Operator's approval.
     pub beside_approve: Option<String>,
     /// Under "About this plan", once it is approved.
     pub about: Option<String>,

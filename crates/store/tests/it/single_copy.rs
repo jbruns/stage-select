@@ -1171,7 +1171,9 @@ fn with_several_folders_bound_and_none_chosen_to_hold_its_games_a_build_places_n
     assert_eq!(item(&plan, "Pong (USA)").kind, ItemKind::Copy);
     let why = plan.content.places_nothing.as_deref().unwrap_or_default();
     assert!(
-        why.contains("you haven't chosen the one that holds its games"),
+        why.contains("you haven't chosen which of its play library folders holds its games")
+            && why
+                .contains("Choose the play library folder that holds its games, and its next plan"),
         "{why}"
     );
 

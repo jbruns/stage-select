@@ -892,7 +892,7 @@ fn PlanView(
         Vec::new()
     });
     let space = StoredValue::new(space);
-    // Why single copy places nothing, said here where the Operator decides, and under "About this plan" once approved.
+    // Why Single Copy places nothing, said here where the Operator decides, and under "About this plan" once approved.
     let said = build_model::places_nothing_said(&plan.content, open);
     let places_nothing = StoredValue::new(said.beside_approve);
     let places_nothing_about = said.about;

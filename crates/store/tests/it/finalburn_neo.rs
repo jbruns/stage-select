@@ -519,6 +519,30 @@ pub(crate) fn a_split_family_repaired_non_merged_gets_zips_holding_their_bios_ro
     assert!(env.plan_repair().content.items.is_empty());
 }
 
+/// The case behind #506: single copy on, and FinalBurn Neo's arcade DAT's source set split. The plan says, beside
+/// Approve, that single copy places nothing, and why.
+#[test]
+fn single_copy_places_nothing_from_its_split_source_set_and_the_plan_says_why() {
+    let env = Env::stored(SetLayout::Split);
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.single_copy = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    env.audit();
+
+    let plan = env
+        .store
+        .plan_build(env.folder.id, env.select(&["mslug"]))
+        .unwrap();
+    assert!(
+        plan.content
+            .items
+            .iter()
+            .all(|i| i.kind != stage_select_api::build::ItemKind::Place)
+    );
+    let why = plan.content.places_nothing.unwrap_or_default();
+    assert!(why.contains("split set layout"), "{why}");
+}
+
 #[test]
 fn its_source_set_takes_no_coverage() {
     let env = Env::new(&arcade(None), None);

@@ -43,55 +43,83 @@ struct Found {
     sources: Vec<PlanSource>,
 }
 
-/// Why Single Copy, on for the folder's system, places nothing in a plan of it, so each Game is copied. An Arcade DAT's
-/// Source Set whose Set Layout holds more than one Game's ROMs in a ZIP places nothing from any folder (ADR 0026), so
-/// that alone is said. Otherwise, no Library Folder chosen to hold the Source Set's Placed Games, Stage Select not
-/// allowed to change the Source Set, or both, each with the fix that would place them; a fix is named only together
-/// with every other one the next plan needs. None while Single Copy is off, may place, or another folder holds the
-/// Placed Games, which this plan copies from as its notes say.
+/// Why Single Copy, on for the folder's system, places nothing in a plan of it, so each Game is copied: an Arcade DAT's
+/// Source Set whose Set Layout holds more than one Game's ROMs in a ZIP (ADR 0026), no Library Folder chosen to hold
+/// its Placed Games, Stage Select not allowed to change it, or several of these. It names every fix the next plan
+/// needs together, never one that alone wouldn't place. None while Single Copy is off or may place, or when only
+/// another folder holding the Placed Games keeps this one from placing: it copies from them, as its notes say.
 pub(super) fn places_nothing(roots: &crate::roots::Roots, inputs: &Inputs) -> Option<String> {
     if !inputs.storage.single_copy {
         return None;
     }
-    let set = &inputs.folder.source_set;
     let layout = inputs
         .set_storage
         .set_layout
         .filter(|l| !l.is_self_contained())
         .filter(|_| inputs.revision.is_arcade());
-    if let Some(layout) = layout {
-        return Some(format!(
-            "Single copy places nothing: source set {set} uses the {} set layout, whose ZIPs each hold more than one \
-             game's ROMs, so each game is copied. Choose non-merged for this system's source sets to place its \
-             games.",
-            layout.label()
-        ));
-    }
-    if inputs.holding.is_some_and(|h| h != inputs.folder.id) {
+    let elsewhere = inputs.holding.is_some_and(|h| h != inputs.folder.id);
+    if layout.is_none() && elsewhere {
         return None;
     }
-    let unchosen = inputs.holding.is_none();
     let read_only = !roots
         .root(&inputs.set_root)
         .is_some_and(|r| r.may_write(&inputs.set_path));
-    const MAY_CHANGE: &str =
-        "turn on \"Stage Select may change this source set\" on the source set";
-    match (unchosen, read_only) {
-        (false, false) => None,
-        (true, false) => Some(format!(
-            "Single copy places nothing: source set {set} has several play library folders and you haven't chosen \
-             the one that holds its games, so each game is copied. Choose that folder, and its next plan places them."
-        )),
-        (false, true) => Some(format!(
-            "Single copy places nothing: Stage Select may not change source set {set}, so each game is copied. \
-             Turn on \"Stage Select may change this source set\" on the source set, and its next plan places them."
-        )),
-        (true, true) => Some(format!(
-            "Single copy places nothing: source set {set} has several play library folders and you haven't chosen \
-             the one that holds its games, and Stage Select may not change it, so each game is copied. Choose that \
-             folder and {MAY_CHANGE}, and its next plan places them."
-        )),
+    let mut why = Vec::new();
+    let mut fixes = Vec::new();
+    if let Some(layout) = layout {
+        why.push(format!(
+            "its {} set layout keeps more than one game's ROMs in each ZIP",
+            layout.label()
+        ));
+        fixes.push("choose non-merged for this system's source sets".to_owned());
     }
+    if inputs.holding.is_none() {
+        why.push("you haven't chosen which of its play library folders holds its games".to_owned());
+        fixes.push("choose the play library folder that holds its games".to_owned());
+    }
+    if read_only {
+        why.push("Stage Select may not change it".to_owned());
+        fixes.push(
+            "turn on \"Stage Select may change this source set\" on the source set".to_owned(),
+        );
+    }
+    if why.is_empty() {
+        return None;
+    }
+    let fixes = listed(&fixes);
+    let mut fixes = fixes.chars();
+    let first = fixes.next().map(|c| c.to_uppercase().to_string());
+    Some(format!(
+        "Single copy places nothing from source set {}, so each game is copied: {}. {}{}, and its next plan can \
+         place them.",
+        inputs.folder.source_set,
+        listed(&why),
+        first.unwrap_or_default(),
+        fixes.as_str()
+    ))
+}
+
+/// `parts` as a list in a sentence: "a", "a and b", "a, b and c".
+fn listed(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Whether `items` copy a Game that Single Copy could place, were nothing in its way: a file of the Source Set's,
+/// not a Disk, a generated file or an Addition, of a Game not placed already. Only then does a plan say why it
+/// places nothing.
+pub(super) fn copies_a_placeable_game(inputs: &Inputs, items: &[PlanItem]) -> bool {
+    items.iter().any(|i| {
+        matches!(i.kind, ItemKind::Copy | ItemKind::Repack)
+            && i.generated.is_none()
+            && !i.disk
+            && i.addition_of().is_none()
+            && !i.roms.is_empty()
+            && !inputs.placed.iter().any(|p| p.game == i.game)
+    })
 }
 
 /// Makes each release of `items` that can be placed here placements, under Single Copy, when this folder holds the
