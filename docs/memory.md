@@ -236,6 +236,31 @@ against `chdman verify` 0.289 on the same files:
 Each is the whole audit, its DAT parsed and its report written, against chdman alone. The second is the shape that
 cost chdman 13 bytes a hunk on the Host.
 
+### Arcade sets on the Host, 0.19.0
+
+Measured at the same acceptance (#491) on 0.19.0, with 48 CPUs, 48 readers and 48 hash workers allowed, and the
+same MAME 0.289 Source Set. The limit was raised to 8G on the running container to take these; under the 1G limit
+the Service was OOM-killed (see below). A second helper sampled `anon` and the Service's open CHDs every 3 seconds.
+
+| Job or request                                                                 | Time        | `memory.peak` | Highest anonymous |
+|--------------------------------------------------------------------------------|-------------|--------------:|------------------:|
+| Incremental Audit, the 2.62 TiB of Disks no earlier attempt had proven         | 30 min 25 s | 634 MiB       | 603 MiB           |
+| Full Audit, forced, default Pace: 382,627 Entries, 6.40 TiB counted            | 57 min 15 s | 666 MiB       | 605 MiB           |
+| Selection (profile of 3,154 Games; the curated list, 754 Games)                | 12 s; 6 s   | not taken     | 168 MiB; 314 MiB  |
+| Plan a Build of 3,154 Games                                                    | 11 min 44 s | 1,167.5 MiB   | 1,126 MiB         |
+| Plan a Build of 754 Games                                                      | 4 min 22 s  | 1,226 MiB     | 1,144 MiB         |
+| Build of 754 Games under Single Copy: 748 placed, 8 Disks copied, 6 repacked   | 23 min 0 s  | 1,157 MiB     | 1,099 MiB         |
+
+- **The full Audit** held a median of 479 MiB of anonymous memory. Under the default Pace at most 25 CHDs were open
+  at once; of 1,184 samples two were over 600 MiB and none over 700 MiB.
+- **Planning a Build is the largest peak,** and follows the Source Set, not the Selection: it reaches its level in
+  about 30 seconds and holds it to the end, the same for 754 Games as for 3,154. Approving a plan reaches it again
+  before the Build's first item, then the Build runs at about 800 MiB. #490 holds the work to bring it down.
+- **Under the 1G limit** an incremental Audit with no Disk yet proven reached 1,002 MiB (937 MiB anonymous) three
+  minutes in at the unthrottled Pace, with 48 CHDs open. After the Pace was set to default it held 550–600 MiB of
+  anonymous memory for eleven minutes and was then OOM-killed, and killed again 23 seconds after it was queued again.
+  Neither kill recurred with the limit raised, and neither is explained (#524).
+
 The off-Host peaks above were taken with 31 fake ZIPs, so they measured the DAT and none of this. A peak that is to
 set a limit has to come from a Source Set with the shape of a real one: its count of files, its shared ROMs, its CHDs.
 
@@ -279,7 +304,11 @@ Operator sizes the limit at about:
 > 2 × the largest peak without 7z or chdman + `archive_workers` × max(`max_dictionary_mib` + 24 MiB, chdman's cost)
 
 On 0.18.0, while an Audit still verified Disks with chdman, that was about 2 × 475 + 2 × 480, near 1.9G, for the
-Host's MAME Source Set. A Disk's read now adds a few MiB for each reader at work instead.
+Host's MAME Source Set. A Disk's read now adds a few MiB for each reader at work instead: about 7 MiB for each open
+CHD, by the one spike seen with 48 open (#524).
+
+On 0.19.0 the largest peak of that Source Set is planning a Build, 1,226 MiB, so the rule gives 2 × 1,226 + 304,
+about 2.7G, with the defaults. The Audit alone, at 666 MiB, would give about 1.6G.
 
 With the 400M limit above and the defaults, that is about 704M. Measure an ingest scan of a large solid 7z after
 release to confirm the term, and record it here.
