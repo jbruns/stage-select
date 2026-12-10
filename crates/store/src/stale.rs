@@ -402,7 +402,7 @@ impl Store {
                 Ok(None) => continue,
                 Ok(Some(found)) => found,
             };
-            // Planned for the Operator, by no Job: no Job's meter counts it.
+            // Planned for the Operator, by no Job: no Job's meter counts it, but the plan's counts it opened.
             out.opened += 1;
             let Some(read) = stage_select_engine::read_again(
                 &folder.join(path),

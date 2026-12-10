@@ -15,7 +15,8 @@ pub struct PlanMeter {
     done: AtomicU64,
     /// Each step left behind, as it ended.
     ended: Mutex<Vec<PlanProgress>>,
-    /// The source files the plan opened (#525): a Source Set's, or a Placed Game's.
+    /// The source files the plan opened (#525): a Source Set's, or a Placed Game's it may be built from. The files of
+    /// the folder being planned, which its check reads, are not counted.
     files_opened: AtomicU64,
 }
 

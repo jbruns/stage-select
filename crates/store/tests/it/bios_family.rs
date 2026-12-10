@@ -285,8 +285,8 @@ fn torrentzipped() -> BiosFamily {
 }
 
 impl Env {
-    /// Plans a Build of `selection`, returning how many Source Set files planning opened, and how many Games the
-    /// plan copies as they are.
+    /// Plans a Build of `selection`, returning how many source files planning opened, and how many Games the plan
+    /// copies as they are.
     fn plan_counting(&self, selection: i64) -> (u64, usize) {
         let (opened, items) = self.plan_items(selection);
         let copied = (items.iter())
@@ -295,7 +295,7 @@ impl Env {
         (opened, copied)
     }
 
-    /// Plans a Build of `selection`, returning how many Source Set files planning opened, and the plan's items.
+    /// Plans a Build of `selection`, returning how many source files planning opened, and the plan's items.
     fn plan_items(&self, selection: i64) -> (u64, Vec<PlanItem>) {
         let meter = PlanMeter::default();
         let request = PlanBuild {
@@ -410,9 +410,11 @@ fn under_single_copy_a_zip_no_longer_torrentzip_with_only_its_change_time_moved_
     assert_eq!(kind(&env.plan_items(selection).1), ItemKind::Place);
     untorrentzip(&env.set(), 1);
 
-    // Planning reads it again, finds it holds what the Audit read, and so confirms its new stamp.
-    let first = kind(&env.plan_items(selection).1);
-    let again = kind(&env.plan_items(selection).1);
+    // Planning reads it again, finds it holds what the Audit read, and so confirms its new stamp, once.
+    let (opened, first) = env.plan_items(selection);
+    let (opened_again, again) = env.plan_items(selection);
+    assert_eq!((opened, opened_again), (1, 0));
+    let (first, again) = (kind(&first), kind(&again));
     env.store
         .audit_source_set("mame", None, AuditEvidence::Incremental)
         .unwrap();
