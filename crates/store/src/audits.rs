@@ -100,21 +100,22 @@ impl<'s> StoredReads<'s> {
         }
     }
 
-    /// Records `stamp` as what this Audit read of `path`, in `tx`.
+    /// Records `stamp` as what this Audit read of `path`, in `tx`, with whether it is TorrentZip where that was read.
     fn stamp(
         &self,
         tx: &Transaction,
         path: &str,
         unreadable: bool,
         stamp: &FileStamp,
+        torrentzip: Option<bool>,
     ) -> Result<()> {
         tx.execute(
             "DELETE FROM audit_stamps WHERE audit_id = ?1 AND path = ?2",
             params![self.audit, path],
         )?;
         tx.execute(
-            "INSERT INTO audit_stamps (audit_id, path, unreadable, dev, ino, size, mtime_ns, ctime_ns)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO audit_stamps (audit_id, path, unreadable, dev, ino, size, mtime_ns, ctime_ns, torrentzip)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 self.audit,
                 path,
@@ -124,6 +125,7 @@ impl<'s> StoredReads<'s> {
                 stamp.size as i64,
                 stamp.mtime_ns as i64,
                 stamp.ctime_ns as i64,
+                torrentzip,
             ],
         )?;
         Ok(())
@@ -143,7 +145,8 @@ impl PayloadReads for StoredReads<'_> {
         let found = self.store.read(|c| {
             let row = c
                 .query_row(
-                    "SELECT dev, ino, size, mtime_ns, ctime_ns, read_at, members, header_rule, disk_sha1 FROM payload_reads
+                    "SELECT dev, ino, size, mtime_ns, ctime_ns, read_at, members, header_rule, disk_sha1, torrentzip
+                     FROM payload_reads
                      WHERE source_set_id = ?1 AND path = ?2 AND (?3 IS NULL OR job_id = ?3)",
                     params![self.set_id, path, only_job],
                     |r| {
@@ -159,11 +162,12 @@ impl PayloadReads for StoredReads<'_> {
                             r.get::<_, String>(6)?,
                             r.get::<_, Option<String>>(7)?,
                             r.get::<_, Option<String>>(8)?,
+                            r.get::<_, Option<bool>>(9)?,
                         ))
                     },
                 )
                 .optional()?;
-            let Some((stamp, read_at, members, header_rule, disk)) = row else {
+            let Some((stamp, read_at, members, header_rule, disk, torrentzip)) = row else {
                 return Ok(None);
             };
             let members: Vec<(Option<String>, Checksums)> =
@@ -176,6 +180,7 @@ impl PayloadReads for StoredReads<'_> {
                     .map(|r| HeaderRule::parse(&r).ok_or_else(|| corrupt(&r)))
                     .transpose()?,
                 disk,
+                torrentzip,
             }))
         });
         found.unwrap_or_else(|err| {
@@ -192,8 +197,8 @@ impl PayloadReads for StoredReads<'_> {
                     tx.execute(
                         "INSERT OR REPLACE INTO payload_reads
                              (source_set_id, path, dev, ino, size, mtime_ns, ctime_ns, read_at, job_id, members,
-                              header_rule, disk_sha1)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                              header_rule, disk_sha1, torrentzip)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                         params![
                             self.set_id,
                             path,
@@ -206,10 +211,11 @@ impl PayloadReads for StoredReads<'_> {
                             self.job,
                             members,
                             read.header_rule.map(HeaderRule::as_str),
-                            read.disk
+                            read.disk,
+                            read.torrentzip,
                         ],
                     )?;
-                    self.stamp(tx, path, false, &read.stamp)
+                    self.stamp(tx, path, false, &read.stamp, read.torrentzip)
                 })
             });
         if let Err(err) = recorded {
@@ -218,13 +224,29 @@ impl PayloadReads for StoredReads<'_> {
     }
 
     fn record_unreadable(&self, path: &str, stamp: &FileStamp) {
-        if let Err(err) = self.store.write(|tx| self.stamp(tx, path, true, stamp)) {
+        if let Err(err) = self
+            .store
+            .write(|tx| self.stamp(tx, path, true, stamp, None))
+        {
             self.keep(err);
         }
     }
 
     fn reused(&self, path: &str, stamp: &FileStamp) {
-        if let Err(err) = self.store.write(|tx| self.stamp(tx, path, false, stamp)) {
+        // The read reused is the one on record, its stamp still this one: so is what it found of whether the file is
+        // TorrentZip.
+        let reused = self.store.write(|tx| {
+            let torrentzip = tx
+                .query_row(
+                    "SELECT torrentzip FROM payload_reads WHERE source_set_id = ?1 AND path = ?2",
+                    params![self.set_id, path],
+                    |r| r.get::<_, Option<bool>>(0),
+                )
+                .optional()?
+                .flatten();
+            self.stamp(tx, path, false, stamp, torrentzip)
+        });
+        if let Err(err) = reused {
             self.keep(err);
         }
     }

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use stage_select_api::build::{AddLibraryFolder, LibraryFolder};
+use stage_select_api::build::{AddLibraryFolder, ItemKind, LibraryFolder, PlanBuild, PlanChoices};
 use stage_select_api::repair::PlanRepair;
 use stage_select_api::roots::RootSpec;
 use stage_select_api::selection::{
@@ -16,7 +16,7 @@ use stage_select_api::selection::{
 };
 use stage_select_api::storage::{SetLayout, SystemStorage};
 use stage_select_api::{AuditEvidence, JobKind};
-use stage_select_store::{Store, Workers};
+use stage_select_store::{PlanMeter, Store, Workers};
 use stage_select_test_fixtures::{BiosFamily, write_bios_family};
 
 const WORKERS: Workers = Workers {
@@ -245,6 +245,7 @@ fn a_non_merged_familys_audit_and_plans_are_what_the_full_lists_gave() {
                 games: GAMES,
                 bios_zip: true,
                 absent_every: None,
+                torrentzip: false,
             },
         ),
         (
@@ -254,6 +255,7 @@ fn a_non_merged_familys_audit_and_plans_are_what_the_full_lists_gave() {
                 games: GAMES,
                 bios_zip: false,
                 absent_every: Some(2),
+                torrentzip: false,
             },
         ),
     ] {
@@ -267,4 +269,99 @@ fn a_non_merged_familys_audit_and_plans_are_what_the_full_lists_gave() {
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert!(found == was, "{name}: {}", diff(&was, &found));
     }
+}
+
+/// A family of TorrentZip ZIPs, each Game's BIOS ROMs in every Game's ZIP: each ZIP a candidate for every Game.
+fn torrentzipped() -> BiosFamily {
+    BiosFamily {
+        bios_roms: 2,
+        games: GAMES,
+        bios_zip: true,
+        absent_every: None,
+        torrentzip: true,
+    }
+}
+
+impl Env {
+    /// Plans a Build of `selection`, returning how many Source Set files planning opened, and how many Games the
+    /// plan copies as they are.
+    fn plan_counting(&self, selection: i64) -> (u64, usize) {
+        let meter = PlanMeter::default();
+        let request = PlanBuild {
+            selection,
+            choices: PlanChoices::default(),
+        };
+        let plan = self
+            .store
+            .plan_build_metered(self.folder.id, &request, &meter)
+            .unwrap();
+        let copied = (plan.content.items.iter())
+            .filter(|item| item.kind == ItemKind::Copy)
+            .count();
+        (meter.opened(), copied)
+    }
+
+    /// Forgets what Audit `audit` recorded of whether each file is TorrentZip, as an Audit made by an earlier release
+    /// never recorded it.
+    fn forget_torrentzip(&self, audit: i64) {
+        let db = rusqlite::Connection::open(self.store.dir().join(stage_select_store::DATABASE))
+            .unwrap();
+        db.execute(
+            "UPDATE audit_stamps SET torrentzip = NULL WHERE audit_id = ?1",
+            [audit],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn planning_from_an_audit_that_recorded_whether_each_zip_is_torrentzip_opens_no_source_set_file() {
+    let env = Env::new(&torrentzipped());
+    env.store
+        .audit_source_set("mame", None, AuditEvidence::Full)
+        .unwrap();
+    let selection = env.select();
+
+    let (opened, copied) = env.plan_counting(selection);
+
+    assert_eq!(opened, 0);
+    // What the Audit recorded still says each Game's ZIP can be copied as it is.
+    assert_eq!(copied, GAMES);
+}
+
+#[test]
+fn planning_from_an_audit_without_the_fact_opens_each_zip_that_could_be_copied_once() {
+    let env = Env::new(&torrentzipped());
+    let audit = env
+        .store
+        .audit_source_set("mame", None, AuditEvidence::Full)
+        .unwrap();
+    env.forget_torrentzip(audit.id);
+    let selection = env.select();
+
+    let (opened, copied) = env.plan_counting(selection);
+
+    // Each Game's own ZIP, once, though every Game's BIOS ROMs are in each: no other ZIP could be copied as a Game's.
+    assert_eq!(opened, GAMES as u64);
+    assert_eq!(copied, GAMES);
+}
+
+#[test]
+fn planning_opens_again_only_a_zip_whose_stamp_moved_since_the_audit() {
+    let env = Env::new(&torrentzipped());
+    env.store
+        .audit_source_set("mame", None, AuditEvidence::Full)
+        .unwrap();
+    let moved = std::fs::File::options()
+        .write(true)
+        .open(env.set().join(format!("{}.zip", BiosFamily::game(1))))
+        .unwrap();
+    moved
+        .set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
+        .unwrap();
+    let selection = env.select();
+
+    let (opened, _) = env.plan_counting(selection);
+
+    assert_eq!(opened, 1);
 }

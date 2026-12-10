@@ -147,6 +147,7 @@ fn set_with_a_stale_read(
                 members: vec![(None, sums_of(b"combat"))],
                 header_rule: None,
                 disk: None,
+                torrentzip: None,
             },
         )],
         ..Reads::default()
@@ -222,6 +223,7 @@ fn a_quick_audit_reuses_an_unchanged_zips_payload_read_rather_than_claiming_it()
                 members: vec![(Some("Pong (USA).a26".into()), sums_of(b"pong"))],
                 header_rule: None,
                 disk: None,
+                torrentzip: None,
             },
         )],
         ..Reads::default()

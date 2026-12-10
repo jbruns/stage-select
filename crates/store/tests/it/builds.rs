@@ -7615,6 +7615,8 @@ fn an_audit_from_before_the_upgrade_leaves_its_source_set_and_folder_stale_and_p
          ALTER TABLE audits DROP COLUMN earlier_report;
          ALTER TABLE jobs DROP COLUMN settling_items;
          ALTER TABLE jobs DROP COLUMN settles_at;
+         ALTER TABLE payload_reads DROP COLUMN torrentzip;
+         ALTER TABLE audit_stamps DROP COLUMN torrentzip;
          PRAGMA user_version = 19;"
     ))
     .unwrap();
@@ -8538,6 +8540,8 @@ fn a_built_file_recorded_before_its_identity_was_is_read_once_and_then_trusted_u
          ALTER TABLE audits DROP COLUMN earlier_report;
          ALTER TABLE jobs DROP COLUMN settling_items;
          ALTER TABLE jobs DROP COLUMN settles_at;
+         ALTER TABLE payload_reads DROP COLUMN torrentzip;
+         ALTER TABLE audit_stamps DROP COLUMN torrentzip;
          PRAGMA user_version = 13;",
     )
     .unwrap();

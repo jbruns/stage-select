@@ -344,6 +344,8 @@ pub struct BiosFamily {
     pub bios_zip: bool,
     /// When some, every Game whose number this divides has no ZIP: it is Missing, unless the BIOS's ZIP is there.
     pub absent_every: Option<usize>,
+    /// Whether each Game's ZIP is written as TorrentZip, which a Build copies as it is.
+    pub torrentzip: bool,
 }
 
 impl BiosFamily {
@@ -404,7 +406,11 @@ pub fn write_bios_family(dat_dir: &Path, set: &Path, family: &BiosFamily) -> Pat
             .collect();
         members.push((&gfx.0, &gfx.1));
         members.push((&prog.0, &prog.1));
-        write_zip(&set.join(format!("{name}.zip")), &members);
+        let zip = set.join(format!("{name}.zip"));
+        match family.torrentzip {
+            true => write_torrentzip(&zip, &members),
+            false => write_zip(&zip, &members),
+        }
     }
     let machines: Vec<(&str, &str, String)> = machines
         .iter()
