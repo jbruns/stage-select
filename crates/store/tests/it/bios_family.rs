@@ -7,7 +7,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use stage_select_api::build::{AddLibraryFolder, ItemKind, LibraryFolder, PlanBuild, PlanChoices};
+use stage_select_api::build::{
+    AddLibraryFolder, ItemKind, LibraryFolder, PlanBuild, PlanChoices, PlanItem,
+};
 use stage_select_api::repair::PlanRepair;
 use stage_select_api::roots::RootSpec;
 use stage_select_api::selection::{
@@ -286,6 +288,15 @@ impl Env {
     /// Plans a Build of `selection`, returning how many Source Set files planning opened, and how many Games the
     /// plan copies as they are.
     fn plan_counting(&self, selection: i64) -> (u64, usize) {
+        let (opened, items) = self.plan_items(selection);
+        let copied = (items.iter())
+            .filter(|item| item.kind == ItemKind::Copy)
+            .count();
+        (opened, copied)
+    }
+
+    /// Plans a Build of `selection`, returning how many Source Set files planning opened, and the plan's items.
+    fn plan_items(&self, selection: i64) -> (u64, Vec<PlanItem>) {
         let meter = PlanMeter::default();
         let request = PlanBuild {
             selection,
@@ -295,10 +306,7 @@ impl Env {
             .store
             .plan_build_metered(self.folder.id, &request, &meter)
             .unwrap();
-        let copied = (plan.content.items.iter())
-            .filter(|item| item.kind == ItemKind::Copy)
-            .count();
-        (meter.opened(), copied)
+        (meter.files_opened(), plan.content.items)
     }
 
     /// Forgets what Audit `audit` recorded of whether each file is TorrentZip, as an Audit made by an earlier release
@@ -336,14 +344,18 @@ fn planning_from_an_audit_without_the_fact_opens_each_zip_that_could_be_copied_o
         .store
         .audit_source_set("mame", None, AuditEvidence::Full)
         .unwrap();
-    env.forget_torrentzip(audit.id);
     let selection = env.select();
+    let (_, recorded) = env.plan_items(selection);
+    env.forget_torrentzip(audit.id);
 
-    let (opened, copied) = env.plan_counting(selection);
+    let (opened, read) = env.plan_items(selection);
 
     // Each Game's own ZIP, once, though every Game's BIOS ROMs are in each: no other ZIP could be copied as a Game's.
     assert_eq!(opened, GAMES as u64);
-    assert_eq!(copied, GAMES);
+    // The same plan, item for item, as from what the Audit recorded: each Game copied as it is.
+    assert_eq!(read, recorded);
+    let copied = read.iter().filter(|item| item.kind == ItemKind::Copy);
+    assert_eq!(copied.count(), GAMES);
 }
 
 #[test]

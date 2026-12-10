@@ -1176,8 +1176,8 @@ struct Candidate<'a> {
 
 /// Finds and ranks the Entries that hold each ROM, reading each source's metadata once. Whether an archive is TorrentZip
 /// is what the Audit recorded while the file's stamp is the one it recorded; otherwise its central directory is read,
-/// at most once, and only for an archive that could be copied as a Game's file (#525). Only an Entry with Payload Evidence is a source: a Claim says nothing of whether
-/// its payload is intact.
+/// at most once, and only for an archive that could be copied as a Game's file (#525). Only an Entry with Payload
+/// Evidence is a source: a Claim says nothing of whether its payload is intact.
 struct Sources<'a> {
     set_dir: Option<(PathBuf, PathBuf)>,
     /// Each Library Folder holding Placed Games of the Source Set, opened without following a symlink below its Root,
@@ -1401,7 +1401,7 @@ impl<'a> Sources<'a> {
         if let Some(&known) = self.torrentzip.get(path) {
             return known;
         }
-        self.meter.open();
+        self.meter.file_opened();
         let torrentzip = match self.open_placed(path) {
             Some(file) => {
                 stage_select_engine::torrentzip::central(&mut std::io::BufReader::new(file)).is_ok()

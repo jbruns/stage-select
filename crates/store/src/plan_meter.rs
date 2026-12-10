@@ -15,8 +15,8 @@ pub struct PlanMeter {
     done: AtomicU64,
     /// Each step left behind, as it ended.
     ended: Mutex<Vec<PlanProgress>>,
-    /// The source files the plan opened to read whether each is TorrentZip (#525).
-    opened: AtomicU64,
+    /// The source files the plan opened to read whether each is TorrentZip (#525): a Source Set's, or a Placed Game's.
+    files_opened: AtomicU64,
 }
 
 impl PlanMeter {
@@ -46,14 +46,14 @@ impl PlanMeter {
     }
 
     /// Counts a source file the plan opened to read whether it is TorrentZip.
-    pub(crate) fn open(&self) {
-        self.opened.fetch_add(1, Ordering::Relaxed);
+    pub(crate) fn file_opened(&self) {
+        self.files_opened.fetch_add(1, Ordering::Relaxed);
     }
 
     /// How many source files the plan opened to read whether each is TorrentZip: none when the Audit it is planned
     /// from recorded it of each, and each file still has the stamp that Audit recorded.
-    pub fn opened(&self) -> u64 {
-        self.opened.load(Ordering::Relaxed)
+    pub fn files_opened(&self) -> u64 {
+        self.files_opened.load(Ordering::Relaxed)
     }
 
     /// How far the plan has got now. A step that has done more than it expected to shows its total as what it has
