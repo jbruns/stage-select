@@ -1186,6 +1186,9 @@ pub struct Job {
     /// The Ingest Folder an Ingest Scan Job scans, by its Root's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingest_folder: Option<String>,
+    /// What a Succeeded Ingest Scan Job left still settling, if it left anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settling: Option<ingest::IngestSettling>,
     /// The approved repair plan a Repair Job carries out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair: Option<i64>,

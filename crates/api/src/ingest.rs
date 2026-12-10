@@ -42,6 +42,18 @@ pub struct IngestFolder {
     pub counts: Vec<(ItemState, u64)>,
 }
 
+/// What a Succeeded Ingest Scan Job left still settling in its folder: items arriving, or changed since they were
+/// assessed, that it couldn't assess yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IngestSettling {
+    /// How many items.
+    pub items: u64,
+    /// When the earliest of them could have settled, or the scan's end if that was later: the soonest a scan could
+    /// assess it. The Service's follow-up scan is due about then, though a later change or scan moves it; the
+    /// folder's `next_check_at` says when it is due now.
+    pub settles_at: String,
+}
+
 /// Registers the Ingest Folder of the Root `root`, writing its marker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegisterIngestFolder {

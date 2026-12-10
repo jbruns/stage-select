@@ -1976,7 +1976,8 @@ A scan reads the folder and changes nothing in it. It is a job you start, or tha
 folder is not watched. When a scan leaves items arriving, the service scans that folder again once the earliest of them
 could have settled, its settle time after it last changed, so you don't have to start another scan. An item that changed
 again by then gets a further follow-up scan. A folder has at most one follow-up scan pending, and the ingest folder
-screen says when it is due. If a scan of the folder fails, the service tries again while items are arriving, waiting
+screen says when it is due. A scan that leaves items settling says so as it ends, in the workbench and in Activity:
+how many items, and the soonest the first could be assessed. `stage-select ingest scan` says when to scan again. If a scan of the folder fails, the service tries again while items are arriving, waiting
 its settle time at first and twice as long after each failure, up to 15 minutes. Follow-up scans are ordinary jobs,
 started by `follow-up`. When the service restarts, it works out again which follow-ups your arriving items need. Dotfiles and partial downloads (`.part`, `.!qB`, `.crdownload`, `.tmp`) are ignored. A new or
 changed item is arriving until its size, modification time and change time stay the same for its settle time, 60 seconds unless you set the folder's under Settings, then
@@ -2389,7 +2390,7 @@ What these versions promise you:
 | `GET /api/v1/ingest-folders`                       | every ingest root, with its counts of items by state once registered |
 | `POST /api/v1/ingest-folders`                      | register one: `{"root"}`; `201`                              |
 | `GET /api/v1/ingest-folders/{root}`                | one ingest folder, with `next_check_at` while a follow-up scan is pending |
-| `POST /api/v1/ingest-folders/{root}/scans`         | scan it; `202` with the scan job                             |
+| `POST /api/v1/ingest-folders/{root}/scans`         | scan it; `202` with the scan job. A scan that succeeded and left items arriving or stale has `settling`: `{"items", "settles_at"}`, how many, and when the earliest could have settled, or the scan's end if later |
 | `GET /api/v1/ingest-folders/{root}/items`          | its items, with each one's state, evidence, proposal and `last_move`: the plan or repair that last moved it, its job, and whether it is still under way. Each match's `need` says what the item does for that game; `outside_coverage` and `coverage_unavailable` propose nothing |
 | `GET /api/v1/ingest-folders/{root}/plans`          | its plans, newest first                                      |
 | `POST /api/v1/ingest-folders/{root}/plans`         | plan moving items: `{"action": "discard" \| "dat_import" \| "addition", "items": [id], "additions"?: {id: {"system", "name", "parent"?}}}`; `201` |

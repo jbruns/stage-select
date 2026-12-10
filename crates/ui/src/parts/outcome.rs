@@ -9,6 +9,7 @@
 use leptos::prelude::*;
 use leptos_router::components::A;
 use stage_select_api::build::{BuildDetail, ItemKind, ItemState, RemovalKind};
+use stage_select_api::ingest::IngestSettling;
 use stage_select_api::{Job, JobKind, JobState};
 
 use super::icon::Glyph;
@@ -22,6 +23,7 @@ use crate::build_model::{self, publishing};
 use crate::events::use_live;
 use crate::kept_model::approval_href;
 use crate::library_model::build_finished;
+use crate::model::when;
 use crate::system_model::build::{Part, folder_href, folder_link, part_href};
 use crate::system_model::{Stage, stage_href};
 
@@ -241,6 +243,28 @@ pub fn what(job: &Job) -> String {
     }
 }
 
+/// What a scan left still settling, and the soonest the first could be assessed: "2 items were still settling; the
+/// first could be assessed from …". Not when the next check is: a later change or scan moves that, and the ingest
+/// folder the outcome links to says it.
+pub fn settling(left: &IngestSettling) -> String {
+    let left_settling = match left.items {
+        1 => "1 item was still settling; it".to_string(),
+        n => format!("{} were still settling; the first", items(n)),
+    };
+    format!(
+        "{left_settling} could be assessed from {}.",
+        when(&left.settles_at)
+    )
+}
+
+/// `n` ingest items: "1 item", "2 items".
+pub fn items(n: u64) -> String {
+    match n {
+        1 => "1 item".to_string(),
+        n => format!("{n} items"),
+    }
+}
+
 fn sentence(s: String) -> String {
     let mut chars = s.chars();
     match chars.next() {
@@ -340,7 +364,10 @@ pub fn shown(job: &Job, reached: Option<Reached>, removed: Option<usize>, watche
         JobState::Succeeded => Shown {
             kind: MessageKind::DONE,
             live: ended,
-            text: sentence(format!("{what} finished.")),
+            text: match &job.settling {
+                Some(left) => sentence(format!("{what} finished. {}", settling(left))),
+                None => sentence(format!("{what} finished.")),
+            },
             error: None,
             link: onward(job),
         },
@@ -839,6 +866,27 @@ mod tests {
         let mut calibration = job(JobKind::Calibration, JobState::Succeeded);
         calibration.source_set = String::new();
         assert_eq!(shown(&calibration, None, None, true).link, None);
+    }
+
+    #[test]
+    fn a_scan_that_left_items_settling_says_how_many_and_when_the_first_could_be_assessed() {
+        let mut scan = job(JobKind::IngestScan, JobState::Succeeded);
+        scan.ingest_folder = Some("My Drop".into());
+        scan.settling = Some(IngestSettling {
+            items: 2,
+            settles_at: "2026-12-09T14:02:31.5Z".into(),
+        });
+        assert_eq!(
+            shown(&scan, None, None, true).text,
+            "The scan of My Drop finished. 2 items were still settling; the first could be assessed from \
+             2026-12-09 14:02:31 UTC."
+        );
+        scan.settling.as_mut().unwrap().items = 1;
+        assert_eq!(
+            shown(&scan, None, None, true).text,
+            "The scan of My Drop finished. 1 item was still settling; it could be assessed from \
+             2026-12-09 14:02:31 UTC."
+        );
     }
 
     #[test]
