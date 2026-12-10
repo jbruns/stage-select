@@ -5584,10 +5584,10 @@ impl Store {
                         name: into,
                         generation,
                     },
-                    // A loose file of the one ROM is moved as it is, unless a later fill still reads it; anything else
-                    // is written as the policy stores it.
+                    // A loose file of the one ROM is moved as it is, or copied while a later fill still reads it;
+                    // anything else is written as the policy stores it.
                     repack: match (loose, roms.as_slice()) {
-                        (true, [only]) if only.member.is_none() && !*leave => None,
+                        (true, [only]) if only.member.is_none() => None,
                         _ => Some(
                             roms.iter()
                                 .map(|rom| (rom.rom.clone(), rom.member.clone()))

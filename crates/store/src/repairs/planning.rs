@@ -1544,7 +1544,9 @@ fn fills_disks(dat: &Dat, c: &FillCandidate) -> bool {
 /// when it was assessed (ADR 0026, ADR 0035): moved as it is into a family's folder, `<parent>/<disk>.chd`, that of the
 /// furthest of its ancestors that lists it, its parent or its BIOS, under that one's name for it. A file there that
 /// holds nothing of it, such as a delta or an older CHD, is kept aside for it; one the Audit didn't read as it is now
-/// leaves it as it is. Returns each Game a missing Disk no item holds leaves Incomplete, with what would fill it.
+/// leaves it as it is. One item may fill several Disks, each its own item of the plan: every fill from it but the last
+/// copies it ([`leave_for_later_fills`]). Each item it fills from goes into `used`, for no Game to be filled from too.
+/// Returns each Game a missing Disk no item holds leaves Incomplete, with what would fill it.
 #[allow(clippy::too_many_arguments)]
 fn disk_fills<'p>(
     i: &Inputs,
@@ -1559,8 +1561,8 @@ fn disk_fills<'p>(
     let mut left = Vec::new();
     for (target, disks) in missing_disks(i.report, i.dat, i.covers) {
         let disks = &disks;
-        let Some(candidate) = (i.candidates.iter())
-            .position(|c| !used.contains(&c.item.id) && holds_disk(i.dat, c, disks))
+        // An item already filling another Disk may fill this one too, as a Disk's item is never a Game's.
+        let Some(candidate) = (i.candidates.iter()).position(|c| holds_disk(i.dat, c, disks))
         else {
             // Nothing holds it: each Game it leaves Incomplete says so, and what would fill it.
             add_left(&mut left, disk_reasons(looked, disks));
@@ -4099,6 +4101,7 @@ fn steps_of(i: &Inputs, proposed: &[Proposed]) -> (Vec<PlannedStep>, Vec<Ungated
             needs.extend(more);
         }
     }
+    leave_for_later_fills(&mut steps);
     (steps, ungated)
 }
 
@@ -4280,7 +4283,7 @@ fn writes_of(i: &Inputs, p: &Proposed) -> Writes {
             writes.fills.push(fill_of(i, p, &i.candidates[*candidate]));
         }
         Some(Proposal::Folder { parts }) => {
-            for (n, part) in parts.iter().enumerate() {
+            for part in parts {
                 match part {
                     Part::Build { target, rom } => writes.builds.push((
                         target.clone(),
@@ -4294,16 +4297,11 @@ fn writes_of(i: &Inputs, p: &Proposed) -> Writes {
                         rom,
                         candidate,
                     } => {
-                        // Each file but the last written from one item leaves the item in place.
-                        let leave = parts[n + 1..].iter().any(
-                            |later| matches!(later, Part::Fill { candidate: c, .. } if c == candidate),
-                        );
                         writes.fills.push(folder_fill_of(
                             p,
                             target,
                             rom,
                             &i.candidates[*candidate],
-                            leave,
                         ));
                     }
                 }
@@ -4403,15 +4401,8 @@ fn fill_of(i: &Inputs, p: &Proposed, c: &FillCandidate) -> PlannedStep {
     }
 }
 
-/// The Fill step of `p` that writes `target`, a file of a loose folder, as `rom` from ingest candidate `c`; `leave`
-/// leaves the item in place for a later Fill step.
-fn folder_fill_of(
-    p: &Proposed,
-    target: &str,
-    rom: &ExpectedRom,
-    c: &FillCandidate,
-    leave: bool,
-) -> PlannedStep {
+/// The Fill step of `p` that writes `target`, a file of a loose folder, as `rom` from ingest candidate `c`.
+fn folder_fill_of(p: &Proposed, target: &str, rom: &ExpectedRom, c: &FillCandidate) -> PlannedStep {
     let member = c
         .matched
         .roms
@@ -4437,8 +4428,20 @@ fn folder_fill_of(
             }],
             exact,
             loose: true,
-            leave,
+            leave: false,
         },
+    }
+}
+
+/// Leaves each Ingest Folder item in place for the Fill steps of `steps` after the first that reads it: each but the
+/// last copies it, and the last moves it. Worked out over the steps of the items chosen, whichever item each is of,
+/// so that leaving one item's fill never moves the item away before another's copy reads it, nor leaves it behind.
+fn leave_for_later_fills(steps: &mut [PlannedStep]) {
+    let mut later: BTreeSet<i64> = BTreeSet::new();
+    for s in steps.iter_mut().rev() {
+        if let RepairStep::Fill { item, leave, .. } = &mut s.step {
+            *leave = !later.insert(*item);
+        }
     }
 }
 

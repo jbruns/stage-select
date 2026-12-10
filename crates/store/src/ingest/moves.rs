@@ -101,7 +101,8 @@ pub(crate) struct Move<'a> {
     /// Whether the one ROM of `repack` is written as a loose file, extracted from its ZIP, rather than a TorrentZip.
     pub loose: bool,
     /// Whether the original is left where it is once the copy is published, and its item still to move: a ZIP, or a
-    /// loose file, that several ROMs of a loose folder are written from, one move each, until the last disposes of it.
+    /// loose file, that several ROMs of a loose folder, or several Disks, are written from, one move each, until the
+    /// last disposes of it.
     pub leave: bool,
 }
 
@@ -583,9 +584,9 @@ impl Store {
                     },
                 };
                 // Only a rename proven to stay on one mount, from the folder the item is in to the one it goes
-                // into, is made as one.
+                // into, is made as one; an item a later move still reads is copied.
                 let proven = crate::folder_dir::Renames::new(&src, dest).proven(mv.name, name);
-                if proven && !force_copy() && !self.across_filesystems(None) {
+                if proven && !mv.leave && !force_copy() && !self.across_filesystems(None) {
                     "rename"
                 } else {
                     "copy"
@@ -2566,7 +2567,7 @@ pub(crate) fn insert_move(tx: &Transaction, mv: &Move, kind: &str) -> Result<i64
                 mv.exact.as_ref().map(to_json),
                 now(),
                 mv.loose && mv.repack.is_some(),
-                mv.leave && mv.repack.is_some()
+                mv.leave
             ],
         )?;
     Ok(tx.last_insert_rowid())

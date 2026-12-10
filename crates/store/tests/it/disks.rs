@@ -695,6 +695,133 @@ fn a_games_zip_of_its_roms_and_a_folder_of_its_disk_fill_it_together() {
     assert_eq!(status(&after, "blaster"), GameStatus::Complete);
 }
 
+/// A store whose Games `blasterj` and `blasteru`, Incomplete clones of `blaster`, each list a Disk of one SHA-1 that
+/// their parent lists none of, under names of their own, `discj` and `discu`, both missing, and whose Ingest Folder
+/// holds one CHD of it, `blaster/disc.chd`: one item that fills both, each in its own place in the family's folder.
+fn two_disks_of_one_chd(chdman: PathBuf) -> Env {
+    let scratch = tempfile::tempdir().unwrap();
+    let sha1 = make_chd(&chdman, &scratch.path().join("chds/disc.chd"), 1, &[]);
+    let rom = |name: &str| {
+        format!(
+            r#"    <rom name="{name}" size="7" crc="{:08x}"/>"#,
+            crc32fast::hash(b"program")
+        )
+    };
+    let clone = r#"cloneof="blaster" romof="blaster""#;
+    let env = Env::new(
+        chdman,
+        &[
+            ("blaster", "", rom("prog.u1")),
+            (
+                "blasterj",
+                clone,
+                format!("{}\n{}", rom("progj.u1"), disk("discj", &sha1)),
+            ),
+            (
+                "blasteru",
+                clone,
+                format!("{}\n{}", rom("progu.u1"), disk("discu", &sha1)),
+            ),
+        ],
+    );
+    for (zip, name) in [
+        ("blaster", "prog.u1"),
+        ("blasterj", "progj.u1"),
+        ("blasteru", "progu.u1"),
+    ] {
+        write_zip(&env.set().join(format!("{zip}.zip")), &[(name, b"program")]);
+    }
+    copy_dir(
+        &scratch.path().join("chds"),
+        &env.ingest_dir().join("blaster"),
+    );
+    let report = env.audit(AuditEvidence::Full);
+    for game in ["blasterj", "blasteru"] {
+        assert_eq!(status(&report, game), GameStatus::Incomplete, "{game}");
+    }
+    env.scan();
+    let item = env.item("blaster/disc.chd");
+    assert_eq!(item.state, ItemState::Assessed, "{item:#?}");
+    env
+}
+
+/// Every CHD under `dir`, as paths relative to it.
+fn chds(dir: &Path) -> Vec<String> {
+    let mut found = files(dir);
+    found.retain(|f| f.ends_with(".chd"));
+    found
+}
+
+/// The plan for `env` with each item of `left` left.
+fn plan_leaving(env: &Env, left: &[&str]) -> RepairPlan {
+    let choices = (left.iter())
+        .map(|key| (key.to_string(), RepairChoice::Leave))
+        .collect();
+    env.store
+        .plan_repair(
+            "mame",
+            &PlanRepair {
+                choices,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn one_ingest_item_holding_two_missing_disks_of_a_family_fills_both_in_one_repair() {
+    let Some(chdman) = chdman() else { return };
+    let env = two_disks_of_one_chd(chdman);
+
+    let plan = env.plan();
+
+    for key in ["disk:blaster/discj.chd", "disk:blaster/discu.chd"] {
+        let item = (plan.content.items.iter())
+            .find(|i| i.key == key)
+            .unwrap_or_else(|| panic!("no item {key} in {:#?}", plan.content.items));
+        assert_eq!(item.kind, RepairKind::Fill, "{item:#?}");
+        assert_eq!(item.chosen, RepairChoice::Apply, "{item:#?}");
+    }
+    assert_eq!(plan.content.left_incomplete, [], "{plan:#?}");
+    // The source set's summary agrees.
+    assert_eq!(
+        &env.store.unfillable_games("mame").unwrap(),
+        &plan.content.left_incomplete
+    );
+
+    let after = env.approve(&plan);
+
+    assert_eq!(chds(&env.set()), ["blaster/discj.chd", "blaster/discu.chd"]);
+    for game in ["blasterj", "blasteru"] {
+        assert_eq!(status(&after, game), GameStatus::Complete, "{game}");
+    }
+    // The first fill copied the item, and the last moved it.
+    assert_eq!(files(&env.ingest_dir()), Vec::<String>::new());
+}
+
+#[test]
+fn leaving_either_disk_one_ingest_item_fills_moves_the_item_into_the_other() {
+    for (left, filled, game) in [
+        ("disk:blaster/discj.chd", "blaster/discu.chd", "blasteru"),
+        ("disk:blaster/discu.chd", "blaster/discj.chd", "blasterj"),
+    ] {
+        let Some(chdman) = chdman() else { return };
+        let env = two_disks_of_one_chd(chdman);
+
+        let plan = plan_leaving(&env, &[left]);
+        let after = env.approve(&plan);
+
+        assert_eq!(chds(&env.set()), [filled], "leaving {left}");
+        assert_eq!(status(&after, game), GameStatus::Complete, "leaving {left}");
+        // The one fill that runs is the last from the item, so it moves it.
+        assert_eq!(
+            files(&env.ingest_dir()),
+            Vec::<String>::new(),
+            "leaving {left}"
+        );
+    }
+}
+
 /// A chdman that, run, leaves `ran` beside itself and fails: in `dir`, made there.
 fn tattling_chdman(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
