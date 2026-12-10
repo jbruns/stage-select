@@ -945,10 +945,9 @@ pub fn revision_label(r: &DatRevisionRecord) -> String {
 /// `MAME 0.289 (unknown)`, where that is shown shortened, so two builds of one MAME version never read the same where
 /// you choose between them.
 pub fn revision_choice(r: &DatRevisionRecord) -> String {
-    if r.shown_version() == r.version {
-        revision_label(r)
-    } else {
-        format!("{} {}", r.name, r.version)
+    match r.recorded_version() {
+        Some(recorded) => format!("{} {recorded}", r.name),
+        None => revision_label(r),
     }
 }
 
