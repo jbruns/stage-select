@@ -377,3 +377,100 @@ fn planning_opens_again_only_a_zip_whose_stamp_moved_since_the_audit() {
 
     assert_eq!(opened, 1);
 }
+
+/// Rewrites Game `g`'s ZIP in place so that it is no longer TorrentZip, its members unchanged: one hex digit of its
+/// comment's CRC-32 changed, its size and modification time kept, so that only its change time moves.
+fn untorrentzip(set: &Path, g: usize) {
+    use std::io::{Seek, SeekFrom, Write};
+    let path = set.join(format!("{}.zip", BiosFamily::game(g)));
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let last = *std::fs::read(&path).unwrap().last().unwrap();
+    let mut file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.seek(SeekFrom::End(-1)).unwrap();
+    file.write_all(&[if last == b'0' { b'1' } else { b'0' }])
+        .unwrap();
+    file.set_modified(mtime).unwrap();
+}
+
+#[test]
+fn under_single_copy_a_zip_no_longer_torrentzip_with_only_its_change_time_moved_is_never_placed_as_it_is()
+ {
+    let env = Env::new(&torrentzipped());
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.single_copy = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    env.store
+        .audit_source_set("mame", None, AuditEvidence::Full)
+        .unwrap();
+    let selection = env.select();
+    let kind = |items: &[PlanItem]| {
+        let g = BiosFamily::game(1);
+        items.iter().find(|i| i.game == g).unwrap().kind
+    };
+    assert_eq!(kind(&env.plan_items(selection).1), ItemKind::Place);
+    untorrentzip(&env.set(), 1);
+
+    // Planning reads it again, finds it holds what the Audit read, and so confirms its new stamp.
+    let first = kind(&env.plan_items(selection).1);
+    let again = kind(&env.plan_items(selection).1);
+    env.store
+        .audit_source_set("mame", None, AuditEvidence::Incremental)
+        .unwrap();
+    let after_audit = kind(&env.plan_items(selection).1);
+
+    assert_eq!(
+        [first, again, after_audit],
+        [ItemKind::Repack, ItemKind::Repack, ItemKind::Repack]
+    );
+}
+
+#[test]
+fn planning_a_second_library_from_zips_placed_in_the_first_opens_no_source_file() {
+    let env = Env::new(&torrentzipped());
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.single_copy = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    env.store
+        .audit_source_set("mame", None, AuditEvidence::Full)
+        .unwrap();
+    let selection = env.select();
+    let plan = env.store.plan_build(env.folder.id, selection).unwrap();
+    let placed = plan.content.items.iter();
+    assert_eq!(placed.filter(|i| i.kind == ItemKind::Place).count(), GAMES);
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    assert_eq!(env.store.claim_job().unwrap().unwrap().id, job.id);
+    let ended = env.store.run_build_job(job.id, None).unwrap();
+    assert_eq!(
+        ended.state,
+        stage_select_api::JobState::Succeeded,
+        "{ended:?}"
+    );
+    let second = env
+        .store
+        .add_library_folder(&AddLibraryFolder {
+            root: "play".into(),
+            path: Some("arcade2".into()),
+            template: None,
+            source_set: "mame".into(),
+            profile: "Mine".into(),
+        })
+        .unwrap();
+
+    let meter = PlanMeter::default();
+    let request = PlanBuild {
+        selection,
+        choices: PlanChoices::default(),
+    };
+    let plan = env
+        .store
+        .plan_build_metered(second.id, &request, &meter)
+        .unwrap();
+
+    assert_eq!(meter.files_opened(), 0);
+    // Each Game is copied as it is from its ZIP placed in the first library, as the Audit's stamps follow it there.
+    let copied = plan.content.items.iter();
+    assert_eq!(copied.filter(|i| i.kind == ItemKind::Copy).count(), GAMES);
+}

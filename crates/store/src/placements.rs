@@ -1306,12 +1306,26 @@ pub(crate) fn moved_entries(
         "DELETE FROM payload_reads WHERE source_set_id = ?1 AND path = ?2",
         params![set, from],
     )?;
+    // The same bytes, so whether it is TorrentZip follows its stamp, where its stamp follows it (#525).
+    let torrentzip: Option<bool> = tx
+        .query_row(
+            "SELECT torrentzip FROM audit_stamps WHERE audit_id = ?1 AND path = ?2 AND unreadable = 0",
+            params![audit, from],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
     carry_stamps(
         tx,
         audit,
         &[(from, original_stamp(was))],
         &[(to, Some(now))],
-    )
+    )?;
+    tx.execute(
+        "UPDATE audit_stamps SET torrentzip = ?3 WHERE audit_id = ?1 AND path = ?2 AND unreadable = 0",
+        params![audit, to, torrentzip],
+    )?;
+    Ok(())
 }
 
 /// For each of `placed`, Source Set `set`'s Placed files, by its path in its Library Folder: the path in the Source

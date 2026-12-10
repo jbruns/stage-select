@@ -4,7 +4,7 @@
 //! (ADR 0031): the next Incremental Audit reads it again, as it reads any file whose stamp moved.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -273,6 +273,11 @@ pub(crate) fn note_followed_revisions(tx: &Transaction) -> Result<()> {
 pub(crate) struct Reread {
     /// Each file holding what the Audit read, with its new stamp.
     pub(crate) confirmed: Vec<(String, FileStamp)>,
+    /// What the re-read of each confirmed file found of whether it is TorrentZip, recorded beside its new stamp: none
+    /// for a file that isn't a ZIP archive (#525).
+    pub(crate) torrentzip: HashMap<String, Option<bool>>,
+    /// How many files were opened to be read again.
+    pub(crate) opened: u64,
     /// Each file a re-read found holding other bytes, now or before.
     pub(crate) changed: Vec<String>,
 }
@@ -398,6 +403,7 @@ impl Store {
                 Ok(Some(found)) => found,
             };
             // Planned for the Operator, by no Job: no Job's meter counts it.
+            out.opened += 1;
             let Some(read) = stage_select_engine::read_again(
                 &folder.join(path),
                 folder,
@@ -415,17 +421,22 @@ impl Store {
                 continue;
             }
             let ctime = read.stamp.ctime_ns as i64;
+            // Its bytes may have changed where no payload is, so that it is TorrentZip no longer, or now is: what this
+            // read found is recorded beside the stamp it advances, never what the earlier read did.
             self.write(|tx| {
                 tx.execute(
-                    "UPDATE payload_reads SET ctime_ns = ?3, read_at = ?4 WHERE source_set_id = ?1 AND path = ?2",
-                    params![set, path, ctime, read.read_at.to_string()],
+                    "UPDATE payload_reads SET ctime_ns = ?3, read_at = ?4, torrentzip = ?5
+                     WHERE source_set_id = ?1 AND path = ?2",
+                    params![set, path, ctime, read.read_at.to_string(), read.torrentzip],
                 )?;
                 tx.execute(
-                    "UPDATE audit_stamps SET ctime_ns = ?3 WHERE audit_id = ?1 AND path = ?2 AND unreadable = 0",
-                    params![audit, path, ctime],
+                    "UPDATE audit_stamps SET ctime_ns = ?3, torrentzip = ?4
+                     WHERE audit_id = ?1 AND path = ?2 AND unreadable = 0",
+                    params![audit, path, ctime, read.torrentzip],
                 )?;
                 Ok(())
             })?;
+            out.torrentzip.insert(path.to_string(), read.torrentzip);
             out.confirmed.push((path.to_string(), read.stamp));
         }
         Ok(out)
