@@ -790,6 +790,7 @@ impl Store {
                 }),
                 storage: inputs.storage,
                 notes: Vec::new(),
+                places_nothing: None,
                 repaired: Vec::new(),
                 sbi_pack: None,
                 folder_deletion: None,

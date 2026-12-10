@@ -576,11 +576,17 @@ fn single_copy_places_nothing_from_a_merged_source_set_and_says_why() {
     env.audit();
     let plan = env.plan(env.select(&["blaster"]));
     assert_eq!(item(&plan, "blaster.zip").kind, ItemKind::Repack);
+    // Said beside Approve, where you decide, and not again among the notes.
+    assert_eq!(
+        plan.content.places_nothing.as_deref(),
+        Some(
+            "Single copy places nothing: source set mame uses the merged set layout, whose ZIPs each hold more than \
+             one game's ROMs, so each game is copied. Choose non-merged for this system's source sets to place its \
+             games."
+        )
+    );
     assert!(
-        plan.content.notes.iter().any(|n| n
-            == "single copy is on, but source set mame uses the merged set layout, so each of its ZIPs holds \
-                more than one game's ROMs: nothing is placed and each game is copied. Single copy places games only from a non-merged \
-                source set"),
+        !plan.content.notes.iter().any(|n| n.contains("set layout")),
         "{:#?}",
         plan.content.notes
     );

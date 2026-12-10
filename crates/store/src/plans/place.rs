@@ -43,6 +43,48 @@ struct Found {
     sources: Vec<PlanSource>,
 }
 
+/// Why Single Copy, on for the folder's system, places nothing in a plan of it, so each Game is copied: no Library
+/// Folder is chosen to hold the Source Set's Placed Games, Stage Select may not change the Source Set, or an Arcade
+/// DAT's Source Set uses a Set Layout whose ZIPs hold more than one Game's ROMs (ADR 0026). None while Single Copy is
+/// off, may place, or another folder holds the Placed Games, which this plan copies from as its notes say.
+pub(super) fn places_nothing(roots: &crate::roots::Roots, inputs: &Inputs) -> Option<String> {
+    if !inputs.storage.single_copy {
+        return None;
+    }
+    let set = &inputs.folder.source_set;
+    match inputs.holding {
+        None => {
+            return Some(format!(
+                "Single copy places nothing: source set {set} has several play library folders and you haven't \
+                 chosen the one that holds its games, so each game is copied. Choose that folder, and its next plan \
+                 places them."
+            ));
+        }
+        Some(holding) if holding != inputs.folder.id => return None,
+        Some(_) => {}
+    }
+    let writable = roots
+        .root(&inputs.set_root)
+        .is_some_and(|r| r.may_write(&inputs.set_path));
+    if !writable {
+        return Some(format!(
+            "Single copy places nothing: Stage Select may not change source set {set}, so each game is copied. Turn \
+             on \"Stage Select may change this source set\" on the source set, and its next plan places them."
+        ));
+    }
+    let layout = inputs
+        .set_storage
+        .set_layout
+        .filter(|l| !l.is_self_contained())
+        .filter(|_| inputs.revision.is_arcade())?;
+    Some(format!(
+        "Single copy places nothing: source set {set} uses the {} set layout, whose ZIPs each hold more than one \
+         game's ROMs, so each game is copied. Choose non-merged for this system's source sets to place its \
+         games.",
+        layout.label()
+    ))
+}
+
 /// Makes each release of `items` that can be placed here placements, under Single Copy, when this folder holds the
 /// Source Set's Placed Games, other than one `held` back; and says in `notes` what placing does, and why any release
 /// is copied instead.
@@ -55,55 +97,18 @@ pub(super) fn place(
     held: &BTreeMap<String, String>,
     notes: &mut Vec<String>,
 ) {
-    if !inputs.storage.single_copy {
+    if !inputs.storage.single_copy || places_nothing(roots, inputs).is_some() {
         return;
     }
     let set = &inputs.folder.source_set;
-    match inputs.holding {
-        None => {
-            notes.push(format!(
-                "single copy is on, but source set {set} has several play library folders and you haven't chosen \
-                 the one that holds its games, so nothing is placed and each game is copied. Choose that folder, \
-                 and its next plan places them"
-            ));
-            return;
-        }
-        Some(holding) if holding != inputs.folder.id => {
-            notes.push(format!(
-                "single copy is on, and another play library folder holds source set {set}'s games, so this one \
-                 copies each game from wherever it is"
-            ));
-            return;
-        }
-        Some(_) => {}
-    }
-    let writable = roots
-        .root(&inputs.set_root)
-        .is_some_and(|r| r.may_write(&inputs.set_path));
-    if !writable {
+    if inputs.holding.is_some_and(|h| h != inputs.folder.id) {
         notes.push(format!(
-            "single copy is on, but Stage Select may not change source set {set}, so nothing is placed and each \
-             game is copied. Turn on \"Stage Select may change this source set\" on the source set, and its next \
-             plan places them"
+            "single copy is on, and another play library folder holds source set {set}'s games, so this one copies \
+             each game from wherever it is"
         ));
         return;
     }
-    // An Arcade DAT's Game is placed only as a non-merged ZIP, its Source Set's own, which holds that Game alone (ADR
-    // 0026).
     let arcade = inputs.revision.is_arcade();
-    let layout = inputs
-        .set_storage
-        .set_layout
-        .filter(|l| !l.is_self_contained());
-    if let (true, Some(layout)) = (arcade, layout) {
-        notes.push(format!(
-            "single copy is on, but source set {set} uses the {} set layout, so each of its ZIPs holds more than one \
-             game's ROMs: nothing is placed and each game is copied. Single copy places games only from a non-merged \
-             source set",
-            layout.label()
-        ));
-        return;
-    }
     let (Some(folder), Some(_)) = (folder, &sources.set_dir) else {
         return;
     };

@@ -1625,6 +1625,9 @@ fn compute(
         None => (None, None),
     };
     let retained = retained(inputs, &items, check.as_ref());
+    let places_nothing = (!items.is_empty())
+        .then(|| place::places_nothing(roots, inputs))
+        .flatten();
     let mut notes = storage_notes(inputs.storage, dat, &items);
     notes.extend(placing);
     Planned {
@@ -1642,6 +1645,7 @@ fn compute(
             cleanup: None,
             storage: inputs.storage,
             notes,
+            places_nothing,
             repaired: Vec::new(),
             sbi_pack: inputs.sbi.as_ref().map(|p| p.sha256.clone()),
             folder_deletion: None,

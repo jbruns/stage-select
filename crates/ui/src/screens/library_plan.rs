@@ -892,11 +892,17 @@ fn PlanView(
         Vec::new()
     });
     let space = StoredValue::new(space);
+    // Why single copy places nothing, said here where you decide, not only in the plan's notes.
+    let places_nothing = StoredValue::new(plan.content.places_nothing.clone());
     let single_copy = move || {
-        (!space.with_value(Vec::is_empty) || changes_set).then(|| {
+        (!space.with_value(Vec::is_empty)
+            || changes_set
+            || places_nothing.with_value(Option::is_some))
+        .then(|| {
             view! {
                 <section class="single-copy" aria-labelledby="single-copy-title">
                     <h3 id="single-copy-title">"Single copy"</h3>
+                    {places_nothing.get_value().map(|why| view! { <p>{why}</p> })}
                     {space.get_value().into_iter().map(|l| view! { <p>{l}</p> }).collect_view()}
                     {changes_set.then(|| view! { <p class="note">{CHANGES_SOURCE_SET}</p> })}
                 </section>
@@ -977,13 +983,17 @@ fn PlanView(
                     Nothing changes until you approve."
                 </p>
                 {planned_from(plan)}
-                {(!plan.content.notes.is_empty() || !plan.content.repaired.is_empty()).then(|| view! {
+                {(!plan.content.notes.is_empty()
+                    || !plan.content.repaired.is_empty()
+                    || plan.content.places_nothing.is_some())
+                .then(|| view! {
                     <h3>"Notes"</h3>
                     <ul class="plain">
                         {plan
                             .content
-                            .notes
+                            .places_nothing
                             .iter()
+                            .chain(&plan.content.notes)
                             .chain(&plan.content.repaired)
                             .map(|n| view! { <li>{n.clone()}</li> })
                             .collect_view()}

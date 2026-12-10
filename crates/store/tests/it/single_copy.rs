@@ -457,14 +457,11 @@ fn a_source_set_stage_select_may_not_change_has_each_game_copied_and_says_where_
 
     let plan = env.plan(&env.folder, selection);
     assert_ne!(item(&plan, "Pong (USA)").kind, ItemKind::Place);
+    let why = plan.content.places_nothing.as_deref().unwrap_or_default();
     assert!(
-        plan.content
-            .notes
-            .iter()
-            .any(|n| n.contains("nothing is placed")
-                && n.contains("\"Stage Select may change this source set\"")),
-        "{:?}",
-        plan.content.notes
+        why.starts_with("Single copy places nothing")
+            && why.contains("\"Stage Select may change this source set\""),
+        "{why}"
     );
 }
 
@@ -1172,13 +1169,10 @@ fn with_several_folders_bound_and_none_chosen_to_hold_its_games_a_build_places_n
 
     let plan = env.plan(&env.folder, selection);
     assert_eq!(item(&plan, "Pong (USA)").kind, ItemKind::Copy);
+    let why = plan.content.places_nothing.as_deref().unwrap_or_default();
     assert!(
-        plan.content
-            .notes
-            .iter()
-            .any(|n| n.contains("you haven't chosen the one that holds its games")),
-        "{:?}",
-        plan.content.notes
+        why.contains("you haven't chosen the one that holds its games"),
+        "{why}"
     );
 
     // Once one is chosen, it places the game, and the other copies it from where it is placed.
@@ -1187,8 +1181,11 @@ fn with_several_folders_bound_and_none_chosen_to_hold_its_games_a_build_places_n
         .unwrap();
     let plan = env.plan(&env.folder, selection);
     assert_eq!(item(&plan, "Pong (USA)").kind, ItemKind::Place);
+    assert_eq!(plan.content.places_nothing, None);
     assert_eq!(env.build(&plan).state, JobState::Succeeded);
     let plan = env.plan(&other, selection);
+    // The other folder copies from the placed game: single copy keeps it once, so nothing is said beside Approve.
+    assert_eq!(plan.content.places_nothing, None);
     let pong = item(&plan, "Pong (USA)");
     assert_eq!(pong.kind, ItemKind::Copy);
     assert!(!pong.changes_source_set);

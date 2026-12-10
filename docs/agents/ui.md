@@ -88,7 +88,8 @@ Every plan (repair, build, cleanup, ingest, deleting or restoring kept files, se
 5. **The list**: kind, your choice, current → proposed, why, and last the Outcome column, empty until the plan is
    applied. A plan without a choice or a reason keeps the rest in that order; its other facts (a size, a place) go
    after what changes and before why.
-6. What the plan binds, and how the storage policy shaped it, go in `Help`.
+6. What the plan binds, and how the storage policy shaped it, go in `Help`. A build plan says why single copy places
+   nothing (`places_nothing`) beside Approve as well, in its Single copy section, as you decide on it there.
 
 Approve is never below the list, and no paragraph sits above it.
 
