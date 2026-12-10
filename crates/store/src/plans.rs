@@ -1625,10 +1625,7 @@ fn compute(
         None => (None, None),
     };
     let retained = retained(inputs, &items, check.as_ref());
-    // Said only of a plan that copies a game single copy could place: one that copies none has nothing to say.
-    let places_nothing = place::copies_a_placeable_game(inputs, &items)
-        .then(|| place::places_nothing(roots, inputs))
-        .flatten();
+    let places_nothing = place::places_nothing(roots, inputs, &items);
     let mut notes = storage_notes(inputs.storage, dat, &items);
     notes.extend(placing);
     Planned {

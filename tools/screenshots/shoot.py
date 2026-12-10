@@ -601,9 +601,9 @@ def build_layout(page, name, width):
     if name == "library-single-copy":
         sc = b["singleCopy"] or {}
         results.append((
-            "Single copy places nothing from source set Atari - Atari 5200, so each game is copied: you haven't "
-            "chosen which of its play library folders holds its games. Choose the play library folder that holds "
-            "its games, and its next plan can place them." in sc.get("text", "")
+            "Single copy places nothing in this plan, which copies 3 games from source set Atari - Atari 5200. You "
+            "haven't chosen which of its play library folders holds its games, in its system's settings."
+            in sc.get("text", "")
             and sc.get("above"),
             f"{name} at {width}: the plan says single copy places nothing, and why, above Approve "
             f"({sc.get('text', '')[:100]!r}, above={sc.get('above')})",

@@ -580,9 +580,8 @@ fn single_copy_places_nothing_from_a_merged_source_set_and_says_why() {
     assert_eq!(
         plan.content.places_nothing.as_deref(),
         Some(
-            "Single copy places nothing from source set mame, so each game is copied: its merged set layout keeps \
-             more than one game's ROMs in each ZIP. Choose non-merged for this system's source sets, and its next \
-             plan can place them."
+            "Single copy places nothing in this plan, which copies 1 game from source set mame. It uses the merged \
+             set layout, set in the storage policy, whose ZIPs each hold more than one game's ROMs."
         )
     );
     assert!(
@@ -603,7 +602,7 @@ fn single_copy_places_nothing_from_a_split_source_set_and_says_so_beside_approve
     let plan = env.plan(env.select(&["blaster"]));
     assert_ne!(item(&plan, "blaster.zip").kind, ItemKind::Place);
     let why = plan.content.places_nothing.as_deref().unwrap_or_default();
-    assert!(why.contains("its split set layout"), "{why}");
+    assert!(why.contains("uses the split set layout"), "{why}");
 }
 
 impl Env {
@@ -631,56 +630,51 @@ fn places_nothing(env: &Env, folder: i64, selection: i64) -> String {
         .unwrap_or_default()
 }
 
-/// The layout rules placing out, whatever else does: each plan gives it as the reason, from any folder bound to the
-/// Source Set, and names every fix the next plan needs to place its games, never one alone that wouldn't.
+/// Each plan names every cause it found that keeps single copy from placing, from any folder bound to the Source Set,
+/// and promises nothing: other things may still keep a game copied.
 #[test]
-fn a_split_source_set_gives_its_layout_as_the_reason_with_every_fix_placing_needs() {
+fn a_split_source_set_gives_its_layout_and_every_other_cause_it_found() {
     let env = Env::new(SetLayout::Split);
     env.single_copy();
     env.audit();
     let selection = env.select(&["blaster"]);
-    let fixes = |why: &str, folder: bool, may_change: bool| {
-        assert!(why.contains("its split set layout"), "{why}");
-        assert!(why.contains("Choose non-merged"), "{why}");
+    let causes = |why: &str, unchosen: bool, read_only: bool| {
+        assert!(why.contains("uses the split set layout"), "{why}");
+        assert_eq!(why.contains("You haven't chosen"), unchosen, "{why}");
         assert_eq!(
-            why.contains("choose the play library folder that holds its games"),
-            folder,
+            why.contains("\"Stage Select may change this source set\" is off"),
+            read_only,
             "{why}"
         );
-        assert_eq!(
-            why.contains("\"Stage Select may change this source set\""),
-            may_change,
-            "{why}"
-        );
+        assert!(!why.contains("next plan"), "{why}");
     };
 
-    // Two folders bound and none chosen to hold its games: the layout, and choosing the folder.
+    // Two folders bound and none chosen to hold its games: the layout, and no folder chosen.
     let other = env.second_folder();
-    fixes(&places_nothing(&env, env.folder.id, selection), true, false);
-    fixes(&places_nothing(&env, other.id, selection), true, false);
+    causes(&places_nothing(&env, env.folder.id, selection), true, false);
+    causes(&places_nothing(&env, other.id, selection), true, false);
 
     // One chosen: the layout alone, from either folder.
     env.store
         .set_holding_folder("mame", Some(env.folder.id))
         .unwrap();
-    fixes(
+    causes(
         &places_nothing(&env, env.folder.id, selection),
         false,
         false,
     );
-    fixes(&places_nothing(&env, other.id, selection), false, false);
+    causes(&places_nothing(&env, other.id, selection), false, false);
 
-    // Stage Select may not change it: the layout, and letting it.
+    // Stage Select may not change it: the layout, and that.
     env.store
         .set_repairs_may_change("mame", false, "test")
         .unwrap();
-    fixes(&places_nothing(&env, env.folder.id, selection), false, true);
+    causes(&places_nothing(&env, env.folder.id, selection), false, true);
 }
 
-/// A non-merged Source Set that Stage Select may not change, with no folder chosen to hold its games, names both fixes:
-/// either alone wouldn't place them.
+/// A non-merged Source Set that Stage Select may not change, with no folder chosen to hold its games, names both causes.
 #[test]
-fn with_no_holding_folder_and_a_read_only_set_the_reason_names_both_fixes() {
+fn with_no_holding_folder_and_a_read_only_set_the_reason_names_both_causes() {
     let env = Env::new(SetLayout::NonMerged);
     env.single_copy();
     env.audit();
@@ -690,15 +684,11 @@ fn with_no_holding_folder_and_a_read_only_set_the_reason_names_both_fixes() {
         .set_repairs_may_change("mame", false, "test")
         .unwrap();
 
-    let why = places_nothing(&env, env.folder.id, selection);
-    assert!(
-        why.contains("you haven't chosen which of its play library folders holds its games"),
-        "{why}"
-    );
-    assert!(why.contains("Stage Select may not change it"), "{why}");
-    assert!(
-        why.contains("Choose the play library folder that holds its games and turn on"),
-        "{why}"
+    assert_eq!(
+        places_nothing(&env, env.folder.id, selection),
+        "Single copy places nothing in this plan, which copies 1 game from source set mame. You haven't chosen which \
+         of its play library folders holds its games, in its system's settings. \"Stage Select may change this \
+         source set\" is off for it."
     );
 }
 

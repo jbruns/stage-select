@@ -1171,9 +1171,8 @@ fn with_several_folders_bound_and_none_chosen_to_hold_its_games_a_build_places_n
     assert_eq!(item(&plan, "Pong (USA)").kind, ItemKind::Copy);
     let why = plan.content.places_nothing.as_deref().unwrap_or_default();
     assert!(
-        why.contains("you haven't chosen which of its play library folders holds its games")
-            && why
-                .contains("Choose the play library folder that holds its games, and its next plan"),
+        why.contains("You haven't chosen which of its play library folders holds its games")
+            && !why.contains("next plan"),
         "{why}"
     );
 
@@ -1182,6 +1181,24 @@ fn with_several_folders_bound_and_none_chosen_to_hold_its_games_a_build_places_n
     let again = env.plan(&env.folder, selection);
     assert_eq!(item(&again, "Pong (USA)").kind, ItemKind::Unchanged);
     assert_eq!(again.content.places_nothing, None);
+
+    // With Combat added to the source set and the selection, the plan copies Combat alone: it says one game.
+    write_torrentzip(
+        &env.set().join("Combat (USA).zip"),
+        &[("Combat (USA).a26", b"combat")],
+    );
+    env.audit(AuditEvidence::Full);
+    let both = env.select(&["Pong (USA)", "Combat (USA)"]);
+    let mixed = env.plan(&env.folder, both);
+    assert_eq!(item(&mixed, "Pong (USA)").kind, ItemKind::Unchanged);
+    assert_eq!(item(&mixed, "Combat (USA)").kind, ItemKind::Copy);
+    let why = mixed.content.places_nothing.as_deref().unwrap_or_default();
+    assert!(
+        why.starts_with(
+            "Single copy places nothing in this plan, which copies 1 game from source set"
+        ),
+        "{why}"
+    );
 
     // Once one is chosen, it places the game, and the other copies it from where it is placed.
     env.store
