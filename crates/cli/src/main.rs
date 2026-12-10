@@ -1644,7 +1644,9 @@ fn run(cli: Cli) -> Result<(), String> {
             for audit in &history.audits {
                 println!(
                     "audit\t{}\t{}\t{}",
-                    audit.id, audit.finished_at, audit.dat_revision_version
+                    audit.id,
+                    audit.finished_at,
+                    shown_version(&audit.dat_revision_version)
                 );
             }
             for selection in &history.selections {
@@ -1739,7 +1741,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     audit.id,
                     audit.finished_at,
                     audit.dat_revision_sha256,
-                    audit.dat_revision_version,
+                    shown_version(&audit.dat_revision_version),
                     counts.join(" "),
                     audit.evidence.as_str(),
                     if audit.pruned { "summary" } else { "full" }

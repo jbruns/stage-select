@@ -73,9 +73,9 @@ fn version_or_date(r: &DatRevisionRecord) -> &str {
     }
 }
 
-/// The build a revision's version was shown from, as the DAT wrote it, such as ListXML's `0.289 (unknown)`; `None`
-/// when the version is shown as recorded.
-fn recorded_build(r: &DatRevisionRecord) -> Option<&str> {
+/// A revision's version as the DAT wrote it, such as ListXML's `0.289 (unknown)`, when it is shown otherwise; `None`
+/// when it is shown as recorded.
+fn recorded_version(r: &DatRevisionRecord) -> Option<&str> {
     (shown_version(&r.version) != r.version).then_some(r.version.as_str())
 }
 
@@ -860,9 +860,9 @@ fn revision_section(
             <dl class="facts">
                 <dt>"Version"</dt>
                 <dd>{given(shown_version(&r.version)).to_string()}</dd>
-                {recorded_build(&r).map(|build| view! {
-                    <dt>"Build"</dt>
-                    <dd>{build.to_string()}</dd>
+                {recorded_version(&r).map(|recorded| view! {
+                    <dt>"Recorded version"</dt>
+                    <dd>{recorded.to_string()}</dd>
                 })}
                 <dt>"Date"</dt>
                 <dd>{given_or(r.date.as_deref()).to_string()}</dd>
@@ -1793,12 +1793,12 @@ mod tests {
         let row = dat_row(vec![listxml.clone()], &[]);
         assert_eq!(row.newest_text(), "0.289");
         assert_eq!(version_or_date(&listxml), "0.289");
-        assert_eq!(recorded_build(&listxml), Some("0.289 (unknown)"));
+        assert_eq!(recorded_version(&listxml), Some("0.289 (unknown)"));
         // The recorded build stays searchable.
         assert!(row.search().contains("0.289 (unknown)"));
-        // A version shown as recorded has no build of its own.
+        // A version shown as recorded isn't repeated.
         let logiqx = revision("Atari - 2600", Some("No-Intro"), "20261101-101010", None);
-        assert_eq!(recorded_build(&logiqx), None);
+        assert_eq!(recorded_version(&logiqx), None);
     }
 
     #[test]

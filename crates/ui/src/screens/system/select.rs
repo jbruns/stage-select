@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use leptos_router::components::A;
+use stage_select_api::dat::shown_version;
 use stage_select_api::selection::SelectionProfile;
 use stage_select_api::{ExportGames, Job, ProfileVersion, SelectionRecord, StartSelection};
 
@@ -568,7 +569,7 @@ impl SelectionLine {
                 <dt>"Profile"</dt>
                 <dd>{format!("{} v{}", s.profile.name, s.profile.version)}</dd>
                 <dt>"DAT revision"</dt>
-                <dd>{s.dat_revision_version.clone()}</dd>
+                <dd>{shown_version(&s.dat_revision_version).to_owned()}</dd>
                 <dt>"Game groups"</dt>
                 <dd>{format!("Keeps {} of {}; {} unresolved", s.summary.kept, s.summary.groups, s.summary.unresolved)}</dd>
                 <dt>"Made"</dt>

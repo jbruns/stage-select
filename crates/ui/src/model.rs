@@ -894,8 +894,8 @@ pub fn audit_choices<'a>(
     }
 }
 
-/// What importing a DAT did, naming the DAT, its provider and its version as the DAT gives them, a MAME build by its
-/// version alone.
+/// What importing a DAT did, naming the DAT and its provider as the DAT gives them, and its version, a MAME build by
+/// its version alone.
 pub fn imported_message(outcome: ImportOutcome, r: &DatRevisionRecord) -> String {
     let what = match outcome {
         ImportOutcome::Added => "Imported ",
