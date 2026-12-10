@@ -422,6 +422,7 @@ fn a_read_made_under_another_header_rule_is_read_again() {
                 members: vec![(None, whole.finish())],
                 header_rule: None,
                 disk: None,
+                torrentzip: None,
             },
         )],
         ..Reads::default()

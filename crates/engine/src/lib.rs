@@ -183,6 +183,9 @@ pub struct PayloadRead {
     /// For a CHD read as a Disk, the combined SHA-1 its read proved its data and metadata hash to (ADR 0035); it then
     /// has no `members`. A read is reused as a Disk's only when it is one.
     pub disk: Option<String>,
+    /// For a ZIP archive, whether its central directory is TorrentZip's, read from the descriptor its payloads were
+    /// read through; none for any other file, and for a read recorded before this was (#525).
+    pub torrentzip: Option<bool>,
 }
 
 /// Earlier payload reads an Audit may reuse, and where it records its own. Both are called from the reader

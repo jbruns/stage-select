@@ -57,6 +57,7 @@ fn audit(games: usize, bios_zip: bool, evidence: AuditEvidence) -> (Counted, Rep
         bios_zip,
         // Without the BIOS's ZIP, every other Game is Missing, each BIOS ROM of it in every ZIP there is.
         absent_every: (!bios_zip).then_some(2),
+        torrentzip: false,
     };
     let dat = write_bios_family(dir.path(), &set, &family);
     let before = HELD.load(Ordering::SeqCst);

@@ -383,7 +383,9 @@ impl Store {
 
         // Where the Source Set holds what an adopted CHD's layout is checked against: only with the DAT, as only with it
         // is a CHD adopted.
-        let mut set_sources = dat.as_ref().map(|dat| SetSources::new(roots, &inputs, dat));
+        let meter = crate::plan_meter::PlanMeter::default();
+        let mut set_sources =
+            (dat.as_ref()).map(|dat| SetSources::new(roots, &inputs, dat, &meter));
         let mut entries = Vec::new();
         let mut restores = Vec::new();
         let mut repacks = Vec::new();

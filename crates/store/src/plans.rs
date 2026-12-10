@@ -219,6 +219,9 @@ struct Inputs {
     audit: Option<(i64, i64, String)>,
     /// That Audit's Entries, when it is against the Selection's DAT Revision.
     entries: Vec<Entry>,
+    /// Whether that Audit read each ZIP archive it read in full as TorrentZip, by path, with the stamp it read it at:
+    /// an Audit made by an earlier release recorded none (#525).
+    torrentzip: HashMap<String, (FileStamp, bool)>,
     built: BTreeMap<String, Built>,
     previous: Option<Previous>,
     /// The folder's earliest Build that ended without its folder being cleaned up, and why recovery left it.
@@ -384,6 +387,10 @@ fn load(
         }
         _ => Vec::new(),
     };
+    let torrentzip = match (&audit, entries.is_empty()) {
+        (Some((id, ..)), false) => torrentzip_read(c, *id)?,
+        _ => HashMap::new(),
+    };
     let previous = match folder.current_build {
         Some(build) => {
             let (selection, profile_version, revision): (i64, i64, i64) = c.query_row(
@@ -493,8 +500,29 @@ fn load(
         revision,
         audit,
         entries,
+        torrentzip,
         previous,
     })
+}
+
+/// Whether Audit `audit` read each ZIP archive it read in full as TorrentZip, by path, with the stamp it read it at.
+fn torrentzip_read(c: &Connection, audit: i64) -> Result<HashMap<String, (FileStamp, bool)>> {
+    let mut stmt = c.prepare(
+        "SELECT path, dev, ino, size, mtime_ns, ctime_ns, torrentzip FROM audit_stamps
+         WHERE audit_id = ?1 AND unreadable = 0 AND torrentzip IS NOT NULL",
+    )?;
+    Ok(stmt
+        .query_map([audit], |r| {
+            let stamp = FileStamp {
+                dev: r.get::<_, i64>(1)? as u64,
+                ino: r.get::<_, i64>(2)? as u64,
+                size: r.get::<_, i64>(3)? as u64,
+                mtime_ns: r.get::<_, i64>(4)? as i128,
+                ctime_ns: r.get::<_, i64>(5)? as i128,
+            };
+            Ok((r.get::<_, String>(0)?, (stamp, r.get::<_, bool>(6)?)))
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// A plan before it is stored.
@@ -1146,9 +1174,10 @@ struct Candidate<'a> {
     copyable: bool,
 }
 
-/// Finds and ranks the Entries that hold each ROM, reading each source's metadata once and each archive's central
-/// directory at most once per Game. Only an Entry with Payload Evidence is a source: a Claim says nothing of whether
-/// its payload is intact.
+/// Finds and ranks the Entries that hold each ROM, reading each source's metadata once. Whether an archive is
+/// TorrentZip is what the Audit recorded while the file's stamp is the one it recorded; otherwise its central directory
+/// is read, at most once, and only for an archive that could be copied as a Game's file (#525). Only an Entry with
+/// Payload Evidence is a source: a Claim says nothing of whether its payload is intact.
 struct Sources<'a> {
     set_dir: Option<(PathBuf, PathBuf)>,
     /// Each Library Folder holding Placed Games of the Source Set, opened without following a symlink below its Root,
@@ -1165,15 +1194,26 @@ struct Sources<'a> {
     by_path: HashMap<&'a str, Vec<&'a Entry>>,
     stats: HashMap<&'a str, Option<(FileStat, FileIdentity, i128)>>,
     copyable: HashMap<(&'a str, String), bool>,
+    /// Whether the Audit read each ZIP archive as TorrentZip, with the stamp it read it at ([`Inputs::torrentzip`]).
+    recorded: &'a HashMap<String, (FileStamp, bool)>,
+    /// Whether each archive the Audit holds no answer for, or whose stamp has moved since, is TorrentZip, read once.
+    torrentzip: HashMap<&'a str, bool>,
     /// For a selected Game of an Arcade DAT, by the Game and the name of each ROM its self-contained ZIP holds, the
     /// Games and names an Audit may have found that ROM under: the Game that lists it, a Dependency for a device's ROM,
     /// and the ROM it shares at the top of its `merge=` chain, which a split or merged set keeps in its parent's or
     /// BIOS's ZIP (ADR 0026). Any other ROM is found under its Game's own name for it.
     keys: HashMap<(String, String), Vec<(String, String)>>,
+    /// Counts each source file opened to read whether it is TorrentZip.
+    meter: &'a PlanMeter,
 }
 
 impl<'a> Sources<'a> {
-    fn new(roots: &crate::roots::Roots, inputs: &'a Inputs, dat: &'a Dat) -> Sources<'a> {
+    fn new(
+        roots: &crate::roots::Roots,
+        inputs: &'a Inputs,
+        dat: &'a Dat,
+        meter: &'a PlanMeter,
+    ) -> Sources<'a> {
         let set_dir = resolve(roots, &inputs.set_root, &inputs.set_path)
             .ok()
             .map(|r| (r.path, r.canonical_root));
@@ -1212,7 +1252,10 @@ impl<'a> Sources<'a> {
             by_path,
             stats: HashMap::new(),
             copyable: HashMap::new(),
+            recorded: &inputs.torrentzip,
+            torrentzip: HashMap::new(),
             keys: HashMap::new(),
+            meter,
         }
     }
 
@@ -1251,28 +1294,37 @@ impl<'a> Sources<'a> {
     }
 
     /// The Placed Game's file at `path`, as its Source Set's Audits name it, opened in the Library Folder holding it
-    /// without following a symlink; none for a file in the Source Set's own folder, or one that can't be opened.
+    /// without following a symlink, and counted; none for a file in the Source Set's own folder, or one that can't be
+    /// opened.
     fn open_placed(&self, path: &str) -> Option<std::fs::File> {
         let (folder, rel) = stage_select_api::storage::split_placed(path)?;
-        self.placed_dirs.get(&folder)?.as_ref()?.open_file(rel).ok()
+        let dir = self.placed_dirs.get(&folder)?.as_ref()?;
+        self.meter.file_opened();
+        dir.open_file(rel).ok()
     }
 
     /// The source file at `path`, confined to the Source Set's Root, or for a Placed Game's file to the Library Folder
     /// holding it, its identity and its status change time.
     fn file(&mut self, path: &'a str) -> Option<(FileStat, FileIdentity, i128)> {
-        if stage_select_api::storage::split_placed(path).is_some() {
-            let found = self.open_placed(path).and_then(|file| {
-                let st = rustix::fs::fstat(&file).ok()?;
-                let id = Identity::of(&st);
-                Some((
-                    file_stat(&st),
-                    FileIdentity {
-                        dev: id.dev,
-                        ino: id.ino,
-                    },
-                    crate::folder_dir::ctime_ns(&st),
-                ))
-            });
+        if let Some((folder, rel)) = stage_select_api::storage::split_placed(path) {
+            if let Some(known) = self.stats.get(path) {
+                return known.clone();
+            }
+            // Statted where it is, without following a symlink, never opened (#525).
+            let found = (self.placed_dirs.get(&folder))
+                .and_then(|dir| dir.as_ref()?.stat(rel).ok().flatten())
+                .filter(|st| FolderDir::kind(st) == rustix::fs::FileType::RegularFile)
+                .map(|st| {
+                    let id = Identity::of(&st);
+                    (
+                        file_stat(&st),
+                        FileIdentity {
+                            dev: id.dev,
+                            ino: id.ino,
+                        },
+                        crate::folder_dir::ctime_ns(&st),
+                    )
+                });
             return self.stats.entry(path).or_insert(found).clone();
         }
         let set_dir = &self.set_dir;
@@ -1332,18 +1384,43 @@ impl<'a> Sources<'a> {
                 .filter_map(|e| e.member.as_deref())
                 .collect::<BTreeSet<_>>()
                 == names;
-        let torrentzip = match self.open_placed(path) {
-            Some(file) => {
-                stage_select_engine::torrentzip::central(&mut std::io::BufReader::new(file)).is_ok()
-            }
-            None => self
-                .set_dir
-                .as_ref()
-                .is_some_and(|(dir, _)| is_torrentzip(&dir.join(path))),
-        };
-        let copyable = exact && self.file(path).is_some() && torrentzip;
+        let copyable = exact && self.torrentzip(path);
         self.copyable.insert((path, game.to_owned()), copyable);
         copyable
+    }
+
+    /// Whether the archive at `path`, a file still there, is TorrentZip: as the Audit recorded while its stamp holds,
+    /// else read from its central directory, once.
+    fn torrentzip(&mut self, path: &'a str) -> bool {
+        let Some((file, identity, ctime_ns)) = self.file(path) else {
+            return false;
+        };
+        let now = FileStamp {
+            dev: identity.dev,
+            ino: identity.ino,
+            size: file.size,
+            mtime_ns: file.mtime_ns,
+            ctime_ns,
+        };
+        if let Some(&(stamp, torrentzip)) = self.recorded.get(path)
+            && stamp == now
+        {
+            return torrentzip;
+        }
+        if let Some(&known) = self.torrentzip.get(path) {
+            return known;
+        }
+        let torrentzip = match stage_select_api::storage::split_placed(path) {
+            Some(_) => self.open_placed(path).is_some_and(|file| {
+                stage_select_engine::torrentzip::central(&mut std::io::BufReader::new(file)).is_ok()
+            }),
+            None => self.set_dir.as_ref().is_some_and(|(dir, _)| {
+                self.meter.file_opened();
+                is_torrentzip(&dir.join(path))
+            }),
+        };
+        self.torrentzip.insert(path, torrentzip);
+        torrentzip
     }
 
     /// Where the best Entry holding `game`'s ROM `rom` is, to read it by descriptor: only while it is still the file
@@ -1827,7 +1904,7 @@ fn plan_items(
             )
         }))
         .collect::<Vec<_>>();
-    let mut sources = Sources::new(roots, inputs, dat);
+    let mut sources = Sources::new(roots, inputs, dat, meter);
     for (title, roms) in &contained {
         let held = roms.iter().chain(disks.get(title).into_iter().flatten());
         for &r in held {
@@ -3582,6 +3659,7 @@ impl Store {
         roots: &crate::roots::Roots,
         inputs: &mut Inputs,
         dat: Option<&Dat>,
+        meter: &PlanMeter,
     ) -> Result<Vec<String>> {
         let Some((audit, ..)) = inputs.audit else {
             return Ok(Vec::new());
@@ -3649,6 +3727,14 @@ impl Store {
             self.confirm_unchanged((inputs.folder.source_set_id, audit), &dir.path, &moved)?;
         inputs.entries.retain(|e| !reread.changed.contains(&e.path));
         inputs.reread = moved.iter().map(|(p, _)| ((*p).to_owned(), None)).collect();
+        meter.files_opened_by(reread.opened);
+        // Whether a file confirmed unchanged is TorrentZip is what it was read again as, at its new stamp.
+        for (path, now) in &reread.confirmed {
+            match reread.torrentzip.get(path).copied().flatten() {
+                Some(torrentzip) => inputs.torrentzip.insert(path.clone(), (*now, torrentzip)),
+                None => inputs.torrentzip.remove(path),
+            };
+        }
         inputs
             .reread
             .extend(reread.confirmed.into_iter().map(|(p, s)| (p, Some(s))));
@@ -3720,7 +3806,7 @@ impl Store {
                 crate::audits::unlisted_reads(c, set, audit, &inputs.entries, dat.header())
             })?;
         }
-        let reread = self.reread_placed_sources(roots, &mut inputs, dat.as_ref())?;
+        let reread = self.reread_placed_sources(roots, &mut inputs, dat.as_ref(), meter)?;
         let mut planned = compute(roots, &inputs, dat.as_ref(), meter);
         for path in reread {
             planned.content.notes.push(format!(

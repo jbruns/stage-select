@@ -676,7 +676,7 @@ fn read_plain(file: &ToRead, how: How, jobs: Hand) -> FileRead {
         }
     }
     let read_at = jiff::Timestamp::now();
-    let (read, stamp) = read_file(file, jobs, read_at, how);
+    let (read, stamp, torrentzip) = read_file(file, jobs, read_at, how);
     how.tally.file_read();
     if let (Some(reads), Some(stamp)) = (how.reads, stamp) {
         let members: Option<Vec<_>> = read
@@ -696,6 +696,7 @@ fn read_plain(file: &ToRead, how: How, jobs: Hand) -> FileRead {
                     members,
                     header_rule: how.header,
                     disk: None,
+                    torrentzip,
                 },
             ),
             _ => reads.record_unreadable(&file.rel, &stamp),
@@ -764,6 +765,7 @@ fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> Result<FileRe
                     members,
                     header_rule: how.header,
                     disk: None,
+                    torrentzip: None,
                 },
             ),
             _ => reads.record_unreadable(&file.rel, &stamp),
@@ -855,6 +857,7 @@ fn read_disk(file: &ToRead, how: How, jobs: Hand) -> FileRead {
                         members: Vec::new(),
                         header_rule: how.header,
                         disk: Some(sha1.clone()),
+                        torrentzip: None,
                     },
                 );
             }
@@ -1198,13 +1201,15 @@ fn claim_file(file: &ToRead) -> FileRead {
     read
 }
 
-/// Reads every payload of `file`, returning what was read and the file as it was when opened.
+/// Reads every payload of `file`, returning what was read, the file as it was when opened, and, for a ZIP archive
+/// every payload of which was read, whether it is TorrentZip: read through the same descriptor, so that a Build plan
+/// made from the Audit needn't open it again while its stamp holds (#525).
 fn read_file(
     to_read: &ToRead,
     jobs: Hand,
     read_at: jiff::Timestamp,
     how: How,
-) -> (FileRead, Option<FileStamp>) {
+) -> (FileRead, Option<FileStamp>, Option<bool>) {
     let mut read = FileRead {
         members: Vec::new(),
         error: None,
@@ -1215,7 +1220,7 @@ fn read_file(
         Ok(file) => file,
         Err(e) => {
             read.error = Some(e.to_string());
-            return (read, None);
+            return (read, None, None);
         }
     };
     let stamp = file
@@ -1227,7 +1232,7 @@ fn read_file(
             Ok(sums) => read.members.push((None, Ok(Known::Payload(sums)))),
             Err(e) => read.error = Some(e),
         }
-        return (read, stamp);
+        return (read, stamp, None);
     }
     // Only a member's stored bytes are counted, as they are read: not the directory, nor the headers read to find it.
     let payload = Cell::new(false);
@@ -1239,7 +1244,7 @@ fn read_file(
         Ok(zip) => zip,
         Err(e) => {
             read.error = Some(e);
-            return (read, stamp);
+            return (read, stamp, None);
         }
     };
     for i in 0..zip.len() {
@@ -1247,7 +1252,7 @@ fn read_file(
             Ok(member) => member,
             Err(e) => {
                 read.error = Some(e.to_string());
-                return (read, stamp);
+                return (read, stamp, None);
             }
         };
         if member.is_dir() {
@@ -1257,7 +1262,7 @@ fn read_file(
             Ok(name) => name.into_owned(),
             Err(e) => {
                 read.error = Some(e.to_string());
-                return (read, stamp);
+                return (read, stamp, None);
             }
         };
         payload.set(true);
@@ -1265,7 +1270,9 @@ fn read_file(
         payload.set(false);
         read.members.push((Some(name), sums.map(Known::Payload)));
     }
-    (read, stamp)
+    drop(zip);
+    let torrentzip = crate::torrentzip::central(&mut std::io::BufReader::new(&file)).is_ok();
+    (read, stamp, Some(torrentzip))
 }
 
 /// Reads `r` to its end, once, handing its bytes to a hash worker, and returns their checksums without the Header
