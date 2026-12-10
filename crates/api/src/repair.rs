@@ -204,8 +204,9 @@ pub enum RepairStep {
         /// Written as a loose file, its one ROM, rather than a TorrentZip.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         loose: bool,
-        /// The item is left where it is once this file is written: a ZIP more files of a loose folder are extracted
-        /// from, or a CHD more Disks are copied from, by later Fill steps, the last of which disposes of it.
+        /// The item is left where it is once this file is written, as a later Fill step reads it too, such as a ZIP
+        /// more files of a loose folder are extracted from, or a CHD more Disks are copied from; the last disposes of
+        /// it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         leave: bool,
     },

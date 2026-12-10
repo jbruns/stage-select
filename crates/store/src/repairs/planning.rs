@@ -1544,8 +1544,9 @@ fn fills_disks(dat: &Dat, c: &FillCandidate) -> bool {
 /// when it was assessed (ADR 0026, ADR 0035): moved as it is into a family's folder, `<parent>/<disk>.chd`, that of the
 /// furthest of its ancestors that lists it, its parent or its BIOS, under that one's name for it. A file there that
 /// holds nothing of it, such as a delta or an older CHD, is kept aside for it; one the Audit didn't read as it is now
-/// leaves it as it is. One item may fill several Disks, each its own item of the plan: every fill from it but the last
-/// copies it ([`leave_for_later_fills`]). Each item it fills from goes into `used`, for no Game to be filled from too.
+/// leaves it as it is. One Ingest Folder item may fill several Disks, each its own plan item: every fill from it but
+/// the last copies it ([`leave_for_later_fills`]). Each Ingest Folder item a Disk is filled from goes into `used`, so
+/// that no Game's fill reads it too.
 /// Returns each Game a missing Disk no item holds leaves Incomplete, with what would fill it.
 #[allow(clippy::too_many_arguments)]
 fn disk_fills<'p>(
@@ -4433,9 +4434,10 @@ fn folder_fill_of(p: &Proposed, target: &str, rom: &ExpectedRom, c: &FillCandida
     }
 }
 
-/// Leaves each Ingest Folder item in place for the Fill steps of `steps` after the first that reads it: each but the
-/// last copies it, and the last moves it. Worked out over the steps of the items chosen, whichever item each is of,
-/// so that leaving one item's fill never moves the item away before another's copy reads it, nor leaves it behind.
+/// Marks every Fill step of `steps` that reads an Ingest Folder item a later Fill step reads too as leaving it in
+/// place: each but the last copies it, and the last moves it. Worked out over the steps of the plan items chosen,
+/// whichever plan item each is of, so that leaving one plan item never moves the Ingest Folder item away before another's
+/// copy reads it, nor leaves it behind. The Fill steps are built with `leave` unset, for this to set.
 fn leave_for_later_fills(steps: &mut [PlannedStep]) {
     let mut later: BTreeSet<i64> = BTreeSet::new();
     for s in steps.iter_mut().rev() {

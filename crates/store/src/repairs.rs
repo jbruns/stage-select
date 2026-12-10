@@ -5509,6 +5509,13 @@ impl Store {
                         ),
                     );
                 }
+                // An item an earlier fill was to copy, and didn't, is copied by this one too, left for the next repair
+                // to fill that one from.
+                let leave = *leave || steps.iter().any(|s| {
+                    s.seq < step.seq
+                        && matches!(&s.step, RepairStep::Fill { item: other, .. } if other == item)
+                        && matches!(s.state.as_str(), "failed" | "skipped")
+                });
                 // The registration the item was found in, never one made since at the same root.
                 let Some((folder, generation)) = self.write(|tx| {
                     let folder = item_folder(tx, *item)?;
@@ -5596,7 +5603,7 @@ impl Store {
                     },
                     exact: exact.clone(),
                     loose: *loose,
-                    leave: *leave,
+                    leave,
                 };
                 let recorded = self.record_move(mv, held, &mut |tx, move_id| {
                     tx.execute(

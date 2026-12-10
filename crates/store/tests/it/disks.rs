@@ -783,7 +783,7 @@ fn one_ingest_item_holding_two_missing_disks_of_a_family_fills_both_in_one_repai
         assert_eq!(item.chosen, RepairChoice::Apply, "{item:#?}");
     }
     assert_eq!(plan.content.left_incomplete, [], "{plan:#?}");
-    // The source set's summary agrees.
+    // The Source Set's summary agrees.
     assert_eq!(
         &env.store.unfillable_games("mame").unwrap(),
         &plan.content.left_incomplete
@@ -795,7 +795,7 @@ fn one_ingest_item_holding_two_missing_disks_of_a_family_fills_both_in_one_repai
     for game in ["blasterj", "blasteru"] {
         assert_eq!(status(&after, game), GameStatus::Complete, "{game}");
     }
-    // The first fill copied the item, and the last moved it.
+    // The last fill moved the item out of the Ingest Folder.
     assert_eq!(files(&env.ingest_dir()), Vec::<String>::new());
 }
 
@@ -820,6 +820,38 @@ fn leaving_either_disk_one_ingest_item_fills_moves_the_item_into_the_other() {
             "leaving {left}"
         );
     }
+}
+
+#[test]
+fn a_disk_whose_copy_fails_leaves_the_item_for_the_next_repair_while_the_other_is_filled() {
+    let Some(chdman) = chdman() else { return };
+    let env = two_disks_of_one_chd(chdman);
+    let plan = env.plan();
+    let approved = env
+        .store
+        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    let job = approved.job.expect("an approved repair has a job");
+    // A file put in the first fill's place since you approved it, which a fill never replaces.
+    write_file(&env.set().join("blaster/discj.chd"), b"in the way");
+    assert_eq!(env.store.claim_job().unwrap().unwrap().id, job);
+    env.store.run_repair_job(job, None).unwrap();
+
+    let done = env.store.repair_plan(plan.id).unwrap();
+    let outcome = |key: &str| {
+        (done.outcomes.iter())
+            .find(|o| o.item == key)
+            .unwrap_or_else(|| panic!("no outcome {key} in {:#?}", done.outcomes))
+    };
+    assert!(!outcome("disk:blaster/discj.chd").done, "{done:#?}");
+    assert!(outcome("disk:blaster/discu.chd").done, "{done:#?}");
+    assert_eq!(chds(&env.set()), ["blaster/discj.chd", "blaster/discu.chd"]);
+    assert_eq!(
+        std::fs::read(env.set().join("blaster/discj.chd")).unwrap(),
+        b"in the way"
+    );
+    // The fill that would have moved it copied it, as the first didn't, so the next repair can fill discj from it.
+    assert_eq!(files(&env.ingest_dir()), ["blaster/disc.chd"]);
 }
 
 /// A chdman that, run, leaves `ran` beside itself and fails: in `dir`, made there.
