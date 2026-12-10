@@ -894,6 +894,24 @@ pub fn audit_choices<'a>(
     }
 }
 
+/// The Start audit picker's options: the default's label, then each newer revision's SHA-256 and label, as
+/// [`audit_choices`] chooses them. Each names its revision by [`revision_choice`], so two builds of one MAME version stay
+/// apart.
+pub fn audit_options(
+    history: &[AuditSummary],
+    revisions: &[DatRevisionRecord],
+) -> (String, Vec<(String, String)>) {
+    let (default, newer) = audit_choices(history, revisions);
+    let default = match default {
+        Some(r) => format!("{}, the default", revision_choice(r)),
+        None => "The default".to_string(),
+    };
+    let newer = (newer.into_iter())
+        .map(|r| (r.sha256.clone(), format!("{}, newer", revision_choice(r))))
+        .collect();
+    (default, newer)
+}
+
 /// What importing a DAT did, naming the DAT and its provider as the DAT gives them, and its version, a MAME build by
 /// its version alone.
 pub fn imported_message(outcome: ImportOutcome, r: &DatRevisionRecord) -> String {
@@ -906,7 +924,7 @@ pub fn imported_message(outcome: ImportOutcome, r: &DatRevisionRecord) -> String
         Some(provider) => format!(" from {provider}"),
         None => ", provider unknown".to_owned(),
     };
-    let version = match shown_version(&r.version) {
+    let version = match r.shown_version() {
         "" => "no version".to_owned(),
         version => format!("version {version}"),
     };
@@ -916,10 +934,21 @@ pub fn imported_message(outcome: ImportOutcome, r: &DatRevisionRecord) -> String
 /// A DAT Revision as the Operator knows it: its DAT's name and version, a MAME build by its version alone, or else the
 /// header's date, or else when it was imported. Never its SHA-256, which stays an internal identity.
 pub fn revision_label(r: &DatRevisionRecord) -> String {
-    match (shown_version(&r.version), r.date.as_deref()) {
+    match (r.shown_version(), r.date.as_deref()) {
         ("", Some(date)) if !date.is_empty() => format!("{}, dated {date}", r.name),
         ("", _) => format!("{}, imported {}", r.name, when(&r.imported_at)),
         (version, _) => format!("{} {version}", r.name),
+    }
+}
+
+/// A DAT Revision as a choice or a deletion names it: as [`revision_label`], but by its version as recorded, such as
+/// `MAME 0.289 (unknown)`, where that is shown shortened, so two builds of one MAME version never read the same where
+/// you choose between them.
+pub fn revision_choice(r: &DatRevisionRecord) -> String {
+    if r.shown_version() == r.version {
+        revision_label(r)
+    } else {
+        format!("{} {}", r.name, r.version)
     }
 }
 
@@ -1769,6 +1798,41 @@ mod tests {
         assert_eq!(
             payload_read_text(&reused).as_deref(),
             Some("2026-01-02 03:04:05 UTC, reused because the file looked unchanged (a heuristic)")
+        );
+    }
+
+    #[test]
+    fn the_audit_picker_tells_two_builds_of_one_mame_version_apart() {
+        let listxml = |sha: &str, version: &str| DatRevisionRecord {
+            dat: "MAME/MAME".into(),
+            format: stage_select_api::DatFormat::Listxml,
+            name: "MAME".into(),
+            version: version.into(),
+            ..revision(sha)
+        };
+        let revisions = [
+            listxml("a", "0.288 (mame0288)"),
+            listxml("b", "0.289 (unknown)"),
+            listxml("c", "0.289 (mame0289)"),
+        ];
+        let (default, newer) = audit_options(&[audit("a")], &revisions);
+        assert_eq!(default, "MAME 0.288 (mame0288), the default");
+        assert_eq!(
+            newer,
+            [
+                ("b".repeat(64), "MAME 0.289 (unknown), newer".to_string()),
+                ("c".repeat(64), "MAME 0.289 (mame0289), newer".to_string()),
+            ]
+        );
+        // With none, the picker offers the service's default.
+        assert_eq!(
+            audit_options(&[], &[]),
+            ("The default".to_string(), Vec::new())
+        );
+        // A version shown as recorded reads as everywhere else.
+        assert_eq!(
+            revision_choice(&revision("a")),
+            revision_label(&revision("a"))
         );
     }
 

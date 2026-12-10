@@ -1008,7 +1008,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 "{}: DAT revision {} (version {}) {what}",
                 revision.dat,
                 revision.sha256,
-                shown_version(&revision.version)
+                revision.shown_version()
             );
             if revision.provider.is_none() {
                 println!(

@@ -2639,18 +2639,18 @@ impl Store {
                 format!(
                     "imported {} revision {}",
                     revision.dat,
-                    shown_version(&revision.version)
+                    revision.shown_version()
                 )
             }
             ImportOutcome::AlreadyImported => format!(
                 "{} revision {} was already imported",
                 revision.dat,
-                shown_version(&revision.version)
+                revision.shown_version()
             ),
             ImportOutcome::Restored => format!(
                 "{} revision {} was imported before; its file is kept again",
                 revision.dat,
-                shown_version(&revision.version)
+                revision.shown_version()
             ),
         }];
         self.fulfil_ingest_reaudits()?;

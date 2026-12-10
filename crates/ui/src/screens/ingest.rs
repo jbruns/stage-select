@@ -660,13 +660,21 @@ impl ListRow for ItemRow {
     }
 
     fn search(&self) -> String {
+        // A DAT's version as recorded too, such as `0.289 (mame0289)`, which the row shows shortened.
+        let recorded = self
+            .item
+            .assessment
+            .dat
+            .as_ref()
+            .map(|d| d.version.as_str());
         format!(
-            "{} {} {} {} {}",
+            "{} {} {} {} {} {}",
             self.item.name,
             self.folder,
             self.system(),
             self.status.look().label,
-            self.proposed()
+            self.proposed(),
+            recorded.unwrap_or_default()
         )
     }
 

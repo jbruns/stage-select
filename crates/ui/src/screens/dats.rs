@@ -12,7 +12,6 @@ use leptos::prelude::*;
 use leptos::tachys::view::any_view::AnyView;
 use leptos_router::components::A;
 use leptos_router::hooks::use_query_map;
-use stage_select_api::dat::shown_version;
 use stage_select_api::fetch::FetchProvider;
 use stage_select_api::support::SupportFileImport;
 use stage_select_api::{
@@ -67,7 +66,7 @@ fn given_or(text: Option<&str>) -> &str {
 
 /// A revision as its Newest revision cell says it: its version, a MAME build by its version alone, else its date.
 fn version_or_date(r: &DatRevisionRecord) -> &str {
-    match shown_version(&r.version) {
+    match r.shown_version() {
         "" => given_or(r.date.as_deref()),
         version => version,
     }
@@ -76,7 +75,7 @@ fn version_or_date(r: &DatRevisionRecord) -> &str {
 /// A revision's version as the DAT wrote it, such as ListXML's `0.289 (unknown)`, when it is shown otherwise; `None`
 /// when it is shown as recorded.
 fn recorded_version(r: &DatRevisionRecord) -> Option<&str> {
-    (shown_version(&r.version) != r.version).then_some(r.version.as_str())
+    (r.shown_version() != r.version).then_some(r.version.as_str())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -859,7 +858,7 @@ fn revision_section(
             {shown.then(|| view! { <p class="note">"The revision your link opened."</p> })}
             <dl class="facts">
                 <dt>"Version"</dt>
-                <dd>{given(shown_version(&r.version)).to_string()}</dd>
+                <dd>{given(r.shown_version()).to_string()}</dd>
                 {recorded_version(&r).map(|recorded| view! {
                     <dt>"Recorded version"</dt>
                     <dd>{recorded.to_string()}</dd>

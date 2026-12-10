@@ -371,6 +371,16 @@ impl Moment {
             Happened::NewerRevision { sha256, .. } => format!("revision-{sha256}"),
         }
     }
+
+    /// The version of the DAT Revision it names, as recorded, such as `0.289 (mame0289)`, which the History shows
+    /// shortened but still finds by; `None` when it names none.
+    pub fn recorded_version(&self) -> Option<&str> {
+        match &self.what {
+            Happened::Audit { revision, .. } => Some(revision),
+            Happened::NewerRevision { version, .. } => Some(version),
+            _ => None,
+        }
+    }
 }
 
 /// One timeline, newest first, of a source set's audits, its repairs and the games they moved in from ingest folders,
@@ -391,7 +401,7 @@ pub fn timeline(
             at: a.finished_at.clone(),
             what: Happened::Audit {
                 id: a.id,
-                revision: shown_version(&a.dat_revision_version).to_owned(),
+                revision: a.dat_revision_version.clone(),
                 needs_review: needs_review_from_counts(&a.findings),
                 pruned: a.pruned,
             },
@@ -473,7 +483,7 @@ pub fn timeline(
         at: r.found_at.clone(),
         what: Happened::NewerRevision {
             sha256: r.sha256.clone(),
-            version: shown_version(&r.version).to_owned(),
+            version: r.version.clone(),
         },
     }));
     // Timestamps are ISO 8601 in UTC, so they sort as text.

@@ -32,7 +32,7 @@ use wasm_bindgen::JsCast;
 use crate::api;
 use crate::app::{Loading, navigator};
 use crate::events::use_live;
-use crate::model::{audit_choices, audit_evidence_label, revision_label};
+use crate::model::{audit_evidence_label, audit_options};
 use crate::parts::icon::{Glyph, Icon};
 use crate::parts::message::{Problem, Said};
 use crate::parts::outcome::{JobOutcome, Report, Reports, ShowReports};
@@ -545,12 +545,7 @@ fn StartAuditForm(
     latest: Option<AuditSummary>,
     revisions: Vec<DatRevisionRecord>,
 ) -> impl IntoView {
-    let (default, newer) = audit_choices(latest.as_slice(), &revisions);
-    let default = match default {
-        Some(r) => format!("{}, the default", revision_label(r)),
-        None => "The default".to_string(),
-    };
-    let newer: Vec<_> = newer.into_iter().cloned().collect();
+    let (default, newer) = audit_options(latest.as_slice(), &revisions);
     let revision = RwSignal::new(String::new());
     let evidence = RwSignal::new(AuditEvidence::Incremental);
     let outcome = RwSignal::new(None::<Result<Job, String>>);
@@ -575,10 +570,7 @@ fn StartAuditForm(
                     <option value="">{default}</option>
                     {newer
                         .into_iter()
-                        .map(|r| {
-                            let label = format!("{}, newer", revision_label(&r));
-                            view! { <option value=r.sha256>{label}</option> }
-                        })
+                        .map(|(sha256, label)| view! { <option value=sha256>{label}</option> })
                         .collect_view()}
                 </select>
             </label>
