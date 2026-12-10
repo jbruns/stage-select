@@ -1864,11 +1864,10 @@ How a game moves depends on where the folders are:
 - **Conversion**, when the library folder stores the game in another format, such as loose where your source set
   keeps TorrentZip. The new file is written and checked, then the originals are deleted.
 
-For a MAME ListXML, single copy places a game only from a non-merged source set, where its ZIP is the game's own: a
-split or merged ZIP holds more than one game's ROMs, so under those set layouts nothing is placed, each game is copied,
-and the plan says why beside Approve, before you approve it; the storage policy says single copy has no effect for the
-system. A game whose ZIP doesn't
-yet hold every ROM it needs, before a repair has repacked it, is copied too, and so is one whose ZIP another game in
+For a MAME ListXML or FinalBurn Neo's arcade DAT, single copy places a game only from a non-merged source set, where
+its ZIP is the game's own: a split or merged ZIP holds more than one game's ROMs, so under those set layouts nothing is
+placed, each game is copied, and the plan says why beside Approve, before you approve it; the storage policy says
+single copy has no effect for the system. A game whose ZIP doesn't yet hold every ROM it needs, before a repair has repacked it, is copied too, and so is one whose ZIP another game in
 the plan is written from, such as the only ZIP holding a device's ROM: the ZIP stays in the source set for that game. A
 game's disks are always copied, never placed, as one family's disk folder may serve several games. A placed game goes
 back to your source set as the ZIP it is, its BIOS's and devices' ROMs inside, with the audit's evidence for each of
@@ -1885,9 +1884,9 @@ otherwise the game stays where it was, and the build says why.
 Games are placed in one library folder: the one that holds the source set's placed games. When one library folder is
 built from the source set, that one holds them. When several are, choose one in its system's settings column (or with
 `PUT /api/v1/source-sets/{name}/holding-folder`); until you do, builds place nothing and copy each game, and the plan
-says why beside Approve. The other library folders build their copies from the placed files. Choosing another folder moves nothing
-at once: the next build of the old folder returns its placed games to your source set, then the next build of the
-new folder places them there. Games never move directly between library folders.
+says why beside Approve. The other library folders build their copies from the placed files. Choosing another folder
+moves nothing at once: the next build of the old folder returns its placed games to your source set, then the next
+build of the new folder places them there. Games never move directly between library folders.
 
 A placed game goes back to your source set, never to kept files, when its library folder's selection no longer
 selects it, when you turn single copy off for its system, when you choose another holding folder, when you send it

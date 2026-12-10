@@ -892,7 +892,7 @@ fn PlanView(
         Vec::new()
     });
     let space = StoredValue::new(space);
-    // Why single copy places nothing, said here where you decide, not only in the plan's notes.
+    // Why single copy places nothing, said here where the Operator decides, not in the plan's notes.
     let places_nothing = StoredValue::new(plan.content.places_nothing.clone());
     let single_copy = move || {
         (!space.with_value(Vec::is_empty)
@@ -983,17 +983,13 @@ fn PlanView(
                     Nothing changes until you approve."
                 </p>
                 {planned_from(plan)}
-                {(!plan.content.notes.is_empty()
-                    || !plan.content.repaired.is_empty()
-                    || plan.content.places_nothing.is_some())
-                .then(|| view! {
+                {(!plan.content.notes.is_empty() || !plan.content.repaired.is_empty()).then(|| view! {
                     <h3>"Notes"</h3>
                     <ul class="plain">
                         {plan
                             .content
-                            .places_nothing
+                            .notes
                             .iter()
-                            .chain(&plan.content.notes)
                             .chain(&plan.content.repaired)
                             .map(|n| view! { <li>{n.clone()}</li> })
                             .collect_view()}

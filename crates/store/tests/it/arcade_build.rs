@@ -576,7 +576,7 @@ fn single_copy_places_nothing_from_a_merged_source_set_and_says_why() {
     env.audit();
     let plan = env.plan(env.select(&["blaster"]));
     assert_eq!(item(&plan, "blaster.zip").kind, ItemKind::Repack);
-    // Said beside Approve, where you decide, and not again among the notes.
+    // Said beside Approve, where the Operator decides, and not again among the notes.
     assert_eq!(
         plan.content.places_nothing.as_deref(),
         Some(
@@ -593,6 +593,17 @@ fn single_copy_places_nothing_from_a_merged_source_set_and_says_why() {
     env.build(&plan);
     assert_eq!(files(&env.library()), ["blaster.zip"]);
     assert!(env.set().join("blaster.zip").is_file());
+}
+
+#[test]
+fn single_copy_places_nothing_from_a_split_source_set_and_says_so_beside_approve() {
+    let env = Env::new(SetLayout::Split);
+    env.single_copy();
+    env.audit();
+    let plan = env.plan(env.select(&["blaster"]));
+    assert_ne!(item(&plan, "blaster.zip").kind, ItemKind::Place);
+    let why = plan.content.places_nothing.as_deref().unwrap_or_default();
+    assert!(why.contains("uses the split set layout"), "{why}");
 }
 
 #[test]
