@@ -1791,8 +1791,10 @@ impl Store {
         })?;
         let outcome = self.scan_ingest(folder);
         // What the scan left settling, so that its Job can say so; nothing, for a scan that failed.
+        // The earliest could have settled during a long scan; it is assessed no sooner than the next scan.
+        let ended = jiff::Timestamp::now();
         let left = match &outcome {
-            Ok(()) => self.settling(folder)?,
+            Ok(()) => self.settling(folder)?.map(|(n, at)| (n, at.max(ended))),
             Err(_) => None,
         };
         self.write(|tx| {

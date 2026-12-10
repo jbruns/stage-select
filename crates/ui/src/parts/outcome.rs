@@ -243,17 +243,26 @@ pub fn what(job: &Job) -> String {
     }
 }
 
-/// What a scan left still settling, and when they are checked again: "2 items were still settling, to be checked
-/// again at …".
+/// What a scan left still settling, and the soonest the first could be assessed: "2 items were still settling; the
+/// first could be assessed from …". Not when the next check is: a later change or scan moves that, and the ingest
+/// folder the outcome links to says it.
 pub fn settling(left: &IngestSettling) -> String {
-    let (n, was) = match left.items {
-        1 => ("1 item".to_string(), "was"),
-        n => (format!("{n} items"), "were"),
+    let left_settling = match left.items {
+        1 => "1 item was still settling; it".to_string(),
+        n => format!("{} were still settling; the first", items(n)),
     };
     format!(
-        "{n} {was} still settling, to be checked again at {}.",
+        "{left_settling} could be assessed from {}.",
         when(&left.settles_at)
     )
+}
+
+/// `n` ingest items: "1 item", "2 items".
+pub fn items(n: u64) -> String {
+    match n {
+        1 => "1 item".to_string(),
+        n => format!("{n} items"),
+    }
 }
 
 fn sentence(s: String) -> String {
@@ -860,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn a_scan_that_left_items_settling_says_how_many_and_when_they_are_checked_again() {
+    fn a_scan_that_left_items_settling_says_how_many_and_when_the_first_could_be_assessed() {
         let mut scan = job(JobKind::IngestScan, JobState::Succeeded);
         scan.ingest_folder = Some("My Drop".into());
         scan.settling = Some(IngestSettling {
@@ -869,13 +878,13 @@ mod tests {
         });
         assert_eq!(
             shown(&scan, None, None, true).text,
-            "The scan of My Drop finished. 2 items were still settling, to be checked again at \
+            "The scan of My Drop finished. 2 items were still settling; the first could be assessed from \
              2026-12-09 14:02:31 UTC."
         );
         scan.settling.as_mut().unwrap().items = 1;
         assert_eq!(
             shown(&scan, None, None, true).text,
-            "The scan of My Drop finished. 1 item was still settling, to be checked again at \
+            "The scan of My Drop finished. 1 item was still settling; it could be assessed from \
              2026-12-09 14:02:31 UTC."
         );
     }

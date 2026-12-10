@@ -345,9 +345,10 @@ fn a_scan_records_how_many_items_it_left_settling_and_when_the_earliest_could_se
     let listed = env.store.job(ended.id).unwrap();
     assert_eq!(listed.settling, Some(settling), "it is kept with the job");
 
-    // A scan that leaves nothing settling records nothing.
+    // A scan that leaves nothing settling records nothing: `in` settles at once, so its second scan assesses what
+    // its first saw arrive.
     env.put("pong.a26", b"pong");
-    env.scan();
+    assert_eq!(env.scan().settling.map(|s| s.items), Some(1));
     assert_eq!(env.scan().settling, None);
 }
 

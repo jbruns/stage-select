@@ -48,7 +48,9 @@ pub struct IngestFolder {
 pub struct IngestSettling {
     /// How many items.
     pub items: u64,
-    /// When the earliest of them could have settled, which is when the Service scans the folder again on its own.
+    /// When the earliest of them could have settled, or the scan's end if that was later: the soonest a scan could
+    /// assess it. The Service's follow-up scan is due about then, though a later change or scan moves it; the
+    /// folder's `next_check_at` says when it is due now.
     pub settles_at: String,
 }
 
