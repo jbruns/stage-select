@@ -3,7 +3,7 @@
 
 use stage_select_api::{
     Job, JobLoad, JobMemory, JobState, JobThroughput, MemoryLimit, MemorySource, Rates,
-    ServiceMemory, Throughput,
+    ServiceMemory, Throughput, Workers,
 };
 
 use crate::jobs::{JobBook, LiveJob};
@@ -109,6 +109,35 @@ pub fn workers_fact(load: &JobLoad) -> String {
     )
 }
 
+/// What an ended Audit's detail shows of its workers: the most at work at once, of its Ceilings. None while it hasn't
+/// ended, and where the most wasn't recorded, as for an Audit an earlier release ran.
+pub fn most_at_work(job: &Job) -> Option<Fact> {
+    if matches!(job.state, JobState::Queued | JobState::Running) {
+        return None;
+    }
+    Some(Fact {
+        label: "Most at work",
+        value: most_fact(job.most_at_work?, job.workers),
+        means: "The most payload readers and hash workers at work at once while this job ran, of the ceilings it was \
+                queued with, before the pace."
+            .into(),
+    })
+}
+
+/// The most workers at work at once against a Job's Ceilings: "up to 12 of 48 payload readers, up to 12 of 48 hash
+/// workers". More than a Ceiling, which was raised after the Job was queued, is not said to be of it.
+fn most_fact(most: Workers, ceilings: Workers) -> String {
+    let of = |most: usize, ceiling: usize, what: &str| match most <= ceiling {
+        true => format!("up to {most} of {ceiling} {what}"),
+        false => format!("up to {most} {what}, over the ceiling of {ceiling} when queued"),
+    };
+    format!(
+        "{}, {}",
+        of(most.readers, ceilings.readers, "payload readers"),
+        of(most.hashers, ceilings.hashers, "hash workers")
+    )
+}
+
 /// The Service's CPU use, as a share of the CPUs it may use: "37%".
 pub fn cpu_label(share: f64) -> String {
     format!("{:.0}%", (share * 100.0).max(0.0))
@@ -148,9 +177,9 @@ pub fn strip_memory(
     }
 }
 
-/// One fact about memory: its label, its value, and what it means, for a tooltip or a note.
+/// One fact about a Job or the Service: its label, its value, and what it means, for a tooltip or a note.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MemoryFact {
+pub struct Fact {
     pub label: &'static str,
     pub value: String,
     pub means: String,
@@ -200,14 +229,14 @@ fn words(source: MemorySource) -> MemoryWords {
 
 /// What the Activity strip shows of the Service's memory now: what it holds itself first, then everything charged to
 /// it against its limit.
-pub fn memory_now(m: &ServiceMemory) -> [MemoryFact; 2] {
+pub fn memory_now(m: &ServiceMemory) -> [Fact; 2] {
     let words = words(m.source);
     let peak = m
         .peak_bytes
         .map(|p| format!(" The most since it started: {}.", bytes(p)))
         .unwrap_or_default();
     [
-        MemoryFact {
+        Fact {
             label: words.held_now,
             value: bytes(m.anon_bytes),
             means: format!(
@@ -215,7 +244,7 @@ pub fn memory_now(m: &ServiceMemory) -> [MemoryFact; 2] {
                 words.whose
             ),
         },
-        MemoryFact {
+        Fact {
             label: words.total,
             value: against_limit(m.total_bytes, m.limit),
             means: format!("{}{peak}", words.total_means),
@@ -224,10 +253,10 @@ pub fn memory_now(m: &ServiceMemory) -> [MemoryFact; 2] {
 }
 
 /// What a Job's detail shows of the most memory the Service held while it ran, other Jobs' included.
-pub fn memory_while_it_ran(m: &JobMemory) -> [MemoryFact; 2] {
+pub fn memory_while_it_ran(m: &JobMemory) -> [Fact; 2] {
     let words = words(m.source);
     [
-        MemoryFact {
+        Fact {
             label: words.held,
             value: format!("{} at most while this job ran", bytes(m.anon_peak_bytes)),
             means: format!(
@@ -235,7 +264,7 @@ pub fn memory_while_it_ran(m: &JobMemory) -> [MemoryFact; 2] {
                 words.whose
             ),
         },
-        MemoryFact {
+        Fact {
             label: words.total,
             value: format!(
                 "{} at most while this job ran",
@@ -278,6 +307,7 @@ mod tests {
             build: None,
             throughput: None,
             memory: None,
+            most_at_work: None,
             workers: Workers {
                 readers: 1,
                 hashers: 1,
@@ -574,6 +604,37 @@ mod tests {
         assert_eq!(
             workers_fact(&load),
             "2 of 4 payload readers, 3 of 8 hash workers"
+        );
+    }
+
+    #[test]
+    fn an_ended_audit_shows_the_most_at_work_of_its_ceilings_where_it_was_recorded() {
+        let mut job = job(1, JobState::Succeeded);
+        job.workers = Workers {
+            readers: 48,
+            hashers: 32,
+        };
+        assert_eq!(most_at_work(&job), None, "run by an earlier release");
+        job.most_at_work = Some(Workers {
+            readers: 12,
+            hashers: 8,
+        });
+        for state in [JobState::Succeeded, JobState::Failed, JobState::Interrupted] {
+            job.state = state;
+            assert_eq!(
+                most_at_work(&job).unwrap().value,
+                "up to 12 of 48 payload readers, up to 8 of 32 hash workers"
+            );
+        }
+        job.state = JobState::Running;
+        assert_eq!(most_at_work(&job), None, "it shows those at work now");
+
+        // A ceiling raised while it ran.
+        job.state = JobState::Succeeded;
+        job.workers.readers = 4;
+        assert_eq!(
+            most_at_work(&job).unwrap().value,
+            "up to 12 payload readers, over the ceiling of 4 when queued, up to 8 of 32 hash workers"
         );
     }
 }

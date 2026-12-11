@@ -7732,7 +7732,7 @@ fn an_audit_from_before_the_upgrade_leaves_its_source_set_and_folder_stale_and_p
          ALTER TABLE jobs DROP COLUMN settles_at;
          ALTER TABLE payload_reads DROP COLUMN torrentzip;
          ALTER TABLE audit_stamps DROP COLUMN torrentzip;
-         ALTER TABLE jobs DROP COLUMN memory_source; ALTER TABLE jobs DROP COLUMN memory_anon_peak; ALTER TABLE jobs DROP COLUMN memory_total_peak; ALTER TABLE jobs DROP COLUMN memory_limit_state; ALTER TABLE jobs DROP COLUMN memory_limit; DROP TABLE service; ALTER TABLE jobs DROP COLUMN queue_again;
+         ALTER TABLE jobs DROP COLUMN memory_source; ALTER TABLE jobs DROP COLUMN memory_anon_peak; ALTER TABLE jobs DROP COLUMN memory_total_peak; ALTER TABLE jobs DROP COLUMN memory_limit_state; ALTER TABLE jobs DROP COLUMN memory_limit; DROP TABLE service; ALTER TABLE jobs DROP COLUMN queue_again; ALTER TABLE jobs DROP COLUMN most_readers; ALTER TABLE jobs DROP COLUMN most_hashers;
          PRAGMA user_version = 19;"
     ))
     .unwrap();
@@ -8658,7 +8658,7 @@ fn a_built_file_recorded_before_its_identity_was_is_read_once_and_then_trusted_u
          ALTER TABLE jobs DROP COLUMN settles_at;
          ALTER TABLE payload_reads DROP COLUMN torrentzip;
          ALTER TABLE audit_stamps DROP COLUMN torrentzip;
-         ALTER TABLE jobs DROP COLUMN memory_source; ALTER TABLE jobs DROP COLUMN memory_anon_peak; ALTER TABLE jobs DROP COLUMN memory_total_peak; ALTER TABLE jobs DROP COLUMN memory_limit_state; ALTER TABLE jobs DROP COLUMN memory_limit; DROP TABLE service; ALTER TABLE jobs DROP COLUMN queue_again;
+         ALTER TABLE jobs DROP COLUMN memory_source; ALTER TABLE jobs DROP COLUMN memory_anon_peak; ALTER TABLE jobs DROP COLUMN memory_total_peak; ALTER TABLE jobs DROP COLUMN memory_limit_state; ALTER TABLE jobs DROP COLUMN memory_limit; DROP TABLE service; ALTER TABLE jobs DROP COLUMN queue_again; ALTER TABLE jobs DROP COLUMN most_readers; ALTER TABLE jobs DROP COLUMN most_hashers;
          PRAGMA user_version = 13;",
     )
     .unwrap();

@@ -2253,7 +2253,7 @@ const MIB: u64 = 1 << 20;
 /// tasks do.
 fn sample(env: &Env) -> Option<stage_select_api::ServiceMemory> {
     let memory = env.store.meter().sample_memory();
-    env.store.record_memory_peaks().unwrap();
+    env.store.record_peaks().unwrap();
     memory
 }
 
@@ -2389,14 +2389,20 @@ fn a_sample_reaches_a_jobs_peaks_while_the_store_writer_is_held_and_is_recorded_
     memory.cgroup(150, 450, "max");
     env.store.meter().sample_memory().unwrap();
     assert_eq!(
-        env.store.meter().memory_of(job).unwrap().anon_peak_bytes,
+        env.store
+            .meter()
+            .peaks_of(job)
+            .unwrap()
+            .memory
+            .unwrap()
+            .anon_peak_bytes,
         700 * MIB,
         "the peak that came and went is kept"
     );
     drop(tx);
     drop(held);
 
-    env.store.record_memory_peaks().unwrap();
+    env.store.record_peaks().unwrap();
     assert_eq!(
         env.store.job(job).unwrap().memory.unwrap().anon_peak_bytes,
         700 * MIB
@@ -2419,4 +2425,98 @@ fn a_limit_that_couldnt_be_read_is_recorded_as_unknown_not_as_none() {
     );
     let ended = env.store.run_audit_job(job, None).unwrap();
     assert_eq!(ended.memory.unwrap().limit, Some(MemoryLimit::Unread));
+}
+
+/// Saves 8 readers and 8 hash workers as the Operator's Ceilings, and `pace`.
+fn eight_workers_at(env: &Env, pace: stage_select_api::settings::Pace) {
+    use stage_select_api::settings::{CeilingsUpdate, HostCeilingsUpdate, SettingsUpdate};
+    env.store
+        .update_settings(
+            &SettingsUpdate {
+                pace: Some(pace),
+                ceilings: Some(CeilingsUpdate {
+                    host: HostCeilingsUpdate {
+                        readers: Some(8.into()),
+                        hashers: Some(8.into()),
+                        ..HostCeilingsUpdate::default()
+                    },
+                    ..CeilingsUpdate::default()
+                }),
+                ..SettingsUpdate::default()
+            },
+            "Operator",
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_job_at_the_gentle_pace_records_at_most_its_share_at_work_and_its_ceilings_as_before() {
+    let env = Env::new(20);
+    env.add_dat_and_set();
+    for i in 0..20u8 {
+        std::fs::write(env.set_dir().join(format!("{i}.bin")), vec![i; 4096]).unwrap();
+    }
+    eight_workers_at(&env, stage_select_api::settings::Pace::Gentle);
+    let ceilings = env.store.job_workers();
+    let job = env
+        .store
+        .enqueue_audit(
+            "Test - System",
+            None,
+            "Operator",
+            ceilings,
+            AuditEvidence::Full,
+        )
+        .unwrap();
+    assert_eq!(env.store.claim_job().unwrap().unwrap().id, job.id);
+    env.store.meter().start(job.id, ceilings);
+    assert_eq!(env.store.job(job.id).unwrap().most_at_work, None);
+
+    let ended = env.store.run_audit_job(job.id, None).unwrap();
+
+    assert_eq!(
+        ended.workers,
+        stage_select_api::Workers {
+            readers: 8,
+            hashers: 8
+        }
+    );
+    // A quarter of 8.
+    let most = ended.most_at_work.unwrap();
+    assert!((1..=2).contains(&most.readers), "{most:?}");
+    assert!((1..=2).contains(&most.hashers), "{most:?}");
+}
+
+#[test]
+fn the_most_workers_at_work_are_recorded_as_they_rise_so_that_a_job_a_stop_cut_off_keeps_them() {
+    let env = Env::new(20);
+    env.add_dat_and_set();
+    // Where the Service can't read its memory, its workers are recorded alone.
+    let _unreadable = MemoryFixture::new(&env);
+    let job = running_audit(&env);
+    let meter = env.store.meter().job(job);
+    let recorded = |env: &Env| {
+        env.store.record_peaks().unwrap();
+        let job = env.store.job(job).unwrap();
+        assert_eq!(job.memory, None);
+        job.most_at_work.map(|w| (w.readers, w.hashers))
+    };
+    assert_eq!(recorded(&env), None);
+    drop((meter.reading(), meter.reading()));
+    assert_eq!(recorded(&env), Some((2, 0)));
+    // The pace raised, more work at once, and are done before anything looks.
+    drop((meter.reading(), meter.reading(), meter.reading()));
+    drop(meter.hashing());
+    assert_eq!(recorded(&env), Some((3, 1)));
+
+    let (_tmp, store) = env.reopen();
+    let recovered = store.recover_jobs(WORKERS).unwrap();
+    assert_eq!(recovered[0].job.id, job);
+    assert_eq!(
+        recovered[0].job.most_at_work,
+        Some(stage_select_api::Workers {
+            readers: 3,
+            hashers: 1
+        })
+    );
 }

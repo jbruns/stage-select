@@ -1235,6 +1235,44 @@ mod tests {
             assert_eq!(reads.most_started(1, 0), 6);
             assert_eq!(reads.most_started(2, 6), 1);
             assert_eq!(reads.most_started(3, 0), 3);
+            // What its job records is the most over the whole run: the six the raised Ceiling let in.
+            let most = store.meter().peaks_of(1).unwrap().workers.unwrap();
+            assert_eq!(most.readers, 6);
+        });
+    }
+
+    #[test]
+    fn a_job_whose_pace_is_raised_while_it_runs_records_the_higher_number_at_work() {
+        bounded(|| {
+            let (dir, store) = store();
+            register(&store, &dir, "sets", [None; 3]);
+            let pace = |pace| {
+                let update = SettingsUpdate {
+                    pace: Some(pace),
+                    ..SettingsUpdate::default()
+                };
+                store.update_settings(&update, "Operator").unwrap();
+            };
+            store
+                .update_settings(&readers_of_sets(8), "Operator")
+                .unwrap();
+            pace(Pace::Gentle);
+            let workers = store.job_workers();
+            let pools = store.job_pools("sets").unwrap();
+            let tally = store.meter().start(1, workers).tally(Some("sets"));
+            let most = || store.meter().peaks_of(1).unwrap().workers.unwrap().readers;
+            let (_files, set, dat) = files(60);
+            // Two at once at the gentle pace's quarter of 8, then all 8.
+            let reads = Reading::new(vec![20], 2);
+            let progress = |p: stage_select_engine::Progress| {
+                if p.files_done == 20 {
+                    assert_eq!(most(), 2);
+                    pace(Pace::Unthrottled);
+                    reads.change(8);
+                }
+            };
+            audit((&set, &dat), workers, &pools, tally, &reads, &progress);
+            assert_eq!(most(), 8);
         });
     }
 

@@ -103,9 +103,9 @@ impl Windows {
 }
 
 /// Samples the meter of `store` until the Service stops, publishing rates to `jobs` while anything moves, with the
-/// Service's memory taken into each Running Job's peaks; a task of its own writes the peaks as they rise.
+/// Service's memory taken into each Running Job's peaks; a task of its own writes its peaks as they rise.
 pub async fn run(store: Arc<Store>, jobs: Arc<Jobs>) {
-    tokio::spawn(record_memory(store.clone()));
+    tokio::spawn(record_peaks(store.clone()));
     let mut publisher = Publisher::default();
     let mut cpu = Cpu::default();
     let mut tick = tokio::time::interval(SAMPLE_EVERY);
@@ -126,21 +126,20 @@ pub async fn run(store: Arc<Store>, jobs: Arc<Jobs>) {
     }
 }
 
-/// How often the Running Jobs' memory peaks are written, when they have risen: at most this often, on its own task,
-/// so that a busy store writer delays the write but never a sample.
-const RECORD_MEMORY_EVERY: Duration = Duration::from_secs(2);
+/// How often the Running Jobs' peaks, of memory and of workers at work, are written, when they have risen: at most
+/// this often, on its own task, so that a busy store writer delays the write but never a sample.
+const RECORD_PEAKS_EVERY: Duration = Duration::from_secs(2);
 
-/// Writes the Running Jobs' risen memory peaks to the store until the Service stops, off the async workers. A failed
+/// Writes the Running Jobs' risen peaks to the store until the Service stops, off the async workers. A failed
 /// write is logged; the peaks are written again once they rise, and as the Job ends.
-async fn record_memory(store: Arc<Store>) {
-    let mut tick = tokio::time::interval(RECORD_MEMORY_EVERY);
+async fn record_peaks(store: Arc<Store>) {
+    let mut tick = tokio::time::interval(RECORD_PEAKS_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tick.tick().await;
         let store = store.clone();
-        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || store.record_memory_peaks()).await
-        {
-            eprintln!("stage-select: cannot record the jobs' memory peaks: {err}");
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || store.record_peaks()).await {
+            eprintln!("stage-select: cannot record the jobs' memory and worker peaks: {err}");
         }
     }
 }

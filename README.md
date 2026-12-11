@@ -2528,6 +2528,10 @@ that ran carries `memory`, `{"source", "anon_peak_bytes", "total_peak_bytes", "l
 while it ran, other jobs' included, with the limit at the last sample. It is recorded every 2 seconds once a peak has
 risen by a mebibyte, and as the job ends, so a job cut off by a stop keeps what it saw up to the last write.
 
+A job's `workers`, `{"readers", "hashers"}`, are the ceilings it was queued with, before the pace. A job that had payload
+readers or hash workers at work carries `most_at_work` too, `{"readers", "hashers"}`: the most of each at work at once
+while it ran. It is recorded as `memory` is, whenever either rises; jobs from before this version have none.
+
 A `resync` lists every queued or running job, the 50 most recently finished and any older one to queue again; it
 replaces what the client knew, since events in between may have been dropped. An idle stream sends a comment every 15
 seconds.
@@ -2810,7 +2814,8 @@ caps in force ("312 MiB/s of 400 MiB/s cap"; just the rate where nothing caps it
 the computer reports it, and the pace, linking to the setting. A running job's row shows its bytes per second now; its
 detail shows reading and writing apart, each against the caps of the roots it moves bytes in now, files per second and its
 workers against what the pace allows. A
-finished job shows what it read and wrote and its average.
+finished job shows what it read and wrote and its average; a finished audit also the most readers and hash workers it
+had at work at once ("up to 12 of 48 payload readers"), of the ceilings it was queued with, before the pace.
 
 Its screens:
 

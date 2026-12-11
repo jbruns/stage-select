@@ -12,9 +12,9 @@ use stage_select_api::romm::{RommAdditions, RommAdditionsOutcome, RommScan};
 use stage_select_api::{Job, JobKind, JobLoad, JobState, Rates, ServiceMemory, ServiceStatus};
 
 use crate::activity_model::{
-    Counts, MemoryFact, Outcome, Subject, average_fact, capped_rate, counts, cpu_label, files_rate,
-    listed, memory_now, memory_while_it_ran, moving, opened_failure, strip_memory, throughput_cell,
-    workers_fact,
+    Counts, Fact, Outcome, Subject, average_fact, capped_rate, counts, cpu_label, files_rate,
+    listed, memory_now, memory_while_it_ran, most_at_work, moving, opened_failure, strip_memory,
+    throughput_cell, workers_fact,
 };
 use crate::api;
 use crate::app::{Loading, use_seen_jobs};
@@ -561,7 +561,7 @@ fn ThroughputStrip() -> impl IntoView {
 }
 
 /// One fact of the strip's memory: its label and value, with what it means in its tooltip.
-fn memory_fact(fact: MemoryFact) -> impl IntoView {
+fn memory_fact(fact: Fact) -> impl IntoView {
     let label = format!("{}: {}. {}", fact.label, fact.value, fact.means);
     view! {
         <Tooltip label=fact.means.clone() focusable=true>
@@ -616,16 +616,19 @@ fn throughput_facts(live: Live, row: LiveJob) -> impl IntoView {
 /// off keeps what it saw; the strip above shows the memory now.
 fn memory_facts(job: &Job) -> Option<impl IntoView + use<>> {
     let memory = job.memory?;
-    Some(memory_while_it_ran(&memory).map(|fact| {
-        view! {
-            <dt>{fact.label}</dt>
-            <dd>
-                <Tooltip label=fact.means.clone() focusable=true>
-                    <span aria-label=format!("{}. {}", fact.value, fact.means)>{fact.value.clone()}</span>
-                </Tooltip>
-            </dd>
-        }
-    }))
+    Some(memory_while_it_ran(&memory).map(detail_fact))
+}
+
+/// One fact of a Job's detail: its label and value, with what it means in its tooltip.
+fn detail_fact(fact: Fact) -> impl IntoView {
+    view! {
+        <dt>{fact.label}</dt>
+        <dd>
+            <Tooltip label=fact.means.clone() focusable=true>
+                <span aria-label=format!("{}. {}", fact.value, fact.means)>{fact.value.clone()}</span>
+            </Tooltip>
+        </dd>
+    }
 }
 
 /// Queues a Job an unexpected stop of the Service cut off again, which also lets every other Job run.
@@ -671,6 +674,20 @@ fn job_detail(row: JobRow) -> AnyView {
     let job = live.job.clone();
     let throughput = throughput_facts(use_live(), live.clone());
     let memory = memory_facts(&job);
+    let workers = (job.kind == JobKind::Audit).then(|| match most_at_work(&job) {
+        Some(fact) => detail_fact(fact).into_any(),
+        None => view! {
+            <dt>"Workers"</dt>
+            <dd>
+                {format!(
+                    "{} payload readers, {} hash workers",
+                    job.workers.readers,
+                    job.workers.hashers,
+                )}
+            </dd>
+        }
+        .into_any(),
+    });
     let set_href = Subject::SourceSet(job.source_set.clone()).href();
     view! {
         // A failed job's detail leads with why it failed.
@@ -732,19 +749,7 @@ fn job_detail(row: JobRow) -> AnyView {
                         <dd>{audit_evidence_label(evidence)}</dd>
                     }
                 })}
-            {(job.kind == JobKind::Audit)
-                .then(|| {
-                    view! {
-                        <dt>"Workers"</dt>
-                        <dd>
-                            {format!(
-                                "{} payload readers, {} hash workers",
-                                job.workers.readers,
-                                job.workers.hashers,
-                            )}
-                        </dd>
-                    }
-                })}
+            {workers}
             <dt>"Queued"</dt>
             <dd>{when(&job.created_at)}</dd>
             <dt>"Started"</dt>
