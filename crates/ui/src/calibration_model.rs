@@ -198,6 +198,7 @@ mod tests {
             actor: "Operator token".into(),
             attempt: 1,
             requeued_from: None,
+            queue_again: false,
             audit: None,
             profile: None,
             selection: None,

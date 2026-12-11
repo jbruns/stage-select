@@ -3,6 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 
 use super::audits::{check_blob_present, choose_revision, delete_audits};
+use super::service::{self, LastStop};
 use super::sets::set_by_name;
 use super::{Error, Result, Store, now};
 use stage_select_api::ingest::IngestSettling;
@@ -52,7 +53,7 @@ pub(super) const JOB_QUERY: &str =
             j.repair_plan_id, j.cancel_requested_at, ad.provider || '/' || ad.name, rs.platform, rs.outcome,
             rs.task_id, rs.detail, rs.requested_at, rs.ended_at, rs.additions, j.bytes_read, j.bytes_written,
             j.duration_ms, b.id, j.settling_items, j.settles_at, j.memory_source, j.memory_anon_peak,
-            j.memory_total_peak, j.memory_limit_state, j.memory_limit
+            j.memory_total_peak, j.memory_limit_state, j.memory_limit, j.queue_again
      FROM jobs j
      LEFT JOIN source_sets s ON s.id = j.source_set_id
      LEFT JOIN dat_revisions r ON r.id = j.dat_revision_id
@@ -137,6 +138,7 @@ pub(super) fn job_from_row(row: &Row) -> rusqlite::Result<Job> {
         actor: row.get(4)?,
         attempt: row.get(5)?,
         requeued_from: row.get(6)?,
+        queue_again: row.get(44)?,
         audit: row.get(7)?,
         error: row.get(8)?,
         workers: Workers {
@@ -327,6 +329,19 @@ pub(crate) fn check_no_active(
     }
 }
 
+/// Why a restart Interrupted a Job of `kind`, when it is one no restart queues again; `None` for any other, and for a
+/// Build, which has more to record.
+fn never_requeued_why(kind: &str) -> Option<&'static str> {
+    Some(match JobKind::parse(kind)? {
+        JobKind::Check => CHECK_INTERRUPTED,
+        JobKind::IngestScan => SCAN_INTERRUPTED,
+        JobKind::StatWalk => crate::stale::WALK_INTERRUPTED,
+        JobKind::Calibration => crate::calibration::INTERRUPTED,
+        JobKind::KeptFiles => crate::kept_jobs::INTERRUPTED,
+        _ => return None,
+    })
+}
+
 impl Store {
     /// Queues an Audit of the Source Set `name`, started by `actor`, pinned now to the DAT Revision `revision` (a
     /// SHA-256 prefix) or by default the latest Audit's, else the newest revision of its DAT, getting
@@ -373,6 +388,7 @@ impl Store {
     /// low priority: it is claimed only when no other Job is Queued, and never while a Repair or Build of its Source
     /// Set is Queued or Running. A Calibration goes ahead of every other Queued Job and runs alone: it is claimed
     /// once no Job is Running, and no other Job is claimed while it is Queued or Running.
+    /// None is claimed while an unexpected stop holds Jobs ([`Store::jobs_held_since`]).
     pub fn claim_job(&self) -> Result<Option<Job>> {
         // A Job claimed reads the Roots as they are once it is Running, when no change to a Root it works on is let
         // through: a change under way is published before it is claimed.
@@ -381,6 +397,7 @@ impl Store {
             let id: Option<i64> = tx
                 .query_row(
                     "SELECT id FROM jobs j WHERE state = 'queued'
+                       AND NOT EXISTS (SELECT 1 FROM service WHERE jobs_held_at IS NOT NULL)
                        AND CASE WHEN kind = 'calibration'
                            THEN NOT EXISTS (SELECT 1 FROM jobs r WHERE r.state = 'running')
                            ELSE NOT EXISTS (SELECT 1 FROM jobs c WHERE c.kind = 'calibration'
@@ -486,6 +503,9 @@ impl Store {
     /// its plan may no longer hold, or Failed with its error when it had failed and was recovering its folder;
     /// [`Store::recover_builds`] then cleans up its folder. A Check Job becomes Interrupted too, as do an Ingest Scan,
     /// a stat walk and a Calibration, which keeps what it finished. Each Job's change is one transaction.
+    ///
+    /// After an unexpected stop ([`Store::last_stop`]), none is queued again: each ends Interrupted, whatever its
+    /// attempt, and every Job is held until the Operator queues one again or lets Jobs run.
     pub fn recover_jobs(&self, workers: Workers) -> Result<Vec<Interruption>> {
         // What an Audit killed while chdman extracted a placed CHD left in the store's scratch directory: no Job runs
         // yet, so none of it is in use.
@@ -502,6 +522,11 @@ impl Store {
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
+        // Held before any Job ends Interrupted: a start cut off here must hold them too.
+        let unexpected = self.last_stop()? == LastStop::Unexpected;
+        if unexpected {
+            self.hold_jobs()?;
+        }
         let running: Vec<(i64, u32, String, Option<String>)> = self.read(|c| {
             let mut stmt = c.prepare(
                 "SELECT id, attempt, kind, error FROM jobs WHERE state = 'running' ORDER BY id",
@@ -513,6 +538,9 @@ impl Store {
             .into_iter()
             .map(|(id, attempt, kind, error)| {
                 self.write(|tx| {
+                    if unexpected && error.is_none() {
+                        return self.interrupt_unexpectedly(tx, id, &kind);
+                    }
                     if kind == JobKind::Build.as_str() {
                         // One that had failed was stopped while it recovered its folder: it ends with its error.
                         match &error {
@@ -537,23 +565,7 @@ impl Store {
                             requeued: None,
                         });
                     }
-                    if kind == JobKind::Check.as_str()
-                        || kind == JobKind::IngestScan.as_str()
-                        || kind == JobKind::StatWalk.as_str()
-                        || kind == JobKind::Calibration.as_str()
-                        || kind == JobKind::KeptFiles.as_str()
-                    {
-                        let why = if kind == JobKind::Check.as_str() {
-                            CHECK_INTERRUPTED
-                        } else if kind == JobKind::KeptFiles.as_str() {
-                            crate::kept_jobs::INTERRUPTED
-                        } else if kind == JobKind::StatWalk.as_str() {
-                            crate::stale::WALK_INTERRUPTED
-                        } else if kind == JobKind::Calibration.as_str() {
-                            crate::calibration::INTERRUPTED
-                        } else {
-                            SCAN_INTERRUPTED
-                        };
+                    if let Some(why) = never_requeued_why(&kind) {
                         finish_running(tx, &self.meter, id, JobState::Interrupted, Some(why))?;
                         return Ok(Interruption {
                             job: job_by_id(tx, id)?,
@@ -577,7 +589,7 @@ impl Store {
                     if kind == JobKind::Additions.as_str() {
                         // Every addition records its step before it is taken; another Job settles what this left.
                         finish_running(tx, &self.meter, id, JobState::Interrupted, Some(INTERRUPTED))?;
-                        let requeued = crate::additions::queue_additions_jobs(tx)?;
+                        let requeued = crate::additions::queue_recovered_additions(tx)?;
                         return Ok(Interruption {
                             job: job_by_id(tx, id)?,
                             requeued: match requeued.first() {
@@ -610,6 +622,40 @@ impl Store {
                 })
             })
             .collect()
+    }
+
+    /// Ends the Running Job `id` Interrupted, as an unexpected stop cut it off: not queued again, but kept to be when
+    /// the Operator asks, unless it is of a kind that needs a new plan.
+    fn interrupt_unexpectedly(
+        &self,
+        tx: &Transaction,
+        id: i64,
+        kind: &str,
+    ) -> Result<Interruption> {
+        let memory = job_by_id(tx, id)?.memory;
+        let build = kind == JobKind::Build.as_str();
+        let again = !build && kind != JobKind::KeptFiles.as_str();
+        let why = match never_requeued_why(kind) {
+            _ if build => BUILD_INTERRUPTED.to_owned(),
+            Some(why) => why.to_owned(),
+            None => format!("{INTERRUPTED}. Queue it again to run it"),
+        };
+        let why = service::unexpected(&why, memory.as_ref());
+        finish_running(tx, &self.meter, id, JobState::Interrupted, Some(&why))?;
+        if build {
+            tx.execute(
+                "UPDATE builds SET state = 'interrupted', finished_at = ?2 WHERE job_id = ?1 AND state = 'running'",
+                params![id, now()],
+            )?;
+        }
+        tx.execute(
+            "UPDATE jobs SET queue_again = ?2 WHERE id = ?1",
+            params![id, again],
+        )?;
+        Ok(Interruption {
+            job: job_by_id(tx, id)?,
+            requeued: None,
+        })
     }
 
     pub fn job(&self, id: i64) -> Result<Job> {
@@ -647,12 +693,14 @@ impl Store {
         self.meter.end(id).is_some()
     }
 
-    /// Every Queued or Running Job and the `recent` latest others, newest first, read in one query.
+    /// Every Queued or Running Job, the `recent` latest others, and every Job to be queued again, newest first, read in
+    /// one query.
     pub fn job_snapshot(&self, recent: usize) -> Result<Vec<Job>> {
         self.read(|c| {
             let mut stmt = c.prepare(&format!(
                 "{JOB_QUERY} WHERE j.state IN ('queued', 'running')
                     OR j.id IN (SELECT id FROM jobs WHERE state NOT IN ('queued', 'running') ORDER BY id DESC LIMIT ?1)
+                    OR j.queue_again = 1
                  ORDER BY j.id DESC"
             ))?;
             let rows = stmt.query_map([recent as i64], job_from_row)?;
@@ -671,10 +719,14 @@ impl Store {
         })
     }
 
-    /// The latest `limit` Jobs, newest first.
+    /// The latest `limit` Jobs and every Job to be queued again, however old, newest first: the list is where the
+    /// Operator queues one again.
     pub fn jobs(&self, limit: usize) -> Result<Vec<Job>> {
         self.read(|c| {
-            let mut stmt = c.prepare(&format!("{JOB_QUERY} ORDER BY j.id DESC LIMIT ?1"))?;
+            let mut stmt = c.prepare(&format!(
+                "{JOB_QUERY} WHERE j.id IN (SELECT id FROM jobs ORDER BY id DESC LIMIT ?1) OR j.queue_again = 1
+                 ORDER BY j.id DESC"
+            ))?;
             let rows = stmt.query_map([limit as i64], job_from_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
         })

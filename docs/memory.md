@@ -10,8 +10,8 @@ The Service reads its own memory and records it per Job (#528), so a Job's peaks
 - **A Job's peaks.** Open the Job in Activity. Its detail shows **Memory the service held**, the most anonymous memory
   the Service held while the Job ran, and **Memory in all**, the most charged to the container in all, against the limit
   in force. Both are sampled twice a second and as the Job ends, and written to the store every 2 seconds once a peak
-  has risen by a mebibyte, so a Job the kernel stopped at the limit (Interrupted, "the service stopped while the job was
-  running") keeps the most it saw up to its last write. They are the Service's figures while the Job ran, not the Job's
+  has risen by a mebibyte, so a Job the kernel stopped at the limit (Interrupted, "the service stopped unexpectedly while
+  the job was running", with these figures) keeps the most it saw up to its last write. They are the Service's figures while the Job ran, not the Job's
   alone: measure one Job at a time, with nothing else running, as the Results below were. The API has the same as the
   Job's `memory`: `anon_peak_bytes`, `total_peak_bytes` and `limit`.
 - **Now.** Activity's strip shows the memory held and the total against the limit now, from `GET /api/v1/status`

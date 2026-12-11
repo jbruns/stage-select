@@ -204,6 +204,7 @@ mod tests {
             actor: "operator".into(),
             attempt: 1,
             requeued_from: None,
+            queue_again: false,
             audit: (state == JobState::Succeeded).then_some(7),
             profile: None,
             selection: None,

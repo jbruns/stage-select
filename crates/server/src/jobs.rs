@@ -496,6 +496,14 @@ pub async fn schedule_fetches(store: Arc<Store>, fetcher: Arc<Fetcher>) {
                 continue;
             }
         };
+        // Nothing large runs by itself after an unexpected stop until the Operator lets Jobs run.
+        let held = {
+            let store = store.clone();
+            tokio::task::spawn_blocking(move || store.jobs_held_since()).await
+        };
+        if !matches!(held, Ok(Ok(None))) {
+            continue;
+        }
         for provider in FetchProvider::ALL.into_iter().filter(|p| fetch.enabled(*p)) {
             let (store, fetcher) = (store.clone(), fetcher.clone());
             let fetched = tokio::task::spawn_blocking(move || {

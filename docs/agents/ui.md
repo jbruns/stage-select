@@ -68,6 +68,8 @@ the shape; a departure not named here is a defect.
   are the "Kept in", "Set aside by" and "Older than" selects beside the filter text.
 - **A table inside a stage**: the Audit stage's "By region" stays a plain table of counts by region, not rows with a
   detail.
+- **A notice above every page**: after an unexpected stop of the service, "Let jobs run" (`app::JobsHeld`) shows above
+  whatever page is open, as no job started on any of them would start.
 - **A count that doesn't filter**: the Audit stage's "Repairs" strip has one count, of the games no repair can fill,
   and the list it counts follows it whole, so the count has nothing to narrow.
 - **A stage with no list**: a stage that is empty or blocked shows `NextAction` (what comes next, and the action that

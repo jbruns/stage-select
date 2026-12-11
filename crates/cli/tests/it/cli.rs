@@ -1145,3 +1145,67 @@ fn library_remove_restore_and_delete_say_why_they_are_refused() {
     ]);
     assert!(why.contains("send-back"), "{why}");
 }
+
+#[cfg(unix)]
+#[test]
+fn the_service_says_as_it_starts_whether_it_last_stopped_cleanly() {
+    use std::io::BufRead;
+
+    let f = Fixture::new();
+    // Starts the Service, stops it with `signal` once it serves, and returns what it logged until it served.
+    let run = |signal: &str| {
+        let mut serving = Serving(
+            stage_select()
+                .arg("serve")
+                .env("STAGE_SELECT_STORE", f.dat_dir.path().join("store"))
+                .env("STAGE_SELECT_LISTEN", "127.0.0.1:0")
+                .env("STAGE_SELECT_DEV_IDENTITY", "Tests")
+                .env_remove("STAGE_SELECT_OPERATOR_TOKEN_FILE")
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let stderr = std::io::BufReader::new(serving.0.stderr.take().unwrap());
+        let mut lines = stderr.lines().map(Result::unwrap);
+        let mut said = String::new();
+        loop {
+            let line = lines
+                .next()
+                .unwrap_or_else(|| panic!("the service didn't start: {said}"));
+            said.push_str(&line);
+            said.push('\n');
+            if let Some((_, at)) = line.split_once(" on http://") {
+                // It handles signals once it serves: an answer is proof of that.
+                let url = format!("http://{at}/api/v1/health");
+                ureq::get(&url).call().unwrap();
+                break;
+            }
+        }
+        let pid = serving.0.id().to_string();
+        run_ok(std::process::Command::new("kill").args([signal, &pid]));
+        lines.for_each(drop);
+        serving.0.wait().unwrap();
+        said
+    };
+
+    let first = run("-TERM");
+    assert!(
+        first.contains("no earlier stop of the service is recorded"),
+        "{first}"
+    );
+    let second = run("-KILL");
+    assert!(
+        second.contains("the service last stopped cleanly"),
+        "{second}"
+    );
+    let third = run("-TERM");
+    assert!(
+        third.contains("the service last stopped unexpectedly"),
+        "{third}"
+    );
+    let fourth = run("-TERM");
+    assert!(
+        fourth.contains("the service last stopped cleanly"),
+        "{fourth}"
+    );
+}

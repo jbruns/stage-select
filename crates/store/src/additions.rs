@@ -537,6 +537,20 @@ pub(crate) fn queue_additions_jobs(tx: &Transaction) -> Result<Vec<i64>> {
     queue_additions(tx, None)
 }
 
+/// [`queue_additions_jobs`] as the service starts, without the additions an unexpected stop cut the Job of off: they
+/// wait until the Operator queues that Job again.
+pub(crate) fn queue_recovered_additions(tx: &Transaction) -> Result<Vec<i64>> {
+    let mut stmt = tx.prepare(
+        "SELECT a.id FROM additions a WHERE NOT EXISTS (
+             SELECT 1 FROM jobs j WHERE j.queue_again = 1 AND j.id =
+                 (SELECT max(m.job_id) FROM additions_job_members m WHERE m.addition_id = a.id))",
+    )?;
+    let recovered = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<BTreeSet<i64>>>()?;
+    queue_additions(tx, Some(&recovered))
+}
+
 /// [`queue_additions_jobs`], binding only the additions in `only`, if given.
 fn queue_additions(tx: &Transaction, only: Option<&BTreeSet<i64>>) -> Result<Vec<i64>> {
     let loose: Vec<(i64, i64, String, Option<bool>)> = {
@@ -1315,7 +1329,7 @@ impl Store {
     /// an addition a stop left to settle. Returns the Jobs queued.
     pub fn recover_additions(&self) -> Result<Vec<Job>> {
         self.write(|tx| {
-            queue_additions_jobs(tx)?
+            queue_recovered_additions(tx)?
                 .into_iter()
                 .map(|id| job_by_id(tx, id))
                 .collect()
