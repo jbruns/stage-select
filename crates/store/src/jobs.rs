@@ -331,7 +331,7 @@ pub(crate) fn check_no_active(
 
 /// Why a restart Interrupted a Job of `kind`, when it is one no restart queues again; `None` for any other, and for a
 /// Build, which has more to record.
-fn ended_for_good(kind: &str) -> Option<&'static str> {
+fn never_requeued_why(kind: &str) -> Option<&'static str> {
     Some(match JobKind::parse(kind)? {
         JobKind::Check => CHECK_INTERRUPTED,
         JobKind::IngestScan => SCAN_INTERRUPTED,
@@ -565,7 +565,7 @@ impl Store {
                             requeued: None,
                         });
                     }
-                    if let Some(why) = ended_for_good(&kind) {
+                    if let Some(why) = never_requeued_why(&kind) {
                         finish_running(tx, &self.meter, id, JobState::Interrupted, Some(why))?;
                         return Ok(Interruption {
                             job: job_by_id(tx, id)?,
@@ -635,7 +635,7 @@ impl Store {
         let memory = job_by_id(tx, id)?.memory;
         let build = kind == JobKind::Build.as_str();
         let again = !build && kind != JobKind::KeptFiles.as_str();
-        let why = match ended_for_good(kind) {
+        let why = match never_requeued_why(kind) {
             _ if build => BUILD_INTERRUPTED.to_owned(),
             Some(why) => why.to_owned(),
             None => format!("{INTERRUPTED}. Queue it again to run it"),

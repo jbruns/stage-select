@@ -26,7 +26,7 @@ use crate::parts::legend::{Legend, present};
 use crate::parts::list::{Clip, Column, Keep, List, ListRow, RowAction, ToolAction, Width};
 use crate::parts::message::{Live as MessageLive, Message, MessageKind, Problem};
 use crate::parts::meter::ProgressMeter;
-use crate::parts::outcome::items;
+use crate::parts::outcome::{items, job_href};
 use crate::parts::overlay::Tooltip;
 use crate::parts::status::{Status, StatusBadge, StatusIcon};
 use crate::parts::tabs::RouteTabs;
@@ -634,8 +634,10 @@ fn QueueAgain(job: i64) -> impl IntoView {
     let live = use_live();
     let busy = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
+    let navigate = use_navigate();
     let ask = move |_| {
         busy.set(true);
+        let navigate = navigate.clone();
         leptos::task::spawn_local(async move {
             let queued =
                 api::post::<_, Job>(&format!("/jobs/{job}/requeue"), &serde_json::json!({})).await;
@@ -643,9 +645,12 @@ fn QueueAgain(job: i64) -> impl IntoView {
             match queued {
                 Ok(again) => {
                     problem.set(None);
+                    let row = job_href(again.id);
                     live.book.update(|b| {
                         b.accept(again);
                     });
+                    // Shown until it ends where it now is, with any filter that would hide it dropped.
+                    navigate(&row, NavigateOptions::default());
                 }
                 Err(message) => problem.set(Some(message)),
             }

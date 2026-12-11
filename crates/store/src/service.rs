@@ -125,8 +125,9 @@ impl Store {
             )));
         }
         let again = match self.queued_alike(id)? {
-            Some(alike) => alike,
-            None => self.queue_like(&job, actor, workers)?,
+            // Another Additions Job of the set may hold other additions: `job`'s join it or a fresh one below.
+            Some(alike) if job.kind != JobKind::Additions => alike,
+            _ => self.queue_like(&job, actor, workers)?,
         };
         self.write(|tx| {
             tx.execute(
@@ -198,7 +199,8 @@ impl Store {
                     let mine: Option<i64> = tx
                         .query_row(
                             "SELECT o.id FROM jobs o JOIN jobs j ON j.id = ?1
-                             WHERE o.state = 'queued' AND o.additions_set_id = j.additions_set_id",
+                             WHERE o.state = 'queued' AND o.additions_set_id = j.additions_set_id
+                             ORDER BY o.id DESC LIMIT 1",
                             [job.id],
                             |r| r.get(0),
                         )

@@ -11,7 +11,7 @@ use stage_select_api::{Job, JobState, ServiceStatus};
 use crate::api;
 use crate::events::{Stream, provide_live, use_live};
 use crate::parts::icon::{Glyph, Svg};
-use crate::parts::message::{Message, MessageKind, Problem};
+use crate::parts::message::{Live as MessageLive, Message, MessageKind, Problem};
 use crate::parts::overlay::Tooltip;
 use crate::parts::status::StatusIcon;
 use crate::parts::theme::ThemeToggle;
@@ -224,7 +224,7 @@ fn JobsHeld() -> impl IntoView {
     };
     view! {
         <Show when=move || held.get()>
-            <Message kind=MessageKind::NOTICE>
+            <Message kind=MessageKind::NOTICE live=MessageLive::Off>
                 <p>
                     "The service stopped unexpectedly, so no job starts until you queue an "
                     <A href="/activity?state=interrupted">"interrupted job"</A>

@@ -2910,7 +2910,6 @@ async fn job_calibration(
     ))
 }
 
-/// Asks a Repair, Build, Additions or Calibration Job to stop at its next safe point.
 /// Queues a Job an unexpected stop cut off again, and lets Jobs run. Returns the Job that runs in its place.
 async fn queue_job_again(
     State(state): State<AppState>,
@@ -2934,6 +2933,7 @@ async fn let_jobs_run(State(state): State<AppState>) -> ApiResult<StatusCode> {
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Asks a Repair, Build, Additions or Calibration Job to stop at its next safe point.
 async fn cancel_job(
     State(state): State<AppState>,
     id: Result<Path<i64>, PathRejection>,
