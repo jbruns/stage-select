@@ -531,10 +531,10 @@ impl<'a> Crew<'a> {
             // The hash workers stop once every reader has dropped its sender.
             let Ok(job) = job else { break };
             // Taken only with a payload in hand: see the module's note on deadlock.
-            let held = (
-                self.pools.hashers.enter(),
-                self.how.tally.job().map(JobMeter::hashing),
-            );
+            let permit = self.pools.hashers.enter();
+            // At work only while it holds the permit, so that no more are ever counted at work than the pool lets
+            // in: the count, first in the pair, drops first.
+            let held = (self.how.tally.job().map(JobMeter::hashing), permit);
             // Free before its reader hears, so that its next payload doesn't start another hash worker.
             let free = || {
                 drop(held);

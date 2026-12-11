@@ -11,7 +11,7 @@ use stage_select_api::{
     Job, JobKind, JobMemory, JobState, JobThroughput, MemoryLimit, MemorySource, ProfileVersionRef,
     Workers,
 };
-use stage_select_engine::meter::Meter;
+use stage_select_engine::meter::{JobPeaks, Meter};
 use stage_select_engine::{AuditEvidence, Progress};
 
 /// Why a restart Interrupted a Job.
@@ -53,7 +53,8 @@ pub(super) const JOB_QUERY: &str =
             j.repair_plan_id, j.cancel_requested_at, ad.provider || '/' || ad.name, rs.platform, rs.outcome,
             rs.task_id, rs.detail, rs.requested_at, rs.ended_at, rs.additions, j.bytes_read, j.bytes_written,
             j.duration_ms, b.id, j.settling_items, j.settles_at, j.memory_source, j.memory_anon_peak,
-            j.memory_total_peak, j.memory_limit_state, j.memory_limit, j.queue_again
+            j.memory_total_peak, j.memory_limit_state, j.memory_limit, j.queue_again,
+            j.most_readers, j.most_hashers
      FROM jobs j
      LEFT JOIN source_sets s ON s.id = j.source_set_id
      LEFT JOIN dat_revisions r ON r.id = j.dat_revision_id
@@ -132,6 +133,16 @@ pub(super) fn job_from_row(row: &Row) -> rusqlite::Result<Job> {
             _ => None,
         },
         memory: memory_from_row(row, 39)?,
+        most_at_work: match (
+            row.get::<_, Option<i64>>(45)?,
+            row.get::<_, Option<i64>>(46)?,
+        ) {
+            (Some(readers), Some(hashers)) => Some(Workers {
+                readers: readers as usize,
+                hashers: hashers as usize,
+            }),
+            _ => None,
+        },
         state,
         source_set: row.get(2)?,
         dat_revision: row.get(3)?,
@@ -184,8 +195,22 @@ fn memory_from_row(row: &Row, at: usize) -> rusqlite::Result<Option<JobMemory>> 
     }))
 }
 
-/// Records `memory` as the peaks of Job `id`, while it is Running.
-pub(crate) fn record_memory(c: &Connection, id: i64, memory: &JobMemory) -> Result<()> {
+/// Records `peaks` as those of Job `id`, while it is Running, leaving what is recorded where there is none.
+fn record_peaks(c: &Connection, id: i64, peaks: &JobPeaks) -> Result<()> {
+    if let Some(memory) = &peaks.memory {
+        record_memory(c, id, memory)?;
+    }
+    if let Some(most) = peaks.workers {
+        c.execute(
+            "UPDATE jobs SET most_readers = ?2, most_hashers = ?3 WHERE id = ?1 AND state = 'running'",
+            params![id, most.readers as i64, most.hashers as i64],
+        )?;
+    }
+    Ok(())
+}
+
+/// Records `memory` as the memory peaks of Job `id`, while it is Running.
+fn record_memory(c: &Connection, id: i64, memory: &JobMemory) -> Result<()> {
     let as_sql = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
     c.execute(
         "UPDATE jobs SET memory_source = ?2, memory_anon_peak = ?3, memory_total_peak = ?4, memory_limit_state = ?5,
@@ -216,9 +241,10 @@ pub(crate) fn job_by_id(c: &Connection, id: i64) -> Result<Job> {
         .ok_or_else(|| Error::NotFound(format!("no job {id}")))
 }
 
-/// Moves the Running Job `id` to `to`, failing if it is not Running. What `meter` counted for it so far, and the most
-/// memory the Service held while it ran, with a last sample taken now, are recorded in the same write, so that it
-/// keeps its average throughput and whoever sees it end sees that too; nothing, if it isn't metered.
+/// Moves the Running Job `id` to `to`, failing if it is not Running. What `meter` counted for it so far, the most
+/// workers it had at work at once, and the most memory the Service held while it ran, with a last sample taken now,
+/// are recorded in the same write, so that it keeps its average throughput and whoever sees it end sees that too;
+/// nothing, if it isn't metered.
 pub(crate) fn finish_running(
     tx: &Transaction,
     meter: &Meter,
@@ -227,8 +253,8 @@ pub(crate) fn finish_running(
     error: Option<&str>,
 ) -> Result<()> {
     meter.sample_memory();
-    if let Some(memory) = meter.memory_of(id) {
-        record_memory(tx, id, &memory)?;
+    if let Some(peaks) = meter.peaks_of(id) {
+        record_peaks(tx, id, &peaks)?;
     }
     let metered = meter.so_far(id);
     let as_sql = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
@@ -662,21 +688,22 @@ impl Store {
         self.read(|c| job_by_id(c, id))
     }
 
-    /// Records the memory peaks of each Running Job that have risen since they were last recorded, so that a Job cut
-    /// off by a stop, as by the kernel at the memory limit, keeps the most it saw. Sampling never waits on this: the
-    /// meter samples apart and keeps the peaks, and a busy writer only delays their write.
-    pub fn record_memory_peaks(&self) -> Result<()> {
-        let risen = self.meter.memory_to_record();
+    /// Records the peaks, of memory and of workers at work, of each Running Job that have risen since they were last
+    /// recorded, so that a Job cut off by a stop, as by the kernel at the memory limit, keeps the most it saw.
+    /// Sampling never waits on this: the meter samples apart and keeps the peaks, and a busy writer only delays their
+    /// write.
+    pub fn record_peaks(&self) -> Result<()> {
+        let risen = self.meter.peaks_to_record();
         if risen.is_empty() {
             return Ok(());
         }
         self.write(|tx| {
             for (id, peaks) in &risen {
-                record_memory(tx, *id, peaks)?;
+                record_peaks(tx, *id, peaks)?;
             }
             Ok(())
         })?;
-        self.meter.memory_recorded(&risen);
+        self.meter.peaks_recorded(&risen);
         Ok(())
     }
 

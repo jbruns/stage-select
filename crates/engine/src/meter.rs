@@ -788,43 +788,58 @@ struct JobShared {
     ceilings: Workers,
     /// By the Root counted from or into; none for what is counted for the Job alone.
     flows: Mutex<BTreeMap<Option<String>, Arc<Flow>>>,
-    readers: AtomicUsize,
-    hashers: AtomicUsize,
-    chdman: AtomicUsize,
+    readers: AtWork,
+    hashers: AtWork,
+    chdman: AtWork,
     /// Set once the Job is asked to stop: its reads, writes and copies under [`Interruptible`] stop then.
     cancelled: AtomicBool,
     /// The pools its readers and hash workers share with other Jobs, once it reads through them.
     pools: std::sync::OnceLock<(Arc<Pool>, Arc<Pool>)>,
     /// Each Root's shared readers pool and caps, which its tallies take their permits and tokens from.
     root_limits: Option<Arc<dyn RootLimits>>,
-    /// The most memory the Service held while it was metered, and what of that was last handed out to record.
-    memory: Mutex<Peaks>,
+    /// The most memory the Service held while it was metered, and what of its peaks was last recorded.
+    peaks: Mutex<Peaks>,
 }
 
 /// How far a Job's memory peak rises before it is recorded again: small against any limit worth measuring.
 pub const MEMORY_RISE: u64 = 1 << 20;
 
-/// A Job's memory peaks: as sampled, and as last handed out to record.
-#[derive(Debug, Default)]
-struct Peaks {
-    seen: Option<JobMemory>,
-    recorded: Option<JobMemory>,
+/// The most a Job had at once while it was metered.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct JobPeaks {
+    /// The most memory the Service held, as sampled; none if no sample read.
+    pub memory: Option<JobMemory>,
+    /// The most payload readers and the most hash workers at work at once, counted as each starts; none if none has.
+    pub workers: Option<Workers>,
 }
 
-impl Peaks {
-    /// `seen`, if it differs from what was recorded enough to record again: either peak up by [`MEMORY_RISE`] or
-    /// more, or another limit or source. A Job whose memory holds steady is never recorded again.
-    fn risen(&self) -> Option<JobMemory> {
-        let seen = self.seen?;
-        let Some(recorded) = self.recorded else {
-            return Some(seen);
+/// A Job's memory peaks as sampled, and its peaks as last recorded.
+#[derive(Debug, Default)]
+struct Peaks {
+    memory: Option<JobMemory>,
+    recorded: JobPeaks,
+}
+
+impl JobPeaks {
+    /// Whether these differ from what was `recorded` enough to record again: more workers, or memory risen.
+    fn risen_from(&self, recorded: &JobPeaks) -> bool {
+        self.workers != recorded.workers || self.memory_risen_from(recorded.memory)
+    }
+
+    /// Whether either memory peak is up by [`MEMORY_RISE`] or more, or the limit or source is another. A Job whose
+    /// memory holds steady is never recorded again for it.
+    fn memory_risen_from(&self, recorded: Option<JobMemory>) -> bool {
+        let Some(seen) = self.memory else {
+            return false;
+        };
+        let Some(recorded) = recorded else {
+            return true;
         };
         let above = |now: u64, then: u64| now >= then.saturating_add(MEMORY_RISE);
-        (above(seen.anon_peak_bytes, recorded.anon_peak_bytes)
+        above(seen.anon_peak_bytes, recorded.anon_peak_bytes)
             || above(seen.total_peak_bytes, recorded.total_peak_bytes)
             || seen.limit != recorded.limit
-            || seen.source != recorded.source)
-            .then_some(seen)
+            || seen.source != recorded.source
     }
 }
 
@@ -836,6 +851,18 @@ impl JobShared {
             readers: readers.limit(),
             hashers: hashers.limit(),
         })
+    }
+
+    /// Its peaks so far, with the memory of `peaks`.
+    fn peaks(&self, peaks: &Peaks) -> JobPeaks {
+        let workers = Workers {
+            readers: self.readers.most(),
+            hashers: self.hashers.most(),
+        };
+        JobPeaks {
+            memory: peaks.memory,
+            workers: (workers.readers > 0 || workers.hashers > 0).then_some(workers),
+        }
     }
 
     fn by_root(&self) -> Vec<(Option<String>, Counted)> {
@@ -855,6 +882,30 @@ pub struct Ended {
     pub duration: Duration,
 }
 
+/// How many workers of a kind a Job has at work now, and the most it has had at once.
+#[derive(Debug, Default)]
+struct AtWork {
+    now: AtomicUsize,
+    most: AtomicUsize,
+}
+
+impl AtWork {
+    fn now(&self) -> usize {
+        self.now.load(Ordering::Relaxed)
+    }
+
+    fn most(&self) -> usize {
+        self.most.load(Ordering::Relaxed)
+    }
+
+    /// Counts one more at work until the guard drops.
+    fn start(&self) -> Active<'_> {
+        let now = self.now.fetch_add(1, Ordering::Relaxed) + 1;
+        self.most.fetch_max(now, Ordering::Relaxed);
+        Active(&self.now)
+    }
+}
+
 /// One worker at work, counted until dropped.
 pub struct Active<'a>(&'a AtomicUsize);
 
@@ -862,11 +913,6 @@ impl Drop for Active<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
-}
-
-fn active(count: &AtomicUsize) -> Active<'_> {
-    count.fetch_add(1, Ordering::Relaxed);
-    Active(count)
 }
 
 impl Meter {
@@ -903,13 +949,13 @@ impl Meter {
                     started: Instant::now(),
                     ceilings,
                     flows: Mutex::default(),
-                    readers: AtomicUsize::new(0),
-                    hashers: AtomicUsize::new(0),
-                    chdman: AtomicUsize::new(0),
+                    readers: AtWork::default(),
+                    hashers: AtWork::default(),
+                    chdman: AtWork::default(),
                     cancelled: AtomicBool::new(false),
                     pools: std::sync::OnceLock::new(),
                     root_limits: self.root_limits.get().cloned(),
-                    memory: Mutex::default(),
+                    peaks: Mutex::default(),
                 }))
             })
             .clone()
@@ -978,8 +1024,8 @@ impl Meter {
             .unwrap_or_else(PoisonError::into_inner)
             .values()
         {
-            let mut peaks = job.0.memory.lock().unwrap_or_else(PoisonError::into_inner);
-            peaks.seen = Some(match peaks.seen {
+            let mut peaks = job.0.peaks.lock().unwrap_or_else(PoisonError::into_inner);
+            peaks.memory = Some(match peaks.memory {
                 Some(seen) => seen.with(&memory),
                 None => JobMemory::of(&memory),
             });
@@ -987,43 +1033,39 @@ impl Meter {
         Some(memory)
     }
 
-    /// The most memory the Service held while Job `id` was metered, as sampled; none if it isn't metered or no
-    /// sample read.
-    pub fn memory_of(&self, id: i64) -> Option<JobMemory> {
+    /// The peaks of Job `id` while it was metered; none if it isn't.
+    pub fn peaks_of(&self, id: i64) -> Option<JobPeaks> {
         let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
-        let peaks = jobs
-            .get(&id)?
-            .0
-            .memory
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        peaks.seen
+        let job = &jobs.get(&id)?.0;
+        let peaks = job.peaks.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(job.peaks(&peaks))
     }
 
     /// The peaks of each metered Job that have risen enough since last recorded to record again. They stay risen
-    /// until [`Meter::memory_recorded`] says they were written, so a write that fails is tried again.
-    pub fn memory_to_record(&self) -> Vec<(i64, JobMemory)> {
+    /// until [`Meter::peaks_recorded`] says they were written, so a write that fails is tried again.
+    pub fn peaks_to_record(&self) -> Vec<(i64, JobPeaks)> {
         self.jobs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .filter_map(|(id, job)| {
-                let peaks = job.0.memory.lock().unwrap_or_else(PoisonError::into_inner);
-                Some((*id, peaks.risen()?))
+                let peaks = job.0.peaks.lock().unwrap_or_else(PoisonError::into_inner);
+                let now = job.0.peaks(&peaks);
+                now.risen_from(&peaks.recorded).then_some((*id, now))
             })
             .collect()
     }
 
-    /// Notes that `written`, from [`Meter::memory_to_record`], are now in the store.
-    pub fn memory_recorded(&self, written: &[(i64, JobMemory)]) {
+    /// Notes that `written`, from [`Meter::peaks_to_record`], are now in the store.
+    pub fn peaks_recorded(&self, written: &[(i64, JobPeaks)]) {
         let jobs = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
-        for (id, memory) in written {
+        for (id, peaks) in written {
             if let Some(job) = jobs.get(id) {
                 job.0
-                    .memory
+                    .peaks
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .recorded = Some(*memory);
+                    .recorded = *peaks;
             }
         }
     }
@@ -1075,9 +1117,9 @@ impl Meter {
                     id: j.0.id,
                     counted,
                     roots: its,
-                    readers: j.0.readers.load(Ordering::Relaxed),
-                    hashers: j.0.hashers.load(Ordering::Relaxed),
-                    chdman: j.0.chdman.load(Ordering::Relaxed) > 0,
+                    readers: j.0.readers.now(),
+                    hashers: j.0.hashers.now(),
+                    chdman: j.0.chdman.now() > 0,
                     ceilings: j.0.ceilings,
                     allowance: j.0.allowance(),
                 }
@@ -1135,17 +1177,17 @@ impl JobMeter {
 
     /// Counts a payload reader at work until the guard drops.
     pub fn reading(&self) -> Active<'_> {
-        active(&self.0.readers)
+        self.0.readers.start()
     }
 
     /// Counts a hash worker at work until the guard drops.
     pub fn hashing(&self) -> Active<'_> {
-        active(&self.0.hashers)
+        self.0.hashers.start()
     }
 
     /// Counts a chdman run, which isn't byte-capped, until the guard drops.
     pub fn running_chdman(&self) -> Active<'_> {
-        active(&self.0.chdman)
+        self.0.chdman.start()
     }
 
     /// Makes this the Job the current thread runs, for code too far from the Job to be handed its meter, until the
@@ -1660,9 +1702,12 @@ pub(crate) mod tests {
             std::fs::write(files.cgroup.join("memory.stat"), format!("anon {anon}\n")).unwrap();
             std::fs::write(files.cgroup.join("memory.max"), max).unwrap();
             meter.sample_memory().unwrap();
-            let risen = meter.memory_to_record();
-            meter.memory_recorded(&risen);
+            let risen = meter.peaks_to_record();
+            meter.peaks_recorded(&risen);
             risen
+                .into_iter()
+                .filter_map(|(id, peaks)| Some((id, peaks.memory?)))
+                .collect::<Vec<_>>()
         };
         let limit = "8589934592";
         let first = at(7000 * mib, limit);
@@ -1773,6 +1818,35 @@ pub(crate) mod tests {
         assert!(s.jobs[0].chdman);
         drop(a);
         assert_eq!(meter.sample().jobs[0].readers, 1);
+    }
+
+    #[test]
+    fn the_most_workers_at_work_at_once_is_kept_however_short_a_time_they_worked() {
+        let meter = Meter::default();
+        let job = meter.start(1, workers());
+        let most = |id| meter.peaks_of(id).unwrap().workers;
+        assert_eq!(most(1), None, "none has worked");
+        drop((job.reading(), job.reading(), job.reading()));
+        drop((job.hashing(), job.hashing()));
+        // Fewer at once later, or as many in turn, don't raise it.
+        for _ in 0..5 {
+            drop((job.reading(), job.hashing()));
+        }
+        let three_two = Workers {
+            readers: 3,
+            hashers: 2,
+        };
+        assert_eq!(most(1), Some(three_two));
+
+        let recorded = || {
+            let risen = meter.peaks_to_record();
+            meter.peaks_recorded(&risen);
+            risen.iter().map(|(_, p)| p.workers).collect::<Vec<_>>()
+        };
+        assert_eq!(recorded(), [Some(three_two)]);
+        assert!(recorded().is_empty(), "no higher: nothing to record");
+        meter.start(2, workers());
+        assert!(most(2).is_none(), "each Job its own");
     }
 
     #[test]

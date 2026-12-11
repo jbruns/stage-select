@@ -1221,6 +1221,7 @@ pub struct Job {
     /// The RomM scan a Build Job requested once it ended, having changed files in a mapped Library Folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub romm_scan: Option<romm::RommScan>,
+    /// The Ceilings the Job was queued with, before the pace.
     pub workers: Workers,
     pub created_at: String,
     pub started_at: Option<String>,
@@ -1236,6 +1237,11 @@ pub struct Job {
     /// the Service can't read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<JobMemory>,
+    /// The most payload readers and the most hash workers the Job had at work at once, whatever the pace allowed
+    /// when, where `workers` are the Ceilings it was queued with. Recorded as it ran. Absent for a Job that had none
+    /// at work, never ran, or ran before the Service recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most_at_work: Option<Workers>,
 }
 
 /// Where the Service read its memory: its container's cgroup, or, with none, its own process.

@@ -399,6 +399,7 @@ pub(crate) mod tests {
             build: None,
             throughput: None,
             memory: None,
+            most_at_work: None,
             workers: Workers {
                 readers: 1,
                 hashers: 1,
