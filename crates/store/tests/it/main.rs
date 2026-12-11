@@ -37,6 +37,7 @@ mod roots;
 mod set_layout;
 mod single_copy;
 mod stale;
+mod stops;
 mod store;
 mod support_files;
 

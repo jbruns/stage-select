@@ -1115,10 +1115,20 @@ one transaction, and a job runs to the end whether or not its client stays conne
 the job is queued, as for `audit --set`, and its file is kept until the job ends. A source set has at most one queued
 or running job; starting another is refused with `409`, naming the job.
 
-A job found running when the Service starts was cut off by a stop: its unfinished audit is discarded, the job becomes
-`interrupted`, and a fresh job (attempt 2) is queued for it. If that job is cut off too, it becomes `failed`. An audit
-records each file's read as soon as the file is finished, so the fresh job resumes after the last finished file: it
-reuses the reads the interrupted job made, and for an incremental audit or quick inventory any earlier ones too, but
+A job found running when the service starts was cut off by a stop: its unfinished audit is discarded and the job
+becomes `interrupted`. What happens next depends on how the service stopped, which its log says as it starts:
+
+- **You stopped it**, as a deploy or a reboot does with SIGTERM: a fresh job (attempt 2) is queued for it. If that job
+  is cut off too, it becomes `failed`.
+- **It stopped unexpectedly**: it was killed, as at its memory limit, or it crashed. The job isn't queued again, as it
+  may be what stopped the service; its `error` says the stop was unexpected, and the most memory the service was seen
+  to hold against its limit. No other job starts either, whether it waited or a schedule queues it, and scheduled
+  fetches wait. Open the job in Activity and choose **Queue again**, which lets the other jobs run too, or choose
+  **Let jobs run** at the top of any page. Through the API, `POST /jobs/{id}/requeue` and `POST /held-jobs/release` do
+  the same. A build or a kept files job needs a new plan instead. Restarting the service lets no job run.
+
+An audit records each file's read as soon as the file is finished, so the fresh job resumes after the last finished
+file: it reuses the reads the interrupted job made, and for an incremental audit or quick inventory any earlier ones too, but
 only for files that pass the change test above. Claims are not
 recorded; a resumed quick inventory takes them again.
 
@@ -2149,7 +2159,8 @@ name in `.stage-select/`, read back, and put in place by a rename that never rep
 approved ingest move does: the item's original is deleted only when what was written is exactly the ROM it names, as
 for a loose file holding one ROM, and kept in the ingest folder's kept files otherwise. Once a repair finishes it
 queues an incremental audit of the source set, even if the service stops right after. A repair cut off by a stop
-resumes as a job when the service next starts: what it started is finished, or rolled back, once the root, the path
+resumes as a job when the service next starts, or, if the service stopped unexpectedly, once you queue it again in
+Activity: what it started is finished, or rolled back, once the root, the path
 and the marker check out. So does a repair whose job failed, for example because a file it staged and won't use
 couldn't be deleted; until it finishes, the source set stays reserved for it. A repair that stops before its first
 change, for example because the folder can't be written or a marker appeared in it, ends there instead, saying why,
@@ -2194,7 +2205,7 @@ The plan records each addition's hashes when it is made, read from the file thro
 approve those hashes with the plan. An additions job, one per additions set and subject to `jobs.concurrent` like any
 other job, then publishes what you approved: for an ingest item once you approve the plan, and for a repair or a
 cleanup once its job ends. You can follow and cancel it in Activity, and a stop resumes it when the service
-next starts. Cancelling a job fails only the additions it was given to publish; one you approve afterwards goes to a
+next starts, or, after an unexpected stop, once you queue it again in Activity. Cancelling a job fails only the additions it was given to publish; one you approve afterwards goes to a
 new job. The file it reads must still hold exactly the hashes approved; otherwise the addition fails, saying
 why, and its original is left where it was.
 
@@ -2459,11 +2470,13 @@ What these versions promise you:
 | `GET /api/v1/jobs/{id}`                            | one job                                                      |
 | `GET /api/v1/jobs/{id}/events`                     | server-sent events for one job, ending at its final state    |
 | `POST /api/v1/jobs/{id}/cancellation`              | cancel a repair job at the next step, a build job at the next file, or a calibration at its next step (a queued one ends at once); `409` once it has ended |
+| `POST /api/v1/jobs/{id}/requeue`                   | queue a job an unexpected stop cut off (one carrying `queue_again`) again, and let jobs run; `202` with the job that runs in its place, or `409` for any other job |
+| `POST /api/v1/held-jobs/release`                   | let jobs start again after an unexpected stop; `204`         |
 | `POST /api/v1/calibrations`                        | queue a calibration job; `202`, or `409` while one is queued or running |
 | `GET /api/v1/calibration`                          | the calibration results that apply now: `{"host", "roots", "stale"}`. `host` is `{"job", "measured_at", "cpus", "curve", "knee"}` or `null`; each root `{"root", "path", "job", "measured_at", "outcome", "available_bytes", "curve", "knee", "error"?}`, `outcome` being `measured`, `too_small`, `unreadable` or `timed_out` and `available_bytes` the bytes its sweep read; each step of a `curve` `{"workers", "bytes", "duration_ms", "bytes_per_s"}` and a `knee` `{"workers", "bytes_per_s"}` or `null`; each of `stale` `{"reason": "cpus", "measured", "now"}`, `{"reason": "unmeasured", "root"}` or `{"reason": "moved", "root", "measured", "now"}` |
 | `GET /api/v1/jobs/{id}/calibration`                | what one calibration job measured, as above with `stale` empty; `404` for another kind of job |
 | `GET /api/v1/events`                               | server-sent events for every job, opening with a `resync`    |
-| `GET /api/v1/status`                               | how the service stands now: `{"memory"?}`, its memory as below, absent where it can't be read |
+| `GET /api/v1/status`                               | how the service stands now: `{"memory"?, "jobs_held_since"?}`, its memory as below, absent where it can't be read, and since when no job starts after an unexpected stop |
 
 A paged list is `{"items": [...], "next_cursor": "..."}`; pass `next_cursor` back as `?cursor=` for the next page, and
 `?limit=` (1 to 1000, default 100) for its size. Each item carries its `seq`, its position in the report. A DAT upload

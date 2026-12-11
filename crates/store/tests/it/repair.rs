@@ -2467,6 +2467,34 @@ fn a_cancelled_repair_whose_staged_file_could_not_be_deleted_stays_unfinished_un
 }
 
 #[test]
+fn a_repair_an_unexpected_stop_cut_off_is_finished_once_you_queue_it_again() {
+    let env = Env::new();
+    env.put("Pong (Anthology).a26", b"pong");
+    env.audit(AuditEvidence::Full);
+    let plan = env.plan();
+    let approved = env
+        .store
+        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    let cut_off = approved.job.unwrap();
+    assert_eq!(env.store.claim_job().unwrap().unwrap().id, cut_off);
+    env.store.record_start().unwrap();
+
+    let recovered = env.store.recover_jobs(WORKERS).unwrap();
+    assert_eq!(recovered[0].requeued, None);
+    assert!(env.store.recover_repairs().unwrap().is_empty());
+    // Not by a later start either, however the service stopped before it.
+    env.store.record_clean_stop().unwrap();
+    assert!(env.store.recover_jobs(WORKERS).unwrap().is_empty());
+    assert!(env.store.recover_repairs().unwrap().is_empty());
+
+    let (_, again) = env.store.queue_again(cut_off, "Operator", WORKERS).unwrap();
+    assert_eq!(again.requeued_from, Some(cut_off));
+    let ended = env.run_repair_job(&env.store.repair_plan(plan.id).unwrap());
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+}
+
+#[test]
 fn a_new_file_kept_aside_is_recorded_as_stage_selects_only_while_it_matches_what_was_written() {
     let env = Env::new();
     env.put("Pong (Anthology).a26", b"pong");

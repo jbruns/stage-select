@@ -651,7 +651,8 @@ pub(crate) fn repair_active(c: &Connection, set: i64) -> Result<Option<String>> 
     if let Some(id) = repair {
         return Ok(Some(format!(
             "repair {id} of the source set is not finished; its repair job finishes it, or, if that job failed, the \
-             one queued when the service next starts"
+             one queued when the service next starts, or, if the service stopped unexpectedly while it ran, the one \
+             you queue again in Activity"
         )));
     }
     for (table, what) in [
@@ -2010,7 +2011,8 @@ impl Store {
         self.repair_plan(id)
     }
 
-    /// Run when the service starts, after [`Store::recover_jobs`]: queues a Repair Job for each approved repair that
+    /// Run when the service starts, after [`Store::recover_jobs`]: leaving one whose Job an unexpected stop cut off until
+    /// the Operator queues that again, queues a Repair Job for each approved repair that
     /// is not finished and has none Queued or Running, as when the last one failed. Returns the Jobs queued.
     pub fn recover_repairs(&self) -> Result<Vec<Job>> {
         self.write(|tx| {
@@ -2018,7 +2020,7 @@ impl Store {
                 "SELECT p.id, (SELECT max(j.id) FROM jobs j WHERE j.repair_plan_id = p.id) FROM repair_plans p
                  WHERE p.approved_at IS NOT NULL AND p.finished_at IS NULL
                    AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.repair_plan_id = p.id
-                                   AND j.state IN ('queued', 'running'))
+                                   AND (j.state IN ('queued', 'running') OR j.queue_again = 1))
                  ORDER BY p.id",
             )?;
             let unfinished = stmt

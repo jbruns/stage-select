@@ -1011,6 +1011,28 @@ fn a_stop_while_an_additions_set_is_created_or_an_addition_published_is_settled_
 }
 
 #[test]
+fn an_additions_job_an_unexpected_stop_cut_off_settles_once_you_queue_it_again() {
+    let env = Env::new();
+    env.audit();
+    env.ingest("My Hack.a26", |p| write_file(p, b"hack"));
+    let plan = env.plan_ingest("My Hack.a26", new("My Hack"));
+    env.store
+        .approve_ingest_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    let cut_off = env.store.claim_job().unwrap().unwrap().id;
+    env.store.record_start().unwrap();
+
+    let env = env.restart();
+    assert!(env.store.recover_additions().unwrap().is_empty());
+    assert!(env.store.claim_job().unwrap().is_none());
+
+    let (_, again) = env.store.queue_again(cut_off, "Operator", WORKERS).unwrap();
+    assert_eq!(again.requeued_from, Some(cut_off));
+    assert_eq!(env.settle().len(), 1);
+    assert_eq!(env.only_addition().state, AdditionState::Active);
+}
+
+#[test]
 fn an_ingest_addition_cut_off_mid_move_is_finished_by_recovery_and_settled() {
     for fault in [
         Fault::IngestRenamed,

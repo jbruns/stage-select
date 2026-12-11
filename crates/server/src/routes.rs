@@ -329,6 +329,8 @@ pub fn router(state: AppState, auth: Arc<Auth>, ui: Option<&std::path::Path>) ->
         .route("/jobs/{id}", get(job))
         .route("/jobs/{id}/events", get(job_events))
         .route("/jobs/{id}/cancellation", post(cancel_job))
+        .route("/jobs/{id}/requeue", post(queue_job_again))
+        .route("/held-jobs/release", post(let_jobs_run))
         .route("/jobs/{id}/calibration", get(job_calibration))
         .route("/calibrations", post(start_calibration))
         .route("/calibration", get(calibration))
@@ -504,12 +506,13 @@ async fn health() -> Json<Health> {
     })
 }
 
-/// How the Service stands now: the memory it holds, against its limit. Read from a few small kernel files, not the
-/// store, off the async workers.
+/// How the Service stands now: the memory it holds, against its limit, read from a few small kernel files; and whether
+/// it holds its Jobs. Read off the async workers.
 async fn status(State(state): State<AppState>) -> ApiResult<Json<ServiceStatus>> {
     blocking(&state, |store| {
         Ok(ServiceStatus {
             memory: store.meter().read_memory(),
+            jobs_held_since: store.jobs_held_since()?,
         })
     })
     .await
@@ -2908,6 +2911,29 @@ async fn job_calibration(
 }
 
 /// Asks a Repair, Build, Additions or Calibration Job to stop at its next safe point.
+/// Queues a Job an unexpected stop cut off again, and lets Jobs run. Returns the Job that runs in its place.
+async fn queue_job_again(
+    State(state): State<AppState>,
+    Extension(Actor(actor)): Extension<Actor>,
+    id: Result<Path<i64>, PathRejection>,
+) -> ApiResult<(StatusCode, Json<stage_select_api::Job>)> {
+    let Path(id) = id?;
+    let workers = state.workers();
+    let (interrupted, again) =
+        blocking(&state, move |store| store.queue_again(id, &actor, workers)).await?;
+    // Published alone: it ended before, so its end is not notified now.
+    state.jobs.publish(JobEvent::State(Box::new(interrupted)));
+    state.jobs.changed(again.clone());
+    Ok((StatusCode::ACCEPTED, Json(again)))
+}
+
+/// Lets Jobs start again after an unexpected stop.
+async fn let_jobs_run(State(state): State<AppState>) -> ApiResult<StatusCode> {
+    blocking(&state, |store| store.let_jobs_run()).await?;
+    state.jobs.wake();
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn cancel_job(
     State(state): State<AppState>,
     id: Result<Path<i64>, PathRejection>,

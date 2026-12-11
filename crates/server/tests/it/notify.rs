@@ -643,6 +643,41 @@ fn a_failing_webhook_is_tried_three_times_then_dropped_and_jobs_run_on() {
 }
 
 #[test]
+fn a_job_an_unexpected_stop_cut_off_is_told_of_as_the_service_starts() {
+    let env = Env::new();
+    let hook = Fake::start(200);
+    let provider = Fake::start(404);
+    let service = env.start(&hook, json!({}), &provider);
+    let client = Client::new(&service);
+    client.upload("Test - System.dat", &env.dat("20260101-000000"));
+    client.register_and_audit(SET, "No-Intro/Test - System");
+    drop(service);
+    let seen = hook.seen().len();
+    let job = {
+        // Started, running a Job, and killed.
+        let store = stage_select_store::Store::open(&env.tmp.path().join("store")).unwrap();
+        store.record_start().unwrap();
+        let job = store.enqueue_stat_walk(SET, "Operator").unwrap().id;
+        store.claim_job().unwrap();
+        job
+    };
+
+    let _service = env.spawn(&provider);
+
+    let told = hook.wait_for("the interruption", |seen_now| seen_now.len() > seen);
+    let body: Value = serde_json::from_slice(&told[seen].body).unwrap();
+    assert_eq!(body["event"], "job.failed");
+    assert_eq!(body["subject"], format!("job {job}"));
+    assert!(
+        body["summary"]
+            .as_str()
+            .unwrap()
+            .contains("the service stopped unexpectedly"),
+        "{body}"
+    );
+}
+
+#[test]
 fn metrics_are_served_without_a_token_and_follow_jobs_stale_drift_and_fetches() {
     let env = Env::new();
     let hook = Fake::start(204);

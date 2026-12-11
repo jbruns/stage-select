@@ -1181,6 +1181,9 @@ pub struct Job {
     pub attempt: u32,
     /// The interrupted Job this one was queued again for.
     pub requeued_from: Option<i64>,
+    /// Whether an unexpected stop of the Service cut it off and you can queue it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub queue_again: bool,
     /// The Audit a Succeeded Audit Job recorded.
     pub audit: Option<i64>,
     /// The Selection a Succeeded Selection Job recorded.
@@ -1331,11 +1334,15 @@ impl JobMemory {
 }
 
 /// `GET /status`: how the Service stands now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceStatus {
     /// Absent where the Service can read neither its cgroup's figures nor its process's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<ServiceMemory>,
+    /// Since when no Job starts, because the Service stopped unexpectedly, until you queue one it cut off again or let
+    /// Jobs run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs_held_since: Option<String>,
 }
 
 /// The payload bytes a finished Job read and the bytes it wrote, and how long it ran.

@@ -628,6 +628,39 @@ fn memory_facts(job: &Job) -> Option<impl IntoView + use<>> {
     }))
 }
 
+/// Queues a Job an unexpected stop of the Service cut off again, which also lets every other Job run.
+#[component]
+fn QueueAgain(job: i64) -> impl IntoView {
+    let live = use_live();
+    let busy = RwSignal::new(false);
+    let problem = RwSignal::new(None::<String>);
+    let ask = move |_| {
+        busy.set(true);
+        leptos::task::spawn_local(async move {
+            let queued =
+                api::post::<_, Job>(&format!("/jobs/{job}/requeue"), &serde_json::json!({})).await;
+            busy.set(false);
+            match queued {
+                Ok(again) => {
+                    problem.set(None);
+                    live.book.update(|b| {
+                        b.accept(again);
+                    });
+                }
+                Err(message) => problem.set(Some(message)),
+            }
+        });
+    };
+    view! {
+        <div class="actions">
+            <button type="button" class="primary" disabled=move || busy.get() on:click=ask>
+                "Queue again"
+            </button>
+        </div>
+        {move || problem.get().map(|message| view! { <Problem message /> })}
+    }
+}
+
 fn job_detail(row: JobRow) -> AnyView {
     let live = row.live.clone();
     let job = live.job.clone();
@@ -637,6 +670,7 @@ fn job_detail(row: JobRow) -> AnyView {
     view! {
         // A failed job's detail leads with why it failed.
         {job.error.clone().map(|error| view! { <Problem message=error live=MessageLive::Off /> })}
+        {job.queue_again.then(|| view! { <QueueAgain job=job.id /> })}
         <dl class="facts">
             <dt>"State"</dt>
             <dd>

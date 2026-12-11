@@ -9,7 +9,7 @@ use stage_select_api::calibration::Calibration;
 use stage_select_api::dat::shown_version;
 use stage_select_api::{
     AuditEvidence, ErrorBody, Finding, GameStatus, Health, Job, JobEvent, JobKind, JobProgress,
-    JobState, PREFIX, Report, SSE_KEEP_ALIVE, StartAudit,
+    JobState, PREFIX, Report, SSE_KEEP_ALIVE, ServiceStatus, StartAudit,
 };
 
 /// Succeeds only when `url` answers 200 with `{"status": "ok"}` within `timeout`. The reason for a failure is one
@@ -142,6 +142,17 @@ impl Client {
             .limit(u64::MAX)
             .read_json()
             .map_err(|e| format!("{path}: {e}"))
+    }
+
+    /// Says so when the Service holds its Jobs after an unexpected stop: the Job just queued won't start by itself.
+    fn warn_if_held(&self) {
+        if let Ok(status) = self.get::<ServiceStatus>("/status")
+            && status.jobs_held_since.is_some()
+        {
+            eprintln!(
+                "the service stopped unexpectedly, so no job starts until you let jobs run in the workbench"
+            );
+        }
     }
 
     /// Follows the Job's events until a final state, reconnecting if the stream ends early, and polling the Job's
@@ -316,6 +327,7 @@ pub fn audit(request: Request) -> Result<Report, String> {
         job.source_set,
         job.dat_revision
     );
+    client.warn_if_held();
     let job = client.follow(job)?;
     if job.state != JobState::Succeeded {
         return Err(format!(
@@ -377,6 +389,7 @@ pub fn calibrate(
         job.id,
         job.state.as_str()
     );
+    client.warn_if_held();
     let job = client.follow(job)?;
     let measured = client.get(&format!("/jobs/{}/calibration", job.id))?;
     let now = client.get("/calibration")?;
@@ -400,6 +413,7 @@ mod tests {
             actor: "Operator token".into(),
             attempt: 1,
             requeued_from: None,
+            queue_again: false,
             audit: None,
             profile: None,
             selection: None,

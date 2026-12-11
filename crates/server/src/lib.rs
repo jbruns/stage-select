@@ -19,9 +19,9 @@ use std::sync::Arc;
 use stage_select_api::JobKind;
 use stage_select_api::calibration::CalibrationStale;
 pub use stage_select_engine::calibrate::Limits as CalibrationLimits;
-use stage_select_store::Store;
 use stage_select_store::fetch::{Endpoints, Fetcher};
 use stage_select_store::romm::ScanTiming;
+use stage_select_store::{LastStop, Store};
 
 pub use auth::{AuthSettings, DEV_IDENTITY, IDENTITY_HEADER, TOKEN_ACTOR, TRUSTED_PROXIES};
 pub use ipnet::IpNet;
@@ -127,9 +127,26 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
     // The Ceilings are worked out before any Job runs. Each Job records the Ceilings it starts with; the pools it
     // shares with other Jobs say how many of its workers work, file by file.
     store.refresh_ceilings()?;
-    for interruption in store.recover_jobs(store.job_workers())? {
+    let last_stop = store.last_stop()?;
+    match last_stop {
+        LastStop::Clean => eprintln!("stage-select: the service last stopped cleanly"),
+        LastStop::Unrecorded => {
+            eprintln!("stage-select: no earlier stop of the service is recorded")
+        }
+        LastStop::Unexpected => eprintln!(
+            "stage-select: the service last stopped unexpectedly: it was killed, or it crashed"
+        ),
+    }
+    let recovered = store.recover_jobs(store.job_workers())?;
+    for interruption in &recovered {
         let job = &interruption.job;
         match &interruption.requeued {
+            None if last_stop == LastStop::Unexpected => eprintln!(
+                "stage-select: job {} ({}): {}",
+                job.id,
+                job.kind.as_str(),
+                job.error.as_deref().unwrap_or_default()
+            ),
             Some(again) => eprintln!(
                 "stage-select: job {} was interrupted by a stop; queued again as job {}",
                 job.id, again.id
@@ -158,6 +175,11 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
                 job.id
             ),
         }
+    }
+    if store.jobs_held_since()?.is_some() {
+        eprintln!(
+            "stage-select: no job starts until you queue an interrupted one again or let jobs run, in the workbench"
+        );
     }
     for job in store.recover_romm_scans()? {
         eprintln!(
@@ -260,6 +282,12 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
                 .join("; ")
         );
     }
+    // But for the Jobs an unexpected stop cut off: they wait for the Operator, who may not be looking.
+    if last_stop == LastStop::Unexpected {
+        for interruption in &recovered {
+            notifier.job_changed(&interruption.job);
+        }
+    }
     let mut jobs = jobs::Jobs::new(notifier, romm_scan_timing.unwrap_or_default());
     jobs.calibration = calibration_limits.unwrap_or_default();
     let state = routes::AppState {
@@ -283,6 +311,8 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
             .into(),
     };
     let app = routes::router(state.clone(), Arc::new(auth), ui.as_deref());
+    // From here on, a stop that isn't recorded was unexpected. A start refused before this ran no Job.
+    state.store.record_start()?;
     Ok(Prepared {
         listener,
         app,
@@ -351,7 +381,8 @@ fn runtime() -> Result<tokio::runtime::Runtime, StartError> {
         .map_err(StartError::Runtime)
 }
 
-/// Runs the Service until SIGTERM or Ctrl-C. A Job still Running then is left for the next start to recover.
+/// Runs the Service until SIGTERM or Ctrl-C. A Job still Running then is left for the next start to recover: it is
+/// queued again after such a stop, and not after any other.
 pub fn run(settings: Settings) -> Result<(), StartError> {
     let prepared = prepare(settings)?;
     let addr = prepared.addr();
@@ -367,10 +398,23 @@ pub fn run(settings: Settings) -> Result<(), StartError> {
             () = stop_signal() => Ok(()),
         }
     });
+    if served.is_ok() {
+        record_clean_stop(&store);
+    }
     jobs.stop_romm_scans(&store);
     drop((jobs, store));
     runtime.shutdown_background();
     served.map_err(|e| StartError::Listen(addr, e))
+}
+
+/// Records that the Service was asked to stop, so that the next start queues the Jobs it cuts off again.
+fn record_clean_stop(store: &Store) {
+    if let Err(err) = store.record_clean_stop() {
+        eprintln!(
+            "stage-select: the stop wasn't recorded as a clean one, so the next start won't queue the jobs it cut off \
+             again: {err}"
+        );
+    }
 }
 
 async fn stop_signal() {
@@ -420,6 +464,7 @@ pub fn spawn(settings: Settings) -> Result<Handle, StartError> {
                 _ = stopped => {}
             }
         });
+        record_clean_stop(&store);
         // A RomM scan's task stops waiting at once; an Audit can't be stopped.
         jobs.stop_romm_scans(&store);
         drop((jobs, store));

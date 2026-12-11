@@ -1527,6 +1527,83 @@ fn starting_the_service_interrupts_a_job_left_running_and_runs_it_again() {
 }
 
 #[test]
+fn a_job_a_kill_cut_off_waits_for_you_to_queue_it_again() {
+    let env = Env::new();
+    let service = env.start();
+    let client = Client::new(&service);
+    client.upload("Test - System.dat", &env.dat());
+    client.add_set();
+    drop(service);
+    let cut_off = || {
+        // The Service starts, runs a Job and is killed.
+        let store = stage_select_store::Store::open(&env.store()).unwrap();
+        store.record_start().unwrap();
+        let workers = stage_select_store::Workers {
+            readers: 1,
+            hashers: 1,
+        };
+        let evidence = stage_select_api::AuditEvidence::Full;
+        let job = store
+            .enqueue_audit(SET, None, "Operator", workers, evidence)
+            .unwrap();
+        store.let_jobs_run().unwrap();
+        store.claim_job().unwrap();
+        job.id
+    };
+    let job = cut_off();
+
+    let service = env.start();
+    let client = Client::new(&service);
+    let interrupted: Job = client.json(&format!("/jobs/{job}"));
+    assert_eq!(interrupted.state, JobState::Interrupted);
+    assert!(interrupted.queue_again);
+    let status: stage_select_api::ServiceStatus = client.json("/status");
+    assert!(status.jobs_held_since.is_some());
+
+    let (mut events, _) = client.watch();
+    let mut response = client
+        .post(&format!("/jobs/{job}/requeue"))
+        .send_empty()
+        .unwrap();
+    assert_eq!(response.status(), 202);
+    let again: Job = response.body_mut().read_json().unwrap();
+    assert_eq!(again.requeued_from, Some(job));
+    let (name, data) = events.next_event();
+    let told: Job = serde_json::from_str(&data).unwrap();
+    assert_eq!(
+        (name.as_str(), told.id, told.queue_again),
+        ("state", job, false)
+    );
+    assert_eq!(client.follow(again.id).1.state, JobState::Succeeded);
+    let status: stage_select_api::ServiceStatus = client.json("/status");
+    assert_eq!(status.jobs_held_since, None);
+    let refused = client
+        .post(&format!("/jobs/{job}/requeue"))
+        .send_empty()
+        .unwrap();
+    assert_eq!(refused.status(), 409);
+    drop(events);
+    drop(service);
+
+    // Letting Jobs run starts the one that waited, queueing none again.
+    let job = cut_off();
+    let service = env.start();
+    let client = Client::new(&service);
+    let waiting: Job = client
+        .post("/source-sets/Test%20-%20System/stat-walks")
+        .send_empty()
+        .unwrap()
+        .body_mut()
+        .read_json()
+        .unwrap();
+    let released = client.post("/held-jobs/release").send_empty().unwrap();
+    assert_eq!(released.status(), 204);
+    assert_eq!(client.follow(waiting.id).1.state, JobState::Succeeded);
+    let interrupted: Job = client.json(&format!("/jobs/{job}"));
+    assert!(interrupted.queue_again);
+}
+
+#[test]
 fn every_watching_client_hears_that_the_settings_changed_without_their_secrets() {
     let env = Env::new();
     let service = stage_select_server::spawn(env.settings()).unwrap();

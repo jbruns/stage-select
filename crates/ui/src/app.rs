@@ -6,11 +6,12 @@ use leptos_router::{NavigateOptions, path};
 use leptos_use::storage::use_local_storage;
 use stage_select_api::ingest::IngestFolder;
 use stage_select_api::settings::{Pace, SettingsView};
-use stage_select_api::{Job, JobState};
+use stage_select_api::{Job, JobState, ServiceStatus};
 
 use crate::api;
 use crate::events::{Stream, provide_live, use_live};
 use crate::parts::icon::{Glyph, Svg};
+use crate::parts::message::{Message, MessageKind, Problem};
 use crate::parts::overlay::Tooltip;
 use crate::parts::status::StatusIcon;
 use crate::parts::theme::ThemeToggle;
@@ -50,6 +51,7 @@ pub fn App() -> impl IntoView {
                 <ThemeToggle />
             </header>
             <main id="main" tabindex="-1">
+                <JobsHeld />
                 <Routes fallback=|| view! { <NotFound /> }>
                     <Route path=path!("/") view=Home />
                     <Route path=path!("/welcome") view=Welcome />
@@ -190,6 +192,50 @@ fn NavLink(
             }}
         </A>
         </Tooltip>
+    }
+}
+
+/// Says on every page that no job starts, after the Service stopped unexpectedly, with the action that lets them.
+#[component]
+fn JobsHeld() -> impl IntoView {
+    let live = use_live();
+    let released = RwSignal::new(0u64);
+    let status = LocalResource::new(move || {
+        live.settled.track();
+        released.track();
+        api::get::<ServiceStatus>("/status")
+    });
+    let held = Memo::new(move |_| {
+        status
+            .get()
+            .and_then(Result::ok)
+            .is_some_and(|s| s.jobs_held_since.is_some())
+    });
+    let busy = RwSignal::new(false);
+    let problem = RwSignal::new(None::<String>);
+    let release = move |_| {
+        busy.set(true);
+        leptos::task::spawn_local(async move {
+            let done = api::post_empty("/held-jobs/release", &serde_json::json!({})).await;
+            busy.set(false);
+            problem.set(done.err());
+            released.update(|n| *n += 1);
+        });
+    };
+    view! {
+        <Show when=move || held.get()>
+            <Message kind=MessageKind::NOTICE>
+                <p>
+                    "The service stopped unexpectedly, so no job starts until you queue an "
+                    <A href="/activity?state=interrupted">"interrupted job"</A>
+                    " again or let the waiting jobs run. "
+                    <button type="button" disabled=move || busy.get() on:click=release>
+                        "Let jobs run"
+                    </button>
+                </p>
+            </Message>
+            {move || problem.get().map(|message| view! { <Problem message /> })}
+        </Show>
     }
 }
 

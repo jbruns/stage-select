@@ -41,6 +41,7 @@ mod romm_additions;
 pub mod roots;
 mod sbi_packs;
 mod selections;
+mod service;
 mod sets;
 pub mod settings;
 mod stale;
@@ -64,6 +65,7 @@ pub use jobs::Interruption;
 pub use plan_meter::PlanMeter;
 pub use sbi_packs::SBI_PACKS;
 pub use selections::SelectionInput;
+pub use service::LastStop;
 pub use stage_select_api::{
     AuditSummary, DatRevisionRecord, DeletedDatRevision, DeletionBlocker, DeletionBlockerKind,
     ImportOutcome, Job, JobState, LastVerified, SourceSetRecord, Workers,
