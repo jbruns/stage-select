@@ -419,6 +419,7 @@ mod tests {
             beneath: None,
             chd: None,
             disk: false,
+            whole: false,
         }];
         let how = crate::read::How {
             evidence: AuditEvidence::Incremental,
@@ -642,6 +643,7 @@ mod tests {
             beneath: None,
             chd: None,
             disk: false,
+            whole: false,
         }];
         let how = crate::read::How {
             evidence: AuditEvidence::Incremental,

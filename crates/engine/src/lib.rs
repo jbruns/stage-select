@@ -94,6 +94,10 @@ pub struct Placed<'a> {
     pub folder: &'a str,
     /// Each file, relative to the folder, with `/` separators.
     pub files: Vec<String>,
+    /// The stamp each of `files` had when the SHA-256 recorded of it was read. One not in it, or whose stamp is no
+    /// longer this, is read again even where an earlier read could be reused, and hashed whole ([`WholeFile`]) in
+    /// that read; but not by a quick inventory, which reads no more for it.
+    pub hashed: HashMap<String, FileStamp>,
     /// The pools of the folder's Root, as [`Options::pools`]; the Host's hash workers are the Source Set's.
     pub pools: Option<Pools<'a>>,
     /// Where the payload bytes read of it are counted: the Library Folder's Root's.
@@ -187,6 +191,18 @@ pub struct PayloadRead {
     /// For a ZIP archive, whether its central directory is TorrentZip's, read from the descriptor its payloads were
     /// read through; none for any other file, and for a read recorded before this was (#525).
     pub torrentzip: Option<bool>,
+    /// What the same pass found of the file whole, for a Placed file whose SHA-256 was not on record
+    /// ([`Placed::hashed`]); none for any other file, and for an earlier read.
+    pub whole: Option<WholeFile>,
+}
+
+/// What reading a Placed file found of it whole, beside its payloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholeFile {
+    /// The SHA-256 of all of it.
+    pub sha256: String,
+    /// Whether it is a structurally valid TorrentZip archive, its local headers checked as well as its directory.
+    pub torrentzip: bool,
 }
 
 /// Earlier payload reads an Audit may reuse, and where it records its own. Both are called from the reader
@@ -368,6 +384,7 @@ fn walk(
             beneath: None,
             chd: None,
             disk: false,
+            whole: false,
         });
     }
 
@@ -420,16 +437,19 @@ fn walk_placed(placed: &Placed) -> (Walked, Vec<Option<FileStamp>>) {
                         audit: placed.chd.clone(),
                     })
                 });
+                let stamp = metadata.and_then(|m| FileStamp::from_metadata(&m));
                 items.push(Item::File { rel: at.clone() });
                 files.push(ToRead {
                     path,
                     is_zip: is_zip && chd.is_none(),
                     rel: at,
                     beneath: Some(base.to_path_buf()),
+                    // A CHD is placed read, so always with its SHA-256, and its checks read it.
+                    whole: chd.is_none() && placed.hashed.get(rel).copied() != stamp,
                     chd,
                     disk: false,
                 });
-                stamps.push(metadata.and_then(|m| FileStamp::from_metadata(&m)));
+                stamps.push(stamp);
             }
         }
     }
@@ -595,6 +615,7 @@ pub fn read_again(
         beneath: Some(beneath.to_path_buf()),
         chd: None,
         disk: false,
+        whole: false,
     };
     let how = read::How {
         evidence: AuditEvidence::Full,

@@ -1,13 +1,14 @@
 //! Evidence Levels: Claim from a quick inventory, and Payload Evidence reused under the change test.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 
 use crate::common::*;
 use stage_select_engine::payload::Checksums;
 use stage_select_engine::{
-    AuditEvidence, EvidenceLevel, FileStamp, Finding, GameStatus, ONE_WORKER_EACH, Options,
-    PayloadRead, PayloadReads, Report, Reuse, audit_with,
+    AuditEvidence, ChdAudit, EvidenceLevel, FileStamp, Finding, GameStatus, ONE_WORKER_EACH,
+    Options, PayloadRead, PayloadReads, Placed, Report, Reuse, Workers, audit_with,
 };
 
 fn run(
@@ -148,6 +149,7 @@ fn set_with_a_stale_read(
                 header_rule: None,
                 disk: None,
                 torrentzip: None,
+                whole: None,
             },
         )],
         ..Reads::default()
@@ -224,6 +226,7 @@ fn a_quick_audit_reuses_an_unchanged_zips_payload_read_rather_than_claiming_it()
                 header_rule: None,
                 disk: None,
                 torrentzip: None,
+                whole: None,
             },
         )],
         ..Reads::default()
@@ -278,4 +281,138 @@ fn a_game_present_only_on_claim_evidence_names_its_claimed_roms() {
     assert_eq!(game("Breakout (USA)").claimed_roms, ["Breakout (USA).a26"]);
     let full = run(&dat, f.set.path(), AuditEvidence::Full, None);
     assert!(full.games.iter().all(|g| g.claimed_roms.is_empty()));
+}
+
+/// Records each read of `recorded`, waiting in each until as many as `meeting` are being made at once.
+struct Meeting {
+    meeting: std::sync::Barrier,
+    recorded: Mutex<BTreeMap<String, PayloadRead>>,
+}
+
+impl PayloadReads for Meeting {
+    fn prior(&self, _: &str) -> Option<PayloadRead> {
+        None
+    }
+
+    fn record(&self, path: &str, read: &PayloadRead) {
+        self.meeting.wait();
+        let mut recorded = self.recorded.lock().unwrap();
+        recorded.insert(path.to_owned(), read.clone());
+    }
+}
+
+/// Audits, as full, the files at `files`, below `root` in the Library Folder `atari`, as Placed Games' files whose
+/// SHA-256 is not on record, on `readers` readers that must all be at work at once; returns each one's read.
+fn read_placed(
+    dat: &Path,
+    set: &Path,
+    root: &Path,
+    files: &[&str],
+    readers: usize,
+) -> BTreeMap<String, PayloadRead> {
+    let reads = Meeting {
+        meeting: std::sync::Barrier::new(readers),
+        recorded: Mutex::default(),
+    };
+    let root = root.canonicalize().unwrap();
+    let placed = Placed {
+        id: 1,
+        root: &root,
+        folder: "atari",
+        files: files.iter().map(|f| (*f).to_owned()).collect(),
+        hashed: Default::default(),
+        pools: None,
+        tally: Default::default(),
+        chds: Vec::new(),
+        chd: ChdAudit {
+            chdman: Err("no placed game is a CHD".into()),
+            limits: Default::default(),
+            tmp: root.clone(),
+        },
+    };
+    let options = Options {
+        file: "test.dat".into(),
+        confine: None,
+        workers: Workers {
+            readers,
+            hashers: 1,
+        },
+        pools: None,
+        progress: None,
+        evidence: AuditEvidence::Full,
+        reads: Some(&reads),
+        tally: Default::default(),
+        placed: &[placed],
+    };
+    audit_with(dat, set, &options).unwrap();
+    reads.recorded.into_inner().unwrap()
+}
+
+/// The SHA-256 of the file at `path` whole, as an earlier read's checksums of it as one payload give it.
+fn sha256_of(path: &Path) -> String {
+    sums_of(&std::fs::read(path).unwrap()).sha256
+}
+
+/// Reverses the order in which the ZIP archive at `path`, of two members whose names are as long, lists them in its
+/// directory, leaving them where they lie.
+fn list_members_in_reverse(path: &Path) {
+    let mut zip = std::fs::read(path).unwrap();
+    let end = zip.len() - 22;
+    let field = |at: usize| u32::from_le_bytes(zip[at..at + 4].try_into().unwrap()) as usize;
+    let (size, at) = (field(end + 12), field(end + 16));
+    zip[at..at + size].rotate_left(size / 2);
+    std::fs::write(path, zip).unwrap();
+}
+
+#[test]
+fn placed_files_with_no_sha256_are_hashed_whole_as_their_payloads_are_read_by_every_reader_at_once()
+{
+    let (f, root) = (Fixture::new(), tempfile::tempdir().unwrap());
+    let (big, small) = (noise(1, 300_000), noise(2, 70_001));
+    let dat = f.dat(&[("Pong (USA)", vec![rom("a.bin", &big), rom("b.bin", &small)])]);
+    std::fs::create_dir(root.path().join("atari")).unwrap();
+    let at = |name: &str| root.path().join("atari").join(name);
+    let members: &[(&str, &[u8])] = &[("a.bin", &big), ("b.bin", &small)];
+    write_torrentzip(&at("torrent.zip"), members);
+    write_zip(&at("plain.zip"), members);
+    write_zip(&at("reversed.zip"), members);
+    list_members_in_reverse(&at("reversed.zip"));
+    write_file(&at("loose.bin"), &big);
+    let files = ["torrent.zip", "plain.zip", "reversed.zip", "loose.bin"];
+
+    let reads = read_placed(&dat, f.set.path(), root.path(), &files, files.len());
+
+    for file in files {
+        let read = &reads[&stage_select_api::storage::placed_path(1, file)];
+        let whole = read.whole.as_ref().unwrap();
+        assert_eq!(whole.sha256, sha256_of(&at(file)), "{file}");
+        assert_eq!(whole.torrentzip, file == "torrent.zip", "{file}");
+        assert_eq!(
+            read.members.last().unwrap().1.sha256,
+            match file {
+                "torrent.zip" | "plain.zip" => sums_of(&small).sha256,
+                _ => sums_of(&big).sha256,
+            }
+        );
+    }
+}
+
+#[test]
+fn a_placed_loose_file_with_a_header_is_hashed_whole_and_its_payload_without_it() {
+    let (f, root) = (Fixture::new(), tempfile::tempdir().unwrap());
+    let prg = noise(3, 100_000);
+    let mut dump = b"NES\x1a".to_vec();
+    dump.resize(16, 0x01);
+    dump.extend_from_slice(&prg);
+    let games = [("Zelda (USA)", vec![rom("Zelda (USA).nes", &prg)])];
+    let dat = write_dat_with_header(f.dat_dir.path(), "No-Intro_NES.xml", &games);
+    let path = root.path().join("atari/Zelda (USA).nes");
+    write_file(&path, &dump);
+
+    let reads = read_placed(&dat, f.set.path(), root.path(), &["Zelda (USA).nes"], 1);
+
+    let read = reads.values().next().unwrap();
+    assert_eq!(read.members[0].1.sha256, sums_of(&prg).sha256);
+    assert_eq!(read.members[0].1.header, Some(16));
+    assert_eq!(read.whole.as_ref().unwrap().sha256, sha256_of(&path));
 }

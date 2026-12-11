@@ -9,8 +9,9 @@ use rustix::fs::Stat;
 use stage_select_api::build::{FileStat, PlacedFile};
 use stage_select_api::paths::relative_path;
 use stage_select_api::storage::is_reserved_name;
-use stage_select_engine::FileStamp;
+use stage_select_engine::build::Probe;
 use stage_select_engine::meter::Tally;
+use stage_select_engine::{FileStamp, PayloadRead};
 
 use crate::beneath::resolve_beneath;
 use crate::builds::sha256_of;
@@ -76,6 +77,17 @@ pub(crate) fn unchanged(placed: &PlacedFile, st: &Stat) -> bool {
     file_stat(st) == placed.file
         && (identity.dev, identity.ino) == (placed.dev, placed.ino)
         && ctime_ns(st) == placed.ctime_ns
+}
+
+/// The Placed Game's file `placed`'s stamp, as recorded.
+pub(crate) fn recorded_stamp(placed: &PlacedFile) -> FileStamp {
+    FileStamp {
+        dev: placed.dev,
+        ino: placed.ino,
+        size: placed.file.size,
+        mtime_ns: placed.file.mtime_ns,
+        ctime_ns: placed.ctime_ns,
+    }
 }
 
 /// Records the Placed Game's file `path` in Library Folder `folder` as stamped `now` and read as `sha256`, while it is
@@ -761,16 +773,86 @@ fn read(dir: &FolderDir, rel: &str) -> Result<(Stat, String)> {
     Ok((st, sha256))
 }
 
-/// A Placed Game's file an Audit verified, every Entry of it Matched on Payload Evidence, whose record lacked what the
-/// Audit proved: as it was recorded, and as the Audit read it, with the SHA-256 of all of it then.
-pub(crate) struct Verified {
+/// A Placed Game's file an Audit read whole, its Placement lacking what that read proved: the path the Audit names it
+/// by, as it was recorded, and as the Audit read it, with the SHA-256 of all of it.
+pub(crate) struct Proven {
+    path: String,
     was: PlacedFile,
     stamp: FileStamp,
     sha256: String,
 }
 
+/// What an Audit's `read` of the Placed file at `path`, recorded as `was`, proves of it, where it was hashed whole.
+/// One whose stamp is still as recorded is the file placed, and its SHA-256 is proven where none was recorded. One
+/// whose stamp moved is proven as a check proves it ([`crate::checks::proven`]), against the ROMs it was placed as,
+/// not the Audit's DAT revision: a payload that matches is not enough, and a file whose other bytes changed stays as
+/// recorded, for a check to flag. With no SHA-256 recorded, its payloads prove it only when read under the Header
+/// Rule it was placed under.
+pub(crate) fn proven_by(
+    c: &Connection,
+    was: &PlacedFile,
+    path: &str,
+    read: &PayloadRead,
+) -> Result<Option<Proven>> {
+    let Some(whole) = &read.whole else {
+        return Ok(None);
+    };
+    if read.stamp != recorded_stamp(was) {
+        let roms = placed_as(c, was.library_folder, &was.path)?;
+        let placed_as = roms.as_ref().map(|(roms, loose)| crate::checks::PlacedAs {
+            roms,
+            loose: *loose,
+        });
+        if was.sha256.is_none() && placed_as.and_then(|p| p.header()) != read.header_rule {
+            return Ok(None);
+        }
+        let probe = Probe::of_read(read, whole);
+        if crate::checks::proven(was, &probe, placed_as).is_err() {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Proven {
+        path: path.to_owned(),
+        was: was.clone(),
+        stamp: read.stamp,
+        sha256: whole.sha256.clone(),
+    }))
+}
+
+/// Those of `proven` whose every Entry of `entries`, what the Audit found, is Matched on Payload Evidence, and that
+/// are still, in `folders`, as the Audit read them: what it refreshes their Placements with, so that a change of
+/// metadata alone, which an Audit reads again, leaves no Placed file a check can't prove. Reads no file.
+pub(crate) fn verified(
+    proven: Vec<Proven>,
+    entries: &[stage_select_engine::Entry],
+    folders: &PlacedFolders,
+) -> Vec<Proven> {
+    let mut of: std::collections::HashMap<&str, Vec<&stage_select_engine::Entry>> =
+        (proven.iter().map(|p| (p.path.as_str(), Vec::new()))).collect();
+    for entry in entries {
+        if let Some(of) = of.get_mut(entry.path.as_str()) {
+            of.push(entry);
+        }
+    }
+    let verified: std::collections::HashSet<String> = (of.into_iter())
+        .filter(|(_, entries)| read_matched(entries))
+        .map(|(path, _)| path.to_owned())
+        .collect();
+    (proven.into_iter())
+        .filter(|p| verified.contains(&p.path) && as_read(folders, p))
+        .collect()
+}
+
+/// Whether the Placed file `p` is still, in its Library Folder as `folders` opened it, as it was read.
+fn as_read(folders: &PlacedFolders, p: &Proven) -> bool {
+    (folders.get(&p.was.library_folder))
+        .and_then(Option::as_ref)
+        .and_then(|dir| dir.stat(&p.was.path).ok().flatten())
+        .is_some_and(|st| stamp_of(&st) == p.stamp)
+}
+
 /// Records each of `verified` as the Audit read it, while it is still recorded as it was.
-pub(crate) fn refresh_verified(tx: &Transaction, verified: &[Verified]) -> Result<()> {
+pub(crate) fn refresh_verified(tx: &Transaction, verified: &[Proven]) -> Result<()> {
     for v in verified {
         restamp(
             tx,
@@ -807,7 +889,7 @@ pub(crate) fn placed_as(
 
 /// The Library Folders holding Source Set `set`'s Placed Games, each opened where it is registered; none for one that
 /// can't be.
-pub(crate) type PlacedFolders = std::collections::HashMap<i64, Option<(FolderDir, String)>>;
+pub(crate) type PlacedFolders = std::collections::HashMap<i64, Option<FolderDir>>;
 
 impl Store {
     /// The Library Folders holding Source Set `set`'s Placed Games, opened, as [`PlacedFolders`] says.
@@ -821,7 +903,7 @@ impl Store {
             }
             let row = self.read(|c| folder_by_id(c, p.library_folder))?;
             let dir = open_folder(roots, &row.root, &row.path).ok();
-            out.insert(p.library_folder, dir.map(|d| (d, row.root)));
+            out.insert(p.library_folder, dir);
         }
         Ok(out)
     }
@@ -833,7 +915,7 @@ pub(crate) fn gone(folders: &PlacedFolders, f: &PlacedFile) -> bool {
     folders
         .get(&f.library_folder)
         .and_then(Option::as_ref)
-        .is_some_and(|(dir, _)| matches!(dir.stat(&f.path), Ok(None)))
+        .is_some_and(|dir| matches!(dir.stat(&f.path), Ok(None)))
 }
 
 /// Ends the Placement of each of Source Set `set`'s Placed Games that its Audit `audit`, which found `report`, found
@@ -996,100 +1078,6 @@ pub(crate) fn read_matched(entries: &[&stage_select_engine::Entry]) -> bool {
                     .as_ref()
                     .is_some_and(|ev| ev.level == stage_select_engine::EvidenceLevel::Payload)
         })
-}
-
-/// The regular file `rel` in `dir` read whole, its payloads' checksums leaving out the Header `rule` finds, only while
-/// it is stamped `stamp`, before and after; none when it isn't, or can't be read. What it reads is counted to `tally`.
-fn probe_stamped(
-    dir: &FolderDir,
-    rel: &str,
-    stamp: &FileStamp,
-    rule: Option<stage_select_engine::HeaderRule>,
-    tally: &Tally,
-) -> Option<stage_select_engine::build::Probe> {
-    let file = dir.open_file(rel).ok()?;
-    let held = |file: &std::fs::File| {
-        rustix::fs::fstat(file).is_ok_and(|st| stamp_of(&st) == *stamp)
-            && dir
-                .stat(rel)
-                .ok()
-                .flatten()
-                .is_some_and(|st| stamp_of(&st) == *stamp)
-    };
-    if !held(&file) {
-        return None;
-    }
-    let probe = stage_select_engine::build::probe_under(&file, rule, tally).ok()?;
-    held(&file).then_some(probe)
-}
-
-impl Store {
-    /// The Placed Games' files of Source Set `set` that its Audit `audit`, which found `entries`, verified, and whose
-    /// records lack what it proved, as [`Verified`] says: what the Audit refreshes their Placements with, so that a
-    /// change of metadata alone, which an Audit reads again, leaves no Placed file a check can't prove. Each is read
-    /// again whole, only while it is still as the Audit read it, before and after, through the descriptor it is read
-    /// by, counted to `tally`, so that the SHA-256 recorded is of the file as stamped. One whose stamp is still as
-    /// recorded is the file placed, and its SHA-256 is recorded where none was. One whose stamp moved is proven as a
-    /// check proves it ([`crate::checks::proven`]), against the ROMs it was placed as, not the Audit's DAT revision: a
-    /// payload that matches is not enough, and a file whose other bytes changed stays as recorded, for a check to
-    /// flag. A CHD's Placement is left to its checks.
-    pub(crate) fn verified_placements(
-        &self,
-        (set, audit): (i64, i64),
-        entries: &[stage_select_engine::Entry],
-        folders: &PlacedFolders,
-        tally: impl Fn(&str) -> Tally,
-    ) -> Result<Vec<Verified>> {
-        let placed = self.read(|c| placed_files_of(c, set))?;
-        let mut verified = Vec::new();
-        for was in placed.into_iter().filter(|p| !p.chd) {
-            let path = stage_select_api::storage::placed_path(was.library_folder, &was.path);
-            let of: Vec<&stage_select_engine::Entry> =
-                entries.iter().filter(|e| e.path == path).collect();
-            if !read_matched(&of) {
-                continue;
-            }
-            let Some(stamp) = self.read(|c| stamp_at(c, "audit_stamps", audit, &path))? else {
-                continue;
-            };
-            let recorded = FileStamp {
-                dev: was.dev,
-                ino: was.ino,
-                size: was.file.size,
-                mtime_ns: was.file.mtime_ns,
-                ctime_ns: was.ctime_ns,
-            };
-            let unchanged = stamp == recorded;
-            if unchanged && was.sha256.is_some() {
-                continue;
-            }
-            let Some(Some((dir, root))) = folders.get(&was.library_folder) else {
-                continue;
-            };
-            let roms = self.read(|c| placed_as(c, was.library_folder, &was.path))?;
-            let placed_as = roms.as_ref().map(|(roms, loose)| crate::checks::PlacedAs {
-                roms,
-                loose: *loose,
-            });
-            let tally = tally(root);
-            let rule = placed_as.and_then(|p| p.header());
-            let Some(probe) = probe_stamped(dir, &was.path, &stamp, rule, &tally) else {
-                continue;
-            };
-            let proof = match unchanged {
-                true => Ok(()),
-                false => crate::checks::proven(&was, &probe, placed_as),
-            };
-            if proof.is_ok() {
-                verified.push(Verified {
-                    was,
-                    stamp,
-                    sha256: probe.sha256,
-                });
-            }
-        }
-        Ok(verified)
-    }
 }
 
 /// The Library Folders an Audit of Source Set `set` reads besides its own folder, or is to: the one holding its

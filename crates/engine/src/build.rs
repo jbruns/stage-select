@@ -1040,6 +1040,25 @@ pub struct Probe {
     pub header_rule: Option<HeaderRule>,
 }
 
+impl Probe {
+    /// What an Audit's `read`, which found the file to be `whole`, says of it as a probe of it would.
+    pub fn of_read(read: &crate::PayloadRead, whole: &crate::WholeFile) -> Probe {
+        let payload =
+            |(name, sums): &(Option<String>, Checksums)| Payload::new(name.clone(), sums.clone());
+        Probe {
+            sha256: whole.sha256.clone(),
+            size: read.stamp.size,
+            // Only a ZIP archive's read says whether it is TorrentZip.
+            zip: read.torrentzip.is_some(),
+            torrentzip: whole.torrentzip,
+            sevenz: false,
+            payloads: read.members.iter().map(payload).collect(),
+            error: None,
+            header_rule: read.header_rule,
+        }
+    }
+}
+
 pub(crate) fn hash_all(file: &mut impl Read) -> io::Result<Checksums> {
     hash_under(None, file)
 }
