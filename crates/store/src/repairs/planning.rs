@@ -1544,7 +1544,10 @@ fn fills_disks(dat: &Dat, c: &FillCandidate) -> bool {
 /// when it was assessed (ADR 0026, ADR 0035): moved as it is into a family's folder, `<parent>/<disk>.chd`, that of the
 /// furthest of its ancestors that lists it, its parent or its BIOS, under that one's name for it. A file there that
 /// holds nothing of it, such as a delta or an older CHD, is kept aside for it; one the Audit didn't read as it is now
-/// leaves it as it is. Returns each Game a missing Disk no item holds leaves Incomplete, with what would fill it.
+/// leaves it as it is. One Ingest Folder item may fill several Disks, each its own plan item: every fill from it but
+/// the last copies it ([`leave_for_later_fills`]). Each Ingest Folder item a Disk is filled from goes into `used`, so
+/// that no Game's fill reads it too, and each that would fill a Disk left as it is into `held_back`.
+/// Returns each Game a missing Disk no item holds leaves Incomplete, with what would fill it.
 #[allow(clippy::too_many_arguments)]
 fn disk_fills<'p>(
     i: &Inputs,
@@ -1552,6 +1555,7 @@ fn disk_fills<'p>(
     usable: &BTreeMap<&'p str, Usable>,
     left_conflicts: &BTreeSet<&str>,
     used: &mut BTreeSet<i64>,
+    held_back: &mut BTreeSet<i64>,
     referenced: &mut BTreeSet<&'p str>,
     proposed: &mut Vec<Proposed>,
     notes: &mut Vec<String>,
@@ -1559,8 +1563,8 @@ fn disk_fills<'p>(
     let mut left = Vec::new();
     for (target, disks) in missing_disks(i.report, i.dat, i.covers) {
         let disks = &disks;
-        let Some(candidate) = (i.candidates.iter())
-            .position(|c| !used.contains(&c.item.id) && holds_disk(i.dat, c, disks))
+        // An item already filling another Disk may fill this one too, as a Disk's item is never a Game's.
+        let Some(candidate) = (i.candidates.iter()).position(|c| holds_disk(i.dat, c, disks))
         else {
             // Nothing holds it: each Game it leaves Incomplete says so, and what would fill it.
             add_left(&mut left, disk_reasons(looked, disks));
@@ -1584,6 +1588,7 @@ fn disk_fills<'p>(
                         "{target} is left as it is: it holds a conflicting entry you chose to leave; choose to keep \
                          that entry aside to fill it"
                     ));
+                    held_back.insert(c.item.id);
                     continue;
                 }
                 None => {
@@ -1592,6 +1597,7 @@ fn disk_fills<'p>(
                          {} in ingest folder {}",
                         c.item.name, c.root
                     ));
+                    held_back.insert(c.item.id);
                     continue;
                 }
             }
@@ -2214,6 +2220,8 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
 
     let (mut stays_zip, mut arcade_zip) = (0, 0);
     let mut used_candidates: BTreeSet<i64> = BTreeSet::new();
+    // Each Ingest Folder item a Disk left as it is would be filled from, which stays where it is for that Disk.
+    let mut held_back: BTreeSet<i64> = BTreeSet::new();
     // A file holding a Disk stays where it is, whatever else a repair does: it is never kept aside as holding nothing a
     // Game needs, since no repair writes a Disk anywhere else (ADR 0026).
     referenced.extend(by_path.iter().filter_map(|(path, entries)| {
@@ -2234,6 +2242,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
         &usable,
         &left_conflicts,
         &mut used_candidates,
+        &mut held_back,
         &mut referenced,
         &mut proposed,
         &mut notes,
@@ -3464,7 +3473,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
         // An item that would keep aside a copy of a ROM before the only write that covers it is left too, unless a
         // file that stays holds one.
         let lost = lost.map(|n| (n, ONLY_COPY)).or_else(|| {
-            let (_, ungated) = steps_of(i, &proposed);
+            let (_, ungated) = steps_of(i, &proposed, &held_back);
             let waits = ungated
                 .into_iter()
                 .find(|u| !preserved.stays_beside(&u.path, &u.rom))?;
@@ -3715,7 +3724,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
             if arcade_zip == 1 { "s" } else { "" },
         ));
     }
-    let (steps, ungated) = steps_of(i, &proposed);
+    let (steps, ungated) = steps_of(i, &proposed, &held_back);
     let preserved = Preserved::of(i, &proposed, &dat_roms, &held, &scopes);
     let ungated: Vec<String> = (ungated.into_iter())
         .filter(|u| !preserved.stays_beside(&u.path, &u.rom))
@@ -3767,11 +3776,34 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
 /// Storage Policy deletes originals, the Delete of each original, so that a folder being converted holds at most one
 /// converted Game more than it did at any time. With the steps, each Keep that can't wait for the write that covers a
 /// ROM it keeps aside ([`Ungated`]).
-fn steps_of(i: &Inputs, proposed: &[Proposed]) -> (Vec<PlannedStep>, Vec<Ungated>) {
+fn steps_of(
+    i: &Inputs,
+    proposed: &[Proposed],
+    held_back: &BTreeSet<i64>,
+) -> (Vec<PlannedStep>, Vec<Ungated>) {
     let applied: Vec<&Proposed> = proposed
         .iter()
         .filter(|p| p.item.chosen != RepairChoice::Leave)
         .collect();
+    // Each Ingest Folder item a fill left as it is reads, which stays where it is for it.
+    let mut stays = held_back.clone();
+    for p in proposed
+        .iter()
+        .filter(|p| p.item.chosen == RepairChoice::Leave)
+    {
+        match &p.proposal {
+            Some(Proposal::Fill { candidate }) => {
+                stays.insert(i.candidates[*candidate].item.id);
+            }
+            Some(Proposal::Folder { parts }) => {
+                stays.extend(parts.iter().filter_map(|part| match part {
+                    Part::Fill { candidate, .. } => Some(i.candidates[*candidate].item.id),
+                    _ => None,
+                }));
+            }
+            _ => {}
+        }
+    }
     let touches = |p: &Proposed| -> BTreeSet<String> {
         let mut paths: BTreeSet<String> =
             p.displaces.iter().map(|(path, _)| path.clone()).collect();
@@ -4099,6 +4131,7 @@ fn steps_of(i: &Inputs, proposed: &[Proposed]) -> (Vec<PlannedStep>, Vec<Ungated
             needs.extend(more);
         }
     }
+    leave_for_later_fills(&mut steps, stays);
     (steps, ungated)
 }
 
@@ -4280,7 +4313,7 @@ fn writes_of(i: &Inputs, p: &Proposed) -> Writes {
             writes.fills.push(fill_of(i, p, &i.candidates[*candidate]));
         }
         Some(Proposal::Folder { parts }) => {
-            for (n, part) in parts.iter().enumerate() {
+            for part in parts {
                 match part {
                     Part::Build { target, rom } => writes.builds.push((
                         target.clone(),
@@ -4294,16 +4327,11 @@ fn writes_of(i: &Inputs, p: &Proposed) -> Writes {
                         rom,
                         candidate,
                     } => {
-                        // Each file but the last written from one item leaves the item in place.
-                        let leave = parts[n + 1..].iter().any(
-                            |later| matches!(later, Part::Fill { candidate: c, .. } if c == candidate),
-                        );
                         writes.fills.push(folder_fill_of(
                             p,
                             target,
                             rom,
                             &i.candidates[*candidate],
-                            leave,
                         ));
                     }
                 }
@@ -4403,15 +4431,8 @@ fn fill_of(i: &Inputs, p: &Proposed, c: &FillCandidate) -> PlannedStep {
     }
 }
 
-/// The Fill step of `p` that writes `target`, a file of a loose folder, as `rom` from ingest candidate `c`; `leave`
-/// leaves the item in place for a later Fill step.
-fn folder_fill_of(
-    p: &Proposed,
-    target: &str,
-    rom: &ExpectedRom,
-    c: &FillCandidate,
-    leave: bool,
-) -> PlannedStep {
+/// The Fill step of `p` that writes `target`, a file of a loose folder, as `rom` from ingest candidate `c`.
+fn folder_fill_of(p: &Proposed, target: &str, rom: &ExpectedRom, c: &FillCandidate) -> PlannedStep {
     let member = c
         .matched
         .roms
@@ -4437,8 +4458,22 @@ fn folder_fill_of(
             }],
             exact,
             loose: true,
-            leave,
+            leave: false,
         },
+    }
+}
+
+/// Marks every Fill step of `steps` that reads an Ingest Folder item a later Fill step reads too, or one of `stays`, as
+/// leaving it in place: each but the last copies it, and the last moves it, unless a fill left as it is reads it too,
+/// when every one copies it and it stays for that fill. Worked out over every plan item, whichever plan item each step
+/// is of, so that leaving one plan item never moves the Ingest Folder item away before another's copy reads it, nor
+/// away from a fill the Operator left. The Fill steps are built with `leave` unset, for this to set.
+fn leave_for_later_fills(steps: &mut [PlannedStep], stays: BTreeSet<i64>) {
+    let mut later = stays;
+    for s in steps.iter_mut().rev() {
+        if let RepairStep::Fill { item, leave, .. } = &mut s.step {
+            *leave = !later.insert(*item);
+        }
     }
 }
 

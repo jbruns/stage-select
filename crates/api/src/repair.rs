@@ -204,8 +204,9 @@ pub enum RepairStep {
         /// Written as a loose file, its one ROM, rather than a TorrentZip.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         loose: bool,
-        /// The item is left where it is once this file is written: a ZIP more files of a loose folder are extracted
-        /// from, by later Fill steps, the last of which disposes of it.
+        /// The item is left where it is once this file is written, as another Fill step reads it too, such as a ZIP
+        /// more files of a loose folder are extracted from, or a CHD more Disks are copied from. The last of them moves
+        /// it, unless a fill from it is left, when every one copies it and it stays for that one.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         leave: bool,
     },
@@ -349,7 +350,8 @@ pub enum Fill {
     ImportCuePack,
     /// A `.cue` sheet that no cue pack imported for the DAT holds: another cue pack, or an Ingest Folder item.
     NotInCuePacks,
-    /// A MAME Disk (ADR 0026): its CHD, in a folder named for the Game, added to an Ingest Folder.
+    /// A MAME Disk (ADR 0026): its CHD, in a folder named for the Game, added to an Ingest Folder, as a file of its
+    /// own rather than in an archive.
     IngestDisk,
     /// A ROM of a clone its parent's merged ZIP holds: a file holding the clone, added to the Source Set and audited,
     /// which a repair merges in. No Ingest Folder item fills a clone of a merged set.
@@ -421,8 +423,10 @@ impl LeftIncomplete {
                 "Add an item holding {} to an ingest folder. {SCAN}.",
                 self.game
             ),
+            // A scan matches a Disk by its CHD's header alone, and never opens a CHD inside a ZIP or 7z.
             Fill::IngestDisk => format!(
-                "Add a folder named {} holding its CHD to an ingest folder. {SCAN}.",
+                "Add a folder named {} holding its CHD to an ingest folder. Put the CHD itself in the folder, \
+                 extracted from any ZIP or 7z: a scan reads only a CHD on its own. {SCAN}.",
                 self.game
             ),
             Fill::SourceSetFile => format!(
@@ -706,7 +710,9 @@ mod tests {
         );
         assert_eq!(
             q.fill_line(Fill::IngestDisk),
-            "Add a folder named blaster holding its CHD to an ingest folder. Then choose Scan now on that ingest folder, and plan again once the item shows Matches source set."
+            "Add a folder named blaster holding its CHD to an ingest folder. Put the CHD itself in the folder, \
+             extracted from any ZIP or 7z: a scan reads only a CHD on its own. Then choose Scan now on that ingest \
+             folder, and plan again once the item shows Matches source set."
         );
     }
 

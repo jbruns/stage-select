@@ -100,8 +100,9 @@ pub(crate) struct Move<'a> {
     pub exact: Option<ExpectedRom>,
     /// Whether the one ROM of `repack` is written as a loose file, extracted from its ZIP, rather than a TorrentZip.
     pub loose: bool,
-    /// Whether the original is left where it is once the copy is published, and its item still to move: a ZIP, or a
-    /// loose file, that several ROMs of a loose folder are written from, one move each, until the last disposes of it.
+    /// Whether the original is left where it is once the copy is published, and its item still to move: an item that
+    /// several Fill steps of a repair read, such as a ZIP several ROMs of a loose folder are extracted from, or a CHD
+    /// several Disks are, one move each. The last moves it, unless a fill from it was left, or failed, when it stays.
     pub leave: bool,
 }
 
@@ -583,9 +584,9 @@ impl Store {
                     },
                 };
                 // Only a rename proven to stay on one mount, from the folder the item is in to the one it goes
-                // into, is made as one.
+                // into, is made as one; an item a later move still reads is copied.
                 let proven = crate::folder_dir::Renames::new(&src, dest).proven(mv.name, name);
-                if proven && !force_copy() && !self.across_filesystems(None) {
+                if proven && !mv.leave && !force_copy() && !self.across_filesystems(None) {
                     "rename"
                 } else {
                     "copy"
@@ -878,7 +879,7 @@ impl Store {
     }
 
     /// Records move `m` done once its copy is published, leaving its original, and its item, as they are: another
-    /// move of the same item disposes of it.
+    /// move of the same item disposes of it, if one does.
     fn finish_left(&self, m: &MoveRow, dest_sha256: Option<String>) -> Outcome {
         self.write(|tx| {
             tx.execute(
@@ -2566,7 +2567,7 @@ pub(crate) fn insert_move(tx: &Transaction, mv: &Move, kind: &str) -> Result<i64
                 mv.exact.as_ref().map(to_json),
                 now(),
                 mv.loose && mv.repack.is_some(),
-                mv.leave && mv.repack.is_some()
+                mv.leave
             ],
         )?;
     Ok(tx.last_insert_rowid())
