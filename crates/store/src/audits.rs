@@ -519,7 +519,7 @@ pub(crate) fn read_of(
         .map(|(_, sums)| Payload::read(sums))
 }
 
-fn corrupt(what: impl std::fmt::Display) -> Error {
+pub(crate) fn corrupt(what: impl std::fmt::Display) -> Error {
     Error::Io(format!("unexpected stored value: {what}"))
 }
 
@@ -1284,7 +1284,8 @@ impl Store {
                 chd: p.chd.clone(),
             })
             .collect();
-        let report = stage_select_engine::audit_with(
+        #[cfg_attr(not(feature = "test-seams"), allow(unused_mut))]
+        let mut report = stage_select_engine::audit_with(
             &blob,
             &running.resolved.path,
             &Options {
@@ -1301,6 +1302,8 @@ impl Store {
                 placed: &placed,
             },
         )?;
+        #[cfg(feature = "test-seams")]
+        crate::amend_report(&mut report);
         let proven = (reads.proven.into_inner()).unwrap_or_else(PoisonError::into_inner);
         if let Some(err) = reads
             .error
@@ -1513,18 +1516,18 @@ impl Store {
                     };
                     rom.map(|rom| match (rom.disk, claim) {
                         (true, _) => Payload::Disk {
-                            sha1: rom.sha1.unwrap_or_default(),
+                            sha1: rom.sha1.map(String::from).unwrap_or_default(),
                         },
                         (false, true) => Payload::Claim {
                             size: rom.size,
-                            crc: rom.crc.unwrap_or_default(),
+                            crc: rom.crc.map(String::from).unwrap_or_default(),
                         },
                         (false, false) => Payload::Read {
                             size: rom.size,
-                            crc: rom.crc,
-                            md5: rom.md5,
-                            sha1: rom.sha1,
-                            sha256: rom.sha256,
+                            crc: rom.crc.map(String::from),
+                            md5: rom.md5.map(String::from),
+                            sha1: rom.sha1.map(String::from),
+                            sha256: rom.sha256.map(String::from),
                         },
                     })
                 }

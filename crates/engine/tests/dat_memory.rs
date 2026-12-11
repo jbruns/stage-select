@@ -1,5 +1,5 @@
 //! Reading a DAT holds the parsed DAT, never the file's bytes beside it (#487): the most memory held while a ListXML
-//! of MAME's size class is read stays near what the parsed DAT keeps. A test binary of its own, so that its counting
+//! of MAME's size class is read stays near what the parsed DAT keeps, under half the file's size (#490). A test binary of its own, so that its counting
 //! allocator sees no other test binary's allocations.
 
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -52,5 +52,11 @@ fn reading_a_listxml_holds_the_parsed_dat_and_not_the_file() {
     assert!(
         peak < kept + size / 4,
         "{peak} bytes held at most, {kept} kept, for a {size}-byte ListXML"
+    );
+    // The parsed DAT holds each string it repeats once, and no room it doesn't use (#490): it took three quarters of
+    // the file's size when it held each where it is used.
+    assert!(
+        peak < size / 2,
+        "{peak} bytes held at most for a {size}-byte ListXML"
     );
 }

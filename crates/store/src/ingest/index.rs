@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
-use stage_select_engine::dat::{Dat, DumpStatus, Rom};
+use stage_select_engine::dat::{Dat, DumpStatus, Rom, Text};
 
 use super::extension;
 use crate::{Result, Store};
@@ -23,13 +23,13 @@ pub(crate) fn record(c: &Connection, revision: i64, dat: &Dat) -> Result<()> {
         "INSERT INTO ingest_index_games (revision_id, game, name, parent, romof) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
     for (g, name) in dat.games.iter().enumerate() {
-        let link = |name: Option<&String>| name.and_then(|n| dat.game_index(n)).map(|i| i as i64);
+        let link = |name: Option<&str>| name.and_then(|n| dat.game_index(n)).map(|i| i as i64);
         game.execute(params![
             revision,
             g as i64,
             name,
-            link(dat.cloneof[g].as_ref()),
-            link(dat.machines[g].romof.as_ref())
+            link(dat.cloneof[g].as_deref()),
+            link(dat.machines[g].romof.as_deref())
         ])?;
     }
     let mut rom = c.prepare(
@@ -48,12 +48,12 @@ pub(crate) fn record(c: &Connection, revision: i64, dat: &Dat) -> Result<()> {
             revision,
             r as i64,
             listed.game as i64,
-            listed.name,
+            listed.name.as_str(),
             listed.size as i64,
-            listed.crc,
-            listed.md5,
-            listed.sha1,
-            listed.sha256,
+            listed.crc.as_deref(),
+            listed.md5.as_deref(),
+            listed.sha1.as_deref(),
+            listed.sha256.as_deref(),
             listed.needed(),
             listed.disk
         ])?;
@@ -168,14 +168,17 @@ const GAME: &str =
 
 /// A ROM or Disk of an Ingest index, as its DAT lists it, beside what the index leaves out: its `merge=` and status.
 fn rom_from_row(r: &rusqlite::Row) -> rusqlite::Result<Rom> {
+    let text = |i: usize| -> rusqlite::Result<Option<Text>> {
+        Ok(r.get::<_, Option<String>>(i)?.map(Text::from))
+    };
     Ok(Rom {
         game: r.get::<_, i64>(0)? as usize,
-        name: r.get(1)?,
+        name: r.get::<_, String>(1)?.into(),
         size: r.get::<_, i64>(2)? as u64,
-        crc: r.get(3)?,
-        md5: r.get(4)?,
-        sha1: r.get(5)?,
-        sha256: r.get(6)?,
+        crc: text(3)?,
+        md5: text(4)?,
+        sha1: text(5)?,
+        sha256: text(6)?,
         merge: None,
         // A nodump ROM is never indexed; a bad dump matches as a good one does.
         status: DumpStatus::Good,

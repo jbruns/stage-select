@@ -656,14 +656,14 @@ fn filter(
     if let Some(controls) = &m.controls {
         if let Some(kind) = controls
             .iter()
-            .find(|k| settings.forbid_controls.contains(*k))
+            .find(|k| settings.forbid_controls.contains(k.as_str()))
         {
             return drop("controls", "controls", format!("it has {kind} controls"));
         }
         if !settings.require_controls.is_empty()
             && !controls
                 .iter()
-                .any(|k| settings.require_controls.contains(k))
+                .any(|k| settings.require_controls.contains(k.as_str()))
         {
             let wanted: Vec<&str> = settings
                 .require_controls

@@ -71,18 +71,15 @@ fn a_listxml_machine_names_its_family_its_devices_its_samples_and_its_driver_sou
     assert_eq!(blaster.source_file.as_deref(), Some("acme/blaster.cpp"));
     assert_eq!(
         blaster.device_refs.as_deref(),
-        Some(&["acmesnd".to_string(), "z80".into()][..])
+        Some(&["acmesnd".into(), "z80".into()][..])
     );
     assert_eq!(blaster.sample_of.as_deref(), Some("blaster"));
     assert_eq!(
         blaster.samples.as_deref(),
-        Some(&["laser".to_string(), "boom".into()][..])
+        Some(&["laser".into(), "boom".into()][..])
     );
     let acmesnd = &dat.machines[index(&dat, "acmesnd")];
-    assert_eq!(
-        acmesnd.device_refs.as_deref(),
-        Some(&["z80".to_string()][..])
-    );
+    assert_eq!(acmesnd.device_refs.as_deref(), Some(&["z80".into()][..]));
     assert_eq!(
         acmesnd.samples.as_deref(),
         Some(&[][..]),

@@ -5,12 +5,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::dat::{Dat, DumpStatus, Rom};
+use crate::dat::{Dat, DumpStatus, Rom, Text};
 use crate::payload::Checksums;
 use crate::{Entry, EvidenceLevel, Finding, entry_name};
 
 /// What an Entry's payload is, as far as an Audit's Evidence and the ROMs the Entry lists tell it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Payload {
     /// Read: its size, with each checksum known, lowercase.
     Read {
@@ -50,9 +50,9 @@ impl Payload {
         let Some(first) = listed.first() else {
             return read;
         };
-        let lower = |s: &Option<String>| s.as_ref().map(|s| s.to_ascii_lowercase());
+        let lower = |s: &Option<Text>| s.as_ref().map(|s| s.to_ascii_lowercase());
         // The first ROM listed that gives each checksum: every ROM listed agrees with the payload on each it gives.
-        let given = |of: fn(&Rom) -> &Option<String>| listed.iter().find_map(|r| lower(of(r)));
+        let given = |of: fn(&Rom) -> &Option<Text>| listed.iter().find_map(|r| lower(of(r)));
         if first.disk {
             return given(|r| &r.sha1).map(|sha1| Payload::Disk { sha1 });
         }
@@ -77,7 +77,7 @@ impl Payload {
     pub fn is(&self, rom: &Rom) -> bool {
         #[cfg(feature = "test-seams")]
         CHECKS.with(|n| n.set(n.get() + 1));
-        let same = |ours: &Option<String>, its: &Option<String>| match (ours, its) {
+        let same = |ours: &Option<String>, its: &Option<Text>| match (ours, its) {
             (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
             _ => true,
         };
@@ -154,12 +154,6 @@ fn listed<'d>(dat: &'d Dat, entry: &Entry) -> Vec<&'d Rom> {
     listed
 }
 
-/// The ROMs of Game `g`, by their indices: a DAT lists each Game's ROMs together, in the order of its Games.
-fn roms_of_game(dat: &Dat, g: usize) -> std::ops::Range<usize> {
-    let roms = &dat.roms;
-    roms.partition_point(|rom| rom.game < g)..roms.partition_point(|rom| rom.game <= g)
-}
-
 #[cfg(feature = "test-seams")]
 thread_local! {
     /// How many times [`Payload::is`] has run on this thread.
@@ -190,7 +184,7 @@ pub fn roms_named<'d>(
 ) -> impl Iterator<Item = usize> + 'd {
     // Whichever is fewer: the ROMs with the name, or the Game's.
     let named = dat.roms_named(name);
-    let of_game = dat.game_index(game).map(|g| roms_of_game(dat, g));
+    let of_game = dat.game_index(game).map(|g| dat.roms_of_game(g));
     let (by_name, by_game) = match of_game {
         Some(of_game) if of_game.len() < named.len() => (None, Some(of_game)),
         Some(_) => (Some(named), None),
@@ -205,20 +199,41 @@ pub fn roms_named<'d>(
 /// Whether `entry`, whose payload is `payload`, holds ROM `rom` of `dat` as the Audit matched it: its payload is the
 /// ROM's and, for a Matched Entry, it has the ROM's name, as a Matched Entry is the ROMs with its name and payload.
 pub fn holds(entry: &Entry, payload: &Payload, rom: &Rom) -> bool {
-    (entry.finding != Finding::Matched
-        || entry_name(&entry.path, entry.member.as_deref()) == rom.name)
-        && payload.is(rom)
+    holds_under(
+        name_held_under(entry.finding, &entry.path, entry.member.as_deref()),
+        payload,
+        rom,
+    )
+}
+
+/// The name an Entry holds ROMs under alone, its own, when it is Matched; none for any other, which holds a ROM
+/// whatever its name.
+pub fn name_held_under<'e>(
+    finding: Finding,
+    path: &'e str,
+    member: Option<&'e str>,
+) -> Option<&'e str> {
+    (finding == Finding::Matched).then(|| entry_name(path, member))
+}
+
+/// Whether an Entry whose payload is `payload` holds ROM `rom`, as [`holds`] says, where it holds ROMs under `name`
+/// alone ([`name_held_under`]).
+pub fn holds_under(name: Option<&str>, payload: &Payload, rom: &Rom) -> bool {
+    name.is_none_or(|name| name == rom.name) && payload.is(rom)
 }
 
 /// Every ROM of `dat` that `entry`, whose payload is `payload`, holds ([`holds`]), in the order an Audit that listed
 /// them all listed them: a Matched Entry's in the order the DAT gives the ROMs with its name, any other's in the order
 /// its payload's size and CRC32, or SHA-1 for a Disk, find them.
 pub fn roms_of(dat: &Dat, entry: &Entry, payload: &Payload) -> Vec<usize> {
-    let found: Vec<usize> = match (entry.finding, payload) {
-        (Finding::Matched, _) => {
-            let name = entry_name(&entry.path, entry.member.as_deref());
-            dat.roms_named(name).to_vec()
-        }
+    let name = name_held_under(entry.finding, &entry.path, entry.member.as_deref());
+    roms_under(dat, name, payload)
+}
+
+/// As [`roms_of`], of an Entry that holds ROMs under `name` alone ([`name_held_under`]).
+pub fn roms_under(dat: &Dat, name: Option<&str>, payload: &Payload) -> Vec<usize> {
+    let found: Vec<usize> = match (name, payload) {
+        (Some(name), _) => dat.roms_named(name).to_vec(),
         (_, Payload::Disk { sha1 }) => dat.disks_with_sha1(sha1).to_vec(),
         (
             _,
@@ -232,7 +247,7 @@ pub fn roms_of(dat: &Dat, entry: &Entry, payload: &Payload) -> Vec<usize> {
         (_, Payload::Read { .. }) => (0..dat.roms.len()).collect(),
     };
     (found.into_iter())
-        .filter(|&r| holds(entry, payload, &dat.roms[r]))
+        .filter(|&r| holds_under(name, payload, &dat.roms[r]))
         .collect()
 }
 
@@ -299,9 +314,14 @@ impl<T> Holding<T> {
 
     /// Files `at` under the payload of `entry`, `payload`.
     pub fn insert(&mut self, entry: &Entry, payload: Payload, at: T) {
+        let name = name_held_under(entry.finding, &entry.path, entry.member.as_deref());
+        self.insert_under(name, payload, at);
+    }
+
+    /// As [`Holding::insert`], of an Entry that holds ROMs under `name` alone ([`name_held_under`]).
+    pub fn insert_under(&mut self, name: Option<&str>, payload: Payload, at: T) {
         let n = self.held.len();
-        let name = (entry.finding == Finding::Matched)
-            .then(|| entry_name(&entry.path, entry.member.as_deref()).to_owned());
+        let name = name.map(str::to_owned);
         let key = payload.key();
         if let Key::Sized(size, _) = key {
             self.by_size
@@ -320,7 +340,7 @@ impl<T> Holding<T> {
             // A nodump ROM is no payload.
             _ if rom.status == DumpStatus::NoDump => Vec::new(),
             (true, _) => {
-                let sha1 = rom.sha1.clone().unwrap_or_default().to_ascii_lowercase();
+                let sha1 = rom.sha1.as_deref().unwrap_or_default().to_ascii_lowercase();
                 under(self.by_key.get(&Key::Disk(sha1))).collect()
             }
             // A ROM with no CRC32 may be any payload of its size.
@@ -339,7 +359,7 @@ impl<T> Holding<T> {
             .into_iter()
             .map(|n| &self.held[n])
             .filter_map(move |(payload, name, at)| {
-                (name.as_deref().is_none_or(|n| n == rom.name) && payload.is(rom)).then_some(at)
+                holds_under(name.as_deref(), payload, rom).then_some(at)
             })
     }
 }
@@ -398,7 +418,9 @@ impl<'d> Matches<'d> {
     /// Whether `entry` holds a ROM of Game `game`, by its index.
     pub fn holds_of(&self, entry: &Entry, game: usize) -> bool {
         self.payload(entry).is_some_and(|p| {
-            (roms_of_game(self.dat, game)).any(|r| holds(entry, p, &self.dat.roms[r]))
+            self.dat
+                .roms_of_game(game)
+                .any(|r| holds(entry, p, &self.dat.roms[r]))
         })
     }
 

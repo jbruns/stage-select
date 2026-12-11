@@ -67,7 +67,7 @@ fn payload_matches(dat: &ParsedDat, entry: &Entry, sums: &Checksums) -> Vec<RomR
         .filter(|rom| entry.finding != Finding::Matched || rom.name == name)
         .map(|rom| RomRef {
             game: dat.games[rom.game].clone(),
-            name: rom.name.clone(),
+            name: rom.name.to_string(),
         })
         .collect()
 }
@@ -90,7 +90,7 @@ fn holds_what_its_payload_matches(dat: &Path, set: &Path, evidence: AuditEvidenc
         let held: Vec<RomRef> = (matches.roms(entry).into_iter())
             .map(|r| RomRef {
                 game: parsed.games[parsed.roms[r].game].clone(),
-                name: parsed.roms[r].name.clone(),
+                name: parsed.roms[r].name.to_string(),
             })
             .collect();
         // A claim that Counts Towards no ROM leaves nothing to tell its payload by: no read of it is kept. Nothing
