@@ -689,7 +689,7 @@ async fn upload_dat(
             Some("source_url") => source_url = Some(field.text().await?).filter(|s| !s.is_empty()),
             Some("file") => {
                 let name = field.file_name().unwrap_or_default().to_owned();
-                file = Some((name, field.bytes().await?));
+                file = Some((name, to_scratch(&state, field).await?));
             }
             other => {
                 return Err(ApiError::bad_request(format!(
@@ -699,12 +699,12 @@ async fn upload_dat(
             }
         }
     }
-    let (name, bytes) = file.ok_or_else(|| ApiError::bad_request("the form has no file"))?;
+    let (name, file) = file.ok_or_else(|| ApiError::bad_request("the form has no file"))?;
     if name.is_empty() {
         return Err(ApiError::bad_request("the file has no filename"));
     }
     let (dat_revision, outcome) = blocking(&state, move |store| {
-        store.import_dat_bytes(&bytes, &name, source_url.as_deref())
+        store.import_open_dat(&file, &name, source_url.as_deref())
     })
     .await?;
     let status = match outcome {
@@ -718,6 +718,24 @@ async fn upload_dat(
             dat_revision,
         }),
     ))
+}
+
+/// Writes `field` to a scratch file of the store as it arrives, so that a large file is never held whole (#490).
+async fn to_scratch(
+    state: &AppState,
+    mut field: axum::extract::multipart::Field<'_>,
+) -> ApiResult<std::fs::File> {
+    let mut file = blocking(state, Store::scratch_file).await?;
+    while let Some(chunk) = field.chunk().await? {
+        file = blocking(state, move |_| {
+            use std::io::Write;
+            file.write_all(&chunk)
+                .map_err(|e| Error::Io(format!("couldn't save the uploaded file: {e}")))?;
+            Ok(file)
+        })
+        .await?;
+    }
+    Ok(file)
 }
 
 async fn cue_packs(

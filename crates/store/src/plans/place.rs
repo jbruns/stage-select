@@ -9,7 +9,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use stage_select_api::build::{
     FileIdentity, FileOutcome, ItemKind, PlaceHow, PlacedOriginal, PlanItem, PlanPlace, PlanSource,
 };
-use stage_select_api::report::{EvidenceLevel, Finding};
 use stage_select_api::storage::{release_of, split_placed};
 
 use super::{Folder, Inputs, Sources};
@@ -363,29 +362,24 @@ fn release(
     for f in &mut found {
         let mut own = Vec::new();
         for o in f.originals.drain(..) {
-            let entries = sources
-                .by_path
-                .get(o.path.as_str())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            if entries.iter().any(|e| {
-                e.finding != Finding::Matched
-                    || e.evidence
-                        .as_ref()
-                        .is_none_or(|ev| ev.level != EvidenceLevel::Payload)
-            }) {
+            let (candidates, dat) = (sources.candidates, sources.dat);
+            let file = candidates.file(&o.path);
+            if file.is_some_and(|f| !f.sound) {
                 return Err(Some(UNMATCHED));
             }
-            let all_ours = entries.iter().all(|e| {
-                let held = sources.matches.roms(e);
-                let dat = sources.dat;
-                !held.is_empty()
-                    && (arcade
-                        || (held.iter())
-                            .all(|&r| games.contains(dat.games[dat.roms[r].game].as_str())))
-                    && taken.contains(&(e.path.clone(), e.member.clone()))
+            // An Entry that is no candidate holds none of the release's ROMs.
+            let all_ours = file.is_some_and(|f| {
+                f.held.len() == f.entries
+                    && f.held.iter().all(|&n| {
+                        let e = candidates.held(n);
+                        let member = e.member.as_deref().map(str::to_owned);
+                        (arcade
+                            || (candidates.roms(dat, e).into_iter())
+                                .all(|r| games.contains(dat.games[dat.roms[r].game].as_str())))
+                            && taken.contains(&(e.path.to_string(), member))
+                    })
             });
-            if entries.is_empty() || !all_ours {
+            if !all_ours {
                 return Err(Some(SHARED));
             }
             if seen.insert(o.path.clone()) {
@@ -439,10 +433,10 @@ fn placement(
         .zip(&item.roms)
         .map(|(c, rom)| PlanSource {
             rom: rom.name.clone(),
-            path: c.entry.path.clone(),
-            member: c.entry.member.clone(),
+            path: c.entry.path.to_string(),
+            member: c.entry.member.as_deref().map(str::to_owned),
             finding: Some(c.entry.finding),
-            evidence: c.entry.evidence.as_ref().map(|e| e.level),
+            evidence: c.entry.evidence,
             file: c.file.clone(),
             identity: Some(c.identity),
             // Every source of a placement is read by descriptor, only while it is still the file the plan found.
@@ -509,7 +503,7 @@ fn placement(
 fn chosen_path<'a>(chosen: &[super::Candidate<'a>], path: &str) -> &'a str {
     chosen
         .iter()
-        .find(|c| c.entry.path == path)
-        .map(|c| c.entry.path.as_str())
+        .find(|c| *c.entry.path == *path)
+        .map(|c| &*c.entry.path)
         .expect("a source of the item is one of its chosen entries")
 }

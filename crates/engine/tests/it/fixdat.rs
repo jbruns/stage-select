@@ -54,12 +54,12 @@ fn roms(dat: &Dat) -> Vec<RomRow> {
         .map(|r| {
             (
                 dat.games[r.game].clone(),
-                r.name.clone(),
+                r.name.to_string(),
                 r.size,
-                r.crc.clone(),
-                r.md5.clone(),
-                r.sha1.clone(),
-                r.sha256.clone(),
+                r.crc.clone().map(String::from),
+                r.md5.clone().map(String::from),
+                r.sha1.clone().map(String::from),
+                r.sha256.clone().map(String::from),
             )
         })
         .collect()
@@ -300,12 +300,12 @@ fn a_fixdat_names_the_dats_header_rule_and_keeps_its_headerless_roms() {
         roms(&fixdat),
         vec![(
             "Mario (USA)".to_owned(),
-            mario.name.clone(),
+            mario.name.to_string(),
             64,
-            mario.crc.clone(),
-            mario.md5.clone(),
-            mario.sha1.clone(),
-            mario.sha256.clone(),
+            mario.crc.clone().map(String::from),
+            mario.md5.clone().map(String::from),
+            mario.sha1.clone().map(String::from),
+            mario.sha256.clone().map(String::from),
         )]
     );
 }

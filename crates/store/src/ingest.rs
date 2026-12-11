@@ -937,9 +937,9 @@ impl<'s> Matcher<'s> {
                             continue;
                         }
                         let (roms, used) = games.entry(rom.game).or_default();
-                        if roms.iter().all(|r| r.rom != rom.name) {
+                        if roms.iter().all(|r| rom.name != r.rom) {
                             roms.push(MatchedRom {
-                                rom: rom.name,
+                                rom: rom.name.into(),
                                 member: payload.name.clone(),
                             });
                         }
@@ -1024,7 +1024,7 @@ impl<'s> Matcher<'s> {
                         || family_ancestors.contains(&disk.game)
                     {
                         games.entry(disk.game).or_default().push(MatchedRom {
-                            rom: disk.name,
+                            rom: disk.name.into(),
                             member: None,
                         });
                     }

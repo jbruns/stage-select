@@ -18,13 +18,14 @@ use stage_select_engine::dat::Dat;
 use stage_select_engine::meter::Tally;
 
 use super::{
-    Blocker, Folder, Found, Inputs, LaidFile, Planned, Sources as SetSources, blocker,
-    check_folder, insert_plan, laid_files, load, short, to_json,
+    Blocker, Folder, Found, Inputs, LaidFile, Planned, Sources as SetSources, Wanted, blocker,
+    check_folder, insert_plan, laid_files, load, load_candidates, short, to_json,
 };
 use crate::checks::{Seen, loose_names, reuse, storage_targets, store_check};
 use crate::folder_dir::{FolderDir, Identity, file_stat};
 use crate::folders::{folder_by_id, open_folder};
 use crate::kept::{kept_where, name_key, open_retention};
+use crate::repairs::planning::is_cue;
 use crate::{Error, Fault, Result, Store};
 use stage_select_api::storage::is_reserved_name;
 
@@ -146,10 +147,7 @@ fn cue_source(
     game: &str,
     roms: &[ExpectedRom],
 ) -> std::result::Result<Vec<PlanSource>, String> {
-    let Some(cue) = roms
-        .iter()
-        .find(|r| r.name.to_ascii_lowercase().ends_with(".cue"))
-    else {
+    let Some(cue) = roms.iter().find(|r| is_cue(&r.name)) else {
         return Ok(Vec::new());
     };
     sources.source_of(game, cue).map(|s| vec![s]).ok_or_else(|| {
@@ -266,7 +264,8 @@ impl Store {
         let roots = &*self.roots();
         type Kept = Vec<(i64, Option<KeptFile>, KeptProbe)>;
         type Sources = HashMap<String, Vec<PlanSource>>;
-        let (mut inputs, build, audit, kept, sources): (_, i64, i64, Kept, Sources) = self.read(|c| {
+        type Loaded = (Inputs, Option<Dat>, i64, i64, Kept, Sources);
+        let (mut inputs, dat, build, audit, kept, sources): Loaded = self.read(|c| {
             let tx = c.unchecked_transaction()?;
             let row = folder_by_id(&tx, folder)?;
             row.check_registered()?;
@@ -287,7 +286,19 @@ impl Store {
                 [build],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            let inputs = load(&tx, folder, selection, &PlanChoices::default())?;
+            let mut inputs = load(&tx, folder, selection, &PlanChoices::default())?;
+            let dat = self.kept_dat(&inputs.revision)?;
+            // What an adopted CHD's layout is checked against, a cue sheet of its Game, is the only source a cleanup
+            // looks for.
+            if let Some(dat) = &dat
+                && choices.entries.values().any(|a| *a == CleanupAction::Adopt)
+            {
+                let mut wanted = Wanted::new(dat);
+                for title in inputs.selected.values().collect::<BTreeSet<_>>() {
+                    wanted.game(title, |rom| is_cue(&rom.name));
+                }
+                load_candidates(&tx, &mut inputs, dat, &wanted)?;
+            }
             let mut kept = Vec::new();
             for &id in &choices.restore {
                 let found = kept_where(
@@ -323,16 +334,11 @@ impl Store {
                     sources.insert(target.clone(), found);
                 }
             }
-            Ok((inputs, build, audit, kept, sources))
+            Ok((inputs, dat, build, audit, kept, sources))
         })?;
         if inputs.storage.sbi {
             inputs.sbi = self.latest_sbi_pack(&inputs.folder.system)?;
         }
-        let dat = if inputs.revision.blob_present {
-            Some(Dat::read(&self.blob_path(&inputs.revision.sha256))?)
-        } else {
-            None
-        };
         let changes = !choices.restore.is_empty()
             || !choices.repack.is_empty()
             || choices.entries.values().any(|a| {

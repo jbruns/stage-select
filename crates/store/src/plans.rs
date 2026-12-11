@@ -14,7 +14,7 @@ use stage_select_api::build::{
     PlanRemoval, PlanSource, RETENTION, RemovalKind, RemoveAction, STAGING, STATE, invalid_name,
 };
 use stage_select_api::planning::PlanStep;
-use stage_select_api::report::{Entry, EvidenceLevel, Finding};
+use stage_select_api::report::Finding;
 use stage_select_api::selection::{Outcome, ReleaseRow, Selection, SelectionProfile, diff_rows};
 use stage_select_api::storage::{
     Laid, Storage, StorageFormat, StorageScope, lay_out, multidisc_dir, playlist, playlist_name,
@@ -23,10 +23,9 @@ use stage_select_api::storage::{
 use stage_select_api::{DatFormat, DatRevisionRecord, Job, Workers};
 use stage_select_engine::build::{Probe, holds_as, is_torrentzip};
 use stage_select_engine::dat::Dat;
-use stage_select_engine::matched::{Holding, Matches, roms_named};
+use stage_select_engine::matched::roms_named;
 use stage_select_engine::{FileStamp, sha256_hex};
 
-use super::audits::{ENTRY_COLUMNS, entry_from_row};
 use super::checks::{Ack, Scan, ScanInput, Seen, read_acks, read_probes, scan, store_check};
 use super::dats::revision_by_id;
 use super::folder_dir::{FolderDir, Identity, file_stat};
@@ -40,9 +39,12 @@ use super::selections::{read_rows, read_selection, record_by_id};
 use super::sets::{resolve, set_by_id};
 use super::{Error, Result, Store, now};
 
+mod candidates;
 mod cleanup;
 mod place;
 pub(crate) mod returns;
+
+use candidates::{Candidates, Held, Wanted};
 
 /// A file a Build wrote into a Library Folder, as the store recorded it.
 #[derive(Debug, Clone)]
@@ -217,10 +219,10 @@ struct Inputs {
     revision: DatRevisionRecord,
     /// The Source Set's latest Audit and its DAT Revision.
     audit: Option<(i64, i64, String)>,
-    /// That Audit's Entries, when it is against the Selection's DAT Revision.
-    entries: Vec<Entry>,
-    /// Whether that Audit read each ZIP archive it read in full as TorrentZip, by path, with the stamp it read it at:
-    /// an Audit made by an earlier release recorded none (#525).
+    /// That Audit's Entries the plan may read from, when it is against the Selection's DAT Revision.
+    candidates: Candidates,
+    /// Whether that Audit read each ZIP archive holding one, read in full, as TorrentZip, by path, with the stamp it
+    /// read it at: an Audit made by an earlier release recorded none (#525).
     torrentzip: HashMap<String, (FileStamp, bool)>,
     built: BTreeMap<String, Built>,
     previous: Option<Previous>,
@@ -258,9 +260,6 @@ struct Inputs {
     /// change time since the latest Audit: with the stamp it was confirmed at, or none where it couldn't be. A rename
     /// places a file unread, so one is placed only while it is still as confirmed.
     reread: HashMap<String, Option<FileStamp>>,
-    /// The latest Audit's read of each file holding an Entry whose payload matched a ROM but that lists none, while it
-    /// is the read on record ([`crate::audits::unlisted`]): what such an Entry holds.
-    reads: crate::audits::StampedReads,
     /// The games removed from the folder, and those this plan removes, with what becomes of their files.
     removed: BTreeMap<String, RemoveAction>,
     /// The games this plan removes that its Selection or Additions would otherwise build, so removing them leaves
@@ -373,24 +372,6 @@ fn load(
             "build",
         )));
     }
-    let entries = match &audit {
-        Some((id, audit_revision, _)) if *audit_revision == revision_id && !choices.remove_all => {
-            let mut stmt = c.prepare(&format!(
-                "SELECT {ENTRY_COLUMNS} FROM audit_entries WHERE audit_id = ?1 ORDER BY seq"
-            ))?;
-            let mut rows = stmt.query([id])?;
-            let mut entries = Vec::new();
-            while let Some(row) = rows.next()? {
-                entries.push(entry_from_row(row)?);
-            }
-            entries
-        }
-        _ => Vec::new(),
-    };
-    let torrentzip = match (&audit, entries.is_empty()) {
-        (Some((id, ..)), false) => torrentzip_read(c, *id)?,
-        _ => HashMap::new(),
-    };
     let previous = match folder.current_build {
         Some(build) => {
             let (selection, profile_version, revision): (i64, i64, i64) = c.query_row(
@@ -488,7 +469,6 @@ fn load(
             .collect::<rusqlite::Result<_>>()?,
         copy_across: false,
         reread: HashMap::new(),
-        reads: HashMap::new(),
         folder,
         set_root: set.record.root,
         set_path: set.record.path,
@@ -499,30 +479,78 @@ fn load(
         revision_id,
         revision,
         audit,
-        entries,
-        torrentzip,
+        candidates: Candidates::default(),
+        torrentzip: HashMap::new(),
         previous,
     })
 }
 
-/// Whether Audit `audit` read each ZIP archive it read in full as TorrentZip, by path, with the stamp it read it at.
-fn torrentzip_read(c: &Connection, audit: i64) -> Result<HashMap<String, (FileStamp, bool)>> {
+/// Reads the latest Audit's Entries that hold one of `wanted`, ROMs of `dat`, the Selection's DAT Revision, into
+/// `inputs`, in the transaction [`load`] read the rest in: none of an Audit against another DAT Revision, and none to
+/// remove every built file.
+fn load_candidates(c: &Connection, inputs: &mut Inputs, dat: &Dat, wanted: &Wanted) -> Result<()> {
+    let Some((audit, revision, _)) = &inputs.audit else {
+        return Ok(());
+    };
+    if *revision != inputs.revision_id || inputs.choices.remove_all {
+        return Ok(());
+    }
+    let titles = (inputs.selection.groups.iter()).flat_map(|g| &g.kept);
+    inputs.candidates = Candidates::load(
+        c,
+        inputs.folder.source_set_id,
+        *audit,
+        dat,
+        wanted,
+        titles.map(|w| format!("{}.zip", w.title)),
+    )?;
+    inputs.torrentzip = torrentzip_read(c, *audit, &inputs.candidates)?;
+    Ok(())
+}
+
+/// The ROMs a plan of `inputs` may look for a source of: those of each selected Game and of its group's clones, as a
+/// plan would build each.
+fn wanted<'d>(inputs: &Inputs, dat: &'d Dat) -> Wanted<'d> {
+    let groups = (inputs.selection.groups.iter()).filter(|g| !g.kept.is_empty());
+    let titles = groups.flat_map(|g| {
+        let clones = g.clones.iter().map(|c| c.title.as_str());
+        g.kept.iter().map(|w| w.title.as_str()).chain(clones)
+    });
+    let mut wanted = Wanted::new(dat);
+    for title in titles.collect::<BTreeSet<_>>() {
+        wanted.game(title, |_| true);
+    }
+    wanted
+}
+
+/// Whether Audit `audit` read each ZIP archive that is one of the files of `candidates`, and that it read in full, as
+/// TorrentZip, by path, with the stamp it read it at.
+fn torrentzip_read(
+    c: &Connection,
+    audit: i64,
+    candidates: &Candidates,
+) -> Result<HashMap<String, (FileStamp, bool)>> {
     let mut stmt = c.prepare(
         "SELECT path, dev, ino, size, mtime_ns, ctime_ns, torrentzip FROM audit_stamps
          WHERE audit_id = ?1 AND unreadable = 0 AND torrentzip IS NOT NULL",
     )?;
-    Ok(stmt
-        .query_map([audit], |r| {
-            let stamp = FileStamp {
-                dev: r.get::<_, i64>(1)? as u64,
-                ino: r.get::<_, i64>(2)? as u64,
-                size: r.get::<_, i64>(3)? as u64,
-                mtime_ns: r.get::<_, i64>(4)? as i128,
-                ctime_ns: r.get::<_, i64>(5)? as i128,
-            };
-            Ok((r.get::<_, String>(0)?, (stamp, r.get::<_, bool>(6)?)))
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+    let mut found = HashMap::new();
+    let mut rows = stmt.query([audit])?;
+    while let Some(r) = rows.next()? {
+        let path: String = r.get(0)?;
+        if candidates.file(&path).is_none() {
+            continue;
+        }
+        let stamp = FileStamp {
+            dev: r.get::<_, i64>(1)? as u64,
+            ino: r.get::<_, i64>(2)? as u64,
+            size: r.get::<_, i64>(3)? as u64,
+            mtime_ns: r.get::<_, i64>(4)? as i128,
+            ctime_ns: r.get::<_, i64>(5)? as i128,
+        };
+        found.insert(path, (stamp, r.get::<_, bool>(6)?));
+    }
+    Ok(found)
 }
 
 /// A plan before it is stored.
@@ -1167,7 +1195,7 @@ fn removed_as(inputs: &Inputs, game: &str) -> Option<RemoveAction> {
 
 /// One Entry that holds a ROM's payload.
 struct Candidate<'a> {
-    entry: &'a Entry,
+    entry: &'a Held,
     file: FileStat,
     identity: FileIdentity,
     ctime_ns: i128,
@@ -1184,25 +1212,18 @@ struct Sources<'a> {
     /// or none where it can't be.
     placed_dirs: HashMap<i64, Option<FolderDir>>,
     dat: &'a Dat,
-    /// What each Entry holds ([`Matches`]).
-    matches: Matches<'a>,
-    /// Each Entry with Payload Evidence, by its payload: those holding a ROM.
-    by_rom: Holding<(usize, &'a Entry)>,
-    /// Each Entry with Claim Evidence, by its payload: the ROMs it holds are held only by a claim, unless one in
-    /// `by_rom` holds them too.
-    claimed: Holding<()>,
-    by_path: HashMap<&'a str, Vec<&'a Entry>>,
+    candidates: &'a Candidates,
     stats: HashMap<&'a str, Option<(FileStat, FileIdentity, i128)>>,
     copyable: HashMap<(&'a str, String), bool>,
     /// Whether the Audit read each ZIP archive as TorrentZip, with the stamp it read it at ([`Inputs::torrentzip`]).
     recorded: &'a HashMap<String, (FileStamp, bool)>,
     /// Whether each archive the Audit holds no answer for, or whose stamp has moved since, is TorrentZip, read once.
     torrentzip: HashMap<&'a str, bool>,
-    /// For a selected Game of an Arcade DAT, by the Game and the name of each ROM its self-contained ZIP holds, the
-    /// Games and names an Audit may have found that ROM under: the Game that lists it, a Dependency for a device's ROM,
-    /// and the ROM it shares at the top of its `merge=` chain, which a split or merged set keeps in its parent's or
-    /// BIOS's ZIP (ADR 0026). Any other ROM is found under its Game's own name for it.
-    keys: HashMap<(String, String), Vec<(String, String)>>,
+    /// For a selected Game of an Arcade DAT, each ROM its self-contained ZIP holds and each of its Disks, with the ROM
+    /// it shares at the top of its `merge=` chain, by their indices: an Audit may have found the ROM under the Game
+    /// that lists it, a Dependency for a device's ROM, or as that shared ROM, which a split or merged set keeps in its
+    /// parent's or BIOS's ZIP (ADR 0026). Any other ROM is found under its Game's own name for it.
+    keys: HashMap<String, Vec<(usize, usize)>>,
     /// Counts each source file opened to read whether it is TorrentZip.
     meter: &'a PlanMeter,
 }
@@ -1217,26 +1238,6 @@ impl<'a> Sources<'a> {
         let set_dir = resolve(roots, &inputs.set_root, &inputs.set_path)
             .ok()
             .map(|r| (r.path, r.canonical_root));
-        let matches = Matches::new(dat, &inputs.entries, |e| {
-            crate::audits::read_of(&inputs.reads, e)
-        });
-        let mut by_path: HashMap<&str, Vec<&Entry>> = HashMap::new();
-        for entry in &inputs.entries {
-            by_path.entry(&entry.path).or_default().push(entry);
-        }
-        let payload = |entry: &Entry| {
-            (entry.evidence.as_ref()).is_some_and(|e| e.level == EvidenceLevel::Payload)
-        };
-        let by_rom = matches.holding(
-            (inputs.entries.iter().enumerate())
-                .filter(|(_, e)| payload(e))
-                .map(|(n, e)| (e, (n, e))),
-        );
-        let claimed = matches.holding(
-            (inputs.entries.iter())
-                .filter(|e| !payload(e))
-                .map(|e| (e, ())),
-        );
         let placed_dirs = inputs
             .placed_rows
             .iter()
@@ -1246,10 +1247,7 @@ impl<'a> Sources<'a> {
             set_dir,
             placed_dirs,
             dat,
-            matches,
-            by_rom,
-            claimed,
-            by_path,
+            candidates: &inputs.candidates,
             stats: HashMap::new(),
             copyable: HashMap::new(),
             recorded: &inputs.torrentzip,
@@ -1260,28 +1258,35 @@ impl<'a> Sources<'a> {
     }
 
     /// The Games and names an Audit may have found `game`'s ROM `rom` under ([`Sources::keys`]).
-    fn keys_of(&self, game: &str, rom: &str) -> Vec<(String, String)> {
-        self.keys
-            .get(&(game.to_owned(), rom.to_owned()))
-            .cloned()
-            .unwrap_or_else(|| vec![(game.to_owned(), rom.to_owned())])
+    fn keys_of<'k>(&'k self, game: &'k str, rom: &'k str) -> Vec<(&'k str, &'k str)> {
+        let dat = self.dat;
+        let listed = |r: usize| (dat.games[dat.roms[r].game].as_str(), &*dat.roms[r].name);
+        let held = self
+            .keys
+            .get(game)
+            .and_then(|held| (held.iter().rev()).find(|(r, _)| dat.roms[*r].name == rom));
+        match held {
+            Some(&(r, root)) if listed(r) == listed(root) => vec![listed(r)],
+            Some(&(r, root)) => vec![listed(r), listed(root)],
+            None => vec![(game, rom)],
+        }
     }
 
     /// The Entries an Audit read the payload of that hold `game`'s ROM `rom`, under any of its keys, each once.
-    fn entries_of(&self, game: &str, rom: &str) -> Vec<&'a Entry> {
-        let (mut out, mut seen): (Vec<&'a Entry>, HashSet<usize>) = Default::default();
+    fn entries_of(&self, game: &str, rom: &str) -> Vec<&'a Held> {
+        let (mut out, mut seen): (Vec<&'a Held>, HashSet<usize>) = Default::default();
         for (g, n) in self.keys_of(game, rom) {
-            let mut of_key: Vec<(usize, &'a Entry)> = Vec::new();
-            for r in roms_named(self.dat, &g, &n) {
-                of_key.extend(self.by_rom.of(&self.dat.roms[r]).copied());
+            let mut of_key: Vec<usize> = Vec::new();
+            for r in roms_named(self.dat, g, n) {
+                of_key.extend(self.candidates.holding(&self.dat.roms[r]));
             }
             // In the order the Audit listed them, each once, whichever ROM of the key it holds.
-            of_key.sort_by_key(|(n, _)| *n);
-            for (n, entry) in of_key {
-                if seen.insert(n) {
-                    out.push(entry);
-                }
-            }
+            of_key.sort_unstable();
+            out.extend(
+                (of_key.into_iter())
+                    .filter(|&n| seen.insert(n))
+                    .map(|n| self.candidates.held(n)),
+            );
         }
         out
     }
@@ -1289,7 +1294,7 @@ impl<'a> Sources<'a> {
     /// Whether only Claim Evidence holds `game`'s ROM `rom`, under any of its keys.
     fn only_claimed(&self, game: &str, rom: &str) -> bool {
         (self.keys_of(game, rom).iter()).any(|(g, n)| {
-            roms_named(self.dat, g, n).any(|r| self.claimed.of(&self.dat.roms[r]).next().is_some())
+            roms_named(self.dat, g, n).any(|r| self.candidates.claimed(&self.dat.roms[r]))
         })
     }
 
@@ -1358,26 +1363,30 @@ impl<'a> Sources<'a> {
     /// Whether the archive at `path` can be copied as `game`'s file as it is: its members are exactly the Game's
     /// ROMs under their names, each Matched on its payload, and it is already TorrentZip.
     fn copyable(&mut self, path: &'a str, game: &str, roms: &[ExpectedRom]) -> bool {
+        // Told at once of most: an archive holding more or fewer members than the Game's ROMs, or one that holds none
+        // of them, is never copied. Remembering that of each would grow as the square of a family sharing a ROM.
+        let candidates = self.candidates;
+        let Some(file) = candidates.file(path).filter(|file| {
+            file.entries == roms.len() && file.held.len() == roms.len() && file.sound
+        }) else {
+            return false;
+        };
         if let Some(&known) = self.copyable.get(&(path, game.to_owned())) {
             return known;
         }
-        let members = self.by_path.get(path).map(Vec::as_slice).unwrap_or(&[]);
+        let members: Vec<&Held> = file.held.iter().map(|&n| candidates.held(n)).collect();
         let names: BTreeSet<&str> = roms.iter().map(|r| r.name.as_str()).collect();
-        let exact = members.len() == roms.len()
-            && names.len() == roms.len()
+        let exact = names.len() == roms.len()
             && members.iter().all(|e| {
-                e.finding == Finding::Matched
-                    && e.evidence
-                        .as_ref()
-                        .is_some_and(|ev| ev.level == EvidenceLevel::Payload)
-                    && e.member.as_deref().is_some_and(|m| {
-                        names.contains(m) && {
-                            let keys = self.keys_of(game, m);
-                            (keys.iter()).any(|(g, n)| {
-                                roms_named(self.dat, g, n).any(|r| self.matches.holds(e, r))
-                            })
-                        }
-                    })
+                e.member.as_deref().is_some_and(|m| {
+                    names.contains(m) && {
+                        let keys = self.keys_of(game, m);
+                        (keys.iter()).any(|(g, n)| {
+                            roms_named(self.dat, g, n)
+                                .any(|r| candidates.holds(e, &self.dat.roms[r]))
+                        })
+                    }
+                })
             })
             && members
                 .iter()
@@ -1430,10 +1439,10 @@ impl<'a> Sources<'a> {
         let c = chosen.first()?;
         Some(PlanSource {
             rom: rom.name.clone(),
-            path: c.entry.path.clone(),
-            member: c.entry.member.clone(),
+            path: c.entry.path.to_string(),
+            member: c.entry.member.as_deref().map(str::to_owned),
             finding: Some(c.entry.finding),
-            evidence: c.entry.evidence.as_ref().map(|e| e.level),
+            evidence: c.entry.evidence,
             file: c.file.clone(),
             identity: Some(c.identity),
             ctime_ns: Some(c.ctime_ns),
@@ -1455,23 +1464,26 @@ impl<'a> Sources<'a> {
         let mut chosen = Vec::new();
         let mut missing = Vec::new();
         for rom in roms {
-            let entries = self.entries_of(game, &rom.name);
-            let mut candidates: Vec<Candidate> = entries
-                .into_iter()
-                .filter_map(|entry| {
-                    let (file, identity, ctime_ns) = self.file(&entry.path)?;
-                    let copyable = entry.member.is_some() && self.copyable(&entry.path, game, roms);
-                    Some(Candidate {
+            let mut best: Option<Candidate> = None;
+            for entry in self.entries_of(game, &rom.name) {
+                let copyable = entry.member.is_some() && self.copyable(&entry.path, game, roms);
+                // A file is statted only to see whether one that would come first is still there.
+                if (best.as_ref())
+                    .is_some_and(|b| rank(b.entry, b.copyable) <= rank(entry, copyable))
+                {
+                    continue;
+                }
+                if let Some((file, identity, ctime_ns)) = self.file(&entry.path) {
+                    best = Some(Candidate {
                         entry,
                         file,
                         identity,
                         ctime_ns,
                         copyable,
-                    })
-                })
-                .collect();
-            candidates.sort_by(|a, b| rank(a).cmp(&rank(b)));
-            match candidates.into_iter().next() {
+                    });
+                }
+            }
+            match best {
                 Some(best) => chosen.push(best),
                 None => missing.push(rom.name.clone()),
             }
@@ -1487,36 +1499,19 @@ impl<'a> Sources<'a> {
 /// Whether the latest Audit read, with its payload, a source for every ROM Game `title` needs, as a plan would build
 /// it: for an Arcade DAT, self-contained, with its Disks. It trusts the Audit: naming a Game that isn't built opens,
 /// stats and ranks no file.
-fn sourced_whole(
-    sources: &mut Sources,
-    dat: &Dat,
-    games: &HashMap<&str, usize>,
-    arcade: bool,
-    title: &str,
-) -> bool {
-    let Some(&g) = games.get(title) else {
+fn sourced_whole(sources: &mut Sources, dat: &Dat, arcade: bool, title: &str) -> bool {
+    let Some(g) = dat.game_index(title) else {
         return false;
     };
-    // A DAT lists each Game's ROMs together, Game by Game, in order.
-    let own =
-        dat.roms.partition_point(|rom| rom.game < g)..dat.roms.partition_point(|rom| rom.game <= g);
+    let own = dat.roms_of_game(g);
     let held: Vec<usize> = match arcade {
         true => {
             let mut held = dat.self_contained(g);
             held.extend(own.filter(|&r| dat.roms[r].disk));
-            for &r in &held {
-                let rom = &dat.roms[r];
-                let root = &dat.roms[dat.shared_root(r)];
-                let mut keys = vec![(dat.games[rom.game].clone(), rom.name.clone())];
-                let shared = (dat.games[root.game].clone(), root.name.clone());
-                if !keys.contains(&shared) {
-                    keys.push(shared);
-                }
-                sources
-                    .keys
-                    .entry((title.to_owned(), rom.name.clone()))
-                    .or_insert(keys);
-            }
+            sources.keys.entry(title.to_owned()).or_insert_with(|| {
+                let shared = held.iter().map(|&r| (r, dat.shared_root(r)));
+                shared.collect()
+            });
             held
         }
         false => own.collect(),
@@ -1533,12 +1528,12 @@ fn sourced_whole(
 }
 
 /// Matched over Misnamed or Conflicting; a source that can be copied as it is; then path order.
-fn rank<'a>(c: &Candidate<'a>) -> (bool, bool, &'a str, Option<&'a str>) {
+fn rank(entry: &Held, copyable: bool) -> (bool, bool, &str, Option<&str>) {
     (
-        c.entry.finding != Finding::Matched,
-        !c.copyable,
-        &c.entry.path,
-        c.entry.member.as_deref(),
+        entry.finding != Finding::Matched,
+        !copyable,
+        &entry.path,
+        entry.member.as_deref(),
     )
 }
 
@@ -1779,17 +1774,6 @@ fn plan_items(
     let files = folder.map(|f| &f.files);
     let within = within(files);
     let scan = folder.and_then(|f| f.scan.as_ref());
-    let games: HashMap<&str, usize> = dat
-        .games
-        .iter()
-        .enumerate()
-        .map(|(i, g)| (g.as_str(), i))
-        .collect();
-    // Each Game's ROMs, and whether it needs each (ADR 0025).
-    let mut roms_of: Vec<Vec<(ExpectedRom, bool)>> = vec![Vec::new(); dat.games.len()];
-    for rom in &dat.roms {
-        roms_of[rom.game].push((dat.expected(rom), rom.needed()));
-    }
     let mut selected: Vec<(&str, &str)> = Vec::new();
     let mut seen = BTreeSet::new();
     for group in &inputs.selection.groups {
@@ -1799,15 +1783,18 @@ fn plan_items(
             }
         }
     }
-    let laid = laid_out(inputs.storage, dat);
     // An Arcade DAT's Game is built self-contained, whatever the storage policy says (ADR 0026): `<game>.zip` holds
     // its own ROMs and its Dependencies', and each of its Disks is copied into `<game>/`.
     let arcade = dat.is_arcade();
+    let laid = match arcade {
+        true => BTreeMap::new(),
+        false => laid_out(inputs.storage, dat),
+    };
     let mut contained: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut disks: HashMap<&str, Vec<usize>> = HashMap::new();
     if arcade {
         for (_, title) in &selected {
-            if let Some(&g) = games.get(*title) {
+            if let Some(g) = dat.game_index(title) {
                 contained.insert(title, dat.self_contained(g));
             }
         }
@@ -1909,18 +1896,8 @@ fn plan_items(
     let mut sources = Sources::new(roots, inputs, dat, meter);
     for (title, roms) in &contained {
         let held = roms.iter().chain(disks.get(title).into_iter().flatten());
-        for &r in held {
-            let rom = &dat.roms[r];
-            let root = &dat.roms[dat.shared_root(r)];
-            let mut keys = vec![(dat.games[rom.game].clone(), rom.name.clone())];
-            let shared = (dat.games[root.game].clone(), root.name.clone());
-            if !keys.contains(&shared) {
-                keys.push(shared);
-            }
-            sources
-                .keys
-                .insert(((*title).to_owned(), rom.name.clone()), keys);
-        }
+        let shared = held.map(|&r| (r, dat.shared_root(r)));
+        sources.keys.insert((*title).to_owned(), shared.collect());
     }
     // Each group's clones, any of which the Operator could choose for it in the Selection; and whether the latest
     // Audit read a source for each clone asked about.
@@ -1955,15 +1932,16 @@ fn plan_items(
         let roms: Vec<ExpectedRom> = match addition {
             Some(a) => a.addition.rom.iter().cloned().collect(),
             None => {
+                // Each ROM, and whether the Game needs it (ADR 0025).
                 let held = |r: &usize| (dat.expected(&dat.roms[*r]), dat.roms[*r].needed());
                 let listed: Vec<(ExpectedRom, bool)> = match (contained.get(game), part) {
                     (Some(_), Some(k)) => disks[game].get(k).map(held).into_iter().collect(),
                     (Some(roms), None) => roms.iter().map(held).collect(),
                     (None, _) => {
-                        let all = games
-                            .get(game)
-                            .map(|&i| roms_of[i].clone())
-                            .unwrap_or_default();
+                        let all: Vec<(ExpectedRom, bool)> = (dat.game_index(game).into_iter())
+                            .flat_map(|g| dat.roms_of_game(g))
+                            .map(|r| held(&r))
+                            .collect();
                         match part {
                             Some(i) => all.into_iter().skip(i).take(1).collect(),
                             None => all,
@@ -2079,7 +2057,7 @@ fn plan_items(
             } else {
                 invalid_name(&target)
             }
-        } else if !games.contains_key(game) {
+        } else if dat.game_index(game).is_none() {
             Some(format!("the DAT revision lists no game named {game}"))
         } else if let Some(reason) = invalid_game(game) {
             Some(reason)
@@ -2212,8 +2190,8 @@ fn plan_items(
                 let claimed = missing.iter().any(|rom| sources.only_claimed(game, rom));
                 // A ROM a Dependency lists, a device's, or a BIOS's the Game shares by `merge=`, is the Dependency's:
                 // a Game that lacks no other lacks those Dependencies (ADR 0025).
-                let dependencies: Vec<&str> = match games.get(game) {
-                    Some(&g) if arcade => dat
+                let dependencies: Vec<&str> = match dat.game_index(game) {
+                    Some(g) if arcade => dat
                         .dependencies(g)
                         .into_iter()
                         .map(|d| dat.games[d].as_str())
@@ -2225,9 +2203,9 @@ fn plan_items(
                     let keys = sources.keys_of(game, rom);
                     let owner = keys
                         .iter()
-                        .find(|(g, _)| dependencies.contains(&g.as_str()))
+                        .find(|(g, _)| dependencies.contains(g))
                         .unwrap_or(&keys[0]);
-                    needs.entry(owner.0.clone()).or_default().push(rom);
+                    needs.entry(owner.0.to_owned()).or_default().push(rom);
                 }
                 if !claimed && !needs.contains_key(game) {
                     item.missing_dependencies = needs.keys().cloned().collect();
@@ -2261,9 +2239,9 @@ fn plan_items(
                         .flatten()
                         .copied()
                         .find(|&clone| {
-                            *sourced.entry(clone).or_insert_with(|| {
-                                sourced_whole(&mut sources, dat, &games, arcade, clone)
-                            })
+                            *sourced
+                                .entry(clone)
+                                .or_insert_with(|| sourced_whole(&mut sources, dat, arcade, clone))
                         })
                         .map(str::to_owned);
                 }
@@ -2295,10 +2273,10 @@ fn plan_items(
                     .zip(&item.roms)
                     .map(|(c, rom)| PlanSource {
                         rom: rom.name.clone(),
-                        path: c.entry.path.clone(),
-                        member: c.entry.member.clone(),
+                        path: c.entry.path.to_string(),
+                        member: c.entry.member.as_deref().map(str::to_owned),
                         finding: Some(c.entry.finding),
-                        evidence: c.entry.evidence.as_ref().map(|e| e.level),
+                        evidence: c.entry.evidence,
                         file: c.file.clone(),
                         identity: Some(c.identity),
                         ctime_ns: by_fd.then_some(c.ctime_ns),
@@ -3663,13 +3641,12 @@ impl Store {
         dat: Option<&Dat>,
         meter: &PlanMeter,
     ) -> Result<Vec<String>> {
-        let Some((audit, ..)) = inputs.audit else {
+        // Without the DAT nothing is built.
+        let (Some((audit, ..)), Some(dat)) = (&inputs.audit, dat) else {
             return Ok(Vec::new());
         };
-        if !inputs.storage.single_copy
-            || inputs.holding != Some(inputs.folder.id)
-            || inputs.entries.is_empty()
-        {
+        let audit = *audit;
+        if !inputs.storage.single_copy || inputs.holding != Some(inputs.folder.id) {
             return Ok(Vec::new());
         }
         let Ok(dir) = resolve(roots, &inputs.set_root, &inputs.set_path) else {
@@ -3678,29 +3655,22 @@ impl Store {
         let titles: HashSet<&str> = (inputs.selection.groups.iter())
             .flat_map(|g| g.kept.iter().map(|w| w.title.as_str()))
             .collect();
-        let matches = dat.map(|dat| {
-            Matches::new(dat, &inputs.entries, |e| {
-                crate::audits::read_of(&inputs.reads, e)
-            })
-        });
-        // A Game a selected Game's ROM may be read from: one whose payload it holds, looked up in the DAT. Without the
-        // DAT nothing is built, but a Game it Counts Towards still is one.
-        let holds_selected = |e: &Entry| match (&matches, dat) {
-            (Some(matches), Some(dat)) => (matches.roms(e).into_iter())
-                .any(|r| titles.contains(dat.games[dat.roms[r].game].as_str())),
-            _ => e.roms.iter().any(|r| titles.contains(r.game.as_str())),
-        };
-        let paths: BTreeSet<&str> = (inputs.entries.iter())
-            .filter(|e| stage_select_api::storage::split_placed(&e.path).is_none())
-            .filter(|e| {
-                holds_selected(e)
-                    || e.path
-                        .strip_suffix(".zip")
-                        .is_some_and(|game| titles.contains(game))
-            })
-            .map(|e| e.path.as_str())
+        // Those holding a ROM of a selected Game, looked up in the DAT, and each named for one.
+        let holding = (inputs.candidates)
+            .paths_holding(dat, |rom| titles.contains(dat.games[rom.game].as_str()));
+        let named = (inputs.candidates.paths())
+            .filter(|path| (path.strip_suffix(".zip")).is_some_and(|game| titles.contains(game)));
+        let paths: BTreeSet<&str> = (holding.into_iter().chain(named))
+            .filter(|path| stage_select_api::storage::split_placed(path).is_none())
             .collect();
-        let stamps = self.read(|c| crate::repairs::audit_stamps(c, audit, false))?;
+        let stamps: HashMap<&str, FileStamp> = self.read(|c| {
+            (paths.iter())
+                .filter_map(|&path| {
+                    let stamp = crate::repairs::audit_stamp(c, audit, path).transpose()?;
+                    Some(stamp.map(|stamp| (path, stamp)))
+                })
+                .collect()
+        })?;
         let moved: Vec<(String, FileStamp)> = paths
             .into_iter()
             .filter_map(|path| {
@@ -3727,7 +3697,7 @@ impl Store {
         let moved: Vec<(&str, FileStamp)> = moved.iter().map(|(p, s)| (p.as_str(), *s)).collect();
         let reread =
             self.confirm_unchanged((inputs.folder.source_set_id, audit), &dir.path, &moved)?;
-        inputs.entries.retain(|e| !reread.changed.contains(&e.path));
+        inputs.candidates.forget(&reread.changed);
         inputs.reread = moved.iter().map(|(p, _)| ((*p).to_owned(), None)).collect();
         meter.files_opened_by(reread.opened);
         // Whether a file confirmed unchanged is TorrentZip is what it was read again as, at its new stamp.
@@ -3743,6 +3713,14 @@ impl Store {
         Ok(reread.changed)
     }
 
+    /// The DAT of revision `revision`, while its file is kept.
+    fn kept_dat(&self, revision: &DatRevisionRecord) -> Result<Option<Dat>> {
+        Ok(match revision.blob_present {
+            true => Some(Dat::read(&self.blob_path(&revision.sha256))?),
+            false => None,
+        })
+    }
+
     /// Computes what building `selection` into the Library Folder would do, with your `choices`.
     pub(super) fn compute_plan(
         &self,
@@ -3753,15 +3731,21 @@ impl Store {
     ) -> Result<Planned> {
         self.retry_recovery(folder)?;
         let roots = &*self.roots();
-        let mut inputs = self.read(|c| {
+        let (mut inputs, dat) = self.read(|c| {
             let tx = c.unchecked_transaction()?;
-            load(&tx, folder, selection, choices)
+            let mut inputs = load(&tx, folder, selection, choices)?;
+            if !choices.remove_all && inputs.revision.format == DatFormat::SoftwareList {
+                return Err(Error::Refused(
+                    stage_select_api::selection::SOFTWARE_LIST_REFUSAL.to_owned(),
+                ));
+            }
+            let dat = self.kept_dat(&inputs.revision)?;
+            if let Some(dat) = &dat {
+                let wanted = wanted(&inputs, dat);
+                load_candidates(&tx, &mut inputs, dat, &wanted)?;
+            }
+            Ok((inputs, dat))
         })?;
-        if !choices.remove_all && inputs.revision.format == DatFormat::SoftwareList {
-            return Err(Error::Refused(
-                stage_select_api::selection::SOFTWARE_LIST_REFUSAL.to_owned(),
-            ));
-        }
         for removal in &choices.remove {
             let built = inputs.built.values().any(|b| b.game == removal.game);
             let placed = inputs.placed.iter().any(|p| p.game == removal.game);
@@ -3779,12 +3763,6 @@ impl Store {
         if inputs.storage.sbi {
             inputs.sbi = self.latest_sbi_pack(&inputs.folder.system)?;
         }
-        let dat = if inputs.revision.blob_present {
-            let blob = self.blob_path(&inputs.revision.sha256);
-            Some(Dat::read(&blob)?)
-        } else {
-            None
-        };
         if let Some(dat) = &dat {
             let known =
                 self.read(|c| crate::additions::active_additions(c, inputs.folder.dat_id))?;
@@ -3801,12 +3779,6 @@ impl Store {
                     return Err(Error::Refused(why));
                 }
             }
-        }
-        if let (Some(dat), Some((audit, ..))) = (&dat, &inputs.audit) {
-            let (set, audit) = (inputs.folder.source_set_id, *audit);
-            inputs.reads = self.read(|c| {
-                crate::audits::unlisted_reads(c, set, audit, &inputs.entries, dat.header())
-            })?;
         }
         let reread = self.reread_placed_sources(roots, &mut inputs, dat.as_ref(), meter)?;
         let mut planned = compute(roots, &inputs, dat.as_ref(), meter);

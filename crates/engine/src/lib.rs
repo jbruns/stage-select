@@ -1280,14 +1280,14 @@ impl Scan<'_> {
                 let missing_roms: Vec<String> = roms
                     .iter()
                     .filter(|r| self.covered[**r].is_none())
-                    .map(|r| self.dat.roms[*r].name.clone())
+                    .map(|r| self.dat.roms[*r].name.to_string())
                     .collect();
                 let available_elsewhere: Vec<AvailableElsewhere> = roms
                     .iter()
                     .filter_map(|r| {
                         let (first, games) = elsewhere.get(r)?;
                         Some(AvailableElsewhere {
-                            rom: self.dat.roms[*r].name.clone(),
+                            rom: self.dat.roms[*r].name.to_string(),
                             game: self.dat.games[*first].clone(),
                             other_games: games - 1,
                         })
@@ -1296,7 +1296,7 @@ impl Scan<'_> {
                 let claimed_roms: Vec<String> = roms
                     .iter()
                     .filter(|r| self.covered[**r] == Some(EvidenceLevel::Claim))
-                    .map(|r| self.dat.roms[*r].name.clone())
+                    .map(|r| self.dat.roms[*r].name.to_string())
                     .collect();
                 // A ROM it needn't have, optional or nodump, never lowers its Game Status (ADR 0025).
                 let mut needed = roms
@@ -1316,7 +1316,7 @@ impl Scan<'_> {
                     roms.iter()
                         .map(|r| &self.dat.roms[*r])
                         .filter(|r| of(r))
-                        .map(|r| r.name.clone())
+                        .map(|r| r.name.to_string())
                         .collect()
                 };
                 Game {
@@ -1422,7 +1422,7 @@ fn evidence(dat: &Dat, roms: &[usize], origin: Origin, disk: bool) -> Evidence {
 fn rom_ref(dat: &Dat, r: usize) -> RomRef {
     RomRef {
         game: dat.games[dat.roms[r].game].clone(),
-        name: dat.roms[r].name.clone(),
+        name: dat.roms[r].name.to_string(),
     }
 }
 

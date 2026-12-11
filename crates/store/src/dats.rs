@@ -95,10 +95,10 @@ fn record_cue_sheets(c: &Connection, id: i64, dat: &Dat) -> Result<()> {
         insert.execute(params![
             id,
             rom.size as i64,
-            rom.crc,
-            rom.md5,
-            rom.sha1,
-            rom.sha256
+            rom.crc.as_deref(),
+            rom.md5.as_deref(),
+            rom.sha1.as_deref(),
+            rom.sha256.as_deref()
         ])?;
     }
     c.execute(
@@ -595,20 +595,36 @@ impl Store {
         // A DAT that can't be read twice, as one piped in through /dev/stdin, is copied to a scratch file first: it
         // is read once to parse it and again to keep it.
         if !open.metadata().map_err(|e| io_error(path, e))?.is_file() {
-            use std::io::{Seek, SeekFrom};
-            let tmp = self.dir().join(crate::TMP);
-            let mut scratch = super::blobs::scratch_file(&tmp).map_err(|e| io_error(&tmp, e))?;
-            std::io::copy(&mut open, &mut scratch)
-                .and_then(|_| scratch.seek(SeekFrom::Start(0)))
-                .map_err(|e| io_error(path, e))?;
+            let mut scratch = self.scratch_file()?;
+            std::io::copy(&mut open, &mut scratch).map_err(|e| io_error(path, e))?;
             open = scratch;
         }
         let file = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let dat = Dat::parse(&open, Path::new(&file))?;
-        self.import_parsed_dat(&dat, DatFile::Open(&open), &file, None, source_url)
+        self.import_open_dat(&open, &file, source_url)
+    }
+
+    /// A new file in the store's scratch folder, whose name is removed at once: for a DAT to be written to as it
+    /// arrives, and imported from with [`Store::import_open_dat`].
+    pub fn scratch_file(&self) -> Result<std::fs::File> {
+        let tmp = self.dir().join(crate::TMP);
+        super::blobs::scratch_file(&tmp).map_err(|e| io_error(&tmp, e))
+    }
+
+    /// Imports the DAT file open as `open`, from its start, whose original filename is `file`, like
+    /// [`Store::import_dat`].
+    pub fn import_open_dat(
+        &self,
+        mut open: &std::fs::File,
+        file: &str,
+        source_url: Option<&str>,
+    ) -> Result<(DatRevisionRecord, ImportOutcome)> {
+        use std::io::Seek;
+        open.rewind().map_err(|e| io_error(Path::new(file), e))?;
+        let dat = Dat::parse(open, Path::new(file))?;
+        self.import_parsed_dat(&dat, DatFile::Open(open), file, None, source_url)
     }
 
     /// Imports the unmodified bytes of a DAT file whose original filename is `file`, like [`Store::import_dat`].

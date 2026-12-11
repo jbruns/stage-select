@@ -265,6 +265,34 @@ pub fn pretend_kernel_copy(how: Option<stage_select_engine::meter::PretendKernel
 #[doc(hidden)]
 pub use stage_select_engine::meter::PretendKernel;
 
+/// What a test does to each Audit report this thread makes before the store records it.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub type ReportHook = Box<dyn Fn(&mut stage_select_api::report::Report)>;
+
+#[cfg(feature = "test-seams")]
+thread_local! {
+    static AMEND_REPORTS: std::cell::RefCell<Option<ReportHook>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `hook` on each Audit report this thread makes, before the store records it, or, with `None`, nothing: so that
+/// a test can record an Audit of a Source Set far larger than it writes files for. Only with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn amend_audit_reports(hook: Option<ReportHook>) {
+    AMEND_REPORTS.with(|h| *h.borrow_mut() = hook);
+}
+
+/// Applies the hook [`amend_audit_reports`] set, if any, to `report`.
+#[cfg(feature = "test-seams")]
+fn amend_report(report: &mut stage_select_api::report::Report) {
+    AMEND_REPORTS.with(|h| {
+        if let Some(hook) = h.borrow().as_ref() {
+            hook(report);
+        }
+    });
+}
+
 /// Runs `hook` on this thread, or, with `None`, nothing, each time a ZIP being verified and stamped in one read has
 /// had a member checked and is about to read the next, passing it the ZIP. Only with the `test-seams` feature.
 #[cfg(feature = "test-seams")]

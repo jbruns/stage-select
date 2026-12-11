@@ -575,7 +575,7 @@ fn payloads<'e>(
             .map(|r| {
                 (
                     dat.games[dat.roms[r].game].clone(),
-                    dat.roms[r].name.clone(),
+                    dat.roms[r].name.to_string(),
                 )
             })
             .collect()
@@ -831,15 +831,21 @@ enum Sum {
 
 impl Sums {
     fn of(rom: &Rom) -> Self {
-        Self::new(rom.size, [&rom.crc, &rom.md5, &rom.sha1, &rom.sha256])
+        Self::new(
+            rom.size,
+            [&rom.crc, &rom.md5, &rom.sha1, &rom.sha256].map(Option::as_deref),
+        )
     }
 
     fn of_expected(rom: &ExpectedRom) -> Self {
-        Self::new(rom.size, [&rom.crc, &rom.md5, &rom.sha1, &rom.sha256])
+        Self::new(
+            rom.size,
+            [&rom.crc, &rom.md5, &rom.sha1, &rom.sha256].map(Option::as_deref),
+        )
     }
 
-    fn new(size: u64, [crc, md5, sha1, sha256]: [&Option<String>; 4]) -> Self {
-        let lower = |s: &Option<String>| s.as_ref().map(|s| s.to_ascii_lowercase());
+    fn new(size: u64, [crc, md5, sha1, sha256]: [Option<&str>; 4]) -> Self {
+        let lower = |s: Option<&str>| s.map(str::to_ascii_lowercase);
         Sums {
             size,
             crc: lower(crc),
@@ -1664,7 +1670,7 @@ fn wanted_roms(
                 (found_in.of(r))
                     .is_some_and(|by| by.iter().any(|p| scopes.file(p).survives_for(scope)))
                     || candidates.iter().any(|c| {
-                        c.matched.game == *game && c.matched.roms.iter().any(|m| m.rom == rom.name)
+                        c.matched.game == *game && c.matched.roms.iter().any(|m| rom.name == m.rom)
                     })
                     || cues.iter().any(|c| c.is(&expected))
             };
@@ -2082,7 +2088,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
         .dat
         .roms
         .iter()
-        .map(|r| ((i.dat.games[r.game].clone(), r.name.clone()), r))
+        .map(|r| ((i.dat.games[r.game].clone(), r.name.to_string()), r))
         .collect();
     // Every payload a usable file holds, by its checksums: the copies that survive a file kept aside, whatever ROM they
     // are named or matched as. A file gone or changed since the Audit, or read only by its claim, holds none.
@@ -2435,7 +2441,7 @@ pub(super) fn plan(i: &Inputs) -> Result<Planned> {
                 i.candidates.iter().position(|c| {
                     c.matched.game == *game
                         && !used_candidates.contains(&c.item.id)
-                        && c.matched.roms.iter().any(|m| m.rom == rom.name)
+                        && c.matched.roms.iter().any(|m| rom.name == m.rom)
                 })
             })
             .collect();
@@ -4108,7 +4114,7 @@ fn steps_of(
                 ungated.push(Ungated {
                     item: s.item.clone(),
                     path: path.clone(),
-                    rom: (i.dat.games[rom.game].clone(), rom.name.clone()),
+                    rom: (i.dat.games[rom.game].clone(), rom.name.to_string()),
                 });
             }
             more.extend(covers);
@@ -4437,7 +4443,7 @@ fn folder_fill_of(p: &Proposed, target: &str, rom: &ExpectedRom, c: &FillCandida
         .matched
         .roms
         .iter()
-        .find(|m| m.rom == rom.name)
+        .find(|m| rom.name == m.rom)
         .and_then(|m| m.member.clone());
     // The original is deleted only once what was written reads as exactly this ROM, from a loose file.
     let exact = (!c.item.assessment.zip && member.is_none()).then(|| rom.clone());

@@ -146,8 +146,8 @@ below. Measure on the Host with `memory.peak` at the MAME acceptance.
 
 A DAT is now parsed as it is read and hashed as it streams, so no job holds its raw bytes beside the parsed DAT, and
 an Ingest scan matches against each DAT Revision's Ingest index in the store instead of parsing a DAT. A fetched DAT
-is decompressed to a scratch file rather than into memory. A DAT uploaded through the workbench is still held whole,
-as the upload is.
+is decompressed to a scratch file rather than into memory. A DAT uploaded through the workbench was still held whole,
+as the upload was, until #490.
 
 Measured as above: a release build on macOS, peak RSS from `/usr/bin/time -l` for a command and from sampling `ps`
 every 20 ms for the service, each step in its own process (a fresh service for each service step), with a local copy
@@ -280,7 +280,7 @@ the Service was OOM-killed (see below). A second helper sampled `anon` and the S
   at once; of 1,184 samples two were over 600 MiB and none over 700 MiB.
 - **Planning a Build is the largest peak,** and follows the Source Set, not the Selection: it reaches its level in
   about 30 seconds and holds it to the end, the same for 754 Games as for 3,154. Approving a plan reaches it again
-  before the Build's first item, then the Build runs at about 800 MiB. #490 holds the work to bring it down.
+  before the Build's first item, then the Build runs at about 800 MiB. #490 brings it down: see below.
 - **Under the 1G limit** an incremental Audit with no Disk yet proven reached 1,002 MiB (937 MiB anonymous) three
   minutes in at the unthrottled Pace, with 48 CHDs open. After the Pace was set to default it held 550–600 MiB of
   anonymous memory for eleven minutes and was then OOM-killed, and killed again 23 seconds after it was queued again.
@@ -288,6 +288,59 @@ the Service was OOM-killed (see below). A second helper sampled `anon` and the S
 
 The off-Host peaks above were taken with 31 fake ZIPs, so they measured the DAT and none of this. A peak that is to
 set a limit has to come from a Source Set with the shape of a real one: its count of files, its shared ROMs, its CHDs.
+
+### Arcade sets, after #490
+
+Planning a Build now reads the Audit's Entries once and keeps a short record of those that hold a ROM of the selected
+Games, in place of every Entry and every read of the Audit. A parsed DAT keeps each repeated string once, with smaller
+indexes. An uploaded DAT streams to a scratch file. Approving a plan and starting its Build recompute it, so they gain the
+same.
+
+Measured off the Host: a release build on macOS, peak RSS, each step in its own process, with a local copy of the 0.289
+ListXML (319,966,163 bytes). The plans were made against a generated Audit of a complete non-merged set: 384,825
+Entries in 44,166 ZIPs, with the ROMs the ListXML says each ZIP holds. The other Audits are of the set named in the
+row.
+
+| Job or request                                        | Before    | After #490 |
+|-------------------------------------------------------|----------:|-----------:|
+| Plan a Build of 754 Games                             | 1,106 MiB | 208 MiB    |
+| Approve it, which plans it again                      | 1,099 MiB | 232 MiB    |
+| Plan a Build of 3,154 Games                           | 1,184 MiB | 254 MiB    |
+| Approve it                                            | 1,238 MiB | 335 MiB    |
+| `select`, MAME                                        | 325 MiB   | 198 MiB    |
+| `select`, MAME, with the curated list                 | 325 MiB   | 203 MiB    |
+| `select`, FinalBurn Neo                               | 65 MiB    | 36 MiB     |
+| `dat import` of the ListXML                           | 271 MiB   | 146 MiB    |
+| Quick Audit of 31 fake ZIPs                           | 313 MiB   | 239 MiB    |
+| Full Audit of 31 fake ZIPs                            | 313 MiB   | 194 MiB    |
+| Full Audit of 44,166 files that can't be read as ZIPs | 348 MiB   | 246 MiB    |
+
+Every plan and Selection measured came out identical before and after.
+
+- **Why planning doesn't follow the Selection alone.** The ROMs of 754 Games are in 100,127 of the 384,825 Entries,
+  since a non-merged set repeats a BIOS's or a device's ROM in every ZIP that uses it. Any of those ZIPs may be the
+  source of one, so planning has to know of each: it keeps about 300 bytes for each such ZIP,
+  where it kept over 1 KB for every Entry.
+- **The parsed DAT** of this ListXML takes 91 MiB of heap where it took 222 MiB, and peaks at 117 MiB while it is
+  parsed where it peaked at 223 MiB.
+- **The sort for an Audit's `content_sha256`** costs 12 MiB and 0.1 s over 384,825 Entries, so it stays in memory.
+- **Clone lists and the curated list:** an arcade Selection reads no clone lists, and its curated list costs about
+  5 MiB.
+
+The `plan_memory`, `dat_memory` and `upload_memory` tests pin these.
+
+#### On the Host: for the Operator to fill in
+
+Each row is a Job or request run from the workbench against the MAME Source Set and the 0.289 ListXML, by the method
+above, with nothing else running. #490 is met when the highest anonymous memory of each is under 400 MiB.
+
+| Job or request                                  | Time | `memory.peak` | Highest anonymous |
+|-------------------------------------------------|------|--------------:|------------------:|
+| Full Audit                                      |      |               |                   |
+| Selection                                       |      |               |                   |
+| Selection Profile preview                       |      |               |                   |
+| Plan a Build of 754 Games                       |      |               |                   |
+| Build of 754 Games, with its approval           |      |               |                   |
 
 ## 7z and chdman: the archive gate
 

@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Cursor, Read};
 use std::path::Path;
+use std::sync::Arc;
 
 use quick_xml::events::{BytesStart, Event};
 use stage_select_api::HeaderRule;
@@ -15,17 +16,148 @@ pub use stage_select_api::storage::SetLayout;
 
 use crate::Error;
 
+/// A string a DAT gives. A DAT repeats most of its strings, a ROM's name and checksums in each clone of its Game, so
+/// each is held once however often the DAT gives it, and takes one pointer where it is used (#490).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Text(Arc<Box<str>>);
+
+impl Text {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for Text {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::borrow::Borrow<str> for Text {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Debug for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl std::fmt::Display for Text {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.pad(self)
+    }
+}
+
+impl<T: Into<Box<str>>> From<T> for Text {
+    fn from(text: T) -> Text {
+        Text(Arc::new(text.into()))
+    }
+}
+
+impl From<Text> for String {
+    fn from(text: Text) -> String {
+        text.to_string()
+    }
+}
+
+impl PartialEq<str> for Text {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Text {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<Text> for &str {
+    fn eq(&self, other: &Text) -> bool {
+        *self == other.as_str()
+    }
+}
+
+impl PartialEq<String> for Text {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other
+    }
+}
+
+/// `text` as `texts` holds it, held there from now on if it isn't yet.
+fn intern(texts: &mut HashSet<Text>, text: impl AsRef<str> + Into<Box<str>>) -> Text {
+    if let Some(held) = texts.get(text.as_ref()) {
+        return held.clone();
+    }
+    let text = Text::from(text);
+    texts.insert(text.clone());
+    text
+}
+
+/// A DAT's ROMs by a key, each by its index, in DAT order.
+struct Index<K> {
+    /// Where in `roms` each key's are: the first, and how many.
+    at: HashMap<K, (u32, u32)>,
+    roms: Vec<usize>,
+}
+
+impl<K: Eq + std::hash::Hash> Index<K> {
+    /// The index of the ROMs `keys` gives, by the key it gives each.
+    fn new<I: Iterator<Item = (K, usize)>>(keys: impl Fn() -> I) -> Index<K> {
+        let mut at: HashMap<K, (u32, u32)> = HashMap::new();
+        for (key, _) in keys() {
+            at.entry(key).or_default().1 += 1;
+        }
+        at.shrink_to_fit();
+        let mut next = 0;
+        for (first, count) in at.values_mut() {
+            *first = next;
+            next += std::mem::take(count);
+        }
+        let mut roms = vec![0; next as usize];
+        for (key, rom) in keys() {
+            let (first, filled) = at.get_mut(&key).expect("counted above");
+            roms[(*first + *filled) as usize] = rom;
+            *filled += 1;
+        }
+        Index { at, roms }
+    }
+
+    fn get<Q: Eq + std::hash::Hash + ?Sized>(&self, key: &Q) -> &[usize]
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        self.at.get(key).map_or(&[], |&(first, count)| {
+            &self.roms[first as usize..(first + count) as usize]
+        })
+    }
+}
+
+impl<K> Default for Index<K> {
+    fn default() -> Self {
+        Index {
+            at: HashMap::new(),
+            roms: Vec::new(),
+        }
+    }
+}
+
 pub struct Rom {
     pub game: usize,
-    pub name: String,
+    pub name: Text,
     /// Its size in bytes; 0 for a Disk, which a DAT gives no size.
     pub size: u64,
-    pub crc: Option<String>,
-    pub md5: Option<String>,
-    pub sha1: Option<String>,
-    pub sha256: Option<String>,
+    pub crc: Option<Text>,
+    pub md5: Option<Text>,
+    pub sha1: Option<Text>,
+    pub sha256: Option<Text>,
     /// The name of the ROM it shares with the Game it is `romof` (`merge=`), as that Game lists it.
-    pub merge: Option<String>,
+    pub merge: Option<Text>,
     pub status: DumpStatus,
     /// Whether the Game may run without it (`optional="yes"`).
     pub optional: bool,
@@ -66,7 +198,7 @@ pub struct Laid {
 
 /// Whether ROMs `a` and `b` are alike: the same size, and every checksum both give equal.
 pub fn alike(a: &Rom, b: &Rom) -> bool {
-    let agree = |a: &Option<String>, b: &Option<String>| match (a, b) {
+    let agree = |a: &Option<Text>, b: &Option<Text>| match (a, b) {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
         _ => true,
     };
@@ -112,21 +244,21 @@ impl DumpStatus {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Machine {
     /// The Game whose ROMs it shares (`romof`): its parent, or its BIOS for a parent.
-    pub romof: Option<String>,
+    pub romof: Option<Text>,
     pub is_bios: Option<bool>,
     pub is_device: Option<bool>,
     pub is_mechanical: Option<bool>,
     pub runnable: Option<bool>,
     /// The Game whose samples it uses (`sampleof`).
-    pub sample_of: Option<String>,
+    pub sample_of: Option<Text>,
     /// The driver source it is defined in (`sourcefile`), such as `atari/pong.cpp`.
-    pub source_file: Option<String>,
+    pub source_file: Option<Text>,
     /// The devices it names (`<device_ref>`), in DAT order.
-    pub device_refs: Option<Vec<String>>,
+    pub device_refs: Option<Vec<Text>>,
     /// The samples it plays (`<sample>`), in DAT order.
-    pub samples: Option<Vec<String>>,
-    pub year: Option<String>,
-    pub manufacturer: Option<String>,
+    pub samples: Option<Vec<Text>>,
+    pub year: Option<Text>,
+    pub manufacturer: Option<Text>,
     pub driver: Option<Driver>,
     /// Its screens (`<display>`), in DAT order; empty for a screenless machine.
     pub displays: Option<Vec<Display>>,
@@ -135,7 +267,7 @@ pub struct Machine {
     /// How many coin slots its `<input>` has (`coins`).
     pub coins: Option<u32>,
     /// Each `<control>`'s type, such as `joy` or `dial`, in DAT order.
-    pub controls: Option<Vec<String>>,
+    pub controls: Option<Vec<Text>>,
     /// Whether it names a software list (`<softwarelist>`).
     pub has_software_list: Option<bool>,
     /// The parts it emulates imperfectly or not at all (`<feature>`), in DAT order.
@@ -255,7 +387,7 @@ pub struct Driver {
 /// A machine's screen: its `type`, such as `raster`, `vector`, `lcd` or `svg`, and its rotation in degrees.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Display {
-    pub kind: Option<String>,
+    pub kind: Option<Text>,
     pub rotate: Option<u16>,
 }
 
@@ -263,9 +395,9 @@ pub struct Display {
 /// `status` or `overall` MAME gives it, such as `imperfect` or `unemulated`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Feature {
-    pub kind: String,
-    pub status: Option<String>,
-    pub overall: Option<String>,
+    pub kind: Text,
+    pub status: Option<Text>,
+    pub overall: Option<Text>,
 }
 
 pub struct Dat {
@@ -294,15 +426,18 @@ pub struct Dat {
     pub roms: Vec<Rom>,
     /// Each Game's index, by its name; the last Game of a name the DAT repeats.
     game_by_name: HashMap<String, usize>,
-    by_name: HashMap<String, Vec<usize>>,
-    by_size_crc: HashMap<(u64, String), Vec<usize>>,
+    by_name: Index<Text>,
+    /// The ROMs a payload may match: none that is nodump (ADR 0025).
+    by_size_crc: Index<(u64, Text)>,
     /// ROMs the DAT lists without a CRC, which the size-and-CRC index cannot find.
-    by_size_without_crc: HashMap<u64, Vec<usize>>,
+    by_size_without_crc: Index<u64>,
     /// Disks, by the SHA-1 the DAT lists them by; never a nodump Disk.
     by_disk_sha1: HashMap<String, Vec<usize>>,
     /// Where a software list's last ROM is read to, and the furthest any read of it reached, while unnamed ROMs that
     /// follow may still read on in its file.
     extent: Option<(u64, u64)>,
+    /// Each string met so far, while it is parsed.
+    texts: HashSet<Text>,
 }
 
 /// A size as DATs write it: decimal, or hexadecimal after `0x`.
@@ -474,11 +609,12 @@ impl Dat {
             machines: Vec::new(),
             roms: Vec::new(),
             game_by_name: HashMap::new(),
-            by_name: HashMap::new(),
-            by_size_crc: HashMap::new(),
-            by_size_without_crc: HashMap::new(),
+            by_name: Index::default(),
+            by_size_crc: Index::default(),
+            by_size_without_crc: Index::default(),
             by_disk_sha1: HashMap::new(),
             extent: None,
+            texts: HashSet::new(),
         };
         let mut stack: Vec<String> = Vec::new();
         let mut root = None;
@@ -522,14 +658,14 @@ impl Dat {
                     let in_machine = root != Some(DatFormat::SoftwareList)
                         && matches!(parent, Some("game" | "machine"));
                     let machine = dat.machines.last_mut().filter(|_| in_machine);
-                    match (stack.last().map(String::as_str), machine) {
-                        (Some("year"), Some(machine)) => {
-                            machine.year.get_or_insert_default().push_str(&text)
-                        }
-                        (Some("manufacturer"), Some(machine)) => {
-                            machine.manufacturer.get_or_insert_default().push_str(&text)
-                        }
-                        _ => {}
+                    let field = match (stack.last().map(String::as_str), machine) {
+                        (Some("year"), Some(machine)) => Some(&mut machine.year),
+                        (Some("manufacturer"), Some(machine)) => Some(&mut machine.manufacturer),
+                        _ => None,
+                    };
+                    if let Some(field) = field {
+                        let so_far = field.as_deref().unwrap_or_default();
+                        *field = Some(intern(&mut dat.texts, format!("{so_far}{text}")));
                     }
                     match stack.last().map(String::as_str) {
                         Some("description") if in_game => {
@@ -580,7 +716,43 @@ impl Dat {
                 *claim = None;
             }
         }
+        dat.settle();
         Ok(dat)
+    }
+
+    /// Once every entry is read: lets go of the room the parse left to grow, and indexes the ROMs.
+    fn settle(&mut self) {
+        self.texts = HashSet::new();
+        self.games.shrink_to_fit();
+        self.descriptions.shrink_to_fit();
+        self.cloneof.shrink_to_fit();
+        self.machines.shrink_to_fit();
+        self.roms.shrink_to_fit();
+        for machine in &mut self.machines {
+            let lists = [
+                &mut machine.device_refs,
+                &mut machine.samples,
+                &mut machine.controls,
+            ];
+            for list in lists.into_iter().flatten() {
+                list.shrink_to_fit();
+            }
+            if let Some(displays) = &mut machine.displays {
+                displays.shrink_to_fit();
+            }
+            if let Some(features) = &mut machine.features {
+                features.shrink_to_fit();
+            }
+        }
+        let roms = &self.roms;
+        let matchable =
+            || (roms.iter().enumerate()).filter(|(_, r)| r.status != DumpStatus::NoDump);
+        self.by_name = Index::new(|| roms.iter().enumerate().map(|(i, r)| (r.name.clone(), i)));
+        self.by_size_crc =
+            Index::new(|| matchable().filter_map(|(i, r)| Some(((r.size, r.crc.clone()?), i))));
+        self.by_size_without_crc = Index::new(|| {
+            (matchable().filter(|(_, r)| r.crc.is_none() && !r.disk)).map(|(i, r)| (r.size, i))
+        });
     }
 
     /// The format of the DAT `reader` reads, by its root element as [`Dat::parse`] finds it: the first element at the
@@ -775,14 +947,15 @@ impl Dat {
                     _ => Machine::default(),
                 };
                 let flag = |key: &str, default: Option<bool>| yes(&a, key).or(default);
+                let mut text = |key: &str| Some(intern(&mut self.texts, a.get(key)?.as_str()));
                 self.machines.push(Machine {
-                    romof: a.get("romof").cloned(),
+                    romof: text("romof"),
                     is_bios: flag("isbios", machine.is_bios),
                     is_device: flag("isdevice", machine.is_device),
                     is_mechanical: flag("ismechanical", machine.is_mechanical),
                     runnable: flag("runnable", machine.runnable),
-                    sample_of: a.get("sampleof").cloned(),
-                    source_file: a.get("sourcefile").cloned(),
+                    sample_of: text("sampleof"),
+                    source_file: text("sourcefile"),
                     ..machine
                 });
             }
@@ -813,7 +986,9 @@ impl Dat {
                     && pos > max
                 {
                     self.extent = Some((pos, pos));
-                    self.resize_last_rom(pos);
+                    if let Some(rom) = self.roms.last_mut() {
+                        rom.size = pos;
+                    }
                 }
             }
             (Some(_), "rom") => self.add_rom(e)?,
@@ -848,7 +1023,7 @@ impl Dat {
                     _ => None,
                 };
                 machine.displays.get_or_insert_default().push(Display {
-                    kind: a.remove("screen"),
+                    kind: a.remove("screen").map(|t| intern(&mut self.texts, t)),
                     rotate,
                 });
             }
@@ -861,15 +1036,13 @@ impl Dat {
                     return Ok(tag);
                 };
                 let mut a = attrs(e)?;
+                let mut text = |key: &str| Some(intern(&mut self.texts, a.remove(key)?));
                 match tag.as_str() {
                     "device_ref" => machine
                         .device_refs
                         .get_or_insert_default()
-                        .extend(a.remove("name")),
-                    "sample" => machine
-                        .samples
-                        .get_or_insert_default()
-                        .extend(a.remove("name")),
+                        .extend(text("name")),
+                    "sample" => machine.samples.get_or_insert_default().extend(text("name")),
                     "driver" => {
                         let status = |key: &str| a.get(key).and_then(|v| driver_status(v));
                         machine.driver = Some(Driver {
@@ -878,7 +1051,7 @@ impl Dat {
                         });
                     }
                     "display" => machine.displays.get_or_insert_default().push(Display {
-                        kind: a.remove("type"),
+                        kind: text("type"),
                         rotate: number(&a, "rotate"),
                     }),
                     // A count left out keeps ListXML's 0, where MAME leaves out no coins; in Logiqx it stays unknown.
@@ -889,14 +1062,14 @@ impl Dat {
                     "control" => machine
                         .controls
                         .get_or_insert_default()
-                        .extend(a.remove("type")),
+                        .extend(text("type")),
                     "softwarelist" => machine.has_software_list = Some(true),
                     "feature" => {
-                        if let Some(kind) = a.remove("type") {
+                        if let Some(kind) = text("type") {
                             machine.features.get_or_insert_default().push(Feature {
                                 kind,
-                                status: a.remove("status"),
-                                overall: a.remove("overall"),
+                                status: text("status"),
+                                overall: text("overall"),
                             });
                         }
                     }
@@ -936,8 +1109,8 @@ impl Dat {
             .get("size")
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| Error::Dat(format!("rom {name} has no valid size")))?;
-        let lower = |k: &str| a.get(k).map(|v| v.to_ascii_lowercase());
         let rom = self.listed(&a, "rom", name, a.get("merge").cloned())?;
+        let mut lower = |k: &str| Some(intern(&mut self.texts, a.get(k)?.to_ascii_lowercase()));
         let rom = Rom {
             size,
             crc: lower("crc"),
@@ -947,8 +1120,7 @@ impl Dat {
             ..rom
         };
         self.extent = Some((rom.size, rom.size));
-        self.push_rom(rom);
-        self.index_by_size(self.roms.len() - 1);
+        self.roms.push(rom);
         Ok(())
     }
 
@@ -970,8 +1142,8 @@ impl Dat {
                 .or_default()
                 .push(self.roms.len());
         }
-        self.push_rom(Rom {
-            sha1,
+        self.roms.push(Rom {
+            sha1: sha1.map(|sha1| intern(&mut self.texts, sha1)),
             disk: true,
             ..rom
         });
@@ -981,7 +1153,7 @@ impl Dat {
     /// A ROM of the last Game named `name`, with what its `element`'s attributes `a` say of it beside its size and
     /// checksums, which it leaves out.
     fn listed(
-        &self,
+        &mut self,
         a: &HashMap<String, String>,
         element: &str,
         name: String,
@@ -994,63 +1166,17 @@ impl Dat {
             .ok_or_else(|| Error::Dat(format!("a {element} is outside any game")))?;
         Ok(Rom {
             game,
-            name,
+            name: intern(&mut self.texts, name),
             size: 0,
             crc: None,
             md5: None,
             sha1: None,
             sha256: None,
-            merge,
+            merge: merge.map(|merge| intern(&mut self.texts, merge)),
             status: DumpStatus::parse(a.get("status").map(String::as_str)),
             optional: yes(a, "optional").unwrap_or(false),
             disk: false,
         })
-    }
-
-    /// Adds `rom` as the next ROM, found by its name.
-    fn push_rom(&mut self, rom: Rom) {
-        self.by_name
-            .entry(rom.name.clone())
-            .or_default()
-            .push(self.roms.len());
-        self.roms.push(rom);
-    }
-
-    /// Makes the last ROM read `size` bytes.
-    fn resize_last_rom(&mut self, size: u64) {
-        let Some(idx) = self.roms.len().checked_sub(1) else {
-            return;
-        };
-        let rom = &self.roms[idx];
-        let bucket = match &rom.crc {
-            Some(crc) => self.by_size_crc.get_mut(&(rom.size, crc.clone())),
-            None => self.by_size_without_crc.get_mut(&rom.size),
-        };
-        if let Some(bucket) = bucket {
-            bucket.retain(|&i| i != idx);
-        }
-        self.roms[idx].size = size;
-        self.index_by_size(idx);
-    }
-
-    /// Makes ROM `idx` a candidate for payloads of its size, unless it is nodump: no payload matches one (ADR 0025).
-    fn index_by_size(&mut self, idx: usize) {
-        let rom = &self.roms[idx];
-        if rom.status == DumpStatus::NoDump {
-            return;
-        }
-        match &rom.crc {
-            Some(crc) => self
-                .by_size_crc
-                .entry((rom.size, crc.clone()))
-                .or_default()
-                .push(idx),
-            None => self
-                .by_size_without_crc
-                .entry(rom.size)
-                .or_default()
-                .push(idx),
-        }
     }
 
     /// The built-in Header Rule the header names; none if it names none, or one Stage Select does not know.
@@ -1061,13 +1187,14 @@ impl Dat {
     /// What a Build expects of `rom`, one of this DAT's ROMs: its size and checksums, and the Header Rule they leave
     /// a Header out under.
     pub fn expected(&self, rom: &Rom) -> stage_select_api::build::ExpectedRom {
+        let text = |given: &Option<Text>| given.as_ref().map(Text::to_string);
         stage_select_api::build::ExpectedRom {
-            name: rom.name.clone(),
+            name: rom.name.to_string(),
             size: rom.size,
-            crc: rom.crc.clone(),
-            md5: rom.md5.clone(),
-            sha1: rom.sha1.clone(),
-            sha256: rom.sha256.clone(),
+            crc: text(&rom.crc),
+            md5: text(&rom.md5),
+            sha1: text(&rom.sha1),
+            sha256: text(&rom.sha256),
             header: self.header(),
         }
     }
@@ -1081,10 +1208,8 @@ impl Dat {
     /// Game up its `romof` chain to its BIOS, in the order the walk reaches them.
     pub fn ancestors(&self, game: usize) -> Vec<usize> {
         self.reach(game, |g| {
-            self.cloneof[g]
-                .iter()
-                .chain(&self.machines[g].romof)
-                .map(String::as_str)
+            (self.cloneof[g].as_deref().into_iter())
+                .chain(self.machines[g].romof.as_deref())
                 .collect()
         })
     }
@@ -1099,7 +1224,7 @@ impl Dat {
                 m.romof
                     .iter()
                     .chain(m.device_refs.iter().flatten())
-                    .map(String::as_str)
+                    .map(Text::as_str)
                     .collect()
             })
             .into_iter()
@@ -1266,14 +1391,15 @@ impl Dat {
     /// The ROMs Game `game`'s self-contained ZIP holds, as a non-merged layout lays it out ([`Dat::laid_out`]): every
     /// ROM it lists and every ROM of each of its Dependencies, its own first, each name once. No Disk is one.
     pub fn self_contained(&self, game: usize) -> Vec<usize> {
-        // A DAT lists each Game's ROMs together, Game by Game, in order.
-        let own = |g: usize| {
-            let from = self.roms.partition_point(|rom| rom.game < g);
-            let to = self.roms.partition_point(|rom| rom.game <= g);
-            (from..to).filter(|&r| !self.roms[r].disk)
-        };
+        let own = |g: usize| self.roms_of_game(g).filter(|&r| !self.roms[r].disk);
         let mut all = own(game).chain(self.dependencies(game).into_iter().flat_map(own));
         self.gather(game, &mut all, &|r| self.shared_root(r), &mut Vec::new())
+    }
+
+    /// The ROMs Game `game` lists, by their indices: a DAT lists each Game's ROMs together, in the order of its Games.
+    pub fn roms_of_game(&self, game: usize) -> std::ops::Range<usize> {
+        let from = self.roms.partition_point(|rom| rom.game < game);
+        from..self.roms.partition_point(|rom| rom.game <= game)
     }
 
     /// The ROM of the Game ROM `r`'s Game is `romof` that `r` shares (`merge=`): the one of that name, alike.
@@ -1313,7 +1439,7 @@ impl Dat {
     }
 
     pub fn roms_named(&self, name: &str) -> &[usize] {
-        self.by_name.get(name).map_or(&[], Vec::as_slice)
+        self.by_name.get(name)
     }
 
     /// The Disks a CHD whose header records `sha1`, as lowercase hex, matches.
@@ -1364,8 +1490,8 @@ impl Dat {
 
     /// The ROMs a payload of this size and CRC32 could match, never a nodump one; each must still be compared in full.
     pub fn candidates(&self, size: u64, crc: &str) -> impl Iterator<Item = usize> + '_ {
-        let with_crc = self.by_size_crc.get(&(size, crc.to_string()));
+        let with_crc = self.by_size_crc.get(&(size, Text::from(crc)));
         let without_crc = self.by_size_without_crc.get(&size);
-        with_crc.into_iter().chain(without_crc).flatten().copied()
+        with_crc.iter().chain(without_crc).copied()
     }
 }

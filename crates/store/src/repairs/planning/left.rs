@@ -121,10 +121,10 @@ pub(super) fn left_incomplete(
         }
         let missing = l
             .reported_incomplete(&l.dat.games[owner])
-            .is_some_and(|g| g.missing_roms.contains(&rom.name));
+            .is_some_and(|g| g.missing_roms.iter().any(|m| rom.name == *m));
         if missing {
             by_game.entry(owner).or_default().push(LackedRom {
-                name: rom.name.clone(),
+                name: rom.name.to_string(),
                 fill: fill(&rom.name, owner != index),
             });
         }
@@ -172,7 +172,7 @@ pub(super) fn missing_disks<'d>(
 /// Whether the Ingest Folder item `c` holds any of `disks`.
 pub(super) fn holds_disk(dat: &Dat, c: &FillCandidate, disks: &[&Rom]) -> bool {
     disks.iter().any(|d| {
-        c.matched.game == dat.games[d.game] && c.matched.roms.iter().any(|m| m.rom == d.name)
+        c.matched.game == dat.games[d.game] && c.matched.roms.iter().any(|m| d.name == m.rom)
     })
 }
 
@@ -183,7 +183,7 @@ pub(super) fn disk_reasons(l: &Looked, disks: &[&Rom]) -> Vec<LeftIncomplete> {
         let game = &l.dat.games[d.game];
         if l.reported_incomplete(game).is_some() {
             let lacks = vec![LackedRom {
-                name: d.name.clone(),
+                name: d.name.to_string(),
                 fill: Fill::IngestDisk,
             }];
             add_left(&mut left, [l.reason(game, lacks, false, false, None)]);
