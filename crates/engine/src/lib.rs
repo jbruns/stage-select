@@ -96,7 +96,7 @@ pub struct Placed<'a> {
     pub files: Vec<String>,
     /// The stamp each of `files` had when the SHA-256 recorded of it was read. Any read of one not in it, or whose
     /// stamp is no longer this, hashes it whole ([`WholeFile`]); one whose earlier read could be reused is read again
-    /// for that where the read would be Matched, but by a quick inventory.
+    /// for that where the read would be Matched, but by a Quick Inventory.
     pub hashed: HashMap<String, FileStamp>,
     /// The pools of the folder's Root, as [`Options::pools`]; the Host's hash workers are the Source Set's.
     pub pools: Option<Pools<'a>>,

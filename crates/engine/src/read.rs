@@ -1,6 +1,6 @@
 //! Reading payloads with bounded workers: `readers` threads open files and read (and decompress) their payloads,
 //! handing each payload's bytes in chunks to one of `hashers` threads that checksums it. A file whose earlier read
-//! passes the change test is not read again, and a quick Audit claims a ZIP archive's members from its directory.
+//! passes the change test is not read again, but for a Placed file's SHA-256 (below), and a quick Audit claims a ZIP archive's members from its directory.
 //!
 //! [`Pools`] say how many work at each moment: each reader takes a permit of its Root's readers pool before each file,
 //! and each hash worker one of the Host's hash workers pool before each payload (ADR 0022). Other Jobs share the
@@ -95,7 +95,7 @@ pub struct ToRead {
     /// Whether it is a CHD read as a Disk (ADR 0026): a `.chd` file of a Source Set whose DAT lists Disks.
     pub disk: bool,
     /// Whether it is a Placed file whose SHA-256 is not on record: any read of it hashes it whole in the same pass
-    /// ([`WholeFile`]), and an earlier read that would be Matched is not reused, but in a quick inventory.
+    /// ([`WholeFile`]), and an earlier read that would be Matched is not reused, but in a Quick Inventory.
     pub whole: bool,
 }
 
