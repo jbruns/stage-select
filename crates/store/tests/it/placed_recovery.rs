@@ -1055,7 +1055,7 @@ fn an_audit_reads_each_placed_file_lacking_its_sha256_once_before_its_progress_s
         }
 
         // Recorded, they are read no more.
-        env.audit(AuditEvidence::Incremental);
+        env.audit_then(AuditEvidence::Incremental, || {});
         let again = (env.store.meter().root("play") - before).read;
         assert_eq!(again, read, "{evidence:?}");
     }
@@ -1121,4 +1121,43 @@ fn a_placed_zip_with_headers_records_the_sha256_of_the_whole_file() {
 
     let placed = &env.store.placed_files(SET).unwrap()[0];
     assert_eq!(placed.sha256, Some(sha256_hex(&bytes)));
+}
+
+#[test]
+fn a_placed_file_its_dat_no_longer_lists_is_not_read_again_until_a_dat_lists_it() {
+    let env = Env::new();
+    let at = env.place_pong(StorageFormat::TorrentZip, pong);
+    let sha256 = sha256_hex(&std::fs::read(&at).unwrap());
+    env.audit_against(&[("Combat (USA)", vec![rom("Combat (USA).a26", b"combat")])]);
+    let before = env.store.meter().root("play");
+
+    env.audit_then(AuditEvidence::Incremental, || {});
+
+    assert_eq!((env.store.meter().root("play") - before).read, 0);
+    assert_eq!(env.store.placed_files(SET).unwrap()[0].sha256, None);
+
+    env.store
+        .audit_source_set(SET, Some(&env.sha256), AuditEvidence::Incremental)
+        .unwrap();
+    let placed = &env.store.placed_files(SET).unwrap()[0];
+    assert_eq!(placed.sha256, Some(sha256));
+}
+
+#[test]
+fn a_placed_file_whose_contents_mismatch_is_read_once_and_left_as_recorded() {
+    let env = Env::new();
+    let at = env.place_pong(StorageFormat::TorrentZip, pong);
+    env.audit(AuditEvidence::Incremental);
+    let recorded = env.store.placed_files(SET).unwrap();
+    assert!(recorded[0].sha256.is_some());
+    write_torrentzip(&at, &[("Pong (USA).a26", b"pang")]);
+    let before = env.store.meter().root("play");
+    env.audit_then(AuditEvidence::Incremental, || {});
+    let once = (env.store.meter().root("play") - before).read;
+    assert!(once > 0);
+
+    env.audit_then(AuditEvidence::Incremental, || {});
+
+    assert_eq!((env.store.meter().root("play") - before).read, once);
+    assert_eq!(env.store.placed_files(SET).unwrap(), recorded);
 }

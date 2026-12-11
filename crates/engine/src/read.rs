@@ -94,8 +94,8 @@ pub struct ToRead {
     pub chd: Option<Box<ChdRead>>,
     /// Whether it is a CHD read as a Disk (ADR 0026): a `.chd` file of a Source Set whose DAT lists Disks.
     pub disk: bool,
-    /// Whether to read it and hash it whole in the same pass ([`WholeFile`]), where a quick inventory needn't read it:
-    /// a Placed file whose SHA-256 is not on record.
+    /// Whether it is a Placed file whose SHA-256 is not on record: any read of it hashes it whole in the same pass
+    /// ([`WholeFile`]), and an earlier read that would be Matched is not reused, but in a quick inventory.
     pub whole: bool,
 }
 
@@ -194,6 +194,8 @@ pub struct How<'a> {
     /// Whether a ZIP member of this claimed size might hold a Header the DAT leaves out. Its claim covers any
     /// Header, so it cannot say which ROM the member is; an archive holding one is read rather than claimed.
     pub might_be_headered: &'a (dyn Fn(u64) -> bool + Sync),
+    /// Whether an Entry would be Matched, by the path of its file, its member's name and its payload's checksums.
+    pub matches: &'a (dyn Fn(&str, Option<&str>, &Checksums) -> bool + Sync),
     /// Where each payload byte read is counted, and its Job's readers and hash workers at work.
     pub tally: &'a Tally,
 }
@@ -679,13 +681,20 @@ fn read_or_reuse(file: &ToRead, how: How, jobs: Hand) -> Result<FileRead, PutOff
 
 /// [`read_or_reuse`] for a file that isn't a CHD.
 fn read_plain(file: &ToRead, how: How, jobs: Hand) -> FileRead {
-    let reusable = !file.whole || how.evidence == AuditEvidence::Quick;
-    if let Some(reads) = how.reads.filter(|_| reusable) {
+    // Read again for its SHA-256 only where that could be recorded: what isn't Matched never refreshes its Placement.
+    let wanted_whole = |prior: &PayloadRead| {
+        file.whole
+            && how.evidence != AuditEvidence::Quick
+            && (prior.members.iter())
+                .all(|(member, sums)| (how.matches)(&file.rel, member.as_deref(), sums))
+    };
+    if let Some(reads) = how.reads {
         let now = file.stamp();
         if let (Some(now), Some(prior)) = (now, reads.prior(&file.rel))
             && prior.stamp == now
             && prior.header_rule == how.header
             && prior.disk.is_none()
+            && !wanted_whole(&prior)
         {
             reads.reused(&file.rel, &now);
             return FileRead {
@@ -1634,6 +1643,7 @@ mod tests {
                 reads: Some(&overlap),
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let (readers, hashers) = (Pool::new(4), Pool::new(4));
@@ -1739,6 +1749,7 @@ mod tests {
                             reads: Some(&shared),
                             header: None,
                             might_be_headered: &|_| false,
+                            matches: &|_, _, _| false,
                             tally: &Default::default(),
                         };
                         let read = read_files(&files, how, each, Some(pools), None).unwrap();
@@ -1781,6 +1792,7 @@ mod tests {
                             reads: None,
                             header: None,
                             might_be_headered: &|_| false,
+                            matches: &|_, _, _| false,
                             tally: &Default::default(),
                         };
                         let read = read_files(&files, how, each, Some(pools), None).unwrap();
@@ -1838,6 +1850,7 @@ mod tests {
                 reads: Some(&shared),
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let began = Workers {
@@ -1880,6 +1893,7 @@ mod tests {
                 reads: Some(&Shared::default()),
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let each = Workers {
@@ -1909,6 +1923,7 @@ mod tests {
                 reads: None,
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let each = Workers {
@@ -1955,6 +1970,7 @@ mod tests {
                 reads: None,
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let each = Workers {
@@ -2020,6 +2036,7 @@ mod tests {
                     reads: Some(&panics),
                     header: None,
                     might_be_headered: &|_| false,
+                    matches: &|_, _, _| false,
                     tally: &Default::default(),
                 };
                 read_files(&files, how, each, Some(pools), None).unwrap()
@@ -2032,6 +2049,7 @@ mod tests {
                 reads: None,
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let read = read_files(&files, how, each, Some(pools), None).unwrap();
