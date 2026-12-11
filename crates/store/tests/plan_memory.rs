@@ -64,8 +64,10 @@ fn peak_of<T>(f: impl FnOnce() -> T) -> (T, usize) {
 }
 
 /// The Entries of a non-merged Source Set holding the ZIPs of the generated ListXML's first `machines` machines, of
-/// its BIOS and of its device: each machine's ZIP holds its family's shared ROM, its own two, the BIOS's and the device's.
-fn entries(machines: usize) -> Vec<Entry> {
+/// its BIOS and of its device: each machine's ZIP holds its family's shared ROM, its own two, and, for the first
+/// `shared` machines, the BIOS's and the device's, which every machine needs. Any other's holds two files that match
+/// no ROM in their place.
+fn entries(machines: usize, shared: usize) -> Vec<Entry> {
     let entry = |path: &str, member: &str, game: &str| Entry {
         path: path.to_owned(),
         member: Some(member.to_owned()),
@@ -95,8 +97,16 @@ fn entries(machines: usize) -> Vec<Entry> {
         let name = format!("m{m:05}");
         let family = format!("m{:05}", m - m % 4);
         let path = format!("{name}.zip");
-        out.push(entry(&path, "bios0.bin", "bios0"));
-        out.push(entry(&path, "dev0.bin", "dev0"));
+        for (member, game) in [("bios0.bin", "bios0"), ("dev0.bin", "dev0")] {
+            out.push(match m < shared {
+                true => entry(&path, member, game),
+                false => Entry {
+                    finding: Finding::Unmatched,
+                    roms: Vec::new(),
+                    ..entry(&path, &format!("other {member}"), game)
+                },
+            });
+        }
         out.push(entry(&path, &format!("{family}.u1"), &name));
         for r in 2..=3 {
             out.push(entry(&path, &format!("{name}.u{r}"), &name));
@@ -169,15 +179,15 @@ impl Env {
             selection: 0,
             dat: dat_held,
         };
-        env.audit(MACHINES / 2);
+        env.audit(MACHINES / 2, MACHINES / 2);
         env.selection = env.select(&revision.sha256);
         env
     }
 
-    /// Records an Audit of a Source Set holding the ZIPs of the first `machines` machines.
-    fn audit(&self, machines: usize) {
+    /// Records an Audit of the Source Set [`entries`] gives.
+    fn audit(&self, machines: usize, shared: usize) {
         stage_select_store::amend_audit_reports(Some(Box::new(move |report| {
-            report.entries = entries(machines);
+            report.entries = entries(machines, shared);
         })));
         self.store
             .audit_source_set("MAME", None, AuditEvidence::Quick)
@@ -255,16 +265,23 @@ fn planning_a_few_games_holds_little_beyond_the_dat_however_large_the_source_set
     let (half, built) = env.plan();
     assert_eq!(built, BUILT);
 
-    env.audit(MACHINES);
+    // Ten thousand ZIPs more, holding nothing the Selection needs.
+    env.audit(MACHINES, MACHINES / 2);
     let (whole, built) = env.plan();
     assert_eq!(built, BUILT);
-
     assert!(half < 12 * MIB, "{half} bytes beyond the DAT");
-    assert!(whole < 12 * MIB, "{whole} bytes beyond the DAT");
-    // Each of the ten thousand ZIPs added holds the BIOS's and the device's ROMs, which every selected Game needs, so
-    // each is still a source a plan may read: what it takes to know of one is small.
     assert!(
-        whole < half + 4 * MIB,
+        whole < half + MIB / 4,
         "{half} bytes beyond the DAT for half the Source Set, {whole} for all of it"
+    );
+
+    // As many, each holding the BIOS's and the device's ROMs, which every selected Game needs: each ZIP is a source a
+    // plan may read, so it takes a little to know of.
+    env.audit(MACHINES, MACHINES);
+    let (sources, built) = env.plan();
+    assert_eq!(built, BUILT);
+    assert!(
+        sources < half + 4 * MIB,
+        "{half} bytes beyond the DAT for half the Source Set, {sources} with as many sources more"
     );
 }

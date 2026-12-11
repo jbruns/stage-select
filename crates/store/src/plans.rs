@@ -1376,23 +1376,19 @@ impl<'a> Sources<'a> {
         }
         let members: Vec<&Held> = file.held.iter().map(|&n| candidates.held(n)).collect();
         let names: BTreeSet<&str> = roms.iter().map(|r| r.name.as_str()).collect();
-        let exact = names.len() == roms.len()
-            && members.iter().all(|e| {
-                e.member.as_deref().is_some_and(|m| {
-                    names.contains(m) && {
-                        let keys = self.keys_of(game, m);
-                        (keys.iter()).any(|(g, n)| {
-                            roms_named(self.dat, g, n)
-                                .any(|r| candidates.holds(e, &self.dat.roms[r]))
-                        })
-                    }
+        // Told by their names alone, so not remembered either.
+        let named: BTreeSet<&str> = members.iter().filter_map(|e| e.member.as_deref()).collect();
+        if names.len() != roms.len() || named != names {
+            return false;
+        }
+        let exact = members.iter().all(|e| {
+            e.member.as_deref().is_some_and(|m| {
+                let keys = self.keys_of(game, m);
+                (keys.iter()).any(|(g, n)| {
+                    roms_named(self.dat, g, n).any(|r| candidates.holds(e, &self.dat.roms[r]))
                 })
             })
-            && members
-                .iter()
-                .filter_map(|e| e.member.as_deref())
-                .collect::<BTreeSet<_>>()
-                == names;
+        });
         let copyable = exact && self.torrentzip(path);
         self.copyable.insert((path, game.to_owned()), copyable);
         copyable

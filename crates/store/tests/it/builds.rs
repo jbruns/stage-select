@@ -1302,6 +1302,121 @@ fn a_rom_its_game_does_not_need_is_built_when_found_and_left_out_without_a_gap_w
     assert!(env.store.incomplete(folder.id).unwrap().items.is_empty());
 }
 
+/// `games`, with their ROMs as `xml` gives each, added to a DAT's XML.
+fn with_games(xml: String, games: &str) -> String {
+    xml.replace("</datafile>", &format!("{games}</datafile>"))
+}
+
+#[test]
+fn a_rom_is_built_from_an_entry_whichever_game_lists_it_as_one_of_no_good_dump() {
+    for nodump in ["Alpha (USA)", "Beta (USA)"] {
+        let env = Env::with_dat(|xml| {
+            let games = ["Alpha (USA)", "Beta (USA)"].map(|game| {
+                let own = rom(Box::leak(format!("{game}.bin").into()), game.as_bytes());
+                let mut shared = rom_xml(&rom("shared.bin", b"shared"));
+                if game == nodump {
+                    shared = shared.replace("<rom ", r#"<rom status="nodump" "#);
+                }
+                let own = rom_xml(&own);
+                format!(
+                    r#"<game name="{game}"><description>{game}</description>{own}{shared}</game>"#
+                )
+            });
+            with_games(xml, &games.concat())
+        });
+        let dumped = match nodump {
+            "Alpha (USA)" => "Beta (USA)",
+            _ => "Alpha (USA)",
+        };
+        write_zip(
+            &env.set_dir().join(format!("{dumped}.zip")),
+            &[
+                (&format!("{dumped}.bin"), dumped.as_bytes()),
+                ("shared.bin", b"shared"),
+            ],
+        );
+        env.audit();
+        let id = env.record(&selection(
+            &env.sha256,
+            vec![group("Alpha (USA)"), group("Beta (USA)")],
+        ));
+
+        let plan = env.plan(&env.folder("atari2600"), id);
+
+        assert_eq!(
+            kinds(&plan).get(dumped),
+            Some(&ItemKind::Repack),
+            "{nodump}'s is nodump: {:?} {:?}",
+            plan.content.items,
+            plan.content.notes
+        );
+    }
+}
+
+/// How many times a plan of `games` Games, each of one ROM, checks whether a payload is a ROM: `of` gives each one's
+/// ROM's name and payload, and the name of its file in the Source Set.
+fn payload_checks(games: usize, of: impl Fn(usize) -> (String, String, String)) -> u64 {
+    let title = |g: usize| format!("Game {g:03}");
+    let env = Env::with_dat(|xml| {
+        let games: String = (0..games)
+            .map(|g| {
+                let (name, payload, _) = of(g);
+                let rom = rom_xml(&rom(Box::leak(name.into()), payload.as_bytes()));
+                let title = title(g);
+                format!(r#"<game name="{title}"><description>{title}</description>{rom}</game>"#)
+            })
+            .collect();
+        with_games(xml, &games)
+    });
+    for g in 0..games {
+        let (name, payload, file) = of(g);
+        let path = env.set_dir().join(&file);
+        match file.ends_with(".zip") {
+            true => write_zip(&path, &[(&name, payload.as_bytes())]),
+            false => write_file(&path, payload.as_bytes()),
+        }
+    }
+    env.audit();
+    let groups = (0..games).map(|g| group(&title(g))).collect();
+    let id = env.record(&selection(&env.sha256, groups));
+    let folder = env.folder("atari2600");
+
+    let before = stage_select_engine::matched::payload_checks_on_this_thread();
+    let plan = env.plan(&folder, id);
+    let checks = stage_select_engine::matched::payload_checks_on_this_thread() - before;
+    let built = (kinds(&plan).values())
+        .filter(|&&k| k == ItemKind::Repack)
+        .count();
+    assert_eq!(built, games, "{:?}", plan.content.items);
+    checks
+}
+
+#[test]
+fn a_plan_compares_each_entry_with_few_of_the_roms_it_looks_for() {
+    type Shape = fn(usize) -> (String, String, String);
+    let shapes: [(&str, Shape); 2] = [
+        ("misnamed files of one size", |g| {
+            (
+                format!("rom {g:03}.bin"),
+                format!("payload {g:03}"),
+                format!("misnamed {g:03}.bin"),
+            )
+        }),
+        ("ROMs of one name and size", |g| {
+            (
+                "rom.bin".into(),
+                format!("payload {g:03}"),
+                format!("Game {g:03}.zip"),
+            )
+        }),
+    ];
+    for (shape, of) in shapes {
+        let (some, twice) = (payload_checks(20, of), payload_checks(40, of));
+        assert!(some > 0, "{shape}");
+        assert!(twice <= some * 5 / 2, "{shape}: {some}, then {twice}");
+    }
+}
+
 #[test]
 fn a_file_built_for_a_game_now_with_nothing_to_build_is_left_as_it_is() {
     let env = Env::new();

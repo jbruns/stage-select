@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use rusqlite::Connection;
 use stage_select_api::report::{EvidenceLevel, Finding};
-use stage_select_engine::dat::{Dat, Rom};
+use stage_select_engine::dat::{Dat, DumpStatus, Rom};
 use stage_select_engine::entry_name;
 use stage_select_engine::matched::{
     Holding, Payload, holds_under, matched, name_held_under, roms_named, roms_under,
@@ -24,12 +24,25 @@ pub(super) struct Wanted<'d> {
     dat: &'d Dat,
     roms: HashSet<usize>,
     alike: HashSet<Alike<'d>>,
-    by_name: HashMap<&'d str, Vec<usize>>,
-    by_size: HashMap<u64, Vec<usize>>,
-    disks: Vec<usize>,
+    /// The names of them all.
+    names: HashSet<&'d str>,
+    /// Each under its name, for an Entry that holds ROMs under its own name alone, and under none, for any other.
+    by_key: HashMap<(Option<&'d str>, Key<'d>), Vec<usize>>,
 }
 
-/// What ROMs held by the same Entries have in common: a name, whether a Disk, a size and checksums.
+/// What finds the ROMs a payload may be, as [`Dat::candidates`] and [`Dat::disks_with_sha1`] do.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Key<'a> {
+    /// A size and CRC32; with none, of a ROM the DAT gives none.
+    Crc(u64, Option<&'a str>),
+    /// A size alone, of any ROM: what a payload read with no CRC32 is found by.
+    Size(u64),
+    /// A Disk's SHA-1.
+    Disk(&'a str),
+}
+
+/// What ROMs held by the same Entries have in common, all a payload is matched by ([`holds_under`]): a name, whether a
+/// Disk, a size and checksums. A nodump ROM, which no payload is, is never wanted.
 type Alike<'d> = (&'d str, bool, u64, [Option<&'d str>; 4]);
 
 impl<'d> Wanted<'d> {
@@ -38,9 +51,8 @@ impl<'d> Wanted<'d> {
             dat,
             roms: HashSet::new(),
             alike: HashSet::new(),
-            by_name: HashMap::new(),
-            by_size: HashMap::new(),
-            disks: Vec::new(),
+            names: HashSet::new(),
+            by_key: HashMap::new(),
         }
     }
 
@@ -72,27 +84,43 @@ impl<'d> Wanted<'d> {
             let rom = &dat.roms[r];
             let sums = [&rom.crc, &rom.md5, &rom.sha1, &rom.sha256];
             let alike = (&*rom.name, rom.disk, rom.size, sums.map(Option::as_deref));
-            if !self.roms.insert(r) || !self.alike.insert(alike) {
+            if rom.status == DumpStatus::NoDump || !self.roms.insert(r) || !self.alike.insert(alike)
+            {
                 continue;
             }
-            self.by_name.entry(&rom.name).or_default().push(r);
-            match rom.disk {
-                true => self.disks.push(r),
-                false => self.by_size.entry(rom.size).or_default().push(r),
+            let keys = match (rom.disk, &rom.sha1) {
+                (true, None) => continue,
+                (true, Some(sha1)) => vec![Key::Disk(sha1)],
+                (false, _) => vec![Key::Crc(rom.size, rom.crc.as_deref()), Key::Size(rom.size)],
+            };
+            self.names.insert(&rom.name);
+            for key in keys {
+                for name in [Some(&*rom.name), None] {
+                    self.by_key.entry((name, key)).or_default().push(r);
+                }
             }
         }
     }
 
     /// Whether an Entry that holds ROMs under `name` alone, or any, whose payload is `payload`, holds one of these.
     fn holds(&self, name: Option<&str>, payload: &Payload) -> bool {
-        let maybe = match (name, payload) {
-            (Some(name), _) => self.by_name.get(name),
-            (None, Payload::Read { size, .. } | Payload::Claim { size, .. }) => {
-                self.by_size.get(size)
+        let keys = match payload {
+            Payload::Read {
+                size,
+                crc: Some(crc),
+                ..
             }
-            (None, Payload::Disk { .. }) => Some(&self.disks),
+            | Payload::Claim { size, crc } => {
+                vec![Key::Crc(*size, Some(crc)), Key::Crc(*size, None)]
+            }
+            Payload::Read { size, .. } => vec![Key::Size(*size)],
+            Payload::Disk { sha1 } => vec![Key::Disk(sha1)],
         };
-        (maybe.into_iter().flatten()).any(|&r| holds_under(name, payload, &self.dat.roms[r]))
+        (keys
+            .into_iter()
+            .filter_map(|key| self.by_key.get(&(name, key)))
+            .flatten())
+        .any(|&r| holds_under(name, payload, &self.dat.roms[r]))
     }
 }
 
@@ -171,8 +199,7 @@ impl Candidates {
             // Most are passed over by their names alone, unread.
             let path = row.get_ref(0)?.as_str().map_err(corrupt)?;
             let member = row.get_ref(1)?.as_str_or_null().map_err(corrupt)?;
-            if finding == Finding::Matched && !wanted.by_name.contains_key(entry_name(path, member))
-            {
+            if finding == Finding::Matched && !wanted.names.contains(entry_name(path, member)) {
                 continue;
             }
             let entry = entry_from_row(row)?;
