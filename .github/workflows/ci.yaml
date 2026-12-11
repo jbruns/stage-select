@@ -82,13 +82,15 @@ jobs:
           cache-to: type=gha,mode=max
       # The Service must start with a read-only root filesystem, writing only to its store volume, configured by
       # environment variables alone: the Operator token, and an identity header trusted from Docker's bridge network.
+      # It runs as the image's nonroot user with every capability dropped, and still reads its container's memory and
+      # the limit Docker sets.
       - name: smoke test
         run: |
           token="$(openssl rand -hex 32)"
           printf '%s\n' "$token" > "$RUNNER_TEMP/token"
           chmod 644 "$RUNNER_TEMP/token"
           printf 'Authorization: Bearer %s' "$token" > "$RUNNER_TEMP/auth-header"
-          docker run --detach --name service --read-only -p 8080:8080 \
+          docker run --detach --name service --read-only --cap-drop ALL --memory 1g -p 8080:8080 \
             -v stage-select-store:/store -v "$RUNNER_TEMP/token:/run/operator-token:ro" \
             -e STAGE_SELECT_OPERATOR_TOKEN_FILE=/run/operator-token \
             -e STAGE_SELECT_IDENTITY_HEADER=Remote-User -e 'STAGE_SELECT_TRUSTED_PROXIES=172.16.0.0/12, 127.0.0.0/8' \
@@ -97,6 +99,10 @@ jobs:
           curl -fsS -H @"$RUNNER_TEMP/auth-header" localhost:8080/api/v1/jobs
           curl -fsS -H 'Remote-User: smoke test' localhost:8080/api/v1/jobs
           test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8080/api/v1/jobs)" = 401
+          test "$(docker inspect service --format '{{.Config.User}}')" = nonroot:nonroot
+          curl -fsS -H @"$RUNNER_TEMP/auth-header" localhost:8080/api/v1/status \
+            | jq -e '.memory.source == "cgroup" and .memory.limit == {"bytes": 1073741824}
+              and .memory.anon_bytes > 0 and .memory.total_bytes >= .memory.anon_bytes'
           # The workbench's bundle is served beside the API.
           curl -fsS localhost:8080/ | grep -q '/boot.js'
           curl -fsS -o /dev/null -H 'Accept-Encoding: br' localhost:8080/pkg/stage-select.wasm

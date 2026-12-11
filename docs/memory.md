@@ -5,6 +5,31 @@ the largest, rounded up.
 
 ## Method
 
+The Service reads its own memory and records it per Job (#528), so a Job's peaks are read from the workbench.
+
+- **A Job's peaks.** Open the Job in Activity. Its detail shows **Memory the service held**, the most anonymous memory
+  the Service held while the Job ran, and **Memory in all**, the most charged to the container in all, against the limit
+  in force. Both are sampled twice a second and as the Job ends, and written to the store every 2 seconds once a peak
+  has risen by a mebibyte, so a Job the kernel stopped at the limit (Interrupted, "the service stopped while the job was
+  running") keeps the most it saw up to its last write. They are the Service's figures while the Job ran, not the Job's
+  alone: measure one Job at a time, with nothing else running, as the Results below were. The API has the same as the
+  Job's `memory`: `anon_peak_bytes`, `total_peak_bytes` and `limit`.
+- **Now.** Activity's strip shows the memory held and the total against the limit now, from `GET /api/v1/status`
+  (`memory`) at rest and from each `throughput` event while Jobs run. Its tooltip gives `memory.peak`, the most
+  since the container started.
+- **Where they come from.** Inside the container, `/sys/fs/cgroup` is its own cgroup: memory held is `memory.stat`'s
+  `anon`, the total is `memory.current`, the limit is `memory.max` (`max` reads as no limit, and a `memory.max` that
+  can't be read as a limit unknown). They are world-readable
+  and need no capability or mount. Where they aren't there, as outside a container, the workbench names its figures
+  the process's own (`RssAnon`, `VmRSS` from `/proc/self/status`) and shows no limit.
+- **Lead with memory held.** The total is mostly page cache under a generous limit, and the kernel reclaims it under a
+  tight one, so the anonymous memory is what decides whether a Job fits.
+
+A request that isn't a Job, such as planning a build, has no detail of its own, and the strip doesn't refresh while it
+runs: read the Host's `memory.peak` as below.
+
+### Without the workbench
+
 The container's cgroup v2 `memory.peak` records the highest memory use since the cgroup was created. On Linux 6.12, a
 write to `memory.peak` resets the peak only for the open file that wrote it. A reading therefore has to come from a
 process that holds the file open for the whole measurement.

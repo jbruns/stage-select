@@ -7,6 +7,7 @@ pub mod chd;
 pub mod dat;
 pub mod fixdat;
 pub mod matched;
+pub mod memory;
 pub mod meter;
 pub mod payload;
 pub mod pool;

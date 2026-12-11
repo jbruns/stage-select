@@ -48,6 +48,15 @@ pub enum Applied {
     RommReconciled(i64),
 }
 
+/// The throughput the stream holds after an event `applied`: dropped on a resync, which means events were missed, so
+/// that one from before a drop never stands for now; at rest no event comes to replace it.
+pub fn throughput_after<T>(applied: Applied, throughput: Option<T>) -> Option<T> {
+    match applied {
+        Applied::Resynced => None,
+        _ => throughput,
+    }
+}
+
 /// The Jobs, by ID, as the latest events left them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JobBook {
@@ -210,6 +219,7 @@ mod tests {
             romm_scan: None,
             build: None,
             throughput: None,
+            memory: None,
             workers: Workers {
                 readers: 1,
                 hashers: 1,
@@ -292,6 +302,19 @@ mod tests {
             Applied::Ignored,
             "late progress after it finished"
         );
+    }
+
+    #[test]
+    fn a_resync_drops_the_throughput_held_and_any_other_event_keeps_it() {
+        assert_eq!(throughput_after(Applied::Resynced, Some(1)), None);
+        for applied in [
+            Applied::Changed,
+            Applied::Finished,
+            Applied::Ignored,
+            Applied::Settings,
+        ] {
+            assert_eq!(throughput_after(applied, Some(1)), Some(1));
+        }
     }
 
     #[test]
@@ -413,6 +436,7 @@ mod tests {
             jobs: vec![],
             pace: stage_select_api::settings::Pace::Default,
             cpu: None,
+            memory: None,
         };
         let data = serde_json::to_string(&throughput).unwrap();
         assert!(

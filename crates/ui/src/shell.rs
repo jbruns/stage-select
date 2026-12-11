@@ -180,6 +180,7 @@ mod tests {
             romm_scan: None,
             build: None,
             throughput: None,
+            memory: None,
             workers: Workers {
                 readers: 1,
                 hashers: 1,

@@ -1228,6 +1228,114 @@ pub struct Job {
     /// finished before the Service metered Jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub throughput: Option<JobThroughput>,
+    /// The most memory the Service held while the Job ran, recorded as it ran: the Service's, other Jobs' included,
+    /// not the Job's alone. Absent for a Job that never ran, ran before the Service read its memory, or ran where
+    /// the Service can't read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<JobMemory>,
+}
+
+/// Where the Service read its memory: its container's cgroup, or, with none, its own process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemorySource {
+    /// The cgroup v2 files under `/sys/fs/cgroup`: `memory.current`, `memory.stat`'s `anon`, `memory.peak` and
+    /// `memory.max`.
+    Cgroup,
+    /// `/proc/self/status`: `RssAnon`, `VmRSS` and `VmHWM`. There is no limit to read.
+    Process,
+}
+
+impl MemorySource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MemorySource::Cgroup => "cgroup",
+            MemorySource::Process => "process",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<MemorySource> {
+        [MemorySource::Cgroup, MemorySource::Process]
+            .into_iter()
+            .find(|m| m.as_str() == s)
+    }
+}
+
+/// The Service's memory now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceMemory {
+    pub source: MemorySource,
+    /// The anonymous memory the Service holds itself: its heap and stacks, not the page cache.
+    pub anon_bytes: u64,
+    /// All the memory charged to it: with a cgroup, page cache too, which the kernel reclaims under the limit; for
+    /// the process, its resident set.
+    pub total_bytes: u64,
+    /// The highest the total has been since the container or process started; absent where the kernel can't tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_bytes: Option<u64>,
+    /// The limit the cgroup sets on the total; absent with no cgroup, as for a process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<MemoryLimit>,
+}
+
+/// The limit a cgroup sets on the memory charged to it, as its `memory.max` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryLimit {
+    /// A limit, in bytes.
+    Bytes(u64),
+    /// `max`: no limit.
+    Max,
+    /// `memory.max` couldn't be read, so whether there is a limit isn't known.
+    Unread,
+}
+
+/// The most memory the Service held while one Job ran, sampled a few times a second and as it ended: the Service's,
+/// with whatever other Jobs ran beside it, not the Job's alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobMemory {
+    pub source: MemorySource,
+    /// The highest anonymous memory sampled.
+    pub anon_peak_bytes: u64,
+    /// The highest total sampled.
+    pub total_peak_bytes: u64,
+    /// The limit in force at the last sample; absent with no cgroup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<MemoryLimit>,
+}
+
+impl JobMemory {
+    /// The peaks of a Job that has seen `memory` alone.
+    pub fn of(memory: &ServiceMemory) -> JobMemory {
+        JobMemory {
+            source: memory.source,
+            anon_peak_bytes: memory.anon_bytes,
+            total_peak_bytes: memory.total_bytes,
+            limit: memory.limit,
+        }
+    }
+
+    /// These peaks with `memory` sampled since: the higher of each, and the latest limit. A sample from another
+    /// source starts the peaks again, as the two don't compare.
+    pub fn with(self, memory: &ServiceMemory) -> JobMemory {
+        if memory.source != self.source {
+            return JobMemory::of(memory);
+        }
+        JobMemory {
+            source: self.source,
+            anon_peak_bytes: self.anon_peak_bytes.max(memory.anon_bytes),
+            total_peak_bytes: self.total_peak_bytes.max(memory.total_bytes),
+            limit: memory.limit,
+        }
+    }
+}
+
+/// `GET /status`: how the Service stands now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceStatus {
+    /// Absent where the Service can read neither its cgroup's figures nor its process's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<ServiceMemory>,
 }
 
 /// The payload bytes a finished Job read and the bytes it wrote, and how long it ran.
@@ -1326,6 +1434,9 @@ pub struct Throughput {
     /// The Service's CPU use as a share of the CPUs it may use, from 0 up; absent where the host can't tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cpu: Option<f64>,
+    /// The Service's memory now; absent where it can't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<ServiceMemory>,
 }
 
 // CPU use is a share over a positive span, never NaN.

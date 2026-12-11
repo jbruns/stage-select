@@ -46,7 +46,7 @@ use stage_select_api::{
     AddSourceSet, Availability, CreateProfile, Dat, ErrorBody, Finding, GameStatus, Health,
     ImportedDatRevision, JobEvent, JobSnapshot, Page, PathTemplateDefaults, PlacedIn, Placements,
     Preview, PreviewRequest, ProfileCheck, ProfileRecord, ProfileVersion, Root, SSE_KEEP_ALIVE,
-    SaveProfile, SavedProfile, SelectionDiff, SelectionRecord, SelectionReleaseRow,
+    SaveProfile, SavedProfile, SelectionDiff, SelectionRecord, SelectionReleaseRow, ServiceStatus,
     SetHoldingFolder, SettingsChanged, SourceSetSystem, StartAudit, StartSelection, Vocabulary,
 };
 use stage_select_selection::Engine;
@@ -333,6 +333,7 @@ pub fn router(state: AppState, auth: Arc<Auth>, ui: Option<&std::path::Path>) ->
         .route("/calibrations", post(start_calibration))
         .route("/calibration", get(calibration))
         .route("/events", get(all_events))
+        .route("/status", get(status))
         .merge(lifecycle::routes())
         .merge(coverage::routes())
         .merge(plannings::routes())
@@ -501,6 +502,18 @@ async fn health() -> Json<Health> {
     Json(Health {
         status: "ok".into(),
     })
+}
+
+/// How the Service stands now: the memory it holds, against its limit. Read from a few small kernel files, not the
+/// store, off the async workers.
+async fn status(State(state): State<AppState>) -> ApiResult<Json<ServiceStatus>> {
+    blocking(&state, |store| {
+        Ok(ServiceStatus {
+            memory: store.meter().read_memory(),
+        })
+    })
+    .await
+    .map(Json)
 }
 
 /// Every registered Root, as it is now.

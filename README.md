@@ -2461,6 +2461,7 @@ What these versions promise you:
 | `GET /api/v1/calibration`                          | the calibration results that apply now: `{"host", "roots", "stale"}`. `host` is `{"job", "measured_at", "cpus", "curve", "knee"}` or `null`; each root `{"root", "path", "job", "measured_at", "outcome", "available_bytes", "curve", "knee", "error"?}`, `outcome` being `measured`, `too_small`, `unreadable` or `timed_out` and `available_bytes` the bytes its sweep read; each step of a `curve` `{"workers", "bytes", "duration_ms", "bytes_per_s"}` and a `knee` `{"workers", "bytes_per_s"}` or `null`; each of `stale` `{"reason": "cpus", "measured", "now"}`, `{"reason": "unmeasured", "root"}` or `{"reason": "moved", "root", "measured", "now"}` |
 | `GET /api/v1/jobs/{id}/calibration`                | what one calibration job measured, as above with `stale` empty; `404` for another kind of job |
 | `GET /api/v1/events`                               | server-sent events for every job, opening with a `resync`    |
+| `GET /api/v1/status`                               | how the service stands now: `{"memory"?}`, its memory as below, absent where it can't be read |
 
 A paged list is `{"items": [...], "next_cursor": "..."}`; pass `next_cursor` back as `?cursor=` for the next page, and
 `?limit=` (1 to 1000, default 100) for its size. Each item carries its `seq`, its position in the report. A DAT upload
@@ -2483,7 +2484,7 @@ Server-sent events carry JSON data, under one of these event names:
 | `resync`          | `{"jobs": [...]}`, newest first                 | by `/events` on connecting, and after the client fell behind              |
 | `settings`        | `{"pace"}`, never a secret                      | by `/events` when the settings change; fetch them again                   |
 | `romm_reconciled` | `{"folder_id"}`                                 | by `/events` when a folder's comparison with RomM is kept; fetch it again |
-| `throughput`      | `{"total", "caps", "roots", "jobs", "pace", "cpu"}` | by `/events` twice a second while bytes move, then once at rest           |
+| `throughput`      | `{"total", "caps", "roots", "jobs", "pace", "cpu", "memory"}` | by `/events` twice a second while bytes move, then once at rest |
 
 Rates are `{"read_bytes_per_s", "write_bytes_per_s", "files_per_s"}`, over the last 3 seconds; `rates` in `progress` is
 absent until the job's first sample. Bytes read are the bytes a job reads from its files as they're stored, so a ZIP
@@ -2500,6 +2501,17 @@ it goes but not capped. `cpu` is the service's CPU use as a share of the CPUs it
 computer has no `/proc`. Once nothing has moved for 3 seconds, one last `throughput` comes with every rate at 0, no
 `roots`, no `jobs` and no `cpu`; then none until bytes move again. A finished job carries `throughput`, `{"bytes_read",
 "bytes_written", "duration_ms"}`, once it was counted; jobs from before this version have none.
+
+`memory`, in `throughput` and `/status`, is the service's memory now: `{"source", "anon_bytes", "total_bytes",
+"peak_bytes"?, "limit"?}`. With `source` `cgroup` it is read from its container's cgroup under `/sys/fs/cgroup`:
+`anon_bytes` is the memory the service holds itself (`memory.stat`'s `anon`), `total_bytes` everything charged to the
+container, page cache included (`memory.current`), `peak_bytes` the most since the container started (`memory.peak`),
+and `limit` its limit from `memory.max`: `{"bytes": n}`, `"max"` for no limit, or `"unread"` where `memory.max`
+couldn't be read. With no cgroup to read, `source` is `process` and the figures are the process's own from
+`/proc/self/status` (`RssAnon`, `VmRSS`, `VmHWM`), with no `limit`; where neither can be read, `memory` is absent. A job
+that ran carries `memory`, `{"source", "anon_peak_bytes", "total_peak_bytes", "limit"?}`: the most the service held
+while it ran, other jobs' included, with the limit at the last sample. It is recorded every 2 seconds once a peak has
+risen by a mebibyte, and as the job ends, so a job cut off by a stop keeps what it saw up to the last write.
 
 A `resync` lists every queued or running job and the 50 most recently finished; it replaces what the client knew,
 since events in between may have been dropped. An idle stream sends a comment every 15 seconds.

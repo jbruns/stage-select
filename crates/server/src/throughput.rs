@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use stage_select_api::settings::Pace;
-use stage_select_api::{ByteCaps, JobEvent, JobLoad, Rates, RootRates, Throughput};
+use stage_select_api::{ByteCaps, JobEvent, JobLoad, Rates, RootRates, ServiceMemory, Throughput};
 use stage_select_engine::meter::{Sample, Window};
 use stage_select_store::Store;
 
@@ -102,8 +102,10 @@ impl Windows {
     }
 }
 
-/// Samples the meter of `store` until the Service stops, publishing rates to `jobs` while anything moves.
+/// Samples the meter of `store` until the Service stops, publishing rates to `jobs` while anything moves, with the
+/// Service's memory taken into each Running Job's peaks; a task of its own writes the peaks as they rise.
 pub async fn run(store: Arc<Store>, jobs: Arc<Jobs>) {
+    tokio::spawn(record_memory(store.clone()));
     let mut publisher = Publisher::default();
     let mut cpu = Cpu::default();
     let mut tick = tokio::time::interval(SAMPLE_EVERY);
@@ -113,10 +115,32 @@ pub async fn run(store: Arc<Store>, jobs: Arc<Jobs>) {
         let at = Instant::now();
         let sample = store.meter().sample();
         let cpu = cpu.sample(at);
-        let (rates, event) = publisher.next(at, &sample, cpu, store.pace(), &store.byte_caps());
+        // Taken into each Running Job's peaks in memory, never waiting on the store.
+        let memory = store.meter().sample_memory();
+        let (rates, event) =
+            publisher.next(at, &sample, cpu, memory, store.pace(), &store.byte_caps());
         jobs.latest.set(rates);
         if let Some(event) = event {
             jobs.publish(JobEvent::Throughput(Box::new(event)));
+        }
+    }
+}
+
+/// How often the Running Jobs' memory peaks are written, when they have risen: at most this often, on its own task,
+/// so that a busy store writer delays the write but never a sample.
+const RECORD_MEMORY_EVERY: Duration = Duration::from_secs(2);
+
+/// Writes the Running Jobs' risen memory peaks to the store until the Service stops, off the async workers. A failed
+/// write is logged; the peaks are written again once they rise, and as the Job ends.
+async fn record_memory(store: Arc<Store>) {
+    let mut tick = tokio::time::interval(RECORD_MEMORY_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let store = store.clone();
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || store.record_memory_peaks()).await
+        {
+            eprintln!("stage-select: cannot record the jobs' memory peaks: {err}");
         }
     }
 }
@@ -137,6 +161,7 @@ impl Publisher {
         at: Instant,
         sample: &Sample,
         cpu: Option<f64>,
+        memory: Option<ServiceMemory>,
         pace: Pace,
         caps: &BTreeMap<String, ByteCaps>,
     ) -> (HashMap<i64, Rates>, Option<Throughput>) {
@@ -150,7 +175,8 @@ impl Publisher {
         let latest = rates.iter().map(|(id, rates, _)| (*id, *rates)).collect();
         let was_moving = std::mem::replace(&mut self.moving, moving);
         if !moving {
-            // At rest: no rate, no Job, and no CPU use, which would otherwise stay at what it was last.
+            // At rest: no rate, no Job, and no CPU use, which would otherwise stay at what it was last; the memory
+            // the Service holds as it comes to rest.
             let rest = was_moving.then(|| Throughput {
                 total: Rates::default(),
                 caps: ByteCaps::default(),
@@ -158,6 +184,7 @@ impl Publisher {
                 jobs: Vec::new(),
                 pace,
                 cpu: None,
+                memory,
             });
             return (latest, rest);
         }
@@ -197,6 +224,7 @@ impl Publisher {
             jobs,
             pace,
             cpu,
+            memory,
         };
         (latest, Some(event))
     }
@@ -302,6 +330,7 @@ mod tests {
                     at(ms),
                     &sample(read, jobs),
                     Some(0.25),
+                    None,
                     pace,
                     &BTreeMap::new(),
                 )
@@ -330,6 +359,33 @@ mod tests {
     }
 
     #[test]
+    fn the_memory_now_is_published_while_jobs_run_and_in_the_event_at_rest() {
+        let memory = ServiceMemory {
+            source: stage_select_api::MemorySource::Cgroup,
+            anon_bytes: 100,
+            total_bytes: 400,
+            peak_bytes: None,
+            limit: Some(stage_select_api::MemoryLimit::Bytes(1000)),
+        };
+        let mut publisher = Publisher::default();
+        let start = Instant::now();
+        let mut next = |ms, read, jobs| {
+            publisher
+                .next(
+                    start + Duration::from_millis(ms),
+                    &sample(read, jobs),
+                    None,
+                    Some(memory),
+                    Pace::default(),
+                    &BTreeMap::new(),
+                )
+                .1
+        };
+        assert_eq!(next(500, 1000, 1).unwrap().memory, Some(memory));
+        assert_eq!(next(5000, 1000, 0).unwrap().memory, Some(memory), "at rest");
+    }
+
+    #[test]
     fn caps_in_force_are_published_for_each_root_its_jobs_and_the_roots_moving_in_total() {
         let mut publisher = Publisher::default();
         let start = Instant::now();
@@ -344,6 +400,7 @@ mod tests {
                 .next(
                     start + Duration::from_millis(ms),
                     &sample(read, 1),
+                    None,
                     None,
                     Pace::default(),
                     caps,
@@ -400,6 +457,7 @@ mod tests {
                 .next(
                     start + Duration::from_millis(ms),
                     &sample(a, b),
+                    None,
                     None,
                     Pace::default(),
                     &caps,

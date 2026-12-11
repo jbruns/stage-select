@@ -6,7 +6,10 @@ use super::audits::{check_blob_present, choose_revision, delete_audits};
 use super::sets::set_by_name;
 use super::{Error, Result, Store, now};
 use stage_select_api::ingest::IngestSettling;
-use stage_select_api::{Job, JobKind, JobState, JobThroughput, ProfileVersionRef, Workers};
+use stage_select_api::{
+    Job, JobKind, JobMemory, JobState, JobThroughput, MemoryLimit, MemorySource, ProfileVersionRef,
+    Workers,
+};
 use stage_select_engine::meter::Meter;
 use stage_select_engine::{AuditEvidence, Progress};
 
@@ -48,7 +51,8 @@ pub(super) const JOB_QUERY: &str =
             j.kind, p.name, v.version, j.selection_id, j.library_folder_id, j.plan_id, i.root, j.evidence,
             j.repair_plan_id, j.cancel_requested_at, ad.provider || '/' || ad.name, rs.platform, rs.outcome,
             rs.task_id, rs.detail, rs.requested_at, rs.ended_at, rs.additions, j.bytes_read, j.bytes_written,
-            j.duration_ms, b.id, j.settling_items, j.settles_at
+            j.duration_ms, b.id, j.settling_items, j.settles_at, j.memory_source, j.memory_anon_peak,
+            j.memory_total_peak, j.memory_limit_state, j.memory_limit
      FROM jobs j
      LEFT JOIN source_sets s ON s.id = j.source_set_id
      LEFT JOIN dat_revisions r ON r.id = j.dat_revision_id
@@ -126,6 +130,7 @@ pub(super) fn job_from_row(row: &Row) -> rusqlite::Result<Job> {
             }),
             _ => None,
         },
+        memory: memory_from_row(row, 39)?,
         state,
         source_set: row.get(2)?,
         dat_revision: row.get(3)?,
@@ -145,15 +150,73 @@ pub(super) fn job_from_row(row: &Row) -> rusqlite::Result<Job> {
     })
 }
 
+/// A Job's memory peaks, read from the five columns from `at` that `JOB_QUERY` selects.
+fn memory_from_row(row: &Row, at: usize) -> rusqlite::Result<Option<JobMemory>> {
+    let Some(text) = row.get::<_, Option<String>>(at)? else {
+        return Ok(None);
+    };
+    let source = MemorySource::parse(&text).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            at,
+            rusqlite::types::Type::Text,
+            format!("unknown memory source {text}").into(),
+        )
+    })?;
+    Ok(Some(JobMemory {
+        source,
+        anon_peak_bytes: row.get::<_, i64>(at + 1)? as u64,
+        total_peak_bytes: row.get::<_, i64>(at + 2)? as u64,
+        limit: match row.get::<_, Option<String>>(at + 3)?.as_deref() {
+            None => None,
+            Some("max") => Some(MemoryLimit::Max),
+            Some("unread") => Some(MemoryLimit::Unread),
+            Some("bytes") => Some(MemoryLimit::Bytes(row.get::<_, i64>(at + 4)? as u64)),
+            Some(other) => {
+                return Err(rusqlite::Error::FromSqlConversionFailure(
+                    at + 3,
+                    rusqlite::types::Type::Text,
+                    format!("unknown memory limit {other}").into(),
+                ));
+            }
+        },
+    }))
+}
+
+/// Records `memory` as the peaks of Job `id`, while it is Running.
+pub(crate) fn record_memory(c: &Connection, id: i64, memory: &JobMemory) -> Result<()> {
+    let as_sql = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
+    c.execute(
+        "UPDATE jobs SET memory_source = ?2, memory_anon_peak = ?3, memory_total_peak = ?4, memory_limit_state = ?5,
+                         memory_limit = ?6
+         WHERE id = ?1 AND state = 'running'",
+        params![
+            id,
+            memory.source.as_str(),
+            as_sql(memory.anon_peak_bytes),
+            as_sql(memory.total_peak_bytes),
+            memory.limit.map(|l| match l {
+                MemoryLimit::Bytes(_) => "bytes",
+                MemoryLimit::Max => "max",
+                MemoryLimit::Unread => "unread",
+            }),
+            match memory.limit {
+                Some(MemoryLimit::Bytes(n)) => Some(as_sql(n)),
+                _ => None,
+            },
+        ],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn job_by_id(c: &Connection, id: i64) -> Result<Job> {
     c.query_row(&format!("{JOB_QUERY} WHERE j.id = ?1"), [id], job_from_row)
         .optional()?
         .ok_or_else(|| Error::NotFound(format!("no job {id}")))
 }
 
-/// Moves the Running Job `id` to `to`, failing if it is not Running. What `meter` counted for it so far is recorded
-/// in the same write, so that it keeps its average throughput and whoever sees it end sees that too; nothing, if it
-/// isn't metered.
+/// Moves the Running Job `id` to `to`, failing if it is not Running. What `meter` counted for it so far, and the most
+/// memory the Service held while it ran, with a last sample taken now, are recorded in the same write, so that it
+/// keeps its average throughput and whoever sees it end sees that too; nothing, if it isn't metered.
 pub(crate) fn finish_running(
     tx: &Transaction,
     meter: &Meter,
@@ -161,6 +224,10 @@ pub(crate) fn finish_running(
     to: JobState,
     error: Option<&str>,
 ) -> Result<()> {
+    meter.sample_memory();
+    if let Some(memory) = meter.memory_of(id) {
+        record_memory(tx, id, &memory)?;
+    }
     let metered = meter.so_far(id);
     let as_sql = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
     let updated = tx.execute(
@@ -547,6 +614,31 @@ impl Store {
 
     pub fn job(&self, id: i64) -> Result<Job> {
         self.read(|c| job_by_id(c, id))
+    }
+
+    /// Records the memory peaks of each Running Job that have risen since they were last recorded, so that a Job cut
+    /// off by a stop, as by the kernel at the memory limit, keeps the most it saw. Sampling never waits on this: the
+    /// meter samples apart and keeps the peaks, and a busy writer only delays their write.
+    pub fn record_memory_peaks(&self) -> Result<()> {
+        let risen = self.meter.memory_to_record();
+        if risen.is_empty() {
+            return Ok(());
+        }
+        self.write(|tx| {
+            for (id, peaks) in &risen {
+                record_memory(tx, *id, peaks)?;
+            }
+            Ok(())
+        })?;
+        self.meter.memory_recorded(&risen);
+        Ok(())
+    }
+
+    /// Reads the Service's memory from now on from `files`, in place of the cgroup's and the process's own. Only
+    /// with the `test-seams` feature.
+    #[cfg(feature = "test-seams")]
+    pub fn read_memory_from(&self, files: stage_select_engine::memory::Files) {
+        self.meter.read_memory_from(files);
     }
 
     /// Stops metering Job `id`, once it has ended: what it read and wrote, and for how long, was recorded as it

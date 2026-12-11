@@ -1,7 +1,10 @@
 //! The Activity screen's pure logic: the counters over its Jobs and where each Job links. Its kept files of every
 //! folder are `kept_model`'s.
 
-use stage_select_api::{Job, JobLoad, JobState, JobThroughput, Rates};
+use stage_select_api::{
+    Job, JobLoad, JobMemory, JobState, JobThroughput, MemoryLimit, MemorySource, Rates,
+    ServiceMemory, Throughput,
+};
 
 use crate::jobs::{JobBook, LiveJob};
 use crate::shell::with_failures;
@@ -125,6 +128,124 @@ pub fn average_fact(t: &JobThroughput) -> String {
     )
 }
 
+/// Whether `throughput` says Jobs are at work now: it lists one, or the Service's CPU use, which it leaves out at rest.
+pub fn moving(throughput: Option<&Throughput>) -> bool {
+    throughput.is_some_and(|t| !t.jobs.is_empty() || t.cpu.is_some())
+}
+
+/// The memory the strip shows: the latest throughput event's while Jobs are at work, since it comes twice a second;
+/// at rest, when none comes, the status fetched last. A stream that dropped and resynced drops its throughput
+/// (`jobs::throughput_after`), so an event from before the drop never stands for now.
+pub fn strip_memory(
+    throughput: Option<&Throughput>,
+    fetched: Option<ServiceMemory>,
+) -> Option<ServiceMemory> {
+    let published = throughput.and_then(|t| t.memory);
+    if moving(throughput) {
+        published.or(fetched)
+    } else {
+        fetched.or(published)
+    }
+}
+
+/// One fact about memory: its label, its value, and what it means, for a tooltip or a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryFact {
+    pub label: &'static str,
+    pub value: String,
+    pub means: String,
+}
+
+/// A total against the limit: "1.2 GiB of 8.0 GiB", "1.2 GiB, no limit", "1.2 GiB, limit unknown" where the limit
+/// couldn't be read, or, for a process, which has none, "1.2 GiB".
+fn against_limit(total: u64, limit: Option<MemoryLimit>) -> String {
+    match limit {
+        Some(MemoryLimit::Bytes(limit)) => format!("{} of {}", bytes(total), bytes(limit)),
+        Some(MemoryLimit::Max) => format!("{}, no limit", bytes(total)),
+        Some(MemoryLimit::Unread) => format!("{}, limit unknown", bytes(total)),
+        None => bytes(total),
+    }
+}
+
+/// How the figures of one source are named: read from a process, with no container's to read, they are named as
+/// the process's own.
+struct MemoryWords {
+    held_now: &'static str,
+    held: &'static str,
+    total: &'static str,
+    whose: &'static str,
+    total_means: &'static str,
+}
+
+fn words(source: MemorySource) -> MemoryWords {
+    match source {
+        MemorySource::Cgroup => MemoryWords {
+            held_now: "Memory the service holds",
+            held: "Memory the service held",
+            total: "Memory in all",
+            whose: "the service",
+            total_means: "Everything charged to the service's container, against its limit: mostly the page \
+                          cache, which the kernel gives back as the service needs it.",
+        },
+        MemorySource::Process => MemoryWords {
+            held_now: "Memory the process holds",
+            held: "Memory the process held",
+            total: "Process memory in all",
+            whose: "the service's process",
+            total_means: "The resident memory of the service's process. The service can't read a container's \
+                          figures here, so there is no limit to show.",
+        },
+    }
+}
+
+/// What the Activity strip shows of the Service's memory now: what it holds itself first, then everything charged to
+/// it against its limit.
+pub fn memory_now(m: &ServiceMemory) -> [MemoryFact; 2] {
+    let words = words(m.source);
+    let peak = m
+        .peak_bytes
+        .map(|p| format!(" The most since it started: {}.", bytes(p)))
+        .unwrap_or_default();
+    [
+        MemoryFact {
+            label: words.held_now,
+            value: bytes(m.anon_bytes),
+            means: format!(
+                "Memory {} itself holds now, for every job it runs.",
+                words.whose
+            ),
+        },
+        MemoryFact {
+            label: words.total,
+            value: against_limit(m.total_bytes, m.limit),
+            means: format!("{}{peak}", words.total_means),
+        },
+    ]
+}
+
+/// What a Job's detail shows of the most memory the Service held while it ran, other Jobs' included.
+pub fn memory_while_it_ran(m: &JobMemory) -> [MemoryFact; 2] {
+    let words = words(m.source);
+    [
+        MemoryFact {
+            label: words.held,
+            value: format!("{} at most while this job ran", bytes(m.anon_peak_bytes)),
+            means: format!(
+                "The most memory {} itself held while this job ran, with any other job that ran beside it.",
+                words.whose
+            ),
+        },
+        MemoryFact {
+            label: words.total,
+            value: format!(
+                "{} at most while this job ran",
+                against_limit(m.total_peak_bytes, m.limit)
+            ),
+            means: format!("The most while this job ran. {}", words.total_means),
+        },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +276,7 @@ mod tests {
             romm_scan: None,
             build: None,
             throughput: None,
+            memory: None,
             workers: Workers {
                 readers: 1,
                 hashers: 1,
@@ -163,6 +285,97 @@ mod tests {
             started_at: None,
             finished_at: None,
             version: 1,
+        }
+    }
+
+    #[test]
+    fn the_strip_shows_the_events_memory_while_jobs_work_and_the_status_at_rest() {
+        let memory = |anon| ServiceMemory {
+            source: MemorySource::Cgroup,
+            anon_bytes: anon,
+            total_bytes: anon,
+            peak_bytes: None,
+            limit: Some(MemoryLimit::Max),
+        };
+        let event = |cpu: Option<f64>, anon| Throughput {
+            total: Rates::default(),
+            caps: Default::default(),
+            roots: vec![],
+            jobs: vec![],
+            pace: Default::default(),
+            cpu,
+            memory: Some(memory(anon)),
+        };
+        let working = event(Some(0.5), 900);
+        let rest = event(None, 300);
+        assert_eq!(
+            strip_memory(Some(&working), Some(memory(100))),
+            Some(memory(900))
+        );
+        assert_eq!(
+            strip_memory(Some(&rest), Some(memory(100))),
+            Some(memory(100))
+        );
+        assert_eq!(strip_memory(Some(&rest), None), Some(memory(300)));
+        // After a resync the stream's throughput is dropped: the status stands.
+        assert_eq!(strip_memory(None, Some(memory(100))), Some(memory(100)));
+    }
+
+    #[test]
+    fn memory_leads_with_what_the_service_holds_and_shows_the_total_against_the_limit() {
+        let mib = 1u64 << 20;
+        let mut now = ServiceMemory {
+            source: MemorySource::Cgroup,
+            anon_bytes: 312 * mib,
+            total_bytes: 1229 * mib,
+            peak_bytes: Some(4096 * mib),
+            limit: Some(MemoryLimit::Bytes(8192 * mib)),
+        };
+        let [held, all] = memory_now(&now);
+        assert_eq!(
+            (held.label, held.value.as_str()),
+            ("Memory the service holds", "312 MiB")
+        );
+        assert_eq!(
+            (all.label, all.value.as_str()),
+            ("Memory in all", "1.2 GiB of 8.0 GiB")
+        );
+        assert!(all.means.ends_with("The most since it started: 4.0 GiB."));
+        now.limit = Some(MemoryLimit::Max);
+        assert_eq!(memory_now(&now)[1].value, "1.2 GiB, no limit");
+        now.limit = Some(MemoryLimit::Unread);
+        assert_eq!(
+            memory_now(&now)[1].value,
+            "1.2 GiB, limit unknown",
+            "not read as no limit"
+        );
+        now.limit = None;
+
+        now.source = MemorySource::Process;
+        let [held, all] = memory_now(&now);
+        assert_eq!(
+            (held.label, all.label),
+            ("Memory the process holds", "Process memory in all")
+        );
+        assert_eq!(all.value, "1.2 GiB", "a process has no limit to show");
+
+        let ran = JobMemory {
+            source: MemorySource::Cgroup,
+            anon_peak_bytes: 700 * mib,
+            total_peak_bytes: 1000 * mib,
+            limit: Some(MemoryLimit::Bytes(1024 * mib)),
+        };
+        let [held, all] = memory_while_it_ran(&ran);
+        assert_eq!(held.label, "Memory the service held");
+        assert_eq!(held.value, "700 MiB at most while this job ran");
+        assert_eq!(all.value, "1000 MiB of 1.0 GiB at most while this job ran");
+        assert!(held.means.contains("other job"));
+        for source in [MemorySource::Cgroup, MemorySource::Process] {
+            now.source = source;
+            let ran = JobMemory { source, ..ran };
+            for fact in memory_now(&now).iter().chain(&memory_while_it_ran(&ran)) {
+                assert!(!fact.means.contains("  "), "{}", fact.means);
+            }
         }
     }
 

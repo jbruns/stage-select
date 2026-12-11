@@ -489,7 +489,7 @@ fn the_api_is_served_only_under_its_versioned_prefix_and_metrics_outside_it() {
         ..Client::new(&service)
     };
 
-    for path in ["/health", "/source-sets", "/jobs", "/settings"] {
+    for path in ["/health", "/source-sets", "/jobs", "/settings", "/status"] {
         assert_eq!(status_of(versioned.get(path).call()), 200, "/api/v1{path}");
         assert_eq!(status_of(unversioned.get(path).call()), 404, "{path}");
     }
@@ -1847,6 +1847,36 @@ fn a_jobs_final_state_event_carries_its_throughput_as_every_later_read_does() {
     assert_eq!(published, followed);
     let read: Job = client.json(&format!("/jobs/{}", job.id));
     assert_eq!(read, followed);
+}
+
+/// The Service's status says what memory it holds, read from its cgroup or else its process; where it can read
+/// neither, as on a host with no `/proc`, the field is absent and the request still answers.
+#[test]
+fn the_service_status_says_what_memory_it_holds_where_it_can_tell() {
+    let env = Env::new();
+    let service = env.start();
+    let client = Client::new(&service);
+
+    let status: stage_select_api::ServiceStatus = client.json("/status");
+
+    match (
+        status.memory,
+        std::path::Path::new("/proc/self/status").exists(),
+    ) {
+        (Some(memory), true) => {
+            assert!(
+                memory.anon_bytes > 0 && memory.total_bytes >= memory.anon_bytes,
+                "{memory:?}"
+            );
+        }
+        (None, false) => {}
+        (memory, proc) => panic!("{memory:?} with /proc/self/status there: {proc}"),
+    }
+    let missing = Client {
+        auth: None,
+        ..Client::new(&service)
+    };
+    assert_eq!(status_of(missing.get("/status").call()), 401);
 }
 
 #[test]

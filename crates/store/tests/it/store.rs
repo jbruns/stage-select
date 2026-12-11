@@ -2188,3 +2188,235 @@ fn a_stored_audit_counts_the_games_with_nothing_to_check_it_found_files_of() {
         "Extras' file was found; Manual's and Device's weren't"
     );
 }
+
+/// A fixture cgroup folder and process status file, under `dir`, that the store reads its memory from.
+struct MemoryFixture(stage_select_engine::memory::Files);
+
+impl MemoryFixture {
+    fn new(env: &Env) -> MemoryFixture {
+        let files = stage_select_engine::memory::Files::under(&env.tmp.path().join("memory"));
+        env.store.read_memory_from(files.clone());
+        MemoryFixture(files)
+    }
+
+    /// The cgroup's figures: `anon` and `current` in MiB, and `max` as `memory.max` holds it.
+    fn cgroup(&self, anon: u64, current: u64, max: &str) {
+        self.cgroup_bytes(anon * MIB, current * MIB, max);
+    }
+
+    /// The cgroup's figures, `anon` and `current` in bytes.
+    fn cgroup_bytes(&self, anon: u64, current: u64, max: &str) {
+        let mib = MIB;
+        let dir = &self.0.cgroup;
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("memory.current"), format!("{current}\n")).unwrap();
+        std::fs::write(
+            dir.join("memory.stat"),
+            format!("anon {anon}\nfile {}\n", current - anon),
+        )
+        .unwrap();
+        std::fs::write(dir.join("memory.peak"), format!("{}\n", 4096 * mib)).unwrap();
+        std::fs::write(dir.join("memory.max"), format!("{max}\n")).unwrap();
+    }
+
+    /// The process's own figures, in kB.
+    fn process(&self, anon_kib: u64, rss_kib: u64) {
+        std::fs::create_dir_all(self.0.process_status.parent().unwrap()).unwrap();
+        std::fs::write(
+            &self.0.process_status,
+            format!("Name:\tstage-select\nVmHWM:\t{rss_kib} kB\nVmRSS:\t{rss_kib} kB\nRssAnon:\t{anon_kib} kB\n"),
+        )
+        .unwrap();
+    }
+}
+
+/// Queues an Audit of the Source Set and claims it, metered as the Service meters each Job it runs.
+fn running_audit(env: &Env) -> i64 {
+    let job = env
+        .store
+        .enqueue_audit(
+            "Test - System",
+            None,
+            "Operator",
+            WORKERS,
+            AuditEvidence::Incremental,
+        )
+        .unwrap();
+    assert_eq!(env.store.claim_job().unwrap().unwrap().id, job.id);
+    env.store.meter().start(job.id, WORKERS);
+    job.id
+}
+
+const MIB: u64 = 1 << 20;
+
+/// Samples the Service's memory into each Running Job's peaks, then records the risen ones, as the Service's two
+/// tasks do.
+fn sample(env: &Env) -> Option<stage_select_api::ServiceMemory> {
+    let memory = env.store.meter().sample_memory();
+    env.store.record_memory_peaks().unwrap();
+    memory
+}
+
+#[test]
+fn a_job_that_allocates_records_a_higher_anonymous_peak_than_one_that_doesnt_and_max_is_no_limit() {
+    use stage_select_api::{JobMemory, MemoryLimit, MemorySource};
+    let env = Env::new(20);
+    env.add_dat_and_set();
+    let memory = MemoryFixture::new(&env);
+
+    // The first Job allocates while it runs, and gives it back before it ends.
+    memory.cgroup(100, 500, "max");
+    let allocates = running_audit(&env);
+    sample(&env);
+    memory.cgroup(300, 700, "max");
+    let now = sample(&env).unwrap();
+    assert_eq!(
+        (now.anon_bytes, now.limit),
+        (300 * MIB, Some(MemoryLimit::Max))
+    );
+    memory.cgroup(120, 520, "max");
+    let allocated = env.store.run_audit_job(allocates, None).unwrap();
+    assert_eq!(
+        allocated.memory,
+        Some(JobMemory {
+            source: MemorySource::Cgroup,
+            anon_peak_bytes: 300 * MIB,
+            total_peak_bytes: 700 * MIB,
+            limit: Some(MemoryLimit::Max),
+        }),
+        "its highest samples, and no limit"
+    );
+
+    // The second never samples while it runs: it is sampled as it ends.
+    memory.cgroup(100, 500, "max");
+    let steady = running_audit(&env);
+    let steady = env.store.run_audit_job(steady, None).unwrap();
+    assert_eq!(steady.memory.unwrap().anon_peak_bytes, 100 * MIB);
+    assert!(allocated.memory.unwrap().anon_peak_bytes > steady.memory.unwrap().anon_peak_bytes);
+}
+
+#[test]
+fn a_jobs_peaks_are_recorded_as_they_rise_so_that_a_job_a_stop_cut_off_keeps_them() {
+    use stage_select_api::MemoryLimit;
+    use stage_select_store::JobState;
+    let env = Env::new(20);
+    env.add_dat_and_set();
+    let memory = MemoryFixture::new(&env);
+    let limit = Some(MemoryLimit::Bytes(1024 * MIB));
+
+    memory.cgroup(100, 400, "1073741824");
+    let job = running_audit(&env);
+    sample(&env);
+    let recorded = |env: &Env| env.store.job(job).unwrap().memory.unwrap();
+    assert_eq!(
+        recorded(&env).anon_peak_bytes,
+        100 * MIB,
+        "recorded while it runs"
+    );
+    assert_eq!(recorded(&env).limit, limit);
+    // A rise of under a mebibyte is sampled but not written; a rise of more is.
+    memory.cgroup_bytes(100 * MIB + MIB - 1, 400 * MIB + MIB - 1, "1073741824");
+    sample(&env);
+    assert_eq!(recorded(&env).anon_peak_bytes, 100 * MIB);
+    memory.cgroup(900, 1000, "1073741824");
+    sample(&env);
+    assert_eq!(recorded(&env).anon_peak_bytes, 900 * MIB);
+
+    // The kernel stops the Service at its limit; started again, the Job keeps what it saw.
+    let (_tmp, store) = env.reopen();
+    let recovered = store.recover_jobs(WORKERS).unwrap();
+    let interrupted = &recovered[0].job;
+    assert_eq!(
+        (interrupted.id, interrupted.state),
+        (job, JobState::Interrupted)
+    );
+    let memory = interrupted.memory.unwrap();
+    assert_eq!(
+        (
+            memory.anon_peak_bytes,
+            memory.total_peak_bytes,
+            memory.limit
+        ),
+        (900 * MIB, 1000 * MIB, limit)
+    );
+    assert_eq!(recovered[0].requeued.as_ref().unwrap().memory, None);
+}
+
+#[test]
+fn with_no_cgroup_files_a_job_records_the_process_figures_and_with_neither_nothing() {
+    use stage_select_api::MemorySource;
+    let env = Env::new(20);
+    env.add_dat_and_set();
+    let memory = MemoryFixture::new(&env);
+
+    let job = running_audit(&env);
+    assert_eq!(sample(&env), None);
+    let ended = env.store.run_audit_job(job, None).unwrap();
+    assert_eq!(ended.state, stage_select_store::JobState::Succeeded);
+    assert_eq!(ended.memory, None, "nothing to read, and nothing fails");
+
+    memory.process(40960, 51200);
+    let job = running_audit(&env);
+    let now = sample(&env).unwrap();
+    assert_eq!(
+        (now.source, now.anon_bytes, now.total_bytes, now.limit),
+        (MemorySource::Process, 40 * MIB, 50 * MIB, None)
+    );
+    let memory = env.store.run_audit_job(job, None).unwrap().memory.unwrap();
+    assert_eq!(
+        (memory.source, memory.anon_peak_bytes, memory.limit),
+        (MemorySource::Process, 40 * MIB, None)
+    );
+}
+
+#[test]
+fn a_sample_reaches_a_jobs_peaks_while_the_store_writer_is_held_and_is_recorded_once_it_is_free() {
+    let env = Env::new(20);
+    env.add_dat_and_set();
+    let memory = MemoryFixture::new(&env);
+    memory.cgroup(100, 400, "max");
+    let job = running_audit(&env);
+    sample(&env);
+
+    // A long write, as a large audit's, holds the writer while memory peaks.
+    let mut held = database(&env.store);
+    let tx = held
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .unwrap();
+    memory.cgroup(700, 900, "max");
+    let now = env.store.meter().sample_memory().unwrap();
+    assert_eq!(now.anon_bytes, 700 * MIB, "sampled without the store");
+    memory.cgroup(150, 450, "max");
+    env.store.meter().sample_memory().unwrap();
+    assert_eq!(
+        env.store.meter().memory_of(job).unwrap().anon_peak_bytes,
+        700 * MIB,
+        "the peak that came and went is kept"
+    );
+    drop(tx);
+    drop(held);
+
+    env.store.record_memory_peaks().unwrap();
+    assert_eq!(
+        env.store.job(job).unwrap().memory.unwrap().anon_peak_bytes,
+        700 * MIB
+    );
+}
+
+#[test]
+fn a_limit_that_couldnt_be_read_is_recorded_as_unknown_not_as_none() {
+    use stage_select_api::MemoryLimit;
+    let env = Env::new(20);
+    env.add_dat_and_set();
+    let memory = MemoryFixture::new(&env);
+    memory.cgroup(100, 400, "max");
+    std::fs::remove_file(env.tmp.path().join("memory/cgroup/memory.max")).unwrap();
+    let job = running_audit(&env);
+    assert_eq!(sample(&env).unwrap().limit, Some(MemoryLimit::Unread));
+    assert_eq!(
+        env.store.job(job).unwrap().memory.unwrap().limit,
+        Some(MemoryLimit::Unread)
+    );
+    let ended = env.store.run_audit_job(job, None).unwrap();
+    assert_eq!(ended.memory.unwrap().limit, Some(MemoryLimit::Unread));
+}
