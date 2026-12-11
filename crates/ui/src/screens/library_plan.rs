@@ -892,11 +892,19 @@ fn PlanView(
         Vec::new()
     });
     let space = StoredValue::new(space);
+    // Why Single Copy places nothing, said here where the Operator decides, and under "About this plan" once approved.
+    let said = build_model::places_nothing_said(&plan.content, open);
+    let places_nothing = StoredValue::new(said.beside_approve);
+    let places_nothing_about = said.about;
     let single_copy = move || {
-        (!space.with_value(Vec::is_empty) || changes_set).then(|| {
+        (!space.with_value(Vec::is_empty)
+            || changes_set
+            || places_nothing.with_value(Option::is_some))
+        .then(|| {
             view! {
                 <section class="single-copy" aria-labelledby="single-copy-title">
                     <h3 id="single-copy-title">"Single copy"</h3>
+                    {places_nothing.get_value().map(|why| view! { <p>{why}</p> })}
                     {space.get_value().into_iter().map(|l| view! { <p>{l}</p> }).collect_view()}
                     {changes_set.then(|| view! { <p class="note">{CHANGES_SOURCE_SET}</p> })}
                 </section>
@@ -977,6 +985,7 @@ fn PlanView(
                     Nothing changes until you approve."
                 </p>
                 {planned_from(plan)}
+                {places_nothing_about.clone().map(|why| view! { <p>{why}</p> })}
                 {(!plan.content.notes.is_empty() || !plan.content.repaired.is_empty()).then(|| view! {
                     <h3>"Notes"</h3>
                     <ul class="plain">

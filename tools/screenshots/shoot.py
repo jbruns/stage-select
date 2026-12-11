@@ -48,6 +48,9 @@ target/screenshots/.work/<label>/:
   lists it, and a plan to delete another waiting for approval;
 - a folder deletion: play/atari-2600-old, built, then given a file Stage Select didn't write, with a plan to delete
   the folder waiting for approval.
+- single copy: on for Atari - Atari 5200 alone, with a selection profile, Once, and two library folders,
+  play/atari-5200 and play/atari-5200-too, neither chosen to hold its games, so play/atari-5200's plan, waiting for
+  approval, places nothing and says why above Approve (the library-single-copy screen).
 
 - 36 more source sets, each of a DAT the platform table lists (so each has a short code) with three invented games,
   every third audited, so the systems panel holds 40 systems;
@@ -226,6 +229,7 @@ SCREENS = {
     "library-plan": "/libraries/{library}?tab=plan",
     "library-no-source": "/libraries/{no_source_library}",
     "library-pending-plan": "/libraries/{pending_library}?tab=plan",
+    "library-single-copy": "/libraries/{single_copy_library}?tab=plan",
     "library-drift": "/libraries/{library}?tab=drift",
     "library-kept": "/libraries/{kept_library}?tab=kept",
     "kept-deletion": "/activity/kept?deleting=library-folder-{kept_deletion}",
@@ -367,7 +371,7 @@ LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "s
                   "dats", "dats-cue-packs", "dats-fetching", "dats-delete-refused", "dats-deletion", "cue-removal",
                   "dats-revision-link", "system-build-empty", "libraries", "library-new",
                   "library", "library-plan", "library-no-source", "library-pending-plan", "library-drift",
-                  "library-cleanup", "library-removed", "library-removal-plan", "library-folder-deletion",
+                  "library-single-copy", "library-cleanup", "library-removed", "library-removal-plan", "library-folder-deletion",
                   "settings", "roots", "storage", "settings-source-sets", "settings-jobs", "settings-fetching",
                   "settings-ingest", "settings-romm", "settings-notifications", "settings-permissions",
                   "settings-override", "operations", "operations-calibration", "operations-fetching", "unregistered",
@@ -448,6 +452,7 @@ LANDS_ON = {
     "library-plan": "build",
     "library-no-source": "build",
     "library-pending-plan": "build",
+    "library-single-copy": "build",
     "library-drift": "build",
     "library-cleanup": "build",
     "library-removed": "build",
@@ -465,6 +470,7 @@ FOLDER_OPENS = {
     "library-plan": ("library", "plan"),
     "library-no-source": ("no_source_library", None),
     "library-pending-plan": ("pending_library", "plan"),
+    "library-single-copy": ("single_copy_library", "plan"),
     "library-drift": ("library", "drift"),
     "library-cleanup": ("cleanup_library", "plan"),
     "library-removed": ("removed_library", None),
@@ -491,6 +497,14 @@ BUILD_MEASURE = """
     partTop: section ? Math.round(section.getBoundingClientRect().top) : null, viewHeight: innerHeight,
     empty: document.querySelector('.stage-pane .stage-empty')?.textContent ?? '',
     dialogs: dialogs.map((d) => d.getAttribute('aria-label') || d.textContent.trim().slice(0, 40)),
+    // The plan's Single copy section, what it says, and whether it sits above Approve.
+    singleCopy: (() => {
+      const s = document.querySelector('#folder-plan .single-copy');
+      const approve = document.querySelector('#folder-plan .plan-approve');
+      return s ? {text: s.textContent.replace(/\\s+/g, ' ').trim(),
+                  above: !!approve && !!(s.compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING)}
+               : null;
+    })(),
   };
 }
 """
@@ -584,6 +598,16 @@ def build_layout(page, name, width):
         f"{name} at {width}: its selection is one link away ({b['profileHref']!r}) and its kept files are a link "
         f"({b['keptHref']!r})",
     ))
+    if name == "library-single-copy":
+        sc = b["singleCopy"] or {}
+        results.append((
+            "Single copy places nothing in this plan, which copies 3 games from source set Atari - Atari 5200. You "
+            "haven't chosen which of its play library folders holds its games, in its system's settings."
+            in sc.get("text", "")
+            and sc.get("above"),
+            f"{name} at {width}: the plan says single copy places nothing, and why, above Approve "
+            f"({sc.get('text', '')[:100]!r}, above={sc.get('above')})",
+        ))
     if part:
         results.append((
             b["part"] is None and b["partTop"] is not None and 0 <= b["partTop"] < b["viewHeight"],
@@ -2179,6 +2203,31 @@ def seed(api, data):
 
     if ATARI in selections:
         step("play/atari-2600-old, its deletion planned", deleting_library)
+
+    def single_copy():
+        # Single copy on for one more system with two library folders and neither chosen to hold its games: the
+        # first folder's plan places nothing and says why above Approve.
+        system = MORE_AUDITED[0]
+        policy = api.get("/storage-policy")
+        policy["play_libraries"].setdefault("systems", {})[f"No-Intro/{system}"] = {"single_copy": True}
+        api.call("PUT", "/storage-policy", policy)
+        saved = api.post("/profiles/Once/versions", {
+            "profile": {}, "base_version": None, "queue": [{"source_set": system, "revision": None}],
+        })
+        selection = None
+        for job in saved["jobs"]:
+            job = api.follow(job)
+            if job["state"] != "succeeded":
+                raise RuntimeError(f"selection job {job['id']} {job['state']}")
+            selection = job["selection"]
+        folder = api.post("/libraries", {"root": "play", "path": "atari-5200", "source_set": system, "profile": "Once"})
+        api.post("/libraries", {"root": "play", "path": "atari-5200-too", "source_set": system, "profile": "Once"})
+        plan = api.post(f"/libraries/{folder['id']}/plans", {"selection": selection})
+        if not plan["content"].get("places_nothing"):
+            raise RuntimeError("the plan doesn't say why single copy places nothing")
+        made["single_copy_library"] = folder["id"]
+
+    step("single copy on for one more system, its plan placing nothing", single_copy)
     return made, failures
 
 

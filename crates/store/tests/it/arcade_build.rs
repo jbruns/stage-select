@@ -576,17 +576,120 @@ fn single_copy_places_nothing_from_a_merged_source_set_and_says_why() {
     env.audit();
     let plan = env.plan(env.select(&["blaster"]));
     assert_eq!(item(&plan, "blaster.zip").kind, ItemKind::Repack);
+    // Said beside Approve, where the Operator decides, and not again among the notes.
+    assert_eq!(
+        plan.content.places_nothing.as_deref(),
+        Some(
+            "Single copy places nothing in this plan, which copies 1 game from source set mame. It uses the merged \
+             set layout, set in the storage policy, whose ZIPs each hold more than one game's ROMs."
+        )
+    );
     assert!(
-        plan.content.notes.iter().any(|n| n
-            == "single copy is on, but source set mame uses the merged set layout, so each of its ZIPs holds \
-                more than one game's ROMs: nothing is placed and each game is copied. Single copy places games only from a non-merged \
-                source set"),
+        !plan.content.notes.iter().any(|n| n.contains("set layout")),
         "{:#?}",
         plan.content.notes
     );
     env.build(&plan);
     assert_eq!(files(&env.library()), ["blaster.zip"]);
     assert!(env.set().join("blaster.zip").is_file());
+}
+
+#[test]
+fn single_copy_places_nothing_from_a_split_source_set_and_says_so_beside_approve() {
+    let env = Env::new(SetLayout::Split);
+    env.single_copy();
+    env.audit();
+    let plan = env.plan(env.select(&["blaster"]));
+    assert_ne!(item(&plan, "blaster.zip").kind, ItemKind::Place);
+    let why = plan.content.places_nothing.as_deref().unwrap_or_default();
+    assert!(why.contains("uses the split set layout"), "{why}");
+}
+
+impl Env {
+    /// Binds a second Library Folder to the Source Set, `play/arcade-too`.
+    fn second_folder(&self) -> LibraryFolder {
+        self.store
+            .add_library_folder(&AddLibraryFolder {
+                root: "play".into(),
+                path: Some("arcade-too".into()),
+                template: None,
+                source_set: "mame".into(),
+                profile: "Mine".into(),
+            })
+            .unwrap()
+    }
+}
+
+/// The reason a plan of `folder` gives for single copy placing nothing.
+fn places_nothing(env: &Env, folder: i64, selection: i64) -> String {
+    env.store
+        .plan_build(folder, selection)
+        .unwrap()
+        .content
+        .places_nothing
+        .unwrap_or_default()
+}
+
+/// Each plan names every cause it found that keeps single copy from placing, from any folder bound to the Source Set,
+/// and promises nothing: other things may still keep a game copied.
+#[test]
+fn a_split_source_set_gives_its_layout_and_every_other_cause_it_found() {
+    let env = Env::new(SetLayout::Split);
+    env.single_copy();
+    env.audit();
+    let selection = env.select(&["blaster"]);
+    let causes = |why: &str, unchosen: bool, read_only: bool| {
+        assert!(why.contains("uses the split set layout"), "{why}");
+        assert_eq!(why.contains("You haven't chosen"), unchosen, "{why}");
+        assert_eq!(
+            why.contains("\"Stage Select may change this source set\" is off"),
+            read_only,
+            "{why}"
+        );
+        assert!(!why.contains("next plan"), "{why}");
+    };
+
+    // Two folders bound and none chosen to hold its games: the layout, and no folder chosen.
+    let other = env.second_folder();
+    causes(&places_nothing(&env, env.folder.id, selection), true, false);
+    causes(&places_nothing(&env, other.id, selection), true, false);
+
+    // One chosen: the layout alone, from either folder.
+    env.store
+        .set_holding_folder("mame", Some(env.folder.id))
+        .unwrap();
+    causes(
+        &places_nothing(&env, env.folder.id, selection),
+        false,
+        false,
+    );
+    causes(&places_nothing(&env, other.id, selection), false, false);
+
+    // Stage Select may not change it: the layout, and that.
+    env.store
+        .set_repairs_may_change("mame", false, "test")
+        .unwrap();
+    causes(&places_nothing(&env, env.folder.id, selection), false, true);
+}
+
+/// A non-merged Source Set that Stage Select may not change, with no folder chosen to hold its games, names both causes.
+#[test]
+fn with_no_holding_folder_and_a_read_only_set_the_reason_names_both_causes() {
+    let env = Env::new(SetLayout::NonMerged);
+    env.single_copy();
+    env.audit();
+    let selection = env.select(&["blaster"]);
+    env.second_folder();
+    env.store
+        .set_repairs_may_change("mame", false, "test")
+        .unwrap();
+
+    assert_eq!(
+        places_nothing(&env, env.folder.id, selection),
+        "Single copy places nothing in this plan, which copies 1 game from source set mame. You haven't chosen which \
+         of its play library folders holds its games, in its system's settings. \"Stage Select may change this \
+         source set\" is off for it."
+    );
 }
 
 #[test]

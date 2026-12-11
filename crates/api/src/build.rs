@@ -985,6 +985,10 @@ pub struct PlanContent {
     /// What the plan does not do as the storage policy says, or for want of anything to build, and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<String>,
+    /// Why Single Copy, on for the folder's system, places nothing in this plan, so each game is copied: said beside
+    /// Approve, where the Operator decides, rather than among the notes. None while it is off or may place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub places_nothing: Option<String>,
     /// What Stage Select changed, without a plan, of the permissions of the folder's own `.stage-select` folders since a
     /// plan of it last said so (ADR 0031): said once, and no part of what an approval binds, so a plan made again
     /// keeps it.
