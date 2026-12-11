@@ -1585,7 +1585,8 @@ fn a_job_a_kill_cut_off_waits_for_you_to_queue_it_again() {
     drop(events);
     drop(service);
 
-    // Letting Jobs run starts the one that waited, queueing none again.
+    // A Job queued meanwhile waits too, in this run of the Service and those after. Letting Jobs run starts it,
+    // queueing none again.
     let job = cut_off();
     let service = env.start();
     let client = Client::new(&service);
@@ -1596,6 +1597,15 @@ fn a_job_a_kill_cut_off_waits_for_you_to_queue_it_again() {
         .body_mut()
         .read_json()
         .unwrap();
+    // Each stop lets a claim the runner began end, so one the hold didn't stop would show after it.
+    drop(service);
+    for _ in 0..2 {
+        let service = env.start();
+        let job: Job = Client::new(&service).json(&format!("/jobs/{}", waiting.id));
+        assert_eq!(job.state, JobState::Queued);
+    }
+    let service = env.start();
+    let client = Client::new(&service);
     let released = client.post("/held-jobs/release").send_empty().unwrap();
     assert_eq!(released.status(), 204);
     assert_eq!(client.follow(waiting.id).1.state, JobState::Succeeded);

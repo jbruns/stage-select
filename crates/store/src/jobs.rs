@@ -693,12 +693,14 @@ impl Store {
         self.meter.end(id).is_some()
     }
 
-    /// Every Queued or Running Job and the `recent` latest others, newest first, read in one query.
+    /// Every Queued or Running Job, the `recent` latest others, and every Job to be queued again, newest first, read in
+    /// one query.
     pub fn job_snapshot(&self, recent: usize) -> Result<Vec<Job>> {
         self.read(|c| {
             let mut stmt = c.prepare(&format!(
                 "{JOB_QUERY} WHERE j.state IN ('queued', 'running')
                     OR j.id IN (SELECT id FROM jobs WHERE state NOT IN ('queued', 'running') ORDER BY id DESC LIMIT ?1)
+                    OR j.queue_again = 1
                  ORDER BY j.id DESC"
             ))?;
             let rows = stmt.query_map([recent as i64], job_from_row)?;
@@ -717,10 +719,14 @@ impl Store {
         })
     }
 
-    /// The latest `limit` Jobs, newest first.
+    /// The latest `limit` Jobs and every Job to be queued again, however old, newest first: the list is where the
+    /// Operator queues one again.
     pub fn jobs(&self, limit: usize) -> Result<Vec<Job>> {
         self.read(|c| {
-            let mut stmt = c.prepare(&format!("{JOB_QUERY} ORDER BY j.id DESC LIMIT ?1"))?;
+            let mut stmt = c.prepare(&format!(
+                "{JOB_QUERY} WHERE j.id IN (SELECT id FROM jobs ORDER BY id DESC LIMIT ?1) OR j.queue_again = 1
+                 ORDER BY j.id DESC"
+            ))?;
             let rows = stmt.query_map([limit as i64], job_from_row)?;
             Ok(rows.collect::<Result<_, _>>()?)
         })

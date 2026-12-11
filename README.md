@@ -2465,7 +2465,7 @@ What these versions promise you:
 | `DELETE /api/v1/unregistered/{kind}/{id}`          | forget it: `kind` is `source_set`, `library_folder`, `additions_set` or `ingest_folder`; touches no file |
 | `GET /api/v1/unregistered/{source_set,additions_set}/{id}/kept-files` | an unregistered set's kept files            |
 | `POST /api/v1/unregistered/{source_set,additions_set}/{id}/kept-deletions` | plan deleting them: `{"ids"?, "all"?}`; `201`, approved as the set's kept deletions |
-| `GET /api/v1/jobs`                                 | the latest 100 jobs, newest first                            |
+| `GET /api/v1/jobs`                                 | the latest 100 jobs, and any older one to queue again, newest first |
 | `GET /api/v1/failed-jobs`                          | every failed job, however old, newest first                  |
 | `GET /api/v1/jobs/{id}`                            | one job                                                      |
 | `GET /api/v1/jobs/{id}/events`                     | server-sent events for one job, ending at its final state    |
@@ -2528,8 +2528,9 @@ that ran carries `memory`, `{"source", "anon_peak_bytes", "total_peak_bytes", "l
 while it ran, other jobs' included, with the limit at the last sample. It is recorded every 2 seconds once a peak has
 risen by a mebibyte, and as the job ends, so a job cut off by a stop keeps what it saw up to the last write.
 
-A `resync` lists every queued or running job and the 50 most recently finished; it replaces what the client knew,
-since events in between may have been dropped. An idle stream sends a comment every 15 seconds.
+A `resync` lists every queued or running job, the 50 most recently finished and any older one to queue again; it
+replaces what the client knew, since events in between may have been dropped. An idle stream sends a comment every 15
+seconds.
 
 Every job carries a `version` that goes up with each change of its state, and `progress` carries the `version` of the
 running job it belongs to. The Service drops events that a `resync` or a later `state` already superseded, and a

@@ -164,6 +164,10 @@ fn a_job_cut_off_by_an_unexpected_stop_is_not_queued_again_until_you_ask() {
 
     let (interrupted, again) = env.store.queue_again(job, "Someone", WORKERS).unwrap();
     assert!(!interrupted.queue_again);
+    assert_eq!(
+        interrupted.error.as_deref(),
+        Some("the service stopped unexpectedly while the job was running. It was queued again")
+    );
     assert!(interrupted.version > 3, "{interrupted:?}");
     assert_eq!(
         (again.kind, again.state, again.requeued_from, again.attempt),
@@ -255,6 +259,26 @@ fn a_second_attempt_cut_off_by_an_unexpected_stop_ends_interrupted_like_the_firs
     let env = env.stopped(false);
     assert_eq!(env.start(), [(second, JobState::Interrupted, None)]);
     assert!(env.store.job(second).unwrap().queue_again);
+}
+
+#[test]
+fn a_job_to_queue_again_is_listed_however_old_until_you_queue_it_again() {
+    let env = Env::new();
+    env.start();
+    let job = env.running_audit();
+    let env = env.stopped(false);
+    env.start();
+    env.store.let_jobs_run().unwrap();
+    let later = env.running_audit();
+    env.store.run_audit_job(later, None).unwrap();
+
+    let ids = |jobs: Vec<stage_select_api::Job>| jobs.iter().map(|j| j.id).collect::<Vec<_>>();
+    assert_eq!(ids(env.store.jobs(1).unwrap()), [later, job]);
+    assert_eq!(ids(env.store.job_snapshot(1).unwrap()), [later, job]);
+
+    let (_, again) = env.store.queue_again(job, "Operator", WORKERS).unwrap();
+    assert_eq!(ids(env.store.jobs(1).unwrap()), [again.id]);
+    assert_eq!(ids(env.store.job_snapshot(1).unwrap()), [again.id, later]);
 }
 
 #[test]

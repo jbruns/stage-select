@@ -1475,7 +1475,8 @@ pub struct JobLoad {
     pub chdman: bool,
 }
 
-/// The Jobs a client of `/events` should know about: every Queued or Running Job and the most recently finished.
+/// The Jobs a client of `/events` should know about: every Queued or Running Job, the most recently finished, and
+/// any older one to be queued again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobSnapshot {
     pub jobs: Vec<Job>,

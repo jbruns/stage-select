@@ -129,10 +129,17 @@ impl Store {
             Some(alike) if job.kind != JobKind::Additions => alike,
             _ => self.queue_like(&job, actor, workers)?,
         };
+        // Its message ends with what to do about it, which is done.
+        let error = job.error.as_deref().map(|error| {
+            let happened = error
+                .rsplit_once(". ")
+                .map_or(error, |(happened, _)| happened);
+            format!("{happened}. It was queued again")
+        });
         self.write(|tx| {
             tx.execute(
-                "UPDATE jobs SET queue_again = 0, version = version + 1 WHERE id = ?1",
-                [id],
+                "UPDATE jobs SET queue_again = 0, error = ?2, version = version + 1 WHERE id = ?1",
+                params![id, error],
             )?;
             tx.execute("UPDATE service SET jobs_held_at = NULL", [])?;
             Ok((job_by_id(tx, id)?, job_by_id(tx, again)?))

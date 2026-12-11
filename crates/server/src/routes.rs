@@ -3043,7 +3043,7 @@ async fn job_events(
     Ok(event_stream(rx))
 }
 
-/// How many finished Jobs a `resync` carries besides every Queued or Running one.
+/// How many finished Jobs a `resync` carries besides every Queued or Running one and every one to be queued again.
 const RESYNC_RECENT: usize = 50;
 
 /// A `resync` of the Jobs now.
