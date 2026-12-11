@@ -94,6 +94,10 @@ pub struct Placed<'a> {
     pub folder: &'a str,
     /// Each file, relative to the folder, with `/` separators.
     pub files: Vec<String>,
+    /// The stamp each of `files` had when the SHA-256 recorded of it was read. Any read of one not in it, or whose
+    /// stamp is no longer this, hashes it whole ([`WholeFile`]); one whose earlier read could be reused is read again
+    /// for that where the read would be Matched, but by a Quick Inventory.
+    pub hashed: HashMap<String, FileStamp>,
     /// The pools of the folder's Root, as [`Options::pools`]; the Host's hash workers are the Source Set's.
     pub pools: Option<Pools<'a>>,
     /// Where the payload bytes read of it are counted: the Library Folder's Root's.
@@ -187,6 +191,18 @@ pub struct PayloadRead {
     /// For a ZIP archive, whether its central directory is TorrentZip's, read from the descriptor its payloads were
     /// read through; none for any other file, and for a read recorded before this was (#525).
     pub torrentzip: Option<bool>,
+    /// What the same pass found of the file whole, for a Placed file whose SHA-256 was not on record
+    /// ([`Placed::hashed`]); none for any other file, and for an earlier read.
+    pub whole: Option<WholeFile>,
+}
+
+/// What reading a Placed file found of it whole, beside its payloads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholeFile {
+    /// The SHA-256 of all of it.
+    pub sha256: String,
+    /// Whether it is a structurally valid TorrentZip archive, its local headers checked as well as its directory.
+    pub torrentzip: bool,
 }
 
 /// Earlier payload reads an Audit may reuse, and where it records its own. Both are called from the reader
@@ -368,6 +384,7 @@ fn walk(
             beneath: None,
             chd: None,
             disk: false,
+            whole: false,
         });
     }
 
@@ -420,16 +437,19 @@ fn walk_placed(placed: &Placed) -> (Walked, Vec<Option<FileStamp>>) {
                         audit: placed.chd.clone(),
                     })
                 });
+                let stamp = metadata.and_then(|m| FileStamp::from_metadata(&m));
                 items.push(Item::File { rel: at.clone() });
                 files.push(ToRead {
                     path,
                     is_zip: is_zip && chd.is_none(),
                     rel: at,
                     beneath: Some(base.to_path_buf()),
+                    // A CHD is placed read, so always with its SHA-256, and its checks read it.
+                    whole: chd.is_none() && placed.hashed.get(rel).copied() != stamp,
                     chd,
                     disk: false,
                 });
-                stamps.push(metadata.and_then(|m| FileStamp::from_metadata(&m)));
+                stamps.push(stamp);
             }
         }
     }
@@ -595,12 +615,14 @@ pub fn read_again(
         beneath: Some(beneath.to_path_buf()),
         chd: None,
         disk: false,
+        whole: false,
     };
     let how = read::How {
         evidence: AuditEvidence::Full,
         reads: Some(&kept),
         header,
         might_be_headered: &|_| false,
+        matches: &|_, _, _| false,
         tally,
     };
     let one = Workers {
@@ -647,11 +669,17 @@ pub fn audit_with(dat_path: &Path, root: &Path, options: &Options) -> Result<Rep
     // ones: a CRC32 match proves nothing of whether it holds a Header.
     let might_be_headered =
         |size: u64| header.is_some_and(|h| size > h.size() && sizes.contains(&(size - h.size())));
+    let matches = |path: &str, member: Option<&str>, sums: &Checksums| {
+        let payload = matching_roms(&dat, &Known::Payload(sums.clone()));
+        let name = entry_name(path, member);
+        classify(&dat, name, &payload, |_| None).0 == Finding::Matched
+    };
     let how = read::How {
         evidence: options.evidence,
         reads: options.reads,
         header,
         might_be_headered: &might_be_headered,
+        matches: &matches,
         tally: &options.tally,
     };
     // Progress counts every file read, the Source Set's own and its Placed Games' in each Library Folder.

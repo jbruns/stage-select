@@ -1,6 +1,6 @@
 //! Reading payloads with bounded workers: `readers` threads open files and read (and decompress) their payloads,
 //! handing each payload's bytes in chunks to one of `hashers` threads that checksums it. A file whose earlier read
-//! passes the change test is not read again, and a quick Audit claims a ZIP archive's members from its directory.
+//! passes the change test is not read again, but for a Placed file's SHA-256 (below), and a quick Audit claims a ZIP archive's members from its directory.
 //!
 //! [`Pools`] say how many work at each moment: each reader takes a permit of its Root's readers pool before each file,
 //! and each hash worker one of the Host's hash workers pool before each payload (ADR 0022). Other Jobs share the
@@ -15,6 +15,10 @@
 //! A Disk's CHD is read like any payload (ADR 0035): its reader walks the CHD's map and reads each hunk's stored bytes,
 //! and hands them to a hash worker, which expands each hunk, checks its CRC and hashes it. No other program runs.
 //!
+//! A file to be hashed whole as well as by its payloads, a Placed file whose SHA-256 is not on record, is read once
+//! ([`Teed`]) and handed to one hash worker for the whole of it, stored bytes and payloads alike: a reader that held
+//! one hash worker while it waited for another could wait for ever.
+//!
 //! A placed CHD chdman is to extract, in an Audit that reads payloads and can't reuse an earlier read, is read within
 //! a permit of the archive gate chdman runs in ([`crate::sevenz::Gate`]), which 7z decoding shares. Its reader,
 //! holding a reader permit, takes a gate permit only if one is free, and never waits for one, as a 7z decoder holding
@@ -25,16 +29,20 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{Read, Seek};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvError, SyncSender, sync_channel};
 use std::sync::{Mutex, PoisonError};
 
+use sha2::Digest;
+
 use crate::meter::{JobMeter, ReaderPermit, Reading, Switched, Tally};
 use crate::payload::{Checksums, Hasher};
 use crate::pool::Pool;
-use crate::{AuditEvidence, FileStamp, HeaderRule, PayloadRead, PayloadReads, Progress, Workers};
+use crate::{
+    AuditEvidence, FileStamp, HeaderRule, PayloadRead, PayloadReads, Progress, WholeFile, Workers,
+};
 
 const CHUNK: usize = 1 << 16;
 /// Chunks a reader may get ahead of its hash worker.
@@ -86,6 +94,9 @@ pub struct ToRead {
     pub chd: Option<Box<ChdRead>>,
     /// Whether it is a CHD read as a Disk (ADR 0026): a `.chd` file of a Source Set whose DAT lists Disks.
     pub disk: bool,
+    /// Whether it is a Placed file whose SHA-256 is not on record: any read of it hashes it whole in the same pass
+    /// ([`WholeFile`]), and an earlier read that would be Matched is not reused, but in a Quick Inventory.
+    pub whole: bool,
 }
 
 /// A placed CHD to read, and how.
@@ -183,6 +194,8 @@ pub struct How<'a> {
     /// Whether a ZIP member of this claimed size might hold a Header the DAT leaves out. Its claim covers any
     /// Header, so it cannot say which ROM the member is; an archive holding one is read rather than claimed.
     pub might_be_headered: &'a (dyn Fn(u64) -> bool + Sync),
+    /// Whether an Entry would be Matched, by the path of its file, its member's name and its payload's checksums.
+    pub matches: &'a (dyn Fn(&str, Option<&str>, &Checksums) -> bool + Sync),
     /// Where each payload byte read is counted, and its Job's readers and hash workers at work.
     pub tally: &'a Tally,
 }
@@ -195,6 +208,13 @@ enum HashJob {
         header: Option<HeaderRule>,
         done: SyncSender<Checksums>,
     },
+    /// A file hashed whole as well as by its payloads: its pieces, the Header Rule to hash its payloads under, and
+    /// where to send the SHA-256 of all of it.
+    Whole {
+        pieces: Receiver<Piece>,
+        header: Option<HeaderRule>,
+        done: SyncSender<String>,
+    },
     /// A Disk's CHD: each hunk's work, in order, in batches, to expand, check and hash with `digester`, counting the
     /// bytes hashed in `tally`; and where to send its raw SHA-1, or why there is none.
     Disk {
@@ -203,6 +223,16 @@ enum HashJob {
         tally: Tally,
         done: SyncSender<Result<[u8; 20], stage_select_chd::Failure>>,
     },
+}
+
+/// A piece of a file hashed whole.
+enum Piece {
+    /// Bytes of the file, in order.
+    File(Vec<u8>),
+    /// Bytes of its payload being read, in order.
+    Payload(Vec<u8>),
+    /// The end of that payload, and where to send its checksums.
+    End(SyncSender<Checksums>),
 }
 
 /// The batches of hunks a Disk's reader may get ahead of its hash worker.
@@ -524,6 +554,15 @@ impl<'a> Crew<'a> {
                     free();
                     let _ = done.send(sums);
                 }
+                HashJob::Whole {
+                    pieces,
+                    header,
+                    done,
+                } => {
+                    let sha256 = digest_whole(pieces, header);
+                    free();
+                    let _ = done.send(sha256);
+                }
                 HashJob::Disk {
                     work,
                     digester,
@@ -642,12 +681,20 @@ fn read_or_reuse(file: &ToRead, how: How, jobs: Hand) -> Result<FileRead, PutOff
 
 /// [`read_or_reuse`] for a file that isn't a CHD.
 fn read_plain(file: &ToRead, how: How, jobs: Hand) -> FileRead {
+    // Read again for its SHA-256 only where that could be recorded: what isn't Matched never refreshes its Placement.
+    let wanted_whole = |prior: &PayloadRead| {
+        file.whole
+            && how.evidence != AuditEvidence::Quick
+            && (prior.members.iter())
+                .all(|(member, sums)| (how.matches)(&file.rel, member.as_deref(), sums))
+    };
     if let Some(reads) = how.reads {
         let now = file.stamp();
         if let (Some(now), Some(prior)) = (now, reads.prior(&file.rel))
             && prior.stamp == now
             && prior.header_rule == how.header
             && prior.disk.is_none()
+            && !wanted_whole(&prior)
         {
             reads.reused(&file.rel, &now);
             return FileRead {
@@ -676,9 +723,9 @@ fn read_plain(file: &ToRead, how: How, jobs: Hand) -> FileRead {
         }
     }
     let read_at = jiff::Timestamp::now();
-    let (read, stamp, torrentzip) = read_file(file, jobs, read_at, how);
+    let (read, found) = read_file(file, jobs, read_at, how);
     how.tally.file_read();
-    if let (Some(reads), Some(stamp)) = (how.reads, stamp) {
+    if let (Some(reads), Some(stamp)) = (how.reads, found.stamp) {
         let members: Option<Vec<_>> = read
             .members
             .iter()
@@ -696,7 +743,8 @@ fn read_plain(file: &ToRead, how: How, jobs: Hand) -> FileRead {
                     members,
                     header_rule: how.header,
                     disk: None,
-                    torrentzip,
+                    torrentzip: found.torrentzip,
+                    whole: found.whole,
                 },
             ),
             _ => reads.record_unreadable(&file.rel, &stamp),
@@ -766,6 +814,7 @@ fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> Result<FileRe
                     header_rule: how.header,
                     disk: None,
                     torrentzip: None,
+                    whole: None,
                 },
             ),
             _ => reads.record_unreadable(&file.rel, &stamp),
@@ -858,6 +907,7 @@ fn read_disk(file: &ToRead, how: How, jobs: Hand) -> FileRead {
                         header_rule: how.header,
                         disk: Some(sha1.clone()),
                         torrentzip: None,
+                        whole: None,
                     },
                 );
             }
@@ -1201,83 +1251,297 @@ fn claim_file(file: &ToRead) -> FileRead {
     read
 }
 
-/// Reads every payload of `file`, returning what was read, the file as it was when opened, and, for a ZIP archive
-/// every payload of which was read, whether it is TorrentZip: read through the same descriptor, so that a Build plan
-/// made from the Audit needn't open it again while its stamp holds (#525).
+/// What [`read_file`] found of a file beside its payloads.
+#[derive(Default)]
+struct Found {
+    /// The file as it was when opened.
+    stamp: Option<FileStamp>,
+    /// For a ZIP archive every payload of which was read, whether it is TorrentZip: read through the same
+    /// descriptor, so that a Build plan made from the Audit needn't open it again while its stamp holds (#525).
+    torrentzip: Option<bool>,
+    /// Where [`ToRead::whole`] asks for it, and every payload was read.
+    whole: Option<WholeFile>,
+}
+
+/// Reads every payload of `to_read`, returning what was read and what was found of the file.
 fn read_file(
     to_read: &ToRead,
     jobs: Hand,
     read_at: jiff::Timestamp,
     how: How,
-) -> (FileRead, Option<FileStamp>, Option<bool>) {
+) -> (FileRead, Found) {
     let mut read = FileRead {
         members: Vec::new(),
         error: None,
         origin: Origin::Read(read_at),
     };
-    let is_zip = to_read.is_zip;
-    let file = match to_read.open() {
-        Ok(file) => file,
-        Err(e) => {
-            read.error = Some(e.to_string());
-            return (read, None, None);
-        }
-    };
-    let stamp = file
+    let mut found = Found::default();
+    if let Err(e) = read_payloads(to_read, jobs, how, &mut read, &mut found) {
+        read.error = Some(e);
+    }
+    (read, found)
+}
+
+/// Reads every payload of `to_read` into `read`, and what is found of the file into `found`. An error about the file as
+/// a whole is returned, with what was read before it kept.
+fn read_payloads(
+    to_read: &ToRead,
+    jobs: Hand,
+    how: How,
+    read: &mut FileRead,
+    found: &mut Found,
+) -> Result<(), String> {
+    let file = to_read.open().map_err(|e| e.to_string())?;
+    found.stamp = file
         .metadata()
         .ok()
         .and_then(|m| FileStamp::from_metadata(&m));
-    if !is_zip {
-        match checksum(Reading::new(file, how.tally), jobs, how.header) {
-            Ok(sums) => read.members.push((None, Ok(Known::Payload(sums)))),
-            Err(e) => read.error = Some(e),
-        }
-        return (read, stamp, None);
-    }
-    // Only a member's stored bytes are counted, as they are read: not the directory, nor the headers read to find it.
-    let payload = Cell::new(false);
-    let opened = || {
-        file.try_clone()
-            .map(|f| Switched::new(f, how.tally, &payload))
-    };
-    let mut zip = match bounded_archive(&file, opened) {
-        Ok(zip) => zip,
-        Err(e) => {
-            read.error = Some(e);
-            return (read, stamp, None);
-        }
-    };
-    for i in 0..zip.len() {
-        let member = match zip.by_index(i) {
-            Ok(member) => member,
-            Err(e) => {
-                read.error = Some(e.to_string());
-                return (read, stamp, None);
+    if !to_read.is_zip {
+        let reading = Reading::new(file, how.tally);
+        let (sums, sha256) = match (to_read.whole, how.header) {
+            (true, Some(_)) => {
+                let hashing = Hashing::start(jobs, how.header)?;
+                let sums = hashing.payload(reading, true)?;
+                (sums, Some(hashing.finish()?))
+            }
+            // Under no Header Rule, its payload is all of it.
+            (whole, _) => {
+                let sums = checksum(reading, jobs, how.header)?;
+                let sha256 = whole.then(|| sums.sha256.clone());
+                (sums, sha256)
             }
         };
+        read.members.push((None, Ok(Known::Payload(sums))));
+        found.whole = sha256.map(|sha256| WholeFile {
+            sha256,
+            torrentzip: false,
+        });
+        return Ok(());
+    }
+    let hashing = match to_read.whole {
+        true => Some(Hashing::start(jobs, how.header)?),
+        false => None,
+    };
+    // Only a member's stored bytes are counted, as they are read: not the directory, nor the headers read to find it.
+    // A file hashed whole is counted from its first byte to its last.
+    let payload = Cell::new(false);
+    let opened = || {
+        file.try_clone().map(|f| Teed {
+            inner: Switched::new(f, how.tally, &payload),
+            on: &payload,
+            at: 0,
+            hashed: 0,
+            held: Vec::new(),
+            to: hashing.as_ref().map(|h| h.pieces.clone()),
+        })
+    };
+    let mut zip = bounded_archive(&file, opened)?;
+    for i in 0..zip.len() {
+        let member = zip.by_index(i).map_err(|e| e.to_string())?;
         if member.is_dir() {
             continue;
         }
-        let name = match member.name() {
-            Ok(name) => name.into_owned(),
-            Err(e) => {
-                read.error = Some(e.to_string());
-                return (read, stamp, None);
-            }
-        };
+        let name = member.name().map_err(|e| e.to_string())?.into_owned();
         payload.set(true);
-        let sums = checksum(member, jobs, how.header);
+        let sums = match &hashing {
+            Some(hashing) => hashing.payload(member, false),
+            None => checksum(member, jobs, how.header),
+        };
         payload.set(false);
         read.members.push((Some(name), sums.map(Known::Payload)));
     }
-    drop(zip);
-    let torrentzip = crate::torrentzip::central(&mut std::io::BufReader::new(&file)).is_ok();
-    (read, stamp, Some(torrentzip))
+    let teed = zip.into_inner();
+    let sha256 = match hashing {
+        // A member that couldn't be read is why none is recorded.
+        Some(hashing) if read.members.iter().all(|(_, known)| known.is_ok()) => {
+            payload.set(true);
+            // Its members were all read: what can't be read of the rest is no Finding.
+            (teed.finish().ok()).and_then(|()| hashing.finish().ok())
+        }
+        _ => {
+            drop(teed);
+            None
+        }
+    };
+    let buffered = || std::io::BufReader::new(&file);
+    found.torrentzip = Some(crate::torrentzip::central(&mut buffered()).is_ok());
+    found.whole = sha256.map(|sha256| WholeFile {
+        sha256,
+        torrentzip: crate::torrentzip::validate(&mut buffered()).is_ok(),
+    });
+    Ok(())
+}
+
+/// A file being hashed whole, with its payloads, by the one hash worker it was handed to.
+struct Hashing {
+    pieces: SyncSender<Piece>,
+    sha256: Receiver<String>,
+}
+
+/// Why a payload couldn't be hashed.
+const WORKER_STOPPED: &str = "the hash worker stopped";
+
+impl Hashing {
+    /// Waits for a free hash worker.
+    fn start(jobs: Hand, header: Option<HeaderRule>) -> Result<Hashing, String> {
+        let (pieces, pieces_rx) = sync_channel(CHUNKS_IN_FLIGHT);
+        let (done, sha256) = sync_channel(1);
+        let handed = jobs(HashJob::Whole {
+            pieces: pieces_rx,
+            header,
+            done,
+        });
+        match handed {
+            true => Ok(Hashing { pieces, sha256 }),
+            false => Err("no hash worker is running".to_owned()),
+        }
+    }
+
+    fn send(&self, piece: Piece) -> Result<(), String> {
+        (self.pieces.send(piece)).map_err(|_| WORKER_STOPPED.to_owned())
+    }
+
+    /// The checksums of the payload `r` reads to, once. Where it `is_file`, the payload is the file itself, whose
+    /// bytes are hashed as it too; a ZIP archive's are sent as they are read ([`Teed`]).
+    fn payload(&self, r: impl Read, is_file: bool) -> Result<Checksums, String> {
+        let read = in_chunks(r, |chunk| {
+            if is_file {
+                self.send(Piece::File(chunk.clone()))?;
+            }
+            self.send(Piece::Payload(chunk))
+        });
+        // Ended whether it was read or not, so that the next payload starts afresh.
+        let (done, sums) = sync_channel(1);
+        self.send(Piece::End(done))?;
+        let sums = sums.recv().map_err(|_| WORKER_STOPPED.to_owned())?;
+        read.map(|()| sums)
+    }
+
+    /// The SHA-256 of all of the file, every piece of which was sent.
+    fn finish(self) -> Result<String, String> {
+        drop(self.pieces);
+        self.sha256.recv().map_err(|_| WORKER_STOPPED.to_owned())
+    }
+}
+
+/// Hashes a file's `pieces`, as a hash worker does: the payloads' checksums, under `header`, sent as each ends, and
+/// the SHA-256 of all of the file, returned once its reader sends no more.
+fn digest_whole(pieces: Receiver<Piece>, header: Option<HeaderRule>) -> String {
+    let mut file = sha2::Sha256::new();
+    let mut payload = Hasher::with_header(header);
+    for piece in pieces {
+        match piece {
+            Piece::File(bytes) => file.update(&bytes),
+            Piece::Payload(bytes) => payload.update(&bytes),
+            Piece::End(done) => {
+                let ended = std::mem::replace(&mut payload, Hasher::with_header(header));
+                let _ = done.send(ended.finish());
+            }
+        }
+    }
+    crate::hex(&file.finalize())
+}
+
+/// A ZIP archive's reader that sends what is read through it, while `on` is set, to be hashed as the file's bytes,
+/// in order and once each: the archive's members are read as they lie in it, so what is read of them is sent as it
+/// is read, and what lies between them, or is passed over, is read to be sent. Sends nothing without `to`. An archive
+/// whose members lie in another order than its directory's has some of its bytes read twice.
+struct Teed<'t, R> {
+    inner: Switched<'t, R>,
+    on: &'t Cell<bool>,
+    /// Where in the file `inner` is.
+    at: u64,
+    /// How much of the file, from its start, is sent or `held`.
+    hashed: u64,
+    /// What is yet to be sent: less than a chunk.
+    held: Vec<u8>,
+    to: Option<SyncSender<Piece>>,
+}
+
+impl<R: Read + Seek> Teed<'_, R> {
+    /// Takes `bytes`, the next of the file, to be hashed, sending a chunk once there is one.
+    fn hash(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.hashed += bytes.len() as u64;
+        self.held.extend_from_slice(bytes);
+        match self.held.len() >= CHUNK {
+            true => self.send(),
+            false => Ok(()),
+        }
+    }
+
+    fn send(&mut self) -> std::io::Result<()> {
+        let chunk = Piece::File(std::mem::take(&mut self.held));
+        match &self.to {
+            Some(to) => (to.send(chunk)).map_err(|_| std::io::Error::other(WORKER_STOPPED)),
+            None => Ok(()),
+        }
+    }
+
+    /// Reads, to be hashed, the file's bytes not yet hashed up to `until`, or to its end.
+    fn catch_up(&mut self, until: u64) -> std::io::Result<()> {
+        self.inner.seek(SeekFrom::Start(self.hashed))?;
+        let mut buf = vec![0; CHUNK];
+        while self.hashed < until {
+            let most = (until - self.hashed).min(CHUNK as u64) as usize;
+            match self.inner.read(&mut buf[..most])? {
+                0 => break,
+                n => self.hash(&buf[..n])?,
+            }
+        }
+        self.inner.seek(SeekFrom::Start(self.at))?;
+        Ok(())
+    }
+
+    /// Sends the rest of the file.
+    fn finish(mut self) -> std::io::Result<()> {
+        self.catch_up(u64::MAX)?;
+        self.send()
+    }
+}
+
+impl<R: Read + Seek> Read for Teed<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let hashing = self.to.is_some() && self.on.get();
+        if hashing && self.at > self.hashed {
+            self.catch_up(self.at)?;
+        }
+        let n = self.inner.read(buf)?;
+        let from = self.at;
+        self.at += n as u64;
+        if hashing && self.at > self.hashed {
+            let sent = (self.hashed - from) as usize;
+            self.hash(&buf[sent..n])?;
+        }
+        Ok(n)
+    }
+}
+
+impl<R: Seek> Seek for Teed<'_, R> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.at = self.inner.seek(to)?;
+        Ok(self.at)
+    }
+}
+
+/// Reads `r` to its end, once, giving its bytes to `give` in chunks.
+fn in_chunks(
+    mut r: impl Read,
+    mut give: impl FnMut(Vec<u8>) -> Result<(), String>,
+) -> Result<(), String> {
+    loop {
+        let mut buf = vec![0u8; CHUNK];
+        let n = r.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.truncate(n);
+        give(buf)?;
+    }
 }
 
 /// Reads `r` to its end, once, handing its bytes to a hash worker, and returns their checksums without the Header
 /// `header` finds.
-fn checksum(mut r: impl Read, jobs: Hand, header: Option<HeaderRule>) -> Result<Checksums, String> {
+fn checksum(r: impl Read, jobs: Hand, header: Option<HeaderRule>) -> Result<Checksums, String> {
     let (chunks, chunks_rx) = sync_channel(CHUNKS_IN_FLIGHT);
     let (done_tx, done) = sync_channel(1);
     // Waits for a free hash worker.
@@ -1289,20 +1553,11 @@ fn checksum(mut r: impl Read, jobs: Hand, header: Option<HeaderRule>) -> Result<
     if !handed {
         return Err("no hash worker is running".to_owned());
     }
-    loop {
-        let mut buf = vec![0u8; CHUNK];
-        let n = r.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        buf.truncate(n);
-        chunks
-            .send(buf)
-            .map_err(|_| "the hash worker stopped".to_owned())?;
-    }
+    in_chunks(r, |chunk| {
+        (chunks.send(chunk)).map_err(|_| WORKER_STOPPED.to_owned())
+    })?;
     drop(chunks);
-    done.recv()
-        .map_err(|_| "the hash worker stopped".to_owned())
+    done.recv().map_err(|_| WORKER_STOPPED.to_owned())
 }
 
 #[cfg(test)]
@@ -1366,6 +1621,7 @@ mod tests {
                     beneath: None,
                     chd: None,
                     disk: false,
+                    whole: false,
                 }
             })
             .collect()
@@ -1387,6 +1643,7 @@ mod tests {
                 reads: Some(&overlap),
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let (readers, hashers) = (Pool::new(4), Pool::new(4));
@@ -1492,6 +1749,7 @@ mod tests {
                             reads: Some(&shared),
                             header: None,
                             might_be_headered: &|_| false,
+                            matches: &|_, _, _| false,
                             tally: &Default::default(),
                         };
                         let read = read_files(&files, how, each, Some(pools), None).unwrap();
@@ -1534,6 +1792,7 @@ mod tests {
                             reads: None,
                             header: None,
                             might_be_headered: &|_| false,
+                            matches: &|_, _, _| false,
                             tally: &Default::default(),
                         };
                         let read = read_files(&files, how, each, Some(pools), None).unwrap();
@@ -1559,6 +1818,7 @@ mod tests {
                     beneath: None,
                     chd: None,
                     disk: false,
+                    whole: false,
                 }
             })
             .collect()
@@ -1590,6 +1850,7 @@ mod tests {
                 reads: Some(&shared),
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let began = Workers {
@@ -1632,6 +1893,7 @@ mod tests {
                 reads: Some(&Shared::default()),
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let each = Workers {
@@ -1661,6 +1923,7 @@ mod tests {
                 reads: None,
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let each = Workers {
@@ -1707,6 +1970,7 @@ mod tests {
                 reads: None,
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let each = Workers {
@@ -1772,6 +2036,7 @@ mod tests {
                     reads: Some(&panics),
                     header: None,
                     might_be_headered: &|_| false,
+                    matches: &|_, _, _| false,
                     tally: &Default::default(),
                 };
                 read_files(&files, how, each, Some(pools), None).unwrap()
@@ -1784,6 +2049,7 @@ mod tests {
                 reads: None,
                 header: None,
                 might_be_headered: &|_| false,
+                matches: &|_, _, _| false,
                 tally: &Default::default(),
             };
             let read = read_files(&files, how, each, Some(pools), None).unwrap();

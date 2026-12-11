@@ -423,6 +423,7 @@ fn a_read_made_under_another_header_rule_is_read_again() {
                 header_rule: None,
                 disk: None,
                 torrentzip: None,
+                whole: None,
             },
         )],
         ..Reads::default()

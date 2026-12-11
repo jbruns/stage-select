@@ -419,12 +419,14 @@ mod tests {
             beneath: None,
             chd: None,
             disk: false,
+            whole: false,
         }];
         let how = crate::read::How {
             evidence: AuditEvidence::Incremental,
             reads: None,
             header: None,
             might_be_headered: &|_| false,
+            matches: &|_, _, _| false,
             tally: &Default::default(),
         };
         let workers = Workers {
@@ -642,12 +644,14 @@ mod tests {
             beneath: None,
             chd: None,
             disk: false,
+            whole: false,
         }];
         let how = crate::read::How {
             evidence: AuditEvidence::Incremental,
             reads: None,
             header: None,
             might_be_headered: &|_| false,
+            matches: &|_, _, _| false,
             tally: &Default::default(),
         };
         let workers = Workers {

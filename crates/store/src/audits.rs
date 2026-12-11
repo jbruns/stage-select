@@ -1,6 +1,6 @@
 //! Stored Audits: run against a registered Source Set, kept as rows, pruned to summaries.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use rusqlite::types::Value;
@@ -10,9 +10,12 @@ use sha2::{Digest, Sha256};
 use super::dats::revision_by_id;
 use super::dats::{DatRevisionRecord, REVISION_COLUMNS, revision_from_row};
 use super::jobs::JobRow;
+use super::placements::Proven;
 use super::repairs::open_repair;
 use super::sets::{Resolved, SourceSetRow, resolve, set_by_id, set_by_name};
 use super::{Error, Result, Store, now};
+use stage_select_api::build::PlacedFile;
+use stage_select_api::storage::placed_path;
 use stage_select_api::{AuditSummary, EntryRow, GameRow, SourceSetSummary};
 use stage_select_engine::payload::Checksums;
 use stage_select_engine::{
@@ -61,6 +64,8 @@ struct PlacedRead {
     folder: i64,
     resolved: Resolved,
     files: Vec<String>,
+    /// Each of `files` as its Placement records it.
+    records: Vec<PlacedFile>,
     /// For a Job, its pools for the folder's Root: its readers, and the Host's hash workers.
     pools: Option<crate::ceilings::JobPools>,
     /// Those of `files` that are CHDs, and how chdman reads them.
@@ -78,13 +83,17 @@ struct StoredReads<'s> {
     job: Option<i64>,
     /// Which recorded reads may be reused: any, only those of one Job, or none.
     reuse: Option<Option<i64>>,
+    /// The Placed Games' files as their Placements record them, by the path an Audit names each by.
+    placed: HashMap<String, &'s PlacedFile>,
+    /// What this Audit's reads proved of those hashed whole.
+    proven: Mutex<Vec<Proven>>,
     /// The first error reading or recording, which fails the Audit once its scan ends.
     error: Mutex<Option<Error>>,
 }
 
 impl<'s> StoredReads<'s> {
     /// A full Audit reuses nothing, except, when it resumes an interrupted Job, what that Job read.
-    fn new(store: &'s Store, running: &RunningAudit) -> StoredReads<'s> {
+    fn new(store: &'s Store, running: &'s RunningAudit) -> StoredReads<'s> {
         let reuse = match (running.evidence, running.resumes) {
             (AuditEvidence::Full, None) => None,
             (AuditEvidence::Full, Some(job)) => Some(Some(job)),
@@ -96,6 +105,10 @@ impl<'s> StoredReads<'s> {
             audit: running.id,
             job: running.job,
             reuse,
+            placed: (running.placed.iter().flat_map(|p| &p.records))
+                .map(|f| (placed_path(f.library_folder, &f.path), f))
+                .collect(),
+            proven: Mutex::default(),
             error: Mutex::new(None),
         }
     }
@@ -128,6 +141,20 @@ impl<'s> StoredReads<'s> {
                 torrentzip,
             ],
         )?;
+        Ok(())
+    }
+
+    /// Keeps what `read`, of the Placed file at `path`, proved of it, where it was hashed whole.
+    fn prove(&self, path: &str, read: &PayloadRead) -> Result<()> {
+        if let Some(was) = self.placed.get(path)
+            && let Some(proven) =
+                (self.store).read(|c| crate::placements::proven_by(c, was, path, read))?
+        {
+            self.proven
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(proven);
+        }
         Ok(())
     }
 
@@ -181,6 +208,7 @@ impl PayloadReads for StoredReads<'_> {
                     .transpose()?,
                 disk,
                 torrentzip,
+                whole: None,
             }))
         });
         found.unwrap_or_else(|err| {
@@ -217,7 +245,8 @@ impl PayloadReads for StoredReads<'_> {
                     )?;
                     self.stamp(tx, path, false, &read.stamp, read.torrentzip)
                 })
-            });
+            })
+            .and_then(|()| self.prove(path, read));
         if let Err(err) = recorded {
             self.keep(err);
         }
@@ -1132,6 +1161,10 @@ impl Store {
             limits: self.settings()?.chd_limits(),
             tmp: self.dir().join(crate::TMP),
         };
+        let mut records: HashMap<i64, Vec<PlacedFile>> = HashMap::new();
+        for file in self.read(|c| crate::placements::placed_files_of(c, set))? {
+            records.entry(file.library_folder).or_default().push(file);
+        }
         self.placed_folders(set)?
             .into_iter()
             .map(|(folder, resolved, files)| {
@@ -1154,6 +1187,7 @@ impl Store {
                     folder,
                     resolved,
                     files,
+                    records: records.remove(&folder).unwrap_or_default(),
                     pools,
                     chds,
                     chd: chd.clone(),
@@ -1185,15 +1219,9 @@ impl Store {
     ) -> Result<StoredAudit> {
         let id = running.id;
         let job = running.job;
-        let finished = self.scan(&running, progress).and_then(|report| {
-            let tally = |root: &str| {
-                job.map_or_else(Default::default, |job| {
-                    self.meter.job(job).tally(Some(root))
-                })
-            };
+        let finished = (self.scan(&running, progress)).and_then(|(report, proven)| {
             let folders = self.opened_placed_folders(running.set_id)?;
-            let verified =
-                self.verified_placements((running.set_id, id), &report.entries, &folders, tally)?;
+            let verified = crate::placements::verified(proven, &report.entries, &folders);
             self.write(|tx| {
                 finish_audit(tx, id, &report)?;
                 crate::placements::refresh_verified(tx, &verified)?;
@@ -1225,12 +1253,13 @@ impl Store {
         }
     }
 
-    /// Reads the Source Set's files against the revision's blob, confined to the Root.
+    /// Reads the Source Set's files against the revision's blob, confined to the Root. Returns what it found, and what
+    /// its reads proved of the Placed files whose Placement lacked it.
     fn scan(
         &self,
         running: &RunningAudit,
         progress: Option<&(dyn Fn(Progress) + Sync)>,
-    ) -> Result<Report> {
+    ) -> Result<(Report, Vec<Proven>)> {
         let revision = &running.revision;
         let blob = self.blob_path(&revision.sha256);
         let reads = StoredReads::new(self, running);
@@ -1242,6 +1271,10 @@ impl Store {
                 root: &p.resolved.canonical_root,
                 folder: &p.resolved.rel,
                 files: p.files.clone(),
+                hashed: (p.records.iter())
+                    .filter(|f| f.sha256.is_some())
+                    .map(|f| (f.path.clone(), crate::placements::recorded_stamp(f)))
+                    .collect(),
                 pools: p.pools.as_ref().map(crate::ceilings::JobPools::pools),
                 // Read from the Library Folder's Root, so counted against it.
                 tally: running.job.map_or_else(Default::default, |job| {
@@ -1268,6 +1301,7 @@ impl Store {
                 placed: &placed,
             },
         )?;
+        let proven = (reads.proven.into_inner()).unwrap_or_else(PoisonError::into_inner);
         if let Some(err) = reads
             .error
             .into_inner()
@@ -1281,7 +1315,7 @@ impl Store {
                 blob.display()
             )));
         }
-        Ok(report)
+        Ok((report, proven))
     }
 
     /// Deletes the rows of Audits left running by a process that stopped mid-Audit.

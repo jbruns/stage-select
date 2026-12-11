@@ -466,7 +466,7 @@ fn a_source_set_stage_select_may_not_change_has_each_game_copied_and_says_where_
 }
 
 #[test]
-fn on_one_filesystem_a_game_is_placed_by_a_rename_its_evidence_carried_over_and_not_read_again() {
+fn on_one_filesystem_a_game_is_placed_by_a_rename_its_evidence_carried_over() {
     let env = Env::new();
     let bytes = pong_zip(&env);
     let first = env.audit(AuditEvidence::Full);
@@ -534,8 +534,9 @@ fn on_one_filesystem_a_game_is_placed_by_a_rename_its_evidence_carried_over_and_
         after.ctime() as i128 * 1_000_000_000 + after.ctime_nsec() as i128
     );
 
-    // The next Audit trusts the read the first made, where the game is placed now.
-    let next = env.audit(AuditEvidence::Incremental);
+    // The read the first Audit made is trusted where the game is placed now, by an Audit that needn't read it for its
+    // SHA-256 (#513).
+    let next = env.audit(AuditEvidence::Quick);
     let entry = next
         .entries
         .iter()

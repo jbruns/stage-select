@@ -990,10 +990,11 @@ one-row summary; the latest audit, and any audit cited as provenance, are never 
 
 An audit is incremental unless you choose otherwise. The store records, for each file whose payloads were all read,
 the checksums and the file's device, inode, size, modification time and status change time. An incremental audit
-reuses that read when all five are unchanged, and reads the file again otherwise. This change test is a heuristic: a
+reuses that read when all five are unchanged, and reads the file again otherwise, or where it is a placed file that
+matches your DAT and has no SHA-256 recorded yet. This change test is a heuristic: a
 file rewritten in place with its times put back would pass it, so its entries keep the time their payload was read
-and say the read was reused. `--evidence full` reads every payload again. `--evidence quick` reuses reads as an
-incremental audit does, and takes the remaining ZIP members as claims, as for the stateless audit. Each entry is
+and say the read was reused. `--evidence full` reads every payload again. `--evidence quick` reuses every
+unchanged read, those placed files' included, and takes the remaining ZIP members as claims, as for the stateless audit. Each entry is
 matched against the DAT revision afresh, so an audit against a newer DAT revision reuses the checksums and compares
 them with the new ROMs. The read, reused and claimed counts go to stderr, and `set history` shows each audit's
 evidence.
@@ -1905,8 +1906,9 @@ those ROMs and nothing else, however it was compressed, so one another TorrentZi
 must be the one ROM whole. A header your DAT's header rule leaves out is accepted as an audit accepts it in your
 source set, so an edit to a header alone isn't detected. The ROMs are the ones the build that placed it used, from
 that build's DAT revision, including any optional or dependency ROMs it held. The check then records its SHA-256 and
-the file as it is now, and so does an audit that reads it and finds the same. An audit that reads a placed file with
-no SHA-256 recorded, unchanged since it was placed, records one too. Anything else is a conflict, left as it is.
+the file as it is now, and so does an audit that reads it and finds the same. A full or incremental audit also
+reads each matched placed file with no SHA-256 recorded, even if it's unchanged, and records one, so the first audit
+after a build that placed games by a rename takes longer. A file that fails its check is a conflict, left as it is.
 
 If you move a placed game's files back into your source set's folder by hand, a check of the library folder reports
 each one missing and says where it may be. Where your source set's latest audit found the same file there, by its

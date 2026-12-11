@@ -588,9 +588,10 @@ impl Store {
                     root: &placed.canonical_root,
                     folder: &placed.rel,
                     files,
+                    // A stat walk reads no file.
+                    hashed: Default::default(),
                     pools: None,
                     tally: Default::default(),
-                    // A stat walk reads no file.
                     chds: Vec::new(),
                     chd: stage_select_engine::ChdAudit {
                         chdman: Err("a stat walk runs no chdman".into()),

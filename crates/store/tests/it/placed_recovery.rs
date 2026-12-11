@@ -1004,3 +1004,160 @@ fn a_built_and_placed_file_recorded_with_no_built_stamp_has_it_filled_in_by_a_ch
     let file = checked(&again, "Pong (USA).zip");
     assert_eq!((file.outcome, file.hashed), (FileOutcome::Unchanged, false));
 }
+
+/// An Env with Pong and Combat placed by a rename as TorrentZips, whose Placements lack their SHA-256.
+fn both_placed() -> Env {
+    let env = Env::new();
+    pong_zip(&env);
+    write_torrentzip(
+        &env.set().join("Combat (USA).zip"),
+        &[("Combat (USA).a26", b"combat")],
+    );
+    env.audit(AuditEvidence::Full);
+    env.single_copy(StorageFormat::TorrentZip);
+    let selection = env.select(&["Pong (USA)", "Combat (USA)"]);
+    let plan = env.plan(&env.folder, selection);
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    let placed = env.store.placed_files(SET).unwrap();
+    assert_eq!(placed.len(), 2, "{placed:?}");
+    assert!(placed.iter().all(|p| p.sha256.is_none()), "{placed:?}");
+    env
+}
+
+#[test]
+fn an_audit_reads_each_placed_file_lacking_its_sha256_once_before_its_progress_shows_all_read() {
+    for evidence in [AuditEvidence::Incremental, AuditEvidence::Full] {
+        let env = both_placed();
+        let paths: Vec<_> = env
+            .store
+            .placed_files(SET)
+            .unwrap()
+            .iter()
+            .map(|p| env.library().join(&p.path))
+            .collect();
+        let bytes: u64 = (paths.iter())
+            .map(|p| std::fs::metadata(p).unwrap().len())
+            .sum();
+        let before = env.store.meter().root("play");
+        let at_100 = std::sync::Mutex::new(None);
+
+        env.audit_then(evidence, || {
+            *at_100.lock().unwrap() = Some((env.store.meter().root("play") - before).read);
+        });
+
+        // Each read once, from its first byte to its last, all of it by the time every file was counted.
+        let read = (env.store.meter().root("play") - before).read;
+        assert_eq!(read, bytes, "{evidence:?}");
+        assert_eq!(*at_100.lock().unwrap(), Some(bytes), "{evidence:?}");
+        for placed in env.store.placed_files(SET).unwrap() {
+            let holds = std::fs::read(env.library().join(&placed.path)).unwrap();
+            assert_eq!(placed.sha256, Some(sha256_hex(&holds)), "{evidence:?}");
+        }
+
+        // Recorded, they are read no more.
+        env.audit_then(AuditEvidence::Incremental, || {});
+        let again = (env.store.meter().root("play") - before).read;
+        assert_eq!(again, read, "{evidence:?}");
+    }
+}
+
+#[test]
+fn a_quick_inventory_reads_no_placed_file_for_its_sha256() {
+    let env = both_placed();
+    let before = env.store.meter().root("play");
+
+    env.audit_then(AuditEvidence::Quick, || {});
+
+    assert_eq!((env.store.meter().root("play") - before).read, 0);
+}
+
+#[test]
+fn a_placed_zip_whose_stamp_moved_holding_its_rom_out_of_torrentzip_is_matched_and_left_as_recorded()
+ {
+    let env = Env::new();
+    let at = env.place_pong(StorageFormat::TorrentZip, pong);
+    let before = env.store.placed_files(SET).unwrap();
+    crate::common::write_zip(&at, &[("Pong (USA).a26", b"pong")]);
+
+    let report = env.audit(AuditEvidence::Incremental);
+
+    let entry = (report.entries.iter())
+        .find(|e| e.path.ends_with("Pong (USA).zip"))
+        .unwrap();
+    assert_eq!(entry.finding, stage_select_engine::Finding::Matched);
+    assert_eq!(env.store.placed_files(SET).unwrap(), before);
+}
+
+#[test]
+fn a_placed_loose_file_whose_sha256_is_unknown_gets_it_from_its_audit() {
+    let env = Env::new();
+    let at = env.place_pong(StorageFormat::Loose, loose_pong);
+    let db =
+        rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
+    db.execute("UPDATE placed_files SET sha256 = NULL", [])
+        .unwrap();
+    let before = env.store.meter().root("play");
+
+    env.audit_then(AuditEvidence::Incremental, || {});
+
+    let len = std::fs::metadata(&at).unwrap().len();
+    assert_eq!((env.store.meter().root("play") - before).read, len);
+    let placed = &env.store.placed_files(SET).unwrap()[0];
+    assert_eq!(placed.sha256.as_deref(), Some(sha256_hex(b"pong").as_str()));
+}
+
+#[test]
+fn a_placed_zip_with_headers_records_the_sha256_of_the_whole_file() {
+    let env = headered_env();
+    let at = env.place_pong(StorageFormat::TorrentZip, |env| {
+        write_torrentzip(
+            &env.set().join("Pong (USA).zip"),
+            &[("Pong (USA).a26", &[ines(), b"pong".to_vec()].concat())],
+        )
+    });
+    let bytes = std::fs::read(&at).unwrap();
+
+    env.audit(AuditEvidence::Incremental);
+
+    let placed = &env.store.placed_files(SET).unwrap()[0];
+    assert_eq!(placed.sha256, Some(sha256_hex(&bytes)));
+}
+
+#[test]
+fn a_placed_file_its_dat_no_longer_lists_is_not_read_again_until_a_dat_lists_it() {
+    let env = Env::new();
+    let at = env.place_pong(StorageFormat::TorrentZip, pong);
+    let sha256 = sha256_hex(&std::fs::read(&at).unwrap());
+    env.audit_against(&[("Combat (USA)", vec![rom("Combat (USA).a26", b"combat")])]);
+    let before = env.store.meter().root("play");
+
+    env.audit_then(AuditEvidence::Incremental, || {});
+
+    assert_eq!((env.store.meter().root("play") - before).read, 0);
+    assert_eq!(env.store.placed_files(SET).unwrap()[0].sha256, None);
+
+    env.store
+        .audit_source_set(SET, Some(&env.sha256), AuditEvidence::Incremental)
+        .unwrap();
+    let placed = &env.store.placed_files(SET).unwrap()[0];
+    assert_eq!(placed.sha256, Some(sha256));
+}
+
+#[test]
+fn a_placed_file_whose_contents_mismatch_is_read_once_and_left_as_recorded() {
+    let env = Env::new();
+    let at = env.place_pong(StorageFormat::TorrentZip, pong);
+    env.audit(AuditEvidence::Incremental);
+    let recorded = env.store.placed_files(SET).unwrap();
+    assert!(recorded[0].sha256.is_some());
+    write_torrentzip(&at, &[("Pong (USA).a26", b"pang")]);
+    let before = env.store.meter().root("play");
+    env.audit_then(AuditEvidence::Incremental, || {});
+    let once = (env.store.meter().root("play") - before).read;
+    assert!(once > 0);
+
+    env.audit_then(AuditEvidence::Incremental, || {});
+
+    assert_eq!((env.store.meter().root("play") - before).read, once);
+    assert_eq!(env.store.placed_files(SET).unwrap(), recorded);
+}
