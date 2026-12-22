@@ -1436,9 +1436,9 @@ impl Store {
     }
 
     /// Calls `f` with each of a full Audit's Entries in report order, in one read transaction, until it returns
-    /// false.
+    /// false. On a connection of its own, as `f` may take as long as a download's client does.
     pub fn for_each_entry(&self, audit_id: i64, mut f: impl FnMut(EntryRow) -> bool) -> Result<()> {
-        self.read(|conn| {
+        self.read_apart(|conn| {
             let tx = conn.unchecked_transaction()?;
             check_full(&tx, audit_id)?;
             check_current_report(&tx, audit_id)?;

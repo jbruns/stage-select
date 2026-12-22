@@ -89,8 +89,8 @@ pub const LOCK: &str = "lock";
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 /// The most reader connections [`Store::read`] keeps and lends at once. Each holds its own page cache, so a caller
-/// beyond them waits for one to be free rather than opening another (#546). A read nested in a read or in a write opens
-/// one of its own beside them.
+/// beyond them waits for one to be free rather than opening another (#546). A read nested in a read or in a write, and
+/// one read at a client's pace, opens one of its own beside them ([`Store::read_apart`]).
 const READERS: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
@@ -929,15 +929,21 @@ impl Store {
     /// waits on the readers it holds. `f` mustn't wait on another thread's read: that could wait on the reader `f`
     /// holds.
     fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let open = || Store::open_reader(&self.dir);
         if Holding::any() {
-            let conn = open()?;
-            let _holding = Holding::new();
-            return f(&conn);
+            return self.read_apart(f);
         }
-        let lent = self.readers.lend(open)?;
+        let lent = self.readers.lend(|| Store::open_reader(&self.dir))?;
         let _holding = Holding::new();
         f(&lent)
+    }
+
+    /// Runs `f` on a reader connection of its own, opened for it beside those [`Store::read`] lends: for a read that
+    /// may last as long as someone else takes, as a download read at its client's pace, which mustn't keep a lent
+    /// reader from every other read meanwhile (#546).
+    fn read_apart<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let conn = Store::open_reader(&self.dir)?;
+        let _holding = Holding::new();
+        f(&conn)
     }
 
     /// A new read-only connection to the store in `dir`.

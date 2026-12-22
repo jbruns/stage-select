@@ -2520,3 +2520,54 @@ fn the_most_workers_at_work_are_recorded_as_they_rise_so_that_a_job_a_stop_cut_o
         })
     );
 }
+
+/// A full Audit's Entries streamed at a client's pace, as its report downloads, hold none of the reader connections the
+/// store lends (#546): with as many streams stalled as it lends, by clients that stopped reading, another read still
+/// reads.
+#[test]
+fn entries_streamed_to_stalled_clients_leave_every_other_read_reading() {
+    // As many as the store lends.
+    const STALLED: usize = 8;
+    let env = Env::new(1);
+    env.import(1);
+    env.add_set();
+    write_file(&env.set_dir().join("Pong (USA).a26"), b"pong");
+    let audit = env.audit(None).id;
+    let store = &env.store;
+    let released = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+    let (streaming, streams) = std::sync::mpsc::channel();
+    std::thread::scope(|s| {
+        for _ in 0..STALLED {
+            let streaming = streaming.clone();
+            let released = &released;
+            s.spawn(move || {
+                store
+                    .for_each_entry(audit, |_| {
+                        streaming.send(()).unwrap();
+                        let (lock, changed) = released;
+                        let mut go = lock.lock().unwrap();
+                        while !*go {
+                            go = changed.wait(go).unwrap();
+                        }
+                        true
+                    })
+                    .unwrap()
+            });
+        }
+        for _ in 0..STALLED {
+            streams
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("every stream started");
+        }
+        let (done, read) = std::sync::mpsc::channel();
+        s.spawn(move || {
+            done.send(store.history("Test - System").unwrap().len())
+                .unwrap()
+        });
+        // The deadline only guards against a hang: the read waits for a stream to end if they hold every reader.
+        let read = read.recv_timeout(std::time::Duration::from_secs(60));
+        *released.0.lock().unwrap() = true;
+        released.1.notify_all();
+        assert_eq!(read, Ok(1), "a read waited on the stalled streams");
+    });
+}
