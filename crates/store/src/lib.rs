@@ -88,8 +88,9 @@ pub const TMP: &str = "tmp";
 pub const LOCK: &str = "lock";
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
-/// The most reader connections open at once. Each holds its own page cache, so a caller beyond them waits for one to
-/// be free rather than opening another (#546).
+/// The most reader connections [`Store::read`] keeps and lends at once. Each holds its own page cache, so a caller
+/// beyond them waits for one to be free rather than opening another (#546). A read nested in a read or in a write opens
+/// one of its own beside them.
 const READERS: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
@@ -620,7 +621,7 @@ fn lock(dir: &Path) -> Result<Lock> {
 /// connection takes one process-wide mutex around the C allocator, so readers on many threads queue on it (#546).
 /// Nothing reads the count. Too late once SQLite has started in this process, as when a test opened a connection
 /// before any store, and then left as it is.
-fn uncounted_sqlite_memory() {
+fn stop_counting_sqlite_memory() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         // SAFETY: sqlite3_config with SQLITE_CONFIG_MEMSTATUS takes one int. Called before sqlite3_initialize, and
@@ -713,7 +714,7 @@ impl Store {
     }
 
     fn open_with(dir: &Path, migrations: &[&str]) -> Result<Store> {
-        uncounted_sqlite_memory();
+        stop_counting_sqlite_memory();
         let dats = dir.join(DATS);
         std::fs::create_dir_all(&dats).map_err(|e| io_error(&dats, e))?;
         let lock = lock(dir)?;
@@ -925,7 +926,8 @@ impl Store {
 
     /// Runs `f` on a reader connection: one of at most [`READERS`], waiting for one to be free when all are in use. A
     /// thread already holding a reader or the writer opens one of its own instead, so a read nested in either never
-    /// waits on the readers it holds.
+    /// waits on the readers it holds. `f` mustn't wait on another thread's read: that could wait on the reader `f`
+    /// holds.
     fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let open = || Store::open_reader(&self.dir);
         if Holding::any() {
@@ -992,7 +994,7 @@ struct ReaderPool {
     idle: Vec<Connection>,
     /// Open, idle or lent.
     open: usize,
-    /// Callers waiting for one to be free.
+    /// Callers waiting for one to be free. Kept for the tests, which wait until every caller reads or waits.
     waiting: usize,
 }
 
@@ -1010,18 +1012,13 @@ impl Readers {
             if pool.open < READERS {
                 pool.open += 1;
                 drop(pool);
-                return match open() {
-                    Ok(conn) => Ok(Lent {
-                        readers: self,
-                        conn: Some(conn),
-                    }),
-                    Err(err) => {
-                        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
-                        pool.open -= 1;
-                        self.returned.notify_one();
-                        Err(err)
-                    }
+                // Lent with no connection until it opens, so an open that fails, or panics, gives its place back.
+                let mut lent = Lent {
+                    readers: self,
+                    conn: None,
                 };
+                lent.conn = Some(open()?);
+                return Ok(lent);
             }
             pool.waiting += 1;
             pool = self.returned.wait(pool).unwrap_or_else(|e| e.into_inner());
@@ -1030,7 +1027,8 @@ impl Readers {
     }
 }
 
-/// A reader connection lent by [`Readers::lend`], returned when dropped, even by a panic.
+/// A reader connection lent by [`Readers::lend`], returned when dropped, even by a panic; or, while it has none, the
+/// place of one being opened, given back when dropped.
 struct Lent<'a> {
     readers: &'a Readers,
     conn: Option<Connection>,
@@ -1047,7 +1045,10 @@ impl std::ops::Deref for Lent<'_> {
 impl Drop for Lent<'_> {
     fn drop(&mut self) {
         let mut pool = self.readers.pool.lock().unwrap_or_else(|e| e.into_inner());
-        pool.idle.extend(self.conn.take());
+        match self.conn.take() {
+            Some(conn) => pool.idle.push(conn),
+            None => pool.open -= 1,
+        }
         self.readers.returned.notify_one();
     }
 }
@@ -1117,7 +1118,6 @@ mod tests {
         assert_eq!(store.read(|c| Ok(settings(c))).unwrap(), expected);
     }
 
-    /// How many callers are in a read now and were at most at once, and whether those in one may finish.
     impl Store {
         fn readers_waiting(&self) -> usize {
             self.readers.pool.lock().unwrap().waiting
@@ -1128,6 +1128,7 @@ mod tests {
         }
     }
 
+    /// How many callers are in a read now and were at most at once, and whether those in one may finish.
     #[derive(Default)]
     struct Callers {
         inside: usize,
@@ -1227,6 +1228,30 @@ mod tests {
             });
             assert_eq!(read.unwrap(), 1);
             drop(lent);
+        });
+    }
+
+    #[test]
+    fn a_reader_connection_that_fails_to_open_gives_its_place_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let dir = store.dir().to_path_buf();
+        finishes(move || {
+            let readers = Readers::default();
+            for _ in 0..=READERS {
+                assert!(
+                    readers
+                        .lend(|| Err(Error::Io("no connection".into())))
+                        .is_err()
+                );
+                let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let _ = readers.lend(|| panic!("no connection"));
+                }));
+                assert!(panicked.is_err());
+            }
+            assert_eq!(readers.pool.lock().unwrap().open, 0);
+            let lent = readers.lend(|| Store::open_reader(&dir)).unwrap();
+            assert_eq!(pragma(&lent, "journal_mode"), r#"Text("wal")"#);
         });
     }
 
