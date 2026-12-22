@@ -88,8 +88,9 @@ pub const TMP: &str = "tmp";
 pub const LOCK: &str = "lock";
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
-/// Idle reader connections kept for reuse.
-const READER_POOL: usize = 4;
+/// The most reader connections open at once. Each holds its own page cache, so a caller beyond them waits for one to
+/// be free rather than opening another (#546).
+const READERS: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -142,7 +143,7 @@ pub(crate) fn now() -> String {
 pub struct Store {
     dir: PathBuf,
     writer: Mutex<Connection>,
-    readers: Mutex<Vec<Connection>>,
+    readers: Readers,
     /// Holds the exclusive lock on `lock` until the store is dropped.
     _lock: Lock,
     fault: Mutex<Option<FaultHook>>,
@@ -615,6 +616,24 @@ fn lock(dir: &Path) -> Result<Lock> {
     }
 }
 
+/// Turns off SQLite's count of the memory it allocates, before it starts. Counted, every allocation and free in every
+/// connection takes one process-wide mutex around the C allocator, so readers on many threads queue on it (#546).
+/// Nothing reads the count. Too late once SQLite has started in this process, as when a test opened a connection
+/// before any store, and then left as it is.
+fn uncounted_sqlite_memory() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: sqlite3_config with SQLITE_CONFIG_MEMSTATUS takes one int. Called before sqlite3_initialize, and
+        // refused with SQLITE_MISUSE, changing nothing, after it.
+        unsafe {
+            rusqlite::ffi::sqlite3_config(
+                rusqlite::ffi::SQLITE_CONFIG_MEMSTATUS,
+                0 as std::ffi::c_int,
+            );
+        }
+    });
+}
+
 /// Settings every connection gets (ADR 0003).
 fn configure(conn: &mut Connection) -> Result<()> {
     #[cfg(feature = "test-seams")]
@@ -694,6 +713,7 @@ impl Store {
     }
 
     fn open_with(dir: &Path, migrations: &[&str]) -> Result<Store> {
+        uncounted_sqlite_memory();
         let dats = dir.join(DATS);
         std::fs::create_dir_all(&dats).map_err(|e| io_error(&dats, e))?;
         let lock = lock(dir)?;
@@ -723,7 +743,7 @@ impl Store {
         let store = Store {
             dir: dir.to_path_buf(),
             writer: Mutex::new(writer),
-            readers: Mutex::new(Vec::new()),
+            readers: Readers::default(),
             _lock: lock,
             fault: Mutex::new(None),
             publishing: Mutex::new(()),
@@ -903,25 +923,29 @@ impl Store {
         self.dir.join(CUES).join(sha256)
     }
 
+    /// Runs `f` on a reader connection: one of at most [`READERS`], waiting for one to be free when all are in use. A
+    /// thread already holding a reader or the writer opens one of its own instead, so a read nested in either never
+    /// waits on the readers it holds.
     fn read<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let pooled = self.readers.lock().unwrap().pop();
-        let conn = match pooled {
-            Some(conn) => conn,
-            None => {
-                let mut conn = Connection::open_with_flags(
-                    self.dir.join(DATABASE),
-                    OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-                )?;
-                configure(&mut conn)?;
-                conn
-            }
-        };
-        let out = f(&conn);
-        let mut readers = self.readers.lock().unwrap();
-        if readers.len() < READER_POOL {
-            readers.push(conn);
+        let open = || Store::open_reader(&self.dir);
+        if Holding::any() {
+            let conn = open()?;
+            let _holding = Holding::new();
+            return f(&conn);
         }
-        out
+        let lent = self.readers.lend(open)?;
+        let _holding = Holding::new();
+        f(&lent)
+    }
+
+    /// A new read-only connection to the store in `dir`.
+    fn open_reader(dir: &Path) -> Result<Connection> {
+        let mut conn = Connection::open_with_flags(
+            dir.join(DATABASE),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        configure(&mut conn)?;
+        Ok(conn)
     }
 
     /// Runs `f` in one write transaction on the writer connection.
@@ -940,6 +964,7 @@ impl Store {
         // A Job holding a reader permit may wait for the writer, so nothing holding it waits for one.
         let _no_waits = stage_select_engine::meter::NoReaderWaits::new();
         let mut conn = self.writer.lock().unwrap();
+        let _holding = Holding::new();
         observe::begin(self.observer.get().is_some());
         let out = f(&mut conn);
         let noted = observe::end();
@@ -952,6 +977,104 @@ impl Store {
             }
         }
         out
+    }
+}
+
+/// The store's reader connections: at most [`READERS`] open, each lent to one caller at a time and kept for the next.
+#[derive(Default)]
+struct Readers {
+    pool: Mutex<ReaderPool>,
+    returned: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct ReaderPool {
+    idle: Vec<Connection>,
+    /// Open, idle or lent.
+    open: usize,
+    /// Callers waiting for one to be free.
+    waiting: usize,
+}
+
+impl Readers {
+    /// An idle connection, else a new one from `open` while fewer than [`READERS`] are open, else the next returned.
+    fn lend(&self, open: impl FnOnce() -> Result<Connection>) -> Result<Lent<'_>> {
+        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(conn) = pool.idle.pop() {
+                return Ok(Lent {
+                    readers: self,
+                    conn: Some(conn),
+                });
+            }
+            if pool.open < READERS {
+                pool.open += 1;
+                drop(pool);
+                return match open() {
+                    Ok(conn) => Ok(Lent {
+                        readers: self,
+                        conn: Some(conn),
+                    }),
+                    Err(err) => {
+                        let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+                        pool.open -= 1;
+                        self.returned.notify_one();
+                        Err(err)
+                    }
+                };
+            }
+            pool.waiting += 1;
+            pool = self.returned.wait(pool).unwrap_or_else(|e| e.into_inner());
+            pool.waiting -= 1;
+        }
+    }
+}
+
+/// A reader connection lent by [`Readers::lend`], returned when dropped, even by a panic.
+struct Lent<'a> {
+    readers: &'a Readers,
+    conn: Option<Connection>,
+}
+
+impl std::ops::Deref for Lent<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("lent until dropped")
+    }
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        let mut pool = self.readers.pool.lock().unwrap_or_else(|e| e.into_inner());
+        pool.idle.extend(self.conn.take());
+        self.readers.returned.notify_one();
+    }
+}
+
+thread_local! {
+    /// How many reader connections, and the writer, this thread holds.
+    static HOLDING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a reader connection or the writer as held by this thread while it lives.
+struct Holding;
+
+impl Holding {
+    fn new() -> Holding {
+        HOLDING.with(|n| n.set(n.get() + 1));
+        Holding
+    }
+
+    /// Whether this thread holds a reader connection or the writer.
+    fn any() -> bool {
+        HOLDING.with(|n| n.get() > 0)
+    }
+}
+
+impl Drop for Holding {
+    fn drop(&mut self) {
+        HOLDING.with(|n| n.set(n.get() - 1));
     }
 }
 
@@ -992,6 +1115,119 @@ mod tests {
         );
         assert_eq!(settings(&writer), expected);
         assert_eq!(store.read(|c| Ok(settings(c))).unwrap(), expected);
+    }
+
+    /// How many callers are in a read now and were at most at once, and whether those in one may finish.
+    impl Store {
+        fn readers_waiting(&self) -> usize {
+            self.readers.pool.lock().unwrap().waiting
+        }
+
+        fn readers_open(&self) -> usize {
+            self.readers.pool.lock().unwrap().open
+        }
+    }
+
+    #[derive(Default)]
+    struct Callers {
+        inside: usize,
+        most: usize,
+        released: bool,
+    }
+
+    #[test]
+    fn however_many_read_at_once_the_store_opens_no_more_than_its_reader_connections() {
+        // As requests do while an Audit runs (#546): each on a blocking thread of its own, all reading at once.
+        const CALLERS: usize = 64;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let callers = (Mutex::new(Callers::default()), std::sync::Condvar::new());
+        std::thread::scope(|s| {
+            for _ in 0..CALLERS {
+                s.spawn(|| {
+                    store
+                        .read(|c| {
+                            c.query_row("SELECT count(*) FROM jobs", [], |r| r.get::<_, i64>(0))?;
+                            let (lock, changed) = &callers;
+                            let mut now = lock.lock().unwrap();
+                            now.inside += 1;
+                            now.most = now.most.max(now.inside);
+                            changed.notify_all();
+                            while !now.released {
+                                now = changed.wait(now).unwrap();
+                            }
+                            now.inside -= 1;
+                            Ok(())
+                        })
+                        .unwrap()
+                });
+            }
+            // Every caller is in a read or waiting for a connection. The deadline only guards against a hang.
+            let (lock, changed) = &callers;
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            let mut now = lock.lock().unwrap();
+            while now.inside + store.readers_waiting() < CALLERS {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the callers never all read or waited"
+                );
+                now = changed
+                    .wait_timeout(now, Duration::from_millis(10))
+                    .unwrap()
+                    .0;
+            }
+            now.released = true;
+            changed.notify_all();
+        });
+        assert_eq!(callers.0.lock().unwrap().most, READERS);
+        assert_eq!(store.readers_open(), READERS);
+    }
+
+    /// Runs `f` on a thread of its own, failing if it hasn't finished within a minute, as when it deadlocks.
+    fn finishes(f: impl FnOnce() + Send + 'static) {
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            f();
+            done.send(()).unwrap();
+        });
+        finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("it never finished");
+    }
+
+    #[test]
+    fn a_read_nested_deeper_than_the_reader_connections_still_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Store::open(dir.path()).unwrap());
+        fn nested(store: &Store, depth: usize) -> Result<usize> {
+            store.read(|c| {
+                let one: i64 = c.query_row("SELECT 1", [], |r| r.get(0))?;
+                Ok(one as usize
+                    + if depth > 1 {
+                        nested(store, depth - 1)?
+                    } else {
+                        0
+                    })
+            })
+        }
+        finishes(move || assert_eq!(nested(&store, READERS + 1).unwrap(), READERS + 1));
+    }
+
+    #[test]
+    fn a_read_while_holding_the_writer_reads_though_every_reader_connection_is_lent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(Store::open(dir.path()).unwrap());
+        finishes(move || {
+            let opened = || Store::open_reader(store.dir());
+            let lent: Vec<_> = (0..READERS)
+                .map(|_| store.readers.lend(opened).unwrap())
+                .collect();
+            let read = store.with_writer(|_| {
+                store.read(|c| Ok(c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0))?))
+            });
+            assert_eq!(read.unwrap(), 1);
+            drop(lent);
+        });
     }
 
     #[test]
