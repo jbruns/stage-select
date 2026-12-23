@@ -222,12 +222,14 @@ enum HashJob {
     },
     /// A placed CHD's tracks: each hunk's work, as for a Disk, its bytes taken as `tracks` says and each track hashed
     /// under the Header Rule `header`; and where to send each track's checksums, in order, or why there are none.
+    /// `started` is as for a Disk.
     Tracks {
         work: Receiver<Vec<stage_select_chd::Work>>,
-        digester: stage_select_chd::Digester,
+        digester: Box<stage_select_chd::Digester>,
         tracks: stage_select_chd::cd::Tracks,
         header: Option<HeaderRule>,
         tally: Tally,
+        started: SyncSender<()>,
         done: SyncSender<Result<Vec<Checksums>, stage_select_chd::Failure>>,
     },
 }
@@ -554,9 +556,11 @@ impl<'a> Crew<'a> {
                     tracks,
                     header,
                     tally,
+                    started,
                     done,
                 } => {
-                    let hashed = hash_tracks(work, digester, tracks, header, &tally);
+                    drop(started);
+                    let hashed = hash_tracks(work, *digester, tracks, header, &tally);
                     free();
                     let _ = done.send(hashed);
                 }
@@ -1158,10 +1162,11 @@ fn read_tracks(
             tally: how.tally,
         };
         let failed = |f: stage_select_chd::Failure| crate::chd::unverified(f).why();
-        let mut walker = stage_select_chd::Walker::new(&source, &header).map_err(failed)?;
-        let digester = walker.digester().map_err(failed)?;
+        // As for a Disk, it holds nothing for the CHD's hunks until a hash worker holds its permit (#524).
+        let digester = Box::new(stage_select_chd::Digester::new(&header).map_err(failed)?);
         let tracks = stage_select_chd::cd::Tracks::new(layout, &header).map_err(failed)?;
         let (work, work_rx) = sync_channel(BATCHES_IN_FLIGHT);
+        let (started_tx, started) = sync_channel(0);
         let (done_tx, done) = sync_channel(1);
         let handed = jobs(HashJob::Tracks {
             work: work_rx,
@@ -1169,11 +1174,14 @@ fn read_tracks(
             tracks,
             header: how.header,
             tally: how.tally.clone(),
+            started: started_tx,
             done: done_tx,
         });
         if !handed {
             return Err("no hash worker is running".into());
         }
+        let _ = started.recv();
+        let mut walker = stage_select_chd::Walker::new(&source, &header).map_err(failed)?;
         let walked = hand_hunks(&mut walker, &work, how);
         drop(work);
         let hashed = done.recv().map_err(|_| WORKER_STOPPED.to_owned())?;

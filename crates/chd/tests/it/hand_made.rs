@@ -127,3 +127,17 @@ fn a_chd_compressed_with_a_codec_the_reader_doesnt_know_is_unsupported_never_gue
         "{verified:?}"
     );
 }
+
+#[test]
+fn a_chd_of_hunks_larger_than_chdman_makes_is_unsupported_and_none_of_it_is_read() {
+    // chdman makes hunks of at most 1 MiB; one of 2 MiB would hold two in each reader.
+    let bytes = v5_references(2, 2 << 20, |h| V5Hunk::Stored(noise(h, 2 << 20)));
+    let (_dir, path) = file(&bytes);
+
+    let (verified, hashed) = ours(&path);
+    assert!(
+        matches!(&verified, Err(Failure::Unsupported(why)) if why.contains("2097152 bytes")),
+        "{verified:?}"
+    );
+    assert_eq!(hashed, 0);
+}

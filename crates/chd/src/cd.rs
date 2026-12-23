@@ -448,7 +448,7 @@ pub fn extract<S: Source>(
     out: &mut Sink<'_, Failure>,
 ) -> Result<(), Failure> {
     let mut walker = Walker::new(src, header)?;
-    let mut digester: Digester = walker.digester()?;
+    let mut digester = Digester::new(header)?;
     let mut tracks = Tracks::new(layout, header)?;
     loop {
         if cancelled() {

@@ -9,8 +9,8 @@ use crate::header::Header;
 use crate::map::{Entry, FixedMap, Kind, State, V5Map, V5Params};
 use crate::{CHECKPOINT_EVERY, Failure, MAX_HUNK_BYTES, Source, damaged, read_exact};
 
-/// The most bytes of expanded hunks kept for the hunks that refer back to them, but for one hunk: a Disk of large hunks
-/// keeps one, the hunk being expanded (#524).
+/// The most bytes of expanded hunks kept for the hunks that refer back to them: one hunk of [`MAX_HUNK_BYTES`], the
+/// one being expanded, for a Disk of the largest hunks (#524).
 const CACHE_BYTES: usize = 1 << 20;
 /// The most expanded hunks kept.
 const CACHE_MOST: usize = 16;
@@ -150,7 +150,7 @@ impl<'s, S: Source> Walker<'s, S> {
         }
         if hunk_bytes > MAX_HUNK_BYTES {
             return Err(Failure::Unsupported(format!(
-                "its hunks of {hunk_bytes} bytes are larger than any CHD's Stage Select reads, {MAX_HUNK_BYTES} bytes"
+                "its hunks of {hunk_bytes} bytes are larger than chdman makes, at most {MAX_HUNK_BYTES} bytes"
             )));
         }
         let hunks = header.hunk_count;

@@ -242,14 +242,14 @@ more, and three of 447 MiB (39 million hunks), so about 480 MiB each for chdman.
 those at once beside the Service. ADR 0035 answers this by reading CHDs in process (#514): a prototype of that reader
 verified all 1,042 on the Host, twelve at once, in 86 min 37 s at a 55 MiB peak for its container.
 
-Since #515 an Audit, an Ingest scan and a Build that copies a Disk read its CHD with that reader, the
-`stage-select-chd` crate, and run no chdman for it. A compressed v5 map is decoded as the read goes, with a
-checkpoint every 4,096 hunks and at most 16 expanded hunks kept (1 MiB, or one hunk where a hunk is larger, since
-#524) for those that refer back; an uncompressed map, and a v4 one, are read through a 64 KiB window. Its reader hands
-its hash worker the stored hunks in batches of at most 256 hunks or 256 KiB and one hunk, one batch ahead: see "Many
-Disks at once" below for what that comes to. So a read holds a few MiB, and grows by one checkpoint,
-about 40 bytes, each 4,096 hunks: about 10 KiB for the largest CHDs above. The crate's `memory` test pins it: from
-65,536 hunks to 3,000,000, the peak allocation grows by less than 128 KiB and stays under 2 MiB.
+Since #515 an Audit, an Ingest scan and a Build that copies a Disk read its CHD with that reader, the `stage-select-chd`
+crate, and run no chdman for it. A compressed v5 map is decoded as the read goes, with a checkpoint every 4,096 hunks
+and at most 16 expanded hunks kept (1 MiB at most, since #524, which is one hunk of the largest) for those that refer
+back; an uncompressed map, and a v4 one, are read through a 64 KiB window. Its reader hands its hash worker the stored
+hunks in batches of at most 256 hunks or 256 KiB and one hunk, one batch ahead: see "Many Disks at once" below for what
+that comes to. So a read holds a few MiB, and grows by one checkpoint, about 40 bytes, each 4,096 hunks: about 10 KiB
+for the largest CHDs above. The crate's `memory` test pins it: from 65,536 hunks to 3,000,000, the peak allocation grows
+by less than 128 KiB and stays under 2 MiB.
 
 Measured off the Host (an Apple M-series laptop, release build, one reader and one hash worker, `/usr/bin/time -l`),
 against `chdman verify` 0.289 on the same files:
@@ -292,13 +292,13 @@ set a limit has to come from a Source Set with the shape of a real one: its coun
 
 ### Many Disks at once, after #524
 
-Each reader at work on a Disk holds that Disk's read, and nothing bounds what all of them hold together but the
-readers Ceiling, so a Disk's read has to be small for 48 of them to fit. On 0.19.0 a reader made its Disk's digester,
-with its kept hunks and codecs, before it had a hash worker, so a reader waiting for one already held them; and an
-open Disk held up to four batches of 1 MiB and a hunk, and up to 4 MiB of kept hunks. Since #524 a reader holds
-nothing for a Disk, not even its map, until its hash worker holds a permit; it keeps at most 1 MiB of expanded hunks,
-or one hunk where a hunk is larger; and it hands over batches of at most 256 KiB and one hunk, none queued ahead, so
-the reader fills one while its hash worker hashes the other.
+Each reader at work on a Disk holds that Disk's read, and nothing bounds what all of them hold together but the readers
+Ceiling, so a Disk's read has to be small for 48 of them to fit. On 0.19.0 a reader made its Disk's digester, with its
+kept hunks and codecs, before it had a hash worker, so a reader waiting for one already held them; and an open Disk held
+up to four batches of 1 MiB and a hunk, and up to 4 MiB of kept hunks. Since #524 a reader holds nothing for a Disk, not
+even its map, until its hash worker holds a permit; it keeps at most 1 MiB of expanded hunks, which is one hunk of the
+largest it reads; and it hands over batches of at most 256 KiB and one hunk, none queued ahead, so the reader fills one
+while its hash worker hashes the other.
 
 Measured with a counting allocator, a release build on macOS, one Disk read on one thread (`verify`), on CHDs chdman
 0.289 made from synthetic images:
@@ -323,8 +323,8 @@ varies from run to run with how many Disks the threads have open at once, hence 
 So a reader holds at most about 4 MiB for a Disk of hunks of up to 1 MiB, the largest chdman makes: a few hundred KiB
 for a hard disk or a CD, under 2 MiB for a laserdisc. With the readers Ceiling at 48, every Disk read together holds
 under 192 MiB, and a reader waiting for a hash worker holds nothing. A CHD of hunks larger than 1 MiB, which chdman
-doesn't make but the reader takes up to 16 MiB, holds about three of its hunks a reader: about 50 MiB for one of
-16 MiB hunks.
+doesn't make, is refused as unreadable and none of it is read, since a read holds about three of its hunks. The same
+holds for a placed CHD whose tracks an Audit reads.
 
 ### Arcade sets, after #490
 
@@ -421,7 +421,7 @@ Operator sizes the limit at about:
 
 On 0.18.0, while an Audit still verified Disks with chdman, that was about 2 × 475 + 2 × 480, near 1.9G, for the
 Host's MAME Source Set. A Disk's read now adds a few MiB for each reader at work instead: since #524 at most 4 MiB
-for each reader on a Disk of hunks of up to 1 MiB, so under 192 MiB at the readers Ceiling of 48 (see "Many Disks at
+for each reader on a Disk, so under 192 MiB at the readers Ceiling of 48 (see "Many Disks at
 once" above). An Audit's peak measured with Disks among its files counts that already; one measured without them
 leaves out up to readers × 4 MiB.
 

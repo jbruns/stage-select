@@ -32,8 +32,9 @@ use std::io;
 /// How often the decoder of a version 5 compressed map keeps a checkpoint of its state, in hunks.
 pub const CHECKPOINT_EVERY: u64 = 4096;
 
-/// The largest hunk read, in bytes: a laserdisc's, the largest chdman makes, is under 1 MiB.
-pub const MAX_HUNK_BYTES: u32 = 16 << 20;
+/// The largest hunk read, in bytes: the largest chdman makes, 1 MiB (a laserdisc's is under that). What a read holds
+/// grows with its hunks, so a CHD of larger ones is refused, never read (#524).
+pub const MAX_HUNK_BYTES: u32 = 1 << 20;
 
 /// What a CHD is read from: a file, or whatever stands in for one. Reads are positional, so a read never moves a
 /// cursor another one shares.
