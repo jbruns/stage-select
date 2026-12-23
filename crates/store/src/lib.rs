@@ -263,7 +263,7 @@ pub fn pages_read() -> u64 {
 }
 
 /// Runs `f` on the reader `conn`, counting the pages it touches to [`pages_read`] with the `test-seams` feature.
-fn reading<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+fn counting_pages<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     #[cfg(feature = "test-seams")]
     {
         use rusqlite::ffi;
@@ -276,7 +276,7 @@ fn reading<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Re
             .map(|op| {
                 let (mut now, mut highest) = (0, 0);
                 // SAFETY: the handle is `conn`'s, open for this call, and SQLite only writes the two counters.
-                unsafe {
+                let rc = unsafe {
                     ffi::sqlite3_db_status(
                         conn.handle(),
                         op,
@@ -285,6 +285,7 @@ fn reading<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Re
                         i32::from(reset),
                     )
                 };
+                debug_assert_eq!(rc, ffi::SQLITE_OK);
                 u64::try_from(now).unwrap_or(0)
             })
             .sum::<u64>()
@@ -985,7 +986,7 @@ impl Store {
         }
         let lent = self.readers.lend(|| Store::open_reader(&self.dir))?;
         let _holding = Holding::new();
-        reading(&lent, f)
+        counting_pages(&lent, f)
     }
 
     /// Runs `f` on a reader connection of its own, opened for it beside those [`Store::read`] lends: for a read that
@@ -994,7 +995,7 @@ impl Store {
     fn read_apart<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = Store::open_reader(&self.dir)?;
         let _holding = Holding::new();
-        reading(&conn, f)
+        counting_pages(&conn, f)
     }
 
     /// A new read-only connection to the store in `dir`.

@@ -56,8 +56,10 @@ fn pages_of_summaries(store: &Store) -> [(&'static str, u64); 4] {
     ]
 }
 
+/// A full Audit has no claim to count. A quick Audit's count reads its claims from their index alone, so it grows
+/// with its claims, not with its other Entries.
 #[test]
-fn a_summary_reads_as_many_pages_however_many_entries_its_audits_have() {
+fn a_full_audits_summary_reads_as_many_pages_however_many_entries_it_has() {
     let (_small_dir, small) = audited(8);
     let (_large_dir, large) = audited(800);
     assert_eq!(
