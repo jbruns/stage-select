@@ -246,9 +246,9 @@ Since #515 an Audit, an Ingest scan and a Build that copies a Disk read its CHD 
 crate, and run no chdman for it. A compressed v5 map is decoded as the read goes, with a checkpoint every 4,096 hunks
 and at most 16 expanded hunks kept (1 MiB at most, since #524, which is one hunk of the largest) for those that refer
 back; an uncompressed map, and a v4 one, are read through a 64 KiB window. Its reader hands its hash worker the stored
-hunks in batches of at most 256 hunks, 256 KiB and one hunk, or compressed hunks that expand to 1 MiB and one hunk (since
-#517), one batch ahead: see "Many Disks at once" below for what that comes to, and "One Disk on several hash workers"
-for a large Disk's read. So a read holds a few MiB, and grows by one checkpoint, about 40 bytes, each 4,096 hunks: about 10 KiB
+hunks in batches of at most 256 hunks, 256 KiB and one hunk, or compressed hunks that expand to 1 MiB and one hunk
+(since #517), one batch ahead: see "Many Disks at once" below for what that comes to, and "One Disk on several hash
+workers" for a large Disk's read. So a read holds a few MiB, and grows by one checkpoint, about 40 bytes, each 4,096 hunks: about 10 KiB
 for the largest CHDs above. The crate's `memory` test pins it: from 65,536 hunks to 3,000,000, the peak allocation grows
 by less than 128 KiB and stays under 2 MiB.
 
@@ -333,7 +333,8 @@ A Disk's read is one reader and one hash worker, so a laserdisc or a dense hard 
 worker expands its compressed hunks: on the Host, about 40 to 45 MB a second, 17 minutes for the largest. Since #517 a
 Disk of at least 512 MiB, by its logical size, has each batch most of whose hunks are compressed expanded by a helper,
 on a hash worker permit nobody is using: one is lent only when it is free and nobody waits for one, never waited for,
-and given back once its batch is hashed, so a lower Pace, or a hash worker that wants it, has it back within a batch.
+and given back once its batch is hashed, so a lower Pace, or a hash worker that wants one, has it back within the 8
+batches a Disk holds ahead, and none is lent meanwhile.
 Its hash worker hashes every batch in turn, whoever expanded it, so the hashes are those of a read on one worker. A
 sparse hard disk, mostly zero hunks and hunks that refer back, has few such batches, and stays on its hash worker. No
 setting chooses this; a Calibration measures what it did before.

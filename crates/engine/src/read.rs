@@ -269,9 +269,10 @@ const BATCH_BYTES: usize = 256 << 10;
 const BATCH_EXPANDS_TO: usize = 1 << 20;
 
 /// The smallest Disk, by its logical size, whose batches are expanded ahead on hash worker permits nobody is using
-/// (#517). At the 40 to 45 MB a second one hash worker expands a laserdisc or a dense hard disk on the Host, a Disk of
-/// this size takes at least 12 seconds, and the largest take 17 minutes; a smaller one is done in seconds whatever
-/// helps it, while the next Disk keeps its hash worker busy. A CD's 650 to 870 MB, and a GD-ROM's, are above it.
+/// (#517): the order of 1 GiB the Operator chose, lowered so that a CD's 650 to 870 MB, read as a Disk or as a placed
+/// CHD's tracks, is split too, as a GD-ROM's 1.2 GB is. At the 40 to 45 MB a second one hash worker expands a
+/// laserdisc or a dense hard disk on the Host, a Disk of this size takes at least 12 seconds and the largest 17
+/// minutes; a smaller one is done in seconds whatever helps it, while the next Disk keeps its hash worker busy.
 const SPLIT_FROM: u64 = 512 << 20;
 
 /// The most batches of a Disk held at once ahead of the one its hash worker hashes, each on a permit lent to it
@@ -360,12 +361,6 @@ struct Crew<'a> {
 }
 
 impl<'a> Crew<'a> {
-    /// Whether `pool` has room for another worker, counting permits lent to a Disk's helpers as room: they come back
-    /// within a batch to a worker that waits for one ([`in_order`]).
-    fn has_room(pool: &Pool) -> bool {
-        pool.has_room()
-    }
-
     /// Starts a thread running `f`, unless the system can't create it.
     fn spawn<'s, 'e>(
         &'s self,
@@ -419,7 +414,7 @@ impl<'a> Crew<'a> {
         jobs: &SyncSender<HashJob>,
     ) {
         let pool = self.pools.readers;
-        if !Crew::has_room(pool)
+        if !pool.has_room()
             || self
                 .readers_waiting
                 .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
@@ -478,7 +473,7 @@ impl<'a> Crew<'a> {
         let hand = |job: HashJob| {
             // The first starts however full the pool is: a payload handed over with none running would wait for
             // ever.
-            if self.hashers.load(Ordering::SeqCst) == 0 || Crew::has_room(self.pools.hashers) {
+            if self.hashers.load(Ordering::SeqCst) == 0 || self.pools.hashers.has_room() {
                 self.start_hasher_unless_one_is_free(s);
             }
             jobs.send(job).is_ok()
@@ -999,7 +994,8 @@ type Each<'e> = &'e mut dyn FnMut(
 /// With `hashers`, the pool of the hash worker running this, a Disk large enough ([`SPLIT_FROM`]) has its hunks
 /// expanded on several threads (#517). A batch most of whose hunks are compressed is expanded ahead by a helper, on a
 /// permit `hashers` lends ([`Pool::try_lend`]): only one nobody is using and nobody waits for, never waited for, and
-/// given back once its batch is hashed, so the Pace reaches it at the next batch. A batch no permit is free for is the
+/// given back once its batch is hashed, so a lower Pace, or a worker that wants one, has it back within the
+/// [`AHEAD_MOST`] batches held, and no more are lent meanwhile. A batch no permit is free for is the
 /// hash worker's own, and no more are taken until it is digested; so with none free, the read is the hash worker's
 /// alone, as a smaller Disk's is. The hash worker hashes every batch in turn, whoever expanded it, and expands one
 /// ahead itself rather than wait for a helper. At most [`AHEAD_MOST`] batches are held.
@@ -1081,7 +1077,10 @@ fn in_order(
                     let lent = (2 * compressed > batch.len())
                         .then(|| hashers.try_lend())
                         .flatten()
-                        .map(|permit| (job.map(JobMeter::hashing), permit));
+                        .map(|permit| Helping {
+                            _at_work: job.map(JobMeter::hashing),
+                            _permit: permit,
+                        });
                     let mut w = lock(&window);
                     let help = lent.is_some();
                     w.batches.push_back(Ahead {
@@ -1105,22 +1104,12 @@ fn in_order(
                     continue;
                 }
                 // Rather than wait, it expands the first batch nobody has taken.
-                if let Some(i) =
-                    (w.batches.iter()).position(|a| matches!(a.state, State::Waiting(_)))
-                {
-                    let State::Waiting(mut batch) =
-                        std::mem::replace(&mut w.batches[i].state, State::Expanding)
-                    else {
-                        unreachable!("it was waiting")
-                    };
-                    let at = w.first + i as u64;
+                if let Some((at, mut batch)) = w.take(|_| true) {
                     drop(w);
                     for hunk in &mut batch {
                         digester.expand_ahead(hunk);
                     }
-                    let mut w = lock(&window);
-                    let i = (at - w.first) as usize;
-                    w.batches[i].state = State::Expanded(batch);
+                    lock(&window).put(at, State::Expanded(batch));
                     continue;
                 }
                 if w.batches.is_empty() && !open {
@@ -1130,9 +1119,13 @@ fn in_order(
                 drop(expanded.wait(w).unwrap_or_else(PoisonError::into_inner));
             }
         })();
-        // Helpers stop at their next batch, and the permits of batches not hashed are given back.
+        // Helpers stop at their next batch; once they have, the permits of batches not hashed are given back, so none
+        // expands a batch without one.
         let mut w = lock(&window);
         w.stop = true;
+        while w.helpers > 0 {
+            w = expanded.wait(w).unwrap_or_else(PoisonError::into_inner);
+        }
         w.batches.clear();
         ran
     })
@@ -1153,8 +1146,14 @@ struct Window<'p> {
 /// One batch held ahead of its hash worker.
 struct Ahead<'p> {
     state: State,
-    /// The permit lent for it, and its count at work, given back once it is hashed; none for the hash worker's own.
-    lent: Option<(Option<crate::meter::Active<'p>>, Lent<'p>)>,
+    /// The permit lent for it, given back once it is hashed; none for the hash worker's own.
+    lent: Option<Helping<'p>>,
+}
+
+/// A hash worker permit lent to a Disk's helper, and its count at work in the Job's meter, if it has one.
+struct Helping<'p> {
+    _at_work: Option<crate::meter::Active<'p>>,
+    _permit: Lent<'p>,
 }
 
 enum State {
@@ -1168,6 +1167,31 @@ enum State {
     Lost,
 }
 
+impl Window<'_> {
+    /// Takes the first waiting batch `pick` allows, marking it as being expanded: its place in turn, and its hunks.
+    fn take(
+        &mut self,
+        pick: impl Fn(&Ahead) -> bool,
+    ) -> Option<(u64, Vec<stage_select_chd::Work>)> {
+        let i =
+            (self.batches.iter()).position(|a| matches!(a.state, State::Waiting(_)) && pick(a))?;
+        let State::Waiting(batch) = std::mem::replace(&mut self.batches[i].state, State::Expanding)
+        else {
+            unreachable!("it was waiting")
+        };
+        Some((self.first + i as u64, batch))
+    }
+
+    /// Sets the batch at `at` in turn to `state`, unless it is gone: hashed, or dropped as the hash worker stopped.
+    fn put(&mut self, at: u64, state: State) {
+        if let Some(ahead) =
+            (at.checked_sub(self.first)).and_then(|i| self.batches.get_mut(i as usize))
+        {
+            ahead.state = state;
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -1175,59 +1199,43 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A helper of a Disk's hash worker ([`in_order`]): expands each lent batch of `window` nobody has taken, with
 /// `expander`, the first first, telling `expanded` as each is done, until none is waiting or the hash worker is done.
 fn help(window: &Mutex<Window>, expanded: &Condvar, expander: &mut stage_select_chd::Expander) {
-    /// Marks the batch at `at` lost if its helper panics, so its hash worker doesn't wait for it.
-    struct Taken<'w, 'p> {
+    /// Counts its helper out as it ends, and marks the batch at `at` lost if it panics while expanding it, so its hash
+    /// worker waits for neither.
+    struct Helper<'w, 'p> {
         window: &'w Mutex<Window<'p>>,
         expanded: &'w Condvar,
         at: Option<u64>,
     }
-    impl Drop for Taken<'_, '_> {
+    impl Drop for Helper<'_, '_> {
         fn drop(&mut self) {
+            let mut w = lock(self.window);
             if let Some(at) = self.at {
-                let mut w = lock(self.window);
-                if let Some(ahead) = at
-                    .checked_sub(w.first)
-                    .and_then(|i| w.batches.get_mut(i as usize))
-                {
-                    ahead.state = State::Lost;
-                }
-                self.expanded.notify_all();
+                w.put(at, State::Lost);
             }
+            w.helpers -= 1;
+            self.expanded.notify_all();
         }
     }
+    let mut helper = Helper {
+        window,
+        expanded,
+        at: None,
+    };
     loop {
         let mut w = lock(window);
-        let next = (w.batches.iter())
-            .position(|a| a.lent.is_some() && matches!(a.state, State::Waiting(_)));
-        let (Some(i), false) = (next, w.stop) else {
-            w.helpers -= 1;
+        if w.stop {
+            return;
+        }
+        let Some((at, mut batch)) = w.take(|a| a.lent.is_some()) else {
             return;
         };
-        let State::Waiting(mut batch) =
-            std::mem::replace(&mut w.batches[i].state, State::Expanding)
-        else {
-            unreachable!("it was waiting")
-        };
-        let at = w.first + i as u64;
         drop(w);
-        let mut taken = Taken {
-            window,
-            expanded,
-            at: Some(at),
-        };
+        helper.at = Some(at);
         for hunk in &mut batch {
             expander.expand(hunk);
         }
-        taken.at = None;
-        let mut w = lock(window);
-        // Gone if the hash worker is done.
-        if let Some(ahead) = at
-            .checked_sub(w.first)
-            .and_then(|i| w.batches.get_mut(i as usize))
-        {
-            ahead.state = State::Expanded(batch);
-        }
-        drop(w);
+        helper.at = None;
+        lock(window).put(at, State::Expanded(batch));
         expanded.notify_all();
     }
 }
@@ -1256,11 +1264,7 @@ fn hand_hunks<S: stage_select_chd::Source>(
             }
             batch.push(hunk);
         }
-        if (last && !batch.is_empty())
-            || batch.len() == BATCH_HUNKS
-            || bytes >= BATCH_BYTES
-            || expands_to >= BATCH_EXPANDS_TO
-        {
+        if (last && !batch.is_empty()) || is_full(batch.len(), bytes, expands_to) {
             (bytes, expands_to) = (0, 0);
             let full = std::mem::replace(&mut batch, Vec::with_capacity(BATCH_HUNKS));
             // A hash worker that stopped sends why.
@@ -1274,39 +1278,51 @@ fn hand_hunks<S: stage_select_chd::Source>(
     }
 }
 
+/// Whether a batch of `hunks` hunks, of `bytes` stored bytes and whose compressed hunks expand to `expands_to`, is
+/// handed over now.
+fn is_full(hunks: usize, bytes: usize, expands_to: usize) -> bool {
+    hunks == BATCH_HUNKS || bytes >= BATCH_BYTES || expands_to >= BATCH_EXPANDS_TO
+}
+
 /// Expands and checks each hunk's `work` with `digester`, as [`digest`] does, with batches expanded ahead on the permits
-/// `pool` lends, and hashes each track `tracks` takes from them under the Header Rule `header`, counting the bytes
-/// expanded in `tally`. Returns each track's checksums, in
-/// order, or why there are none: once a hunk fails, the rest are dropped, which stops its reader.
+/// `hashers` lends, and hashes each track `tracks` takes from them under the Header Rule `header`, counting the bytes
+/// expanded in `tally`. Returns each track's checksums, in order, or why there are none: once a hunk fails, the rest
+/// are dropped, which stops its reader.
 fn hash_tracks(
     work: Receiver<Vec<stage_select_chd::Work>>,
     mut digester: stage_select_chd::Digester,
     mut tracks: stage_select_chd::cd::Tracks,
     header: Option<HeaderRule>,
-    pool: Option<&Pool>,
+    hashers: Option<&Pool>,
     tally: &Tally,
 ) -> Result<Vec<Checksums>, stage_select_chd::Failure> {
-    let mut hashers: Vec<Hasher> = Vec::new();
-    in_order(work, &mut digester, pool, tally, &mut |digester, batch| {
-        let mut expanded = 0;
-        for hunk in batch {
-            let bytes = digester.expand(hunk)?;
-            expanded += bytes.len() as u64;
-            tracks.feed(bytes, &mut |i, track| {
-                while hashers.len() <= i {
-                    hashers.push(Hasher::with_header(header));
-                }
-                hashers[i].update(track);
-                Ok::<(), stage_select_chd::Failure>(())
-            })?;
-        }
-        tally.hashed(expanded);
-        Ok(())
-    })?;
+    let mut each_track: Vec<Hasher> = Vec::new();
+    in_order(
+        work,
+        &mut digester,
+        hashers,
+        tally,
+        &mut |digester, batch| {
+            let mut expanded = 0;
+            for hunk in batch {
+                let bytes = digester.expand(hunk)?;
+                expanded += bytes.len() as u64;
+                tracks.feed(bytes, &mut |i, track| {
+                    while each_track.len() <= i {
+                        each_track.push(Hasher::with_header(header));
+                    }
+                    each_track[i].update(track);
+                    Ok::<(), stage_select_chd::Failure>(())
+                })?;
+            }
+            tally.hashed(expanded);
+            Ok(())
+        },
+    )?;
     let count = tracks.count();
     tracks.finish()?;
-    hashers.resize_with(count, || Hasher::with_header(header));
-    Ok(hashers.into_iter().map(Hasher::finish).collect())
+    each_track.resize_with(count, || Hasher::with_header(header));
+    Ok(each_track.into_iter().map(Hasher::finish).collect())
 }
 
 /// A placed CHD's disc: whether it is a CD or a DVD, and the ROMs its tracks are, in order. Its cue sheet's read, or
@@ -2496,19 +2512,17 @@ mod tests {
                 digest(work_rx, digester, Some(hashers), tally)
             });
             let mut walker = stage_select_chd::Walker::new(&file, &header).unwrap();
-            let (mut batch, mut expands_to, mut n) = (Vec::new(), 0, 0);
+            let (mut batch, mut bytes, mut expands_to, mut n) = (Vec::new(), 0, 0, 0);
             loop {
                 let next = walker.next().unwrap();
                 let last = next.is_none();
                 if let Some(hunk) = next {
+                    bytes += hunk.stored_bytes();
                     expands_to += usize::from(hunk.is_compressed()) * header.hunk_bytes as usize;
                     batch.push(hunk);
                 }
-                if (last && !batch.is_empty())
-                    || batch.len() == BATCH_HUNKS
-                    || expands_to >= BATCH_EXPANDS_TO
-                {
-                    expands_to = 0;
+                if (last && !batch.is_empty()) || is_full(batch.len(), bytes, expands_to) {
+                    (bytes, expands_to) = (0, 0);
                     sent(n);
                     n += 1;
                     if work.send(std::mem::take(&mut batch)).is_err() {

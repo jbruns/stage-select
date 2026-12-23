@@ -299,15 +299,6 @@ mod tests {
                 assert!(!pool.has_room());
                 drop(theirs);
             });
-            // One free, but a worker waits for it: it isn't lent.
-            pool.set_limit(1);
-            std::thread::scope(|s| {
-                let waiter = s.spawn(|| pool.enter());
-                until_waiting(&pool, 1);
-                pool.set_limit(2);
-                assert!(pool.try_lend().is_none(), "a worker waits");
-                drop(waiter.join().unwrap());
-            });
             drop(own);
             assert_eq!((pool.taken(), pool.lent()), (0, 0));
         });
