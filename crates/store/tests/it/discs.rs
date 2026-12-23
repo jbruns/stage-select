@@ -3610,7 +3610,7 @@ fn a_chd_that_does_not_hold_its_disc_is_not_adopted_and_stays_drift() {
     assert!(
         item.error
             .as_deref()
-            .is_some_and(|e| e.contains("extracting it did not give back the DAT's files")),
+            .is_some_and(|e| e.contains("reading it did not give back the DAT's files")),
         "{item:?}"
     );
     assert_eq!(std::fs::read(&orbit).unwrap(), bytes);

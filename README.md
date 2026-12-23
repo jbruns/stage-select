@@ -1549,7 +1549,8 @@ stored as CHD when it is one `.cue` sheet and its `.bin` tracks, each whole 2352
 2048-byte sectors; any other disc stays TorrentZip, with every other disc of its game, and the plan says why. A CD's cue
 sheet must name each of its `.bin` tracks once, and no other file. A build makes a CD's CHD with `chdman createcd` and
 an `.iso`'s with `chdman createdvd`, then reads the new CHD back once, itself, and checks every track, or the image,
-against the DAT's hashes. A CHD that doesn't give back the DAT's files is never put in place: its item fails and says why. The
+against the DAT's hashes. A CHD that doesn't give back the DAT's files is never put in place: its item fails and says
+why. The
 checked CHD's SHA-1, which its header holds and which covers its data and its track list, is recorded, and a check of
 the folder afterwards reads only that header, never the compressed data: a CHD recompressed by another chdman is the
 same CHD and isn't drift, but one whose data or track list changed is, and the check says which. A build runs chdman as
@@ -1762,13 +1763,15 @@ the folder shows as incomplete until you put the kept copy back or build again. 
 as it was, never adopted or deleted by Stage Select. A disc layout you laid out yourself, the way a build lays out
 the play library, can be adopted file by file where it is, with nothing rebuilt: each disc's `.cue` and tracks in
 a `<game>.cue/` or `<game>.m3u/` folder, checked by size and hash against the DAT's ROM for that exact name; each CHD,
-read once where it is, writing nothing, to check every track, or the image, against the DAT, then recorded by the SHA-1 its header holds, as a
+read once where it is, writing nothing, to check every track, or the image, against the DAT, then recorded by the SHA-1
+its header holds, as a
 build records the CHDs it writes; each `.m3u`, only when its text is exactly what a build writes for that game; and
 each SBI file, only when it is exactly the one a build places beside that disc from the system's latest SBI pack. A
 CD's CHD must also give back the layout of the DAT's cue sheet: each track's mode, its INDEX 00 and 01, and any PREGAP
 or POSTGAP, compared with the cue sheet your source set holds for that disc, which must match the DAT. With no such cue
 sheet in the latest audit, the CHD isn't adopted. A CHD whose header, or a CD's track list, says it holds more than
-the disc is refused before the rest of it is read; a GD-ROM's padding up to its high-density area is allowed for. An `.m3u` you edited, or any other SBI file, stays drift and is never overwritten: plans leave it as a
+the disc is refused before the rest of it is read; a GD-ROM's padding up to its high-density area is allowed for. An
+`.m3u` you edited, or any other SBI file, stays drift and is never overwritten: plans leave it as a
 conflict. The `<game>.cue/` and `<game>.m3u/` folders a cleanup adopts files in are recorded as made by a build, so
 they are removed once empty. Once
 you adopt the whole layout, the next plan has nothing to change. Every entry the cleanup found is part of its digest, chosen or
@@ -1940,7 +1943,8 @@ approve.
 **Place converted games**, set globally and for each system, off by default and only where single copy is on,
 extends placing to games a play library stores as CHD, a format no source set holds. The disc's CHD is then its only
 copy. A full audit reads each track inside the CHD where it is and hashes it, writing nothing, which takes longer
-than reading a file, as every hunk is decompressed; an incremental audit reuses that read while the CHD is unchanged; and a quick inventory only takes claims from its header, so it never
+than reading a file, as every hunk is decompressed; an incremental audit reuses that read while the CHD is unchanged;
+and a quick inventory only takes claims from its header, so it never
 verifies the game. Stage Select keeps the disc's `.cue` sheet in the store, exactly as the DAT lists it, checks it on
 every audit, and writes it back when the game returns to your source set: back up the store along with your library
 folders. If a build finds a placed CHD doesn't hold its disc as the DAT lists it, it leaves the CHD in place, deletes

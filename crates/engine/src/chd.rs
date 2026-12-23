@@ -430,7 +430,7 @@ pub fn layout_difference(dat: &[TrackLayout], given: &[TrackLayout]) -> Option<S
 }
 
 /// The sector a GD-ROM's high-density area starts at: chdman pads the single-density area up to it.
-const GD_HIGH_DENSITY: u64 = 45_000;
+const GD_HIGH_DENSITY: u64 = stage_select_chd::cd::GD_HIGH_DENSITY as u64;
 
 /// The tracks a CD's CHD `file` lists in its metadata, by number, and whether it is a GD-ROM; only the metadata is
 /// read, never its hunks. Its header, of version 4 or 5, says where the metadata starts.
@@ -439,7 +439,7 @@ fn chd_tracks(file: &File) -> Result<stage_select_chd::cd::Toc, String> {
     stage_select_chd::cd::toc(file, &header)
 }
 
-/// Whether the CHD `file` can hold no more than the disc whose files are `bins`, before it is copied or extracted:
+/// Whether the CHD `file` can hold no more than the disc whose files are `bins`, before its tracks are read:
 /// a CD's `.bin` tracks in its cue sheet's order, or a DVD's image. A CD's track metadata, which chdman sizes what it
 /// gives back by, must list those tracks, each in raw 2352-byte sectors, and as many sectors as the DAT's track; a
 /// GD-ROM's tracks shift sectors between them, so their sectors together, less the padding up to its high-density
@@ -524,10 +524,10 @@ pub fn fits(file: &File, kind: ChdKind, bins: &[&ExpectedRom]) -> Result<(), Str
 }
 
 /// The bytes a CD's CHD keeps for each sector: 2352 of data and 96 of subcode.
-const CD_FRAME: u64 = 2448;
+const CD_FRAME: u64 = stage_select_chd::cd::FRAME_BYTES as u64;
 
 /// The sectors chdman pads each CD track to a multiple of.
-const CD_TRACK_PADDING: u64 = 4;
+const CD_TRACK_PADDING: u64 = stage_select_chd::cd::TRACK_PADDING as u64;
 
 /// How long chdman may run on one disc: `base`, and `per_gib` for each GiB of the disc's tracks, prorated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -833,7 +833,7 @@ pub(crate) fn layout_of(
     bins: &[&ExpectedRom],
 ) -> Result<(stage_select_chd::Header, stage_select_chd::cd::Layout), Stop> {
     use stage_select_chd::cd::{Layout, toc};
-    let unfit = |why: String| Stop::Corrupt(format!("{why}; it was not extracted"));
+    let unfit = |why: String| Stop::Corrupt(format!("{why}; it was not read further"));
     fits(file, kind, bins).map_err(unfit)?;
     let header = crate_header(file).map_err(|r| Stop::Failed(r.why()))?;
     let layout = match kind {
@@ -910,7 +910,7 @@ fn take_tracks(
     tally.file_read();
     match taken {
         Ok(()) => {}
-        Err(_) if refused.is_some() => return Err(Stop::Failed(refused.expect("checked"))),
+        Err(_) if let Some(why) = refused.take() => return Err(Stop::Failed(why)),
         Err(Failure::Cancelled) => return Err(Stop::Cancelled),
         Err(failure @ Failure::Io(_)) => return Err(Stop::Failed(failure.why())),
         Err(failure) => return Err(Stop::Corrupt(failure.why())),

@@ -400,7 +400,7 @@ fn stage_chd(
     )
     .map_err(|s| match stop(s) {
         Failure::Item(why) => Failure::Item(format!(
-            "its CHD was not put in place, because extracting it did not give back the DAT's files: {why}"
+            "its CHD was not put in place, because reading it back did not give back the DAT's files: {why}"
         )),
         other => other,
     })?;
@@ -548,7 +548,7 @@ fn verify_found_chd(
         .map_err(|s| match s {
         chd::Stop::Cancelled => Failure::Cancelled,
         chd::Stop::Failed(why) | chd::Stop::Corrupt(why) => Failure::Item(format!(
-            "extracting it did not give back the DAT's files: {why}"
+            "reading it did not give back the DAT's files: {why}"
         )),
     })?;
     if seen(found)? != before {

@@ -20,13 +20,13 @@ pub const FRAME_BYTES: u32 = 2448;
 pub const SECTOR_BYTES: u32 = 2352;
 
 /// The sectors chdman pads each CD track to a multiple of, in the CHD.
-const TRACK_PADDING: u32 = 4;
+pub const TRACK_PADDING: u32 = 4;
 
 /// The most metadata entries read from a CHD for its tracks: a CD has at most 99.
 const META_MAX: usize = 256;
 
 /// The sector a GD-ROM's high-density area starts at.
-const GD_HIGH_DENSITY: u32 = 45_000;
+pub const GD_HIGH_DENSITY: u32 = 45_000;
 
 /// One track of a CD's CHD, as its metadata says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,13 +111,16 @@ pub fn toc(src: &impl Source, header: &Header) -> Result<Toc, String> {
                     b"CHTR" => Ok(0),
                     _ => number(key),
                 };
+                let pregap = gap("PREGAP")?;
                 let track = Track {
                     number: number("TRACK")?,
                     kind: field("TYPE").unwrap_or_default(),
                     frames: number("FRAMES")?,
                     pad: if &tag == b"CHGD" { number("PAD")? } else { 0 },
-                    pregap: gap("PREGAP")?,
-                    pregap_stored: field("PGTYPE").is_some_and(|t| t.starts_with('V')),
+                    pregap,
+                    // As chdman, a pregap is held in the file only when there is one.
+                    pregap_stored: pregap > 0
+                        && field("PGTYPE").is_some_and(|t| t.starts_with('V')),
                     postgap: gap("POSTGAP")?,
                 };
                 match &tag {
@@ -218,7 +221,7 @@ impl Layout {
                     t.number, t.kind
                 ));
             }
-            info.push(Placed {
+            info.push(Span {
                 frames: t.frames,
                 pad: t.pad,
                 pregap: t.pregap,
@@ -246,7 +249,8 @@ impl Layout {
                 let from = prev.frames.checked_sub(t.split).ok_or_else(|| {
                     format!(
                         "track {} has fewer sectors than the pregap it gives track {}",
-                        i, track.number
+                        toc.tracks[i - 1].number,
+                        track.number
                     )
                 })?;
                 runs.push(Run {
@@ -293,7 +297,7 @@ impl Layout {
 }
 
 /// Where a CD's track is in its CHD, and what it gives back, as chdman's `cdrom_file` and `do_extract_cd` track it.
-struct Placed {
+struct Span {
     frames: u32,
     pad: u32,
     pregap: u32,
@@ -308,7 +312,7 @@ struct Placed {
 
 /// Moves a GD-ROM's pregaps as `chdman extractcd` does for a cue sheet, which follows Redump's layout: each track but
 /// the first of each density area starts with its pregap, which the CHD keeps at the end of the track before.
-fn gd_rom_pregaps(info: &mut [Placed]) {
+fn gd_rom_pregaps(info: &mut [Span]) {
     let n = info.len();
     // A CHD made from a GDI keeps the next track's pregap in its pad, rather than in its own frames.
     let physical = info.first().is_some_and(|t| t.pad == 0);
@@ -403,8 +407,8 @@ impl Tracks {
             if run.audio {
                 let (pairs, _) = data.as_chunks::<2>();
                 let (swapped, _) = self.frame.as_chunks_mut::<2>();
-                for (pair, out) in pairs.iter().zip(swapped) {
-                    *out = [pair[1], pair[0]];
+                for (pair, to) in pairs.iter().zip(swapped) {
+                    *to = [pair[1], pair[0]];
                 }
                 out(run.track, &self.frame)?;
             } else {

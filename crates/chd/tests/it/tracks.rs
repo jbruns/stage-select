@@ -290,3 +290,80 @@ fn a_cd_whose_last_hunk_holds_fewer_frames_than_a_hunk_gives_back_every_track() 
     );
     cd_case(dir.path(), &frames);
 }
+
+/// Makes `disc.chd` of the GD-ROM `disc.gdi` in `dir` with chdman, and asserts our tracks are the ones chdman gives
+/// back.
+fn gdi_case(dir: &Path, gdi: &str, files: &[(&str, usize)]) {
+    let Some(chdman) = chdman() else { return };
+    for (i, (name, frames)) in files.iter().enumerate() {
+        std::fs::write(dir.join(name), track(i as u64 + 1, *frames)).unwrap();
+    }
+    std::fs::write(dir.join("disc.gdi"), gdi).unwrap();
+    run(
+        &chdman,
+        dir,
+        &["createcd", "-i", "disc.gdi", "-o", "disc.chd"],
+    );
+    let (_, tracks) = ours(&dir.join("disc.chd"), false).unwrap();
+    let theirs = chdmans_tracks(&chdman, dir, "disc.chd", files.len());
+    for (n, (ours, theirs)) in tracks.iter().zip(&theirs).enumerate() {
+        assert!(ours == theirs, "track {} differs from chdman's", n + 1);
+    }
+}
+
+#[test]
+fn a_gd_rom_made_from_a_gdi_without_its_pregaps_is_chdmans() {
+    let dir = tempfile::tempdir().unwrap();
+    gdi_case(
+        dir.path(),
+        "3\n1 0 4 2352 t1.bin 0\n2 450 0 2352 t2.raw 0\n3 45000 4 2352 t3.bin 0\n",
+        &[("t1.bin", 300), ("t2.raw", 225), ("t3.bin", 500)],
+    );
+}
+
+#[test]
+fn a_gd_rom_from_a_gdi_with_two_data_tracks_in_its_high_density_area_is_chdmans() {
+    let dir = tempfile::tempdir().unwrap();
+    gdi_case(
+        dir.path(),
+        "4\n1 0 4 2352 t1.bin 0\n2 450 0 2352 t2.raw 0\n3 45000 4 2352 t3.bin 0\n4 45725 4 2352 t4.bin 0\n",
+        &[
+            ("t1.bin", 300),
+            ("t2.raw", 225),
+            ("t3.bin", 500),
+            ("t4.bin", 400),
+        ],
+    );
+}
+
+#[test]
+fn a_gd_rom_with_two_data_tracks_in_its_high_density_area_is_chdmans() {
+    let dir = tempfile::tempdir().unwrap();
+    let frames = [300, 225, 500, 400];
+    disc(
+        dir.path(),
+        &frames,
+        "REM SINGLE-DENSITY AREA\nFILE \"t1.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n\
+         FILE \"t2.bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n\
+         REM HIGH-DENSITY AREA\nFILE \"t3.bin\" BINARY\n  TRACK 03 MODE1/2352\n    INDEX 01 00:00:00\n\
+         FILE \"t4.bin\" BINARY\n  TRACK 04 MODE1/2352\n    INDEX 00 00:00:00\n    INDEX 01 00:03:00\n",
+    );
+    cd_case(dir.path(), &frames);
+}
+
+#[test]
+fn a_gd_rom_from_a_gdi_ending_in_a_data_track_after_audio_is_chdmans() {
+    let dir = tempfile::tempdir().unwrap();
+    gdi_case(
+        dir.path(),
+        "5\n1 0 4 2352 t1.bin 0\n2 450 0 2352 t2.raw 0\n3 45000 4 2352 t3.bin 0\n4 45650 0 2352 t4.raw 0\n\
+         5 46025 4 2352 t5.bin 0\n",
+        &[
+            ("t1.bin", 300),
+            ("t2.raw", 225),
+            ("t3.bin", 500),
+            ("t4.raw", 225),
+            ("t5.bin", 400),
+        ],
+    );
+}

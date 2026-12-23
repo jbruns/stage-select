@@ -3166,9 +3166,9 @@ fn cue_blob(env: &Env) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn a_full_audit_reads_a_placed_chds_tracks_without_chdman_or_tmp() {
-    use std::os::unix::fs::PermissionsExt;
     use stage_select_api::report::{EvidenceLevel, Finding};
     use stage_select_engine::AuditEvidence;
+    use std::os::unix::fs::PermissionsExt;
     let Some(chdman) = chdman() else { return };
     let mut env = Env::new(Some(&chdman));
     let folder = place_orbit(&mut env, &chdman);
@@ -3185,7 +3185,11 @@ fn a_full_audit_reads_a_placed_chds_tracks_without_chdman_or_tmp() {
     assert_eq!(entries.len(), 3, "{entries:?}");
     for e in &entries {
         assert_eq!(e.finding, Finding::Matched, "{e:?}");
-        assert_eq!(e.evidence.as_ref().unwrap().level, EvidenceLevel::Payload, "{e:?}");
+        assert_eq!(
+            e.evidence.as_ref().unwrap().level,
+            EvidenceLevel::Payload,
+            "{e:?}"
+        );
     }
     assert_eq!(listed(&tmp), before);
 }
