@@ -4,16 +4,16 @@
 
 use sha1::{Digest, Sha1};
 
-use crate::codecs::Codec;
+use crate::codecs::{self, Codec};
 use crate::header::Header;
 use crate::map::{Entry, FixedMap, Kind, State, V5Map, V5Params};
 use crate::{CHECKPOINT_EVERY, Failure, MAX_HUNK_BYTES, Source, damaged, read_exact};
 
-/// The most bytes of expanded hunks kept for the hunks that refer back to them.
-const CACHE_BYTES: usize = 4 << 20;
-/// The most and the fewest expanded hunks kept.
+/// The most bytes of expanded hunks kept for the hunks that refer back to them, but for one hunk: a Disk of large hunks
+/// keeps one, the hunk being expanded (#524).
+const CACHE_BYTES: usize = 1 << 20;
+/// The most expanded hunks kept.
 const CACHE_MOST: usize = 16;
-const CACHE_FEWEST: usize = 2;
 /// The longest chain of hunks, each referring to the next, followed to one that holds data.
 const CHAIN_MOST: usize = 16;
 /// The most metadata entries read: a CD has one a track, at most 99.
@@ -176,32 +176,18 @@ impl<'s, S: Source> Walker<'s, S> {
             (5, false) => Map::Fixed(FixedMap::v5(src, header.map_offset, hunks, hunk_bytes)),
             _ => Map::Fixed(FixedMap::v4(src, header.map_offset, hunks, hunk_bytes)),
         };
-        let slots = (CACHE_BYTES / hunk_bytes as usize).clamp(CACHE_FEWEST, CACHE_MOST);
         Ok(Walker {
             src,
             header: header.clone(),
             map,
-            kept: Kept::new(slots),
+            kept: Kept::new(slots(hunk_bytes)),
             hunk: 0,
         })
     }
 
-    /// The digester for this CHD's work: its codecs, and room for the hunks it keeps.
+    /// The digester for this CHD's work: [`Digester::new`].
     pub fn digester(&self) -> Result<Digester, Failure> {
-        let h = &self.header;
-        let codecs = h
-            .codecs
-            .iter()
-            .map(|&tag| Codec::new(tag, h.version, h.hunk_bytes))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Digester {
-            version: h.version,
-            hunk_bytes: h.hunk_bytes as usize,
-            codecs,
-            kept: vec![0; self.kept.hunks.len() * h.hunk_bytes as usize],
-            sha: Sha1::new(),
-            remaining: h.logical_bytes,
-        })
+        Digester::new(&self.header)
     }
 
     /// The next hunk's work, its stored bytes read; none once every hunk's is given.
@@ -391,12 +377,20 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The expanded hunks kept for hunks of `hunk_bytes`, the one being expanded among them: as many as [`CACHE_BYTES`]
+/// holds, at least one and at most [`CACHE_MOST`].
+fn slots(hunk_bytes: u32) -> usize {
+    (CACHE_BYTES / hunk_bytes as usize).clamp(1, CACHE_MOST)
+}
+
 /// Expands each hunk a [`Walker`] reads, checks its CRC, and hashes it into the raw SHA-1.
 pub struct Digester {
     version: u32,
     hunk_bytes: usize,
+    /// The codecs the header names, each made when it first expands a hunk.
+    tags: [u32; 4],
     codecs: Vec<Option<Codec>>,
-    /// The hunks kept, a hunk's bytes each.
+    /// The hunks kept, a hunk's bytes each: none until the first hunk is digested.
     kept: Vec<u8>,
     sha: Sha1,
     /// The logical bytes not yet hashed: the last hunk may hold fewer than a hunk's bytes of them.
@@ -404,6 +398,24 @@ pub struct Digester {
 }
 
 impl Digester {
+    /// The digester for the work of the CHD whose header is `header`. It holds nothing for the CHD's hunks until it
+    /// digests the first (#524), so a reader can make it before it has a hash worker. Refuses a CHD compressed with a
+    /// codec this reader doesn't know.
+    pub fn new(header: &Header) -> Result<Digester, Failure> {
+        for &tag in &header.codecs {
+            codecs::known(tag, header.version)?;
+        }
+        Ok(Digester {
+            version: header.version,
+            hunk_bytes: header.hunk_bytes as usize,
+            tags: header.codecs,
+            codecs: Vec::new(),
+            kept: Vec::new(),
+            sha: Sha1::new(),
+            remaining: header.logical_bytes,
+        })
+    }
+
     /// Does `work`, returning the bytes it added to the raw SHA-1.
     pub fn digest(&mut self, work: Work) -> Result<u64, Failure> {
         self.expand(work).map(|bytes| bytes.len() as u64)
@@ -413,6 +425,12 @@ impl Digester {
     /// tracks are taken from in order.
     pub fn expand(&mut self, work: Work) -> Result<&[u8], Failure> {
         let hb = self.hunk_bytes;
+        if self.kept.is_empty() {
+            self.kept = vec![0; slots(hb as u32) * hb];
+            self.codecs = (self.tags.iter())
+                .map(|&tag| Codec::new(tag, self.version, hb as u32))
+                .collect::<Result<_, _>>()?;
+        }
         let slot = match work.0 {
             Step::Again { slot } => slot,
             Step::Load {

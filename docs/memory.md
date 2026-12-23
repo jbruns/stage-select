@@ -244,9 +244,10 @@ verified all 1,042 on the Host, twelve at once, in 86 min 37 s at a 55 MiB peak 
 
 Since #515 an Audit, an Ingest scan and a Build that copies a Disk read its CHD with that reader, the
 `stage-select-chd` crate, and run no chdman for it. A compressed v5 map is decoded as the read goes, with a
-checkpoint every 4,096 hunks and at most 16 expanded hunks kept (4 MiB at most) for those that refer back; an
-uncompressed map, and a v4 one, are read through a 64 KiB window. Its reader hands its hash worker the stored hunks in
-batches of at most 256 hunks or 1 MiB, two batches ahead. So a read holds a few MiB, and grows by one checkpoint,
+checkpoint every 4,096 hunks and at most 16 expanded hunks kept (1 MiB, or one hunk where a hunk is larger, since
+#524) for those that refer back; an uncompressed map, and a v4 one, are read through a 64 KiB window. Its reader hands
+its hash worker the stored hunks in batches of at most 256 hunks or 256 KiB and one hunk, one batch ahead: see "Many
+Disks at once" below for what that comes to. So a read holds a few MiB, and grows by one checkpoint,
 about 40 bytes, each 4,096 hunks: about 10 KiB for the largest CHDs above. The crate's `memory` test pins it: from
 65,536 hunks to 3,000,000, the peak allocation grows by less than 128 KiB and stays under 2 MiB.
 
