@@ -211,21 +211,25 @@ enum HashJob {
         done: SyncSender<String>,
     },
     /// A Disk's CHD: each hunk's work, in order, in batches, to expand, check and hash with `digester`, counting the
-    /// bytes hashed in `tally`; and where to send its raw SHA-1, or why there is none.
+    /// bytes hashed in `tally`; and where to send its raw SHA-1, or why there is none. `started` is dropped once the
+    /// hash worker holds its permit, and its reader reads no hunk until then.
     Disk {
         work: Receiver<Vec<stage_select_chd::Work>>,
-        digester: stage_select_chd::Digester,
+        digester: Box<stage_select_chd::Digester>,
         tally: Tally,
+        started: SyncSender<()>,
         done: SyncSender<Result<[u8; 20], stage_select_chd::Failure>>,
     },
     /// A placed CHD's tracks: each hunk's work, as for a Disk, its bytes taken as `tracks` says and each track hashed
     /// under the Header Rule `header`; and where to send each track's checksums, in order, or why there are none.
+    /// `started` is as for a Disk.
     Tracks {
         work: Receiver<Vec<stage_select_chd::Work>>,
-        digester: stage_select_chd::Digester,
+        digester: Box<stage_select_chd::Digester>,
         tracks: stage_select_chd::cd::Tracks,
         header: Option<HeaderRule>,
         tally: Tally,
+        started: SyncSender<()>,
         done: SyncSender<Result<Vec<Checksums>, stage_select_chd::Failure>>,
     },
 }
@@ -240,16 +244,17 @@ enum Piece {
     End(SyncSender<Checksums>),
 }
 
-/// The batches of hunks a Disk's reader may get ahead of its hash worker.
-const BATCHES_IN_FLIGHT: usize = 2;
+/// The batches of hunks a Disk's reader may hand over before its hash worker takes one: none, so that it holds the one
+/// it is filling and its hash worker the one it is hashing, and no more (#524).
+const BATCHES_IN_FLIGHT: usize = 0;
 
 /// The most hunks in a batch a Disk's reader hands its hash worker: a hunk that refers back to another is a few bytes of
 /// work, and handing each over alone would cost more than hashing it.
 const BATCH_HUNKS: usize = 256;
 
-/// The most stored bytes in a batch, past which it is handed over whatever its count: what the reader holds ahead of
-/// its hash worker is then a few MiB, however large a hunk.
-const BATCH_BYTES: usize = 1 << 20;
+/// The most stored bytes in a batch, past which it is handed over whatever its count: a batch holds less than this and
+/// one hunk's stored bytes, however large a hunk.
+const BATCH_BYTES: usize = 256 << 10;
 
 /// Hands a payload to a free hash worker, waiting for one: false if none is running.
 type Hand<'h> = &'h dyn Fn(HashJob) -> bool;
@@ -537,9 +542,11 @@ impl<'a> Crew<'a> {
                     work,
                     digester,
                     tally,
+                    started,
                     done,
                 } => {
-                    let digested = digest(work, digester, &tally);
+                    drop(started);
+                    let digested = digest(work, *digester, &tally);
                     free();
                     let _ = done.send(digested);
                 }
@@ -549,9 +556,11 @@ impl<'a> Crew<'a> {
                     tracks,
                     header,
                     tally,
+                    started,
                     done,
                 } => {
-                    let hashed = hash_tracks(work, digester, tracks, header, &tally);
+                    drop(started);
+                    let hashed = hash_tracks(work, *digester, tracks, header, &tally);
                     free();
                     let _ = done.send(hashed);
                 }
@@ -893,19 +902,24 @@ fn read_hunks(file: &File, how: How, jobs: Hand) -> Result<String, crate::chd::U
     };
     let header = stage_select_chd::read_header(file)
         .map_err(|_| Unverified::Unchecked("its CHD header can't be read again".into()))?;
-    let mut walker = stage_select_chd::Walker::new(&source, &header).map_err(unverified)?;
-    let digester = walker.digester().map_err(unverified)?;
+    // It holds nothing for the CHD's hunks, nor the walker for its map, until a hash worker holds its permit (#524).
+    let digester = Box::new(stage_select_chd::Digester::new(&header).map_err(unverified)?);
     let (work, work_rx) = sync_channel(BATCHES_IN_FLIGHT);
+    let (started_tx, started) = sync_channel(0);
     let (done_tx, done) = sync_channel(1);
     let handed = jobs(HashJob::Disk {
         work: work_rx,
         digester,
         tally: how.tally.clone(),
+        started: started_tx,
         done: done_tx,
     });
     if !handed {
         return Err(Unverified::Unchecked("no hash worker is running".into()));
     }
+    // Disconnected once the hash worker has its permit, or has stopped, which the walk then hears.
+    let _ = started.recv();
+    let mut walker = stage_select_chd::Walker::new(&source, &header).map_err(unverified)?;
     let walked = hand_hunks(&mut walker, &work, how);
     drop(work);
     let digested = done
@@ -1148,10 +1162,11 @@ fn read_tracks(
             tally: how.tally,
         };
         let failed = |f: stage_select_chd::Failure| crate::chd::unverified(f).why();
-        let mut walker = stage_select_chd::Walker::new(&source, &header).map_err(failed)?;
-        let digester = walker.digester().map_err(failed)?;
+        // As for a Disk, it holds nothing for the CHD's hunks until a hash worker holds its permit (#524).
+        let digester = Box::new(stage_select_chd::Digester::new(&header).map_err(failed)?);
         let tracks = stage_select_chd::cd::Tracks::new(layout, &header).map_err(failed)?;
         let (work, work_rx) = sync_channel(BATCHES_IN_FLIGHT);
+        let (started_tx, started) = sync_channel(0);
         let (done_tx, done) = sync_channel(1);
         let handed = jobs(HashJob::Tracks {
             work: work_rx,
@@ -1159,11 +1174,14 @@ fn read_tracks(
             tracks,
             header: how.header,
             tally: how.tally.clone(),
+            started: started_tx,
             done: done_tx,
         });
         if !handed {
             return Err("no hash worker is running".into());
         }
+        let _ = started.recv();
+        let mut walker = stage_select_chd::Walker::new(&source, &header).map_err(failed)?;
         let walked = hand_hunks(&mut walker, &work, how);
         drop(work);
         let hashed = done.recv().map_err(|_| WORKER_STOPPED.to_owned())?;

@@ -8,8 +8,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use stage_select_chd::{read_header, verify};
-use stage_select_test_fixtures::chd::{V5Hunk, v5_references};
+use stage_select_chd::{Digester, read_header, verify};
+use stage_select_test_fixtures::chd::{V5Hunk, noise, v5_references};
 
 struct Counting;
 
@@ -90,4 +90,48 @@ fn verifying_a_chd_of_millions_of_hunks_holds_no_more_than_one_of_thousands() {
         large - small.min(large) < 128 << 10,
         "{small} bytes held for 65,536 hunks, {large} for 3,000,000"
     );
+}
+
+/// A hunk of 1 MiB, the largest chdman makes.
+const LARGE_HUNK: u32 = 1 << 20;
+
+/// Writes a CHD of hunks of [`LARGE_HUNK`] at `path`: four stored as they are, then references to each in turn.
+fn write_large(path: &Path) {
+    let chd = v5_references(16, LARGE_HUNK, |h| match h {
+        h if h < 4 => V5Hunk::Stored(noise(h, LARGE_HUNK as usize)),
+        h => V5Hunk::SameAs(h % 4),
+    });
+    std::fs::write(path, chd).unwrap();
+}
+
+#[test]
+fn a_digester_holds_nothing_for_its_chd_until_it_digests_a_hunk() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large.chd");
+    write_large(&path);
+    let header = read_header(&File::open(&path).unwrap()).unwrap();
+
+    let before = HELD.load(Ordering::SeqCst);
+    let digester = Digester::new(&header).unwrap();
+    let held = HELD.load(Ordering::SeqCst) - before;
+    drop(digester);
+
+    assert!(
+        held < 4 << 10,
+        "{held} bytes held by a digester that has digested nothing"
+    );
+}
+
+#[test]
+fn verifying_a_chd_of_large_hunks_holds_about_two_of_them() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("large.chd");
+    write_large(&path);
+
+    let peak = peak_while_verified(&path);
+
+    // One hunk kept, expanded, and one hunk's stored bytes read, with the map's window and its codec.
+    assert!(peak < 3 << 20, "{peak} bytes held for hunks of 1 MiB");
 }

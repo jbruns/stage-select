@@ -32,37 +32,55 @@ pub fn name(tag: u32, version: u32) -> String {
     }
 }
 
+/// Makes a codec for hunks of the given size.
+type Make = fn(u32) -> chd::Result<Box<dyn CompressionCodec>>;
+
+/// Makes a codec of chd-rs's type `C` for hunks of `hunk_bytes`.
+fn make<C: CompressionCodec + CodecImplementation + 'static>(
+    hunk_bytes: u32,
+) -> chd::Result<Box<dyn CompressionCodec>> {
+    Ok(Box::new(C::new(hunk_bytes)?))
+}
+
+/// What makes the codec a header of `version` names by `tag`: none for no codec, a tag of 0.
+fn maker(tag: u32, version: u32) -> Result<Option<Make>, Failure> {
+    if tag == 0 {
+        return Ok(None);
+    }
+    let make: Make = match (version, &tag.to_be_bytes()) {
+        (4, _) => match tag {
+            1 | 2 => make::<ZlibCodec>,
+            3 => make::<AVHuffCodec>,
+            _ => return Err(unknown(&name(tag, version))),
+        },
+        (_, b"zlib") => make::<ZlibCodec>,
+        (_, b"lzma") => make::<LzmaCodec>,
+        (_, b"huff") => make::<HuffmanCodec>,
+        (_, b"flac") => make::<RawFlacCodec>,
+        (_, b"zstd") => make::<ZstdCodec>,
+        (_, b"cdzl") => make::<CdZlibCodec>,
+        (_, b"cdlz") => make::<CdLzmaCodec>,
+        (_, b"cdfl") => make::<CdFlacCodec>,
+        (_, b"cdzs") => make::<CdZstdCodec>,
+        (_, b"avhu") => make::<AVHuffCodec>,
+        _ => return Err(unknown(&name(tag, version))),
+    };
+    Ok(Some(make))
+}
+
+/// Refuses the codec `tag` a header of `version` names if this reader doesn't know it, making nothing.
+pub fn refuse_unknown(tag: u32, version: u32) -> Result<(), Failure> {
+    maker(tag, version).map(drop)
+}
+
 impl Codec {
     /// The codec a header of `version` names by `tag`, for hunks of `hunk_bytes`: none for no codec, a tag of 0.
     pub fn new(tag: u32, version: u32, hunk_bytes: u32) -> Result<Option<Codec>, Failure> {
-        fn make<C: CompressionCodec + 'static>(
-            c: chd::Result<C>,
-        ) -> Result<Box<dyn CompressionCodec>, chd::Error> {
-            Ok(Box::new(c?))
-        }
-        if tag == 0 {
+        let Some(make) = maker(tag, version)? else {
             return Ok(None);
-        }
-        let name = name(tag, version);
-        let made = match (version, &tag.to_be_bytes()) {
-            (4, _) => match tag {
-                1 | 2 => make(ZlibCodec::new(hunk_bytes)),
-                3 => make(AVHuffCodec::new(hunk_bytes)),
-                _ => return Err(unknown(&name)),
-            },
-            (_, b"zlib") => make(ZlibCodec::new(hunk_bytes)),
-            (_, b"lzma") => make(<LzmaCodec>::new(hunk_bytes)),
-            (_, b"huff") => make(HuffmanCodec::new(hunk_bytes)),
-            (_, b"flac") => make(RawFlacCodec::new(hunk_bytes)),
-            (_, b"zstd") => make(ZstdCodec::new(hunk_bytes)),
-            (_, b"cdzl") => make(CdZlibCodec::new(hunk_bytes)),
-            (_, b"cdlz") => make(CdLzmaCodec::new(hunk_bytes)),
-            (_, b"cdfl") => make(CdFlacCodec::new(hunk_bytes)),
-            (_, b"cdzs") => make(CdZstdCodec::new(hunk_bytes)),
-            (_, b"avhu") => make(AVHuffCodec::new(hunk_bytes)),
-            _ => return Err(unknown(&name)),
         };
-        match made {
+        let name = name(tag, version);
+        match make(hunk_bytes) {
             Ok(inner) => Ok(Some(Codec { name, inner })),
             Err(e) => Err(Failure::Damaged(format!(
                 "its {name} codec can't take its hunks of {hunk_bytes} bytes: {e}"
