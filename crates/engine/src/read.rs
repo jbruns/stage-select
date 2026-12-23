@@ -1167,9 +1167,7 @@ fn read_tracks(
         let walked = hand_hunks(&mut walker, &work, how);
         drop(work);
         let hashed = done.recv().map_err(|_| WORKER_STOPPED.to_owned())?;
-        // The hash worker's failure is of an earlier hunk than any the reader went on to find.
-        let sums = hashed.map_err(failed)?;
-        walked.map_err(failed)?;
+        let sums = first_failure(walked, hashed).map_err(failed)?;
         let still = stamp.is_some()
             && opened
                 .metadata()
@@ -1190,6 +1188,24 @@ fn read_tracks(
         Err(why) => read.error = Some(why),
     }
     (read, stamp)
+}
+
+/// Why a CHD's tracks weren't all hashed, given how its reader's walk (`walked`) and its hash worker (`hashed`) ended.
+/// A walk that stopped on a failed read or a cancel left the hash worker short of the frames the tracks list, so that
+/// is why; otherwise, the hash worker's failure is of an earlier hunk than any the reader went on to find.
+fn first_failure<T>(
+    walked: Result<(), stage_select_chd::Failure>,
+    hashed: Result<T, stage_select_chd::Failure>,
+) -> Result<T, stage_select_chd::Failure> {
+    use stage_select_chd::Failure;
+    match walked {
+        Err(stop @ (Failure::Io(_) | Failure::Cancelled)) => Err(stop),
+        walked => {
+            let sums = hashed?;
+            walked?;
+            Ok(sums)
+        }
+    }
 }
 
 /// Opens `file` as a ZIP archive once its central directory is known to be within bounds.
@@ -1624,6 +1640,30 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn a_chds_read_that_stops_on_a_failed_read_or_a_cancel_says_so_not_that_its_tracks_are_short() {
+        use stage_select_chd::Failure;
+        let short = || {
+            Err::<(), _>(Failure::Damaged(
+                "its tracks list more frames than its data holds".into(),
+            ))
+        };
+        let io = Err(Failure::Io(std::io::Error::other("a failing disk")));
+        assert!(matches!(first_failure(io, short()), Err(Failure::Io(_))));
+        assert!(matches!(
+            first_failure(Err(Failure::Cancelled), short()),
+            Err(Failure::Cancelled)
+        ));
+        // Damage the reader found is of a later hunk than the hash worker's.
+        let later = Err(Failure::Damaged("a later hunk".into()));
+        let earlier = Err::<(), _>(Failure::Mismatch("an earlier hunk".into()));
+        assert!(matches!(
+            first_failure(later, earlier),
+            Err(Failure::Mismatch(_))
+        ));
+        assert!(matches!(first_failure(Ok(()), Ok(7)), Ok(7)));
     }
 
     #[test]
