@@ -7,8 +7,8 @@ use std::sync::Mutex;
 use crate::common::*;
 use stage_select_engine::payload::Checksums;
 use stage_select_engine::{
-    AuditEvidence, ChdAudit, EvidenceLevel, FileStamp, Finding, GameStatus, ONE_WORKER_EACH,
-    Options, PayloadRead, PayloadReads, Placed, Report, Reuse, Workers, audit_with,
+    AuditEvidence, EvidenceLevel, FileStamp, Finding, GameStatus, ONE_WORKER_EACH, Options,
+    PayloadRead, PayloadReads, Placed, Report, Reuse, Workers, audit_with,
 };
 
 fn run(
@@ -324,11 +324,6 @@ fn read_placed(
         pools: None,
         tally: Default::default(),
         chds: Vec::new(),
-        chd: ChdAudit {
-            chdman: Err("no placed game is a CHD".into()),
-            limits: Default::default(),
-            tmp: root.clone(),
-        },
     };
     let options = Options {
         file: "test.dat".into(),

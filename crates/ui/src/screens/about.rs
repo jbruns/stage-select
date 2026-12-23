@@ -130,9 +130,9 @@ pub fn About() -> impl IntoView {
         <section id="chd" aria-labelledby="chd-title">
             <h3 id="chd-title">"Reading CHDs"</h3>
             <p>
-                "Stage Select reads a disk's CHD itself: it expands every hunk, checks each one's CRC and its map's, and hashes what it holds against the SHA-1s its header records. It expands each hunk with the codecs of "
+                "Stage Select reads every CHD itself: it expands every hunk and checks each one's CRC, hashes a disk's against the SHA-1s its header records, and takes a disc's tracks from it to check each against the DAT. It expands each hunk with the codecs of "
                 <a href=CHD_RS>"chd-rs"</a>
-                ", by Ronny Chan, published under the BSD 3-Clause License, shown below. chdman, from MAME, makes the CHDs a build stores your discs as, and extracts them. Our thanks to both projects."
+                ", by Ronny Chan, published under the BSD 3-Clause License, shown below. chdman, from MAME, makes the CHDs a build stores your discs as. Our thanks to both projects."
             </p>
         </section>
         <section id="default-orders" aria-labelledby="default-orders-title">

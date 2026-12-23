@@ -593,11 +593,6 @@ impl Store {
                     pools: None,
                     tally: Default::default(),
                     chds: Vec::new(),
-                    chd: stage_select_engine::ChdAudit {
-                        chdman: Err("a stat walk runs no chdman".into()),
-                        limits: self.settings()?.chd_limits(),
-                        tmp: self.dir().join(crate::TMP),
-                    },
                 },
             ));
         }

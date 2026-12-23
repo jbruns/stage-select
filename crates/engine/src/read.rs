@@ -19,15 +19,11 @@
 //! ([`Teed`]) and handed to one hash worker for the whole of it, stored bytes and payloads alike: a reader that held
 //! one hash worker while it waited for another could wait for ever.
 //!
-//! A placed CHD chdman is to extract, in an Audit that reads payloads and can't reuse an earlier read, is read within
-//! a permit of the archive gate chdman runs in ([`crate::sevenz::Gate`]), which 7z decoding shares. Its reader,
-//! holding a reader permit, takes a gate permit only if one is free, and never waits for one, as a 7z decoder holding
-//! a gate permit may wait for a reader permit. Otherwise it puts the file off and reads on, so the files behind it
-//! aren't held up. Once no file is left to start, each reader takes the files put off, one at a time: it waits for a
-//! gate permit holding nothing, then for a reader permit, in the order every Job takes them.
+//! A placed CHD's tracks are read the same way (ADR 0035): its reader walks the map, and its hash worker expands each
+//! hunk and hashes each track's bytes as they come, as chdman would give them back, each its own payload. Nothing is
+//! written, and no other program runs.
 
 use std::cell::Cell;
-use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -90,7 +86,7 @@ pub struct ToRead {
     /// The folder below which no symbolic link is followed to reach `path`, when there is one: a Library Folder
     /// holding Placed Games, whose files are read only where they were placed.
     pub beneath: Option<PathBuf>,
-    /// For a Placed Game's CHD, what it holds and how chdman reads it.
+    /// For a Placed Game's CHD, what it holds.
     pub chd: Option<Box<ChdRead>>,
     /// Whether it is a CHD read as a Disk (ADR 0026): a `.chd` file of a Source Set whose DAT lists Disks.
     pub disk: bool,
@@ -99,10 +95,9 @@ pub struct ToRead {
     pub whole: bool,
 }
 
-/// A placed CHD to read, and how.
+/// A placed CHD to read.
 pub struct ChdRead {
     pub placed: crate::PlacedChd,
-    pub audit: crate::ChdAudit,
 }
 
 impl ToRead {
@@ -223,6 +218,16 @@ enum HashJob {
         tally: Tally,
         done: SyncSender<Result<[u8; 20], stage_select_chd::Failure>>,
     },
+    /// A placed CHD's tracks: each hunk's work, as for a Disk, its bytes taken as `tracks` says and each track hashed
+    /// under the Header Rule `header`; and where to send each track's checksums, in order, or why there are none.
+    Tracks {
+        work: Receiver<Vec<stage_select_chd::Work>>,
+        digester: stage_select_chd::Digester,
+        tracks: stage_select_chd::cd::Tracks,
+        header: Option<HeaderRule>,
+        tally: Tally,
+        done: SyncSender<Result<Vec<Checksums>, stage_select_chd::Failure>>,
+    },
 }
 
 /// A piece of a file hashed whole.
@@ -321,8 +326,6 @@ struct Crew<'a> {
     hashers: AtomicUsize,
     /// Hash workers started that hold no payload.
     hashers_free: AtomicUsize,
-    /// The files put off until a gate permit is free, as [`Crew::read`] says.
-    put_off: Mutex<VecDeque<usize>>,
     /// Why the Job stopped before every file was read.
     stopped: Mutex<Option<String>>,
     stopping: AtomicBool,
@@ -410,9 +413,7 @@ impl<'a> Crew<'a> {
         }
     }
 
-    /// Reads files in turn until none is left: each file not yet started, else one put off. A file chdman may read
-    /// whose gate has no free permit is put off, so that the files behind it are read meanwhile; once no file is left
-    /// to start, it is read with a gate permit waited for before its reader permit (see the module's note).
+    /// Reads files in turn until none is left.
     fn read<'s, 'e>(&'s self, s: &'s std::thread::Scope<'s, 'e>, jobs: SyncSender<HashJob>) {
         let files = self.files;
         let all_read = || self.next.load(Ordering::SeqCst) >= files.len() || self.is_stopping();
@@ -424,57 +425,27 @@ impl<'a> Crew<'a> {
                 self.pools.readers.enter_unless(all_read)
             };
             self.readers_waiting.fetch_sub(1, Ordering::SeqCst);
-            if let Some(_permit) = permit {
-                // So that the file's reads don't ask the Root's pool for a second permit.
-                let _held = ReaderPermit::held();
-                let i = self.next.fetch_add(1, Ordering::SeqCst);
-                if let Some(file) = files.get(i) {
-                    if i + 1 < files.len() {
-                        self.start_reader_if_room(s, &jobs);
-                    }
-                    if let Err(PutOff) = self.read_one(s, &jobs, i, file) {
-                        self.lock_put_off().push_back(i);
-                    }
-                    self.readers_waiting.fetch_add(1, Ordering::SeqCst);
-                    continue;
-                }
-            }
-            // No file is left to start: the files put off, each with its gate permit taken before its reader
-            // permit, holding neither while it waits for the gate.
-            let Some(i) = self.lock_put_off().pop_front() else {
-                break;
-            };
-            let gate =
-                chdman_gate(&files[i], self.how).expect("only a file chdman may read is put off");
-            let stopping = || self.is_stopping();
-            let Some(_turn) = gate.enter_unless(stopping) else {
-                break;
-            };
-            let Some(_permit) = self.pools.readers.enter_unless(stopping) else {
-                break;
-            };
+            let Some(_permit) = permit else { break };
+            // So that the file's reads don't ask the Root's pool for a second permit.
             let _held = ReaderPermit::held();
-            // Its gate permit is this thread's, which chdman shares, so it is never put off again.
-            if let Err(PutOff) = self.read_one(s, &jobs, i, &files[i]) {
-                self.lock_put_off().push_back(i);
+            let i = self.next.fetch_add(1, Ordering::SeqCst);
+            let Some(file) = files.get(i) else { break };
+            if i + 1 < files.len() {
+                self.start_reader_if_room(s, &jobs);
             }
+            self.read_one(s, &jobs, i, file);
             self.readers_waiting.fetch_add(1, Ordering::SeqCst);
         }
     }
 
-    fn lock_put_off(&self) -> std::sync::MutexGuard<'_, VecDeque<usize>> {
-        self.put_off.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Reads `file`, the `i`th, holding a reader permit, and records its read and the Job's progress; unless chdman
-    /// is to read it and its gate has no permit free.
+    /// Reads `file`, the `i`th, holding a reader permit, and records its read and the Job's progress.
     fn read_one<'s, 'e>(
         &'s self,
         s: &'s std::thread::Scope<'s, 'e>,
         jobs: &SyncSender<HashJob>,
         i: usize,
         file: &ToRead,
-    ) -> Result<(), PutOff> {
+    ) {
         let hand = |job: HashJob| {
             // The first starts however full the pool is: a payload handed over with none running would wait for
             // ever.
@@ -484,7 +455,7 @@ impl<'a> Crew<'a> {
             jobs.send(job).is_ok()
         };
         let _active = self.how.tally.job().map(JobMeter::reading);
-        let read = read_or_reuse(file, self.how, &hand)?;
+        let read = read_or_reuse(file, self.how, &hand);
         self.results.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(read);
         let files_done = self.done.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(progress) = self.progress {
@@ -493,7 +464,6 @@ impl<'a> Crew<'a> {
                 files_total: self.files.len(),
             });
         }
-        Ok(())
     }
 
     /// Starts a hash worker, counted as free until it takes a payload, unless one is free already or the pool and
@@ -573,6 +543,18 @@ impl<'a> Crew<'a> {
                     free();
                     let _ = done.send(digested);
                 }
+                HashJob::Tracks {
+                    work,
+                    digester,
+                    tracks,
+                    header,
+                    tally,
+                    done,
+                } => {
+                    let hashed = hash_tracks(work, digester, tracks, header, &tally);
+                    free();
+                    let _ = done.send(hashed);
+                }
             }
         }
     }
@@ -612,7 +594,6 @@ fn read_counting_threads(
         readers_waiting: AtomicUsize::new(1),
         hashers: AtomicUsize::new(0),
         hashers_free: AtomicUsize::new(0),
-        put_off: Mutex::default(),
         stopped: Mutex::new(None),
         stopping: AtomicBool::new(false),
         refuse,
@@ -644,39 +625,16 @@ fn read_counting_threads(
     Ok((results, started))
 }
 
-/// A file chdman is to read, put off: its gate had no permit free for a reader holding a reader permit.
-struct PutOff;
-
-/// A permit of the archive gate `audit` runs chdman in, for a reader holding a reader permit, which never waits for
-/// one: shared with the one its thread holds, else free, else the file is put off. None where there is no chdman.
-fn turn(audit: &crate::ChdAudit) -> Result<Option<crate::sevenz::Permit<'_>>, PutOff> {
-    match &audit.chdman {
-        Ok(chdman) => chdman.gate.try_enter().map(Some).ok_or(PutOff),
-        Err(_) => Ok(None),
-    }
-}
-
-/// The archive gate chdman runs in when it reads `file`, if it may: a placed CHD, in an Audit that reads payloads,
-/// with chdman to run. A quick Audit runs no chdman, and a Disk's CHD is read without it.
-fn chdman_gate<'h>(file: &'h ToRead, how: How<'h>) -> Option<&'h crate::sevenz::Gate> {
-    if how.evidence == AuditEvidence::Quick {
-        return None;
-    }
-    let audit = &file.chd.as_ref()?.audit;
-    audit.chdman.as_ref().ok().map(|chdman| &*chdman.gate)
-}
-
 /// Reuses the file's earlier read if it passes the change test; else claims a ZIP archive's members in a quick
-/// Audit; else reads its payloads, recording the read when every one of them was read. A CHD that chdman is to read
-/// is put off while its gate has no permit free.
-fn read_or_reuse(file: &ToRead, how: How, jobs: Hand) -> Result<FileRead, PutOff> {
+/// Audit; else reads its payloads, recording the read when every one of them was read.
+fn read_or_reuse(file: &ToRead, how: How, jobs: Hand) -> FileRead {
     if let Some(chd) = &file.chd {
         return read_chd(file, chd, how, jobs);
     }
     if file.disk {
-        return Ok(read_disk(file, how, jobs));
+        return read_disk(file, how, jobs);
     }
-    Ok(read_plain(file, how, jobs))
+    read_plain(file, how, jobs)
 }
 
 /// [`read_or_reuse`] for a file that isn't a CHD.
@@ -754,8 +712,8 @@ fn read_plain(file: &ToRead, how: How, jobs: Hand) -> FileRead {
 }
 
 /// Reads the placed CHD `file`, as `chd` says: in a quick inventory, claims each track by its header's SHA-1; else
-/// extracts it and reads each track, and records the read, as any file's. A CD's cue sheet is read from the store.
-fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> Result<FileRead, PutOff> {
+/// reads each track it gives back, and records the read, as any file's. A CD's cue sheet is read from the store.
+fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> FileRead {
     // A quick inventory only ever claims a placed CHD's tracks, by its header: never Payload Evidence, not even an
     // earlier read's, so that it never makes its Game Verified.
     if how.evidence == AuditEvidence::Quick {
@@ -763,7 +721,7 @@ fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> Result<FileRe
         if let (Some(reads), Some(stamp), None) = (how.reads, stamp, &claimed.error) {
             reads.claimed(&file.rel, &stamp);
         }
-        return Ok(claimed);
+        return claimed;
     }
     // Its tracks' earlier read is reused while the CHD's stamp holds; its cue sheet, which the CHD doesn't hold, is
     // checked against what the store keeps on every audit, never reused.
@@ -782,16 +740,15 @@ fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> Result<FileRe
                 .map(|(m, sums)| (m, Ok(Known::Payload(sums))))
                 .collect();
             members.extend(cue_member(&chd.placed, jobs, how.header));
-            return Ok(FileRead {
+            return FileRead {
                 members,
                 error: None,
                 origin: Origin::Reused(prior.read_at),
-            });
+            };
         }
     }
-    let _turn = turn(&chd.audit)?;
     let read_at = jiff::Timestamp::now();
-    let (read, stamp) = extract_chd(file, chd, jobs, read_at, how);
+    let (read, stamp) = read_tracks(file, chd, jobs, read_at, how);
     how.tally.file_read();
     if let (Some(reads), Some(stamp)) = (how.reads, stamp) {
         // What is recorded to reuse is its tracks' read alone.
@@ -820,7 +777,7 @@ fn read_chd(file: &ToRead, chd: &ChdRead, how: How, jobs: Hand) -> Result<FileRe
             _ => reads.record_unreadable(&file.rel, &stamp),
         }
     }
-    Ok(read)
+    read
 }
 
 /// Reads the CHD `file` as a Disk (ADR 0026): its header's combined SHA-1, claimed from the header in a quick
@@ -949,33 +906,7 @@ fn read_hunks(file: &File, how: How, jobs: Hand) -> Result<String, crate::chd::U
     if !handed {
         return Err(Unverified::Unchecked("no hash worker is running".into()));
     }
-    let cancelled = || how.tally.job().is_some_and(JobMeter::cancelled);
-    let (mut batch, mut bytes) = (Vec::with_capacity(BATCH_HUNKS), 0);
-    let walked = loop {
-        if cancelled() {
-            break Err(stage_select_chd::Failure::Cancelled);
-        }
-        let next = match walker.next() {
-            Ok(next) => next,
-            Err(failure) => break Err(failure),
-        };
-        let last = next.is_none();
-        if let Some(hunk) = next {
-            bytes += hunk.stored_bytes();
-            batch.push(hunk);
-        }
-        if (last && !batch.is_empty()) || batch.len() == BATCH_HUNKS || bytes >= BATCH_BYTES {
-            bytes = 0;
-            let full = std::mem::replace(&mut batch, Vec::with_capacity(BATCH_HUNKS));
-            // A hash worker that stopped sends why.
-            if work.send(full).is_err() {
-                break Ok(());
-            }
-        }
-        if last {
-            break Ok(());
-        }
-    };
+    let walked = hand_hunks(&mut walker, &work, how);
     drop(work);
     let digested = done
         .recv()
@@ -1003,6 +934,71 @@ fn digest(
         tally.hashed(hashed);
     }
     Ok(digester.finish())
+}
+
+/// Reads each hunk's stored bytes with `walker`, in order, and hands them to its hash worker through `work` in batches,
+/// until every hunk is handed over, the hash worker stops, which it does once a hunk fails, or the Job is cancelled.
+fn hand_hunks<S: stage_select_chd::Source>(
+    walker: &mut stage_select_chd::Walker<'_, S>,
+    work: &SyncSender<Vec<stage_select_chd::Work>>,
+    how: How,
+) -> Result<(), stage_select_chd::Failure> {
+    let cancelled = || how.tally.job().is_some_and(JobMeter::cancelled);
+    let (mut batch, mut bytes) = (Vec::with_capacity(BATCH_HUNKS), 0);
+    loop {
+        if cancelled() {
+            return Err(stage_select_chd::Failure::Cancelled);
+        }
+        let next = walker.next()?;
+        let last = next.is_none();
+        if let Some(hunk) = next {
+            bytes += hunk.stored_bytes();
+            batch.push(hunk);
+        }
+        if (last && !batch.is_empty()) || batch.len() == BATCH_HUNKS || bytes >= BATCH_BYTES {
+            bytes = 0;
+            let full = std::mem::replace(&mut batch, Vec::with_capacity(BATCH_HUNKS));
+            // A hash worker that stopped sends why.
+            if work.send(full).is_err() {
+                return Ok(());
+            }
+        }
+        if last {
+            return Ok(());
+        }
+    }
+}
+
+/// Expands and checks each hunk's `work` with `digester`, as [`digest`] does, and hashes each track `tracks` takes from
+/// them under the Header Rule `header`, counting the bytes expanded in `tally`. Returns each track's checksums, in
+/// order, or why there are none: once a hunk fails, the rest are dropped, which stops its reader.
+fn hash_tracks(
+    work: Receiver<Vec<stage_select_chd::Work>>,
+    mut digester: stage_select_chd::Digester,
+    mut tracks: stage_select_chd::cd::Tracks,
+    header: Option<HeaderRule>,
+    tally: &Tally,
+) -> Result<Vec<Checksums>, stage_select_chd::Failure> {
+    let mut hashers: Vec<Hasher> = Vec::new();
+    for batch in work {
+        let mut expanded = 0;
+        for hunk in batch {
+            let bytes = digester.expand(hunk)?;
+            expanded += bytes.len() as u64;
+            tracks.feed(bytes, &mut |i, track| {
+                while hashers.len() <= i {
+                    hashers.push(Hasher::with_header(header));
+                }
+                hashers[i].update(track);
+                Ok::<(), stage_select_chd::Failure>(())
+            })?;
+        }
+        tally.hashed(expanded);
+    }
+    let count = tracks.count();
+    tracks.finish()?;
+    hashers.resize_with(count, || Hasher::with_header(header));
+    Ok(hashers.into_iter().map(Hasher::finish).collect())
 }
 
 /// A placed CHD's disc: whether it is a CD or a DVD, and the ROMs its tracks are, in order. Its cue sheet's read, or
@@ -1113,25 +1109,18 @@ fn claim_chd(
     (read, stamp)
 }
 
-/// One CHD's folder in the scratch directory, removed with what is in it once dropped.
-pub(crate) struct ChdScratch(pub(crate) PathBuf);
-
-impl Drop for ChdScratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// Extracts the placed CHD `file` from a private copy in the scratch directory, and reads each track it gives back as
-/// the ROM it is to be; and a CD's cue sheet from the store. Returns what was read, and the file as it was when opened.
-fn extract_chd(
+/// Reads each track the placed CHD `file` gives back, as `chd` says, as the ROM it is to be, without writing it (ADR
+/// 0035): this reader checks its header and track metadata say it holds no more than its disc, walks its map and reads
+/// each hunk's stored bytes, paid for under the Root's read cap, and hands them to a hash worker, which expands each,
+/// checks its CRC and hashes each track's bytes as they come, counting the bytes expanded as read; and a CD's cue sheet
+/// from the store. Returns what was read, and the file as it was when opened, which it must be until it is read.
+fn read_tracks(
     file: &ToRead,
     chd: &ChdRead,
     jobs: Hand,
     read_at: jiff::Timestamp,
     how: How,
 ) -> (FileRead, Option<FileStamp>) {
-    static SCRATCH: AtomicUsize = AtomicUsize::new(0);
     let mut read = FileRead {
         members: Vec::new(),
         error: None,
@@ -1150,47 +1139,73 @@ fn extract_chd(
         .metadata()
         .ok()
         .and_then(|m| FileStamp::from_metadata(&m));
-    // A folder of its own, removed with what is in it once every track is read.
-    let dir = chd.audit.tmp.join(format!(
-        "audit-chd-{}-{}",
-        std::process::id(),
-        SCRATCH.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _scratch = ChdScratch(dir.clone());
-    let extracted = (|| -> Result<Vec<(String, PathBuf)>, String> {
+    let tracks = (|| -> Result<Vec<(String, Checksums)>, String> {
         let (kind, bins) = disc(placed)?;
-        let chdman = crate::chd::Chdman {
-            deadline: chd
-                .audit
-                .limits
-                .for_bytes(placed.roms.iter().map(|r| r.size).sum()),
-            ..chd.audit.chdman.clone()?
+        let (header, layout) =
+            crate::chd::layout_of(&opened, kind, &bins).map_err(|stop| stop.why())?;
+        let source = crate::chd::DiskFile {
+            file: &opened,
+            tally: how.tally,
         };
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        crate::chd::copy_for_chdman(&opened, kind, &bins, &dir.join("out.chd"), how.tally)?;
-        let given = chdman
-            .extract(&dir, kind, &bins, &|| false)
-            .map_err(|stop| match stop {
-                crate::chd::Stop::Failed(why) | crate::chd::Stop::Corrupt(why) => why,
-                crate::chd::Stop::Cancelled => "chdman was stopped".to_owned(),
-            })?;
-        Ok(bins.iter().map(|r| r.name.clone()).zip(given).collect())
-    })();
-    match extracted {
-        Ok(tracks) => {
-            // Read in the scratch directory, not from any Root.
-            let scratch = Tally::default();
-            for (name, path) in tracks {
-                let sums = File::open(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|f| checksum(Reading::new(f, &scratch), jobs, how.header));
-                read.members.push((Some(name), sums.map(Known::Payload)));
-            }
+        let failed = |f: stage_select_chd::Failure| crate::chd::unverified(f).why();
+        let mut walker = stage_select_chd::Walker::new(&source, &header).map_err(failed)?;
+        let digester = walker.digester().map_err(failed)?;
+        let tracks = stage_select_chd::cd::Tracks::new(layout, &header).map_err(failed)?;
+        let (work, work_rx) = sync_channel(BATCHES_IN_FLIGHT);
+        let (done_tx, done) = sync_channel(1);
+        let handed = jobs(HashJob::Tracks {
+            work: work_rx,
+            digester,
+            tracks,
+            header: how.header,
+            tally: how.tally.clone(),
+            done: done_tx,
+        });
+        if !handed {
+            return Err("no hash worker is running".into());
         }
+        let walked = hand_hunks(&mut walker, &work, how);
+        drop(work);
+        let hashed = done.recv().map_err(|_| WORKER_STOPPED.to_owned())?;
+        let sums = first_failure(walked, hashed).map_err(failed)?;
+        let still = stamp.is_some()
+            && opened
+                .metadata()
+                .ok()
+                .and_then(|m| FileStamp::from_metadata(&m))
+                == stamp;
+        if !still {
+            return Err("it changed while it was read".into());
+        }
+        Ok(bins.iter().map(|r| r.name.clone()).zip(sums).collect())
+    })();
+    match tracks {
+        Ok(tracks) => read.members.extend(
+            tracks
+                .into_iter()
+                .map(|(name, sums)| (Some(name), Ok(Known::Payload(sums)))),
+        ),
         Err(why) => read.error = Some(why),
     }
     (read, stamp)
+}
+
+/// Why a CHD's tracks weren't all hashed, given how its reader's walk (`walked`) and its hash worker (`hashed`) ended.
+/// A walk that stopped on a failed read or a cancel left the hash worker short of the frames the tracks list, so that
+/// is why; otherwise, the hash worker's failure is of an earlier hunk than any the reader went on to find.
+fn first_failure<T>(
+    walked: Result<(), stage_select_chd::Failure>,
+    hashed: Result<T, stage_select_chd::Failure>,
+) -> Result<T, stage_select_chd::Failure> {
+    use stage_select_chd::Failure;
+    match walked {
+        Err(stop @ (Failure::Io(_) | Failure::Cancelled)) => Err(stop),
+        walked => {
+            let sums = hashed?;
+            walked?;
+            Ok(sums)
+        }
+    }
 }
 
 /// Opens `file` as a ZIP archive once its central directory is known to be within bounds.
@@ -1625,6 +1640,30 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn a_chds_read_that_stops_on_a_failed_read_or_a_cancel_says_so_not_that_its_tracks_are_short() {
+        use stage_select_chd::Failure;
+        let short = || {
+            Err::<(), _>(Failure::Damaged(
+                "its tracks list more frames than its data holds".into(),
+            ))
+        };
+        let io = Err(Failure::Io(std::io::Error::other("a failing disk")));
+        assert!(matches!(first_failure(io, short()), Err(Failure::Io(_))));
+        assert!(matches!(
+            first_failure(Err(Failure::Cancelled), short()),
+            Err(Failure::Cancelled)
+        ));
+        // Damage the reader found is of a later hunk than the hash worker's.
+        let later = Err(Failure::Damaged("a later hunk".into()));
+        let earlier = Err::<(), _>(Failure::Mismatch("an earlier hunk".into()));
+        assert!(matches!(
+            first_failure(later, earlier),
+            Err(Failure::Mismatch(_))
+        ));
+        assert!(matches!(first_failure(Ok(()), Ok(7)), Ok(7)));
     }
 
     #[test]

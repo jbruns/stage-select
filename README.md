@@ -686,7 +686,7 @@ one. There is no configuration file. A change takes effect when you restart the 
 | `--identity-header` | `STAGE_SELECT_IDENTITY_HEADER` | the header your authenticating reverse proxy names you in; see "Auth" | none |
 | `--trusted-proxies` | `STAGE_SELECT_TRUSTED_PROXIES` | the proxies that header is trusted from, as comma-separated CIDRs; see "Auth" | none |
 | `--dev-identity` | `STAGE_SELECT_DEV_IDENTITY` | for local development, the identity of a request with no credential; see "Auth" | none |
-| `--chdman` | `STAGE_SELECT_CHDMAN` | the chdman a build runs to make a CHD, and an audit or a build runs to extract one it placed; see "Storage policy" | `chdman` on the `PATH`; the image's is `/usr/local/bin/chdman` |
+| `--chdman` | `STAGE_SELECT_CHDMAN` | the chdman a build runs to make a CHD; see "Storage policy" | `chdman` on the `PATH`; the image's is `/usr/local/bin/chdman` |
 
 A flag you give wins over its environment variable. The service refuses to start, saying which flag and environment
 variable to fix, when it has no way to authenticate you, or when the auth settings don't fit together; see "Auth".
@@ -1548,13 +1548,14 @@ not the global one, and source sets never can: a source set keeps each file exac
 stored as CHD when it is one `.cue` sheet and its `.bin` tracks, each whole 2352-byte sectors, or one `.iso` of whole
 2048-byte sectors; any other disc stays TorrentZip, with every other disc of its game, and the plan says why. A CD's cue
 sheet must name each of its `.bin` tracks once, and no other file. A build makes a CD's CHD with `chdman createcd` and
-an `.iso`'s with `chdman createdvd`, then extracts the new CHD once and checks every track, or the image, against the
-DAT's hashes. A CHD that doesn't give back the DAT's files is never put in place: its item fails and says why. The
+an `.iso`'s with `chdman createdvd`, then reads the new CHD back once, itself, and checks every track, or the image,
+against the DAT's hashes. A CHD that doesn't give back the DAT's files is never put in place: its item fails and says
+why. The
 checked CHD's SHA-1, which its header holds and which covers its data and its track list, is recorded, and a check of
 the folder afterwards reads only that header, never the compressed data: a CHD recompressed by another chdman is the
 same CHD and isn't drift, but one whose data or track list changed is, and the check says which. A build runs chdman as
 `--chdman` or `STAGE_SELECT_CHDMAN` names it, else as `chdman` on the `PATH`; the image ships its own and names it. It works in the store's `tmp/` folder, which needs free space for about the disc's raw size plus
-twice its CHD's size while it runs: it writes the tracks, makes the CHD, unpacks it again to check it, and copies it
+its CHD's size while it runs: it writes the tracks, makes the CHD, reads it back without writing it, and copies it
 into place. It removes that work when the item ends or you cancel. chdman may run for 10 minutes plus 4 minutes for each
 GiB of the disc, set by the CHD time limits under Settings, then Storage; one that runs longer is stopped,
 and its disc fails. Each chdman waits its turn among the `archive_workers` (see "Memory"), and its time limit starts
@@ -1762,14 +1763,15 @@ the folder shows as incomplete until you put the kept copy back or build again. 
 as it was, never adopted or deleted by Stage Select. A disc layout you laid out yourself, the way a build lays out
 the play library, can be adopted file by file where it is, with nothing rebuilt: each disc's `.cue` and tracks in
 a `<game>.cue/` or `<game>.m3u/` folder, checked by size and hash against the DAT's ROM for that exact name; each CHD,
-extracted once to check every track, or the image, against the DAT, then recorded by the SHA-1 its header holds, as a
+read once where it is, writing nothing, to check every track, or the image, against the DAT, then recorded by the SHA-1
+its header holds, as a
 build records the CHDs it writes; each `.m3u`, only when its text is exactly what a build writes for that game; and
 each SBI file, only when it is exactly the one a build places beside that disc from the system's latest SBI pack. A
 CD's CHD must also give back the layout of the DAT's cue sheet: each track's mode, its INDEX 00 and 01, and any PREGAP
 or POSTGAP, compared with the cue sheet your source set holds for that disc, which must match the DAT. With no such cue
 sheet in the latest audit, the CHD isn't adopted. A CHD whose header, or a CD's track list, says it holds more than
-the disc is refused before it is copied; a GD-ROM's padding up to its high-density area is allowed for. While a CHD is
-extracted, it is stopped as soon as it writes more than the DAT's files take. An `.m3u` you edited, or any other SBI file, stays drift and is never overwritten: plans leave it as a
+the disc is refused before the rest of it is read; a GD-ROM's padding up to its high-density area is allowed for. An
+`.m3u` you edited, or any other SBI file, stays drift and is never overwritten: plans leave it as a
 conflict. The `<game>.cue/` and `<game>.m3u/` folders a cleanup adopts files in are recorded as made by a build, so
 they are removed once empty. Once
 you adopt the whole layout, the next plan has nothing to change. Every entry the cleanup found is part of its digest, chosen or
@@ -1940,9 +1942,9 @@ approve.
 
 **Place converted games**, set globally and for each system, off by default and only where single copy is on,
 extends placing to games a play library stores as CHD, a format no source set holds. The disc's CHD is then its only
-copy. An audit can't read the tracks inside a CHD directly: a full audit copies it to the store's `tmp/` folder and
-extracts it with chdman to hash each track, which takes longer and needs free space there; an incremental audit
-reuses that read while the CHD is unchanged; and a quick inventory only takes claims from its header, so it never
+copy. A full audit reads each track inside the CHD where it is and hashes it, writing nothing, which takes longer
+than reading a file, as every hunk is decompressed; an incremental audit reuses that read while the CHD is unchanged;
+and a quick inventory only takes claims from its header, so it never
 verifies the game. Stage Select keeps the disc's `.cue` sheet in the store, exactly as the DAT lists it, checks it on
 every audit, and writes it back when the game returns to your source set: back up the store along with your library
 folders. If a build finds a placed CHD doesn't hold its disc as the DAT lists it, it leaves the CHD in place, deletes
@@ -1974,8 +1976,8 @@ the placed CHD aside again. Don't change a play library folder by hand while a r
 put back then can leave a game with one disc placed and another in your source set, which the next full audit shows. No
 repair writes to that game while the CHD is placed. To put it right, move that CHD out of the play library folder while
 no repair is queued, run a full audit, scan the ingest folder that holds a good copy of its disc, and then repair. A CHD the last audit didn't read as it is now, such as one a quick inventory read only the header
-of, is never taken out: the plan leaves it placed and asks you to run a full audit first. One the audit read but chdman
-couldn't extract may be damaged, but chdman missing or stopped, or too little free space, does the same, so the plan
+of, is never taken out: the plan leaves it placed and asks you to run a full audit first. One the audit read but
+couldn't read every track of may be damaged, but a file it couldn't read for another reason does the same, so the plan
 offers to take it out and leaves it placed unless you choose to.
 
 ### Ingest folders
@@ -2642,9 +2644,9 @@ Stage Select's memory grows with the DATs you select against and the files in a 
 [docs/memory.md](docs/memory.md) has the measurements and how to take them. `archive_workers` bounds the two kinds of
 work that each hold a lot of memory, 7z archives and chdman, together: at most that many run at once, of either kind,
 across every job. Reading a 7z holds its dictionary, up to `max_dictionary_mib`, and up to 24 MiB for its header. A
-chdman run, as a build makes a CHD, or a build or an audit extracts one it placed, is a process of its own. Its memory
-isn't measured yet, so treat 145 MiB as an estimate for it. Reading a disk's CHD, in an audit, an ingest scan or a
-build that copies it, runs no chdman and isn't an archive worker: it is a reader's work, and holds a few MiB however
+chdman run, as a build makes a CHD, is a process of its own. Its memory isn't measured yet, so treat 145 MiB as an
+estimate for it. Reading a CHD, a disk's or the tracks of one placed or made, in an audit, an ingest scan, a build, a
+return or a cleanup, runs no chdman and isn't an archive worker: it is a reader's work, and holds a few MiB however
 large the CHD. That's why a calibration doesn't measure `archive_workers`: what limits it is memory, not the CPUs or
 the disks. Size the service's memory limit at about:
 

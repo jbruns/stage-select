@@ -472,9 +472,9 @@ pub enum Fault {
     /// After a placed file of a returning item with this sequence number, renamed home, is put back where it was
     /// placed, before it is verified and its new stamp recorded.
     ReturnPutBack(i64),
-    /// After a placed CHD of a returning item with this sequence number is copied into the store's scratch directory
-    /// and read whole, before chdman extracts it.
-    ReturnChdCopied(i64),
+    /// After a placed CHD of a returning item with this sequence number is read whole and found to hold still since,
+    /// just before its tracks are read and extracted into the store's scratch directory.
+    ReturnChdExtracting(i64),
     /// After a file a returning item with this sequence number writes home is staged and verified, before it is put in
     /// place.
     ReturnStaged(i64),

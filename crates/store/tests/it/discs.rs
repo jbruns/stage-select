@@ -3610,7 +3610,7 @@ fn a_chd_that_does_not_hold_its_disc_is_not_adopted_and_stays_drift() {
     assert!(
         item.error
             .as_deref()
-            .is_some_and(|e| e.contains("extracting it did not give back the DAT's files")),
+            .is_some_and(|e| e.contains("reading it did not give back the DAT's files")),
         "{item:?}"
     );
     assert_eq!(std::fs::read(&orbit).unwrap(), bytes);
@@ -3936,17 +3936,19 @@ fn adopting_a_chd_counts_it_read_from_the_librarys_root_and_its_cue_sheet_from_t
         m.root("play") - play,
         m.total() - total,
     );
-    // The CHD is read once from the library's root, and the DAT's cue sheet once from the source set's.
-    assert_eq!((play.read, play.files_read, play.written), (chd, 1, 0));
+    // The CHD is read from the library's root where it is: once whole for its SHA-256, and its hunks counted as the
+    // 500 frames of 2448 bytes they expand to as its tracks are read; the DAT's cue sheet once from the source set's.
+    assert_eq!(
+        (play.read, play.files_read, play.written),
+        (chd + 500 * 2448, 1, 0)
+    );
     assert_eq!(
         (sets.read, sets.files_read, sets.written),
         (cue.len() as u64, 1, 0)
     );
-    // Its copy in scratch, and what chdman extracts from it, are counted for the Job alone.
+    // Nothing of the CHD is copied or extracted: only the DAT's cue sheet is written to scratch, for the Job alone.
     let scratch = total - sets - play;
-    let tracks = 2352 * 500;
-    assert!(scratch.written >= chd + tracks, "{scratch:?}");
-    assert!(scratch.files_written >= 1, "{scratch:?}");
+    assert!(scratch.written < chd, "{scratch:?}");
 }
 
 #[test]

@@ -148,12 +148,12 @@ impl Drop for Scratch {
 enum Unextracted {
     /// Extracting it proved it doesn't hold its disc as the DAT lists it, why: a track or image of other bytes, a
     /// header or track list saying it holds more, a header no longer the one verified, its kept cue sheet changed, or
-    /// chdman's word that it is damaged. Its Game needs review.
+    /// a hunk or map found damaged. Its Game needs review.
     Content(String),
-    /// Anything else, why: chdman missing, stopped at its deadline or crashed, a file that couldn't be read or written,
-    /// or one that changed while it was read. It says nothing of what the CHD holds.
+    /// Anything else, why: a file that couldn't be read or written, or one that changed while it was read. It says
+    /// nothing of what the CHD holds.
     Operational(String),
-    /// You cancelled the Build; chdman was stopped.
+    /// You cancelled the Build.
     Cancelled,
 }
 
@@ -165,29 +165,21 @@ struct ExtractedChd {
 }
 
 /// Extracts `placed`, a placed CHD held open as `held` while it is the file a plan found, into the new scratch
-/// directory `dir`, as a build checks a CHD it made: copied there through `held`, never read where it is by chdman,
-/// its header and track list checked first not to say it holds more than its disc, the copy checked to hash to `sha256`
-/// when it is given, then extracted there once and every track it gives back matched against the DAT's, by the cue
-/// sheet kept in the store, which is written beside them, and its header checked to be the one verified when it was
-/// placed. `copied` runs once the copy is made, before chdman extracts it. What is read of `held` is counted to `from`.
+/// directory `dir`, as a build checks a CHD it made: read where it is through `held` by Stage Select's own reader, never
+/// copied (ADR 0035), its header and track list checked first not to say it holds more than its disc, each track it
+/// gives back written into `dir` and matched against the DAT's, by the cue sheet kept in the store, which is written
+/// beside them, and its header checked to be the one verified when it was placed. Given `ctime_ns`, the change time it
+/// had when it was last read whole, it must still have it. `held` must hold still while it is read. `extracting` runs
+/// just before its tracks are read. What is read of `held` is counted to `from`.
 fn extract_placed_chd(
     work: &ChdWork,
     placed: &crate::placements::PlacedChd,
     held: &File,
     dir: PathBuf,
-    (sha256, from): (Option<&str>, &Tally),
-    copied: &dyn Fn(),
+    (ctime_ns, from): (Option<i128>, &Tally),
+    extracting: &dyn Fn(),
 ) -> std::result::Result<ExtractedChd, Unextracted> {
     use Unextracted::{Content, Operational};
-    let chdman = match &work.chdman {
-        Ok(chdman) => Chdman {
-            deadline: work
-                .limits
-                .for_bytes(placed.roms.iter().map(|r| r.size).sum()),
-            ..chdman.clone()
-        },
-        Err(why) => return Err(Operational(format!("it can't be extracted: {why}"))),
-    };
     // Without the cue sheet it was placed with, a CD can't be extracted as the DAT lists it.
     let cue = match &placed.cue {
         Some(sha) => match work.store.kept_cue_as(sha) {
@@ -203,51 +195,35 @@ fn extract_placed_chd(
     };
     let (kind, bins) = chd::disc_of(&placed.game, &placed.roms, cue.as_deref())
         .map_err(|why| Operational(format!("what it holds can't be told: {why}")))?;
+    let st = rustix::fs::fstat(held).map_err(|e| Operational(e.to_string()))?;
+    if ctime_ns.is_some_and(|ctime| ctime != crate::folder_dir::ctime_ns(&st)) {
+        return Err(Operational("it changed while it was read".into()));
+    }
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| Operational(format!("{}: {e}", dir.display())))?;
     let scratch = Scratch(dir.clone());
-    // Its header or track list saying it holds more than its disc does is what it holds; anything else is not.
-    let copy = chd::copy_for_chdman(held, kind, &bins, &dir.join("out.chd"), from).map_err(
-        |why| match why.ends_with("it was not extracted") {
-            true => Content(why),
-            false => Operational(why),
-        },
-    )?;
-    if sha256.is_some_and(|sha| sha != copy) {
-        return Err(Operational("it changed while it was read".into()));
-    }
-    copied();
-    let header = chdman
-        .verify(&dir, kind, cue.as_deref(), &placed.roms, work.cancelled)
-        .map_err(|stop| match stop {
-            chd::Stop::Cancelled => Unextracted::Cancelled,
-            chd::Stop::Corrupt(why) => Content(format!(
-                "extracting it did not give back the DAT's files: {why}"
-            )),
-            chd::Stop::Failed(why) => Operational(format!("it couldn't be extracted: {why}")),
-        })?;
+    extracting();
+    let (header, mut files) = chd::extract(
+        held,
+        kind,
+        &bins,
+        &dir.join("x"),
+        (from, &work.scratch),
+        work.cancelled,
+    )
+    .map_err(|stop| match stop {
+        chd::Stop::Cancelled => Unextracted::Cancelled,
+        chd::Stop::Corrupt(why) => Content(format!(
+            "extracting it did not give back the DAT's files: {why}"
+        )),
+        chd::Stop::Failed(why) => Operational(format!("it couldn't be extracted: {why}")),
+    })?;
     if header.sha1 != placed.sha1 {
         return Err(Content(format!(
             "its header's SHA-1 is {}, not the {} it had when it was placed",
             header.sha1, placed.sha1
         )));
     }
-    let mut files: Vec<(String, PathBuf)> = match kind {
-        ChdKind::Cd => bins
-            .iter()
-            .enumerate()
-            .map(|(n, rom)| {
-                (
-                    rom.name.clone(),
-                    dir.join("x").join(format!("t{}.bin", n + 1)),
-                )
-            })
-            .collect(),
-        ChdKind::Dvd => bins
-            .iter()
-            .map(|rom| (rom.name.clone(), dir.join("x").join("x.iso")))
-            .collect(),
-    };
     if let Some(cue) = &cue {
         let rom = placed
             .roms
@@ -271,7 +247,7 @@ fn extract_placed_chd(
 
 /// Writes `item`'s CHD to `file`, new in the staging directory at `staged`: each ROM of the disc is written loose
 /// into a scratch directory from the source the plan found, by descriptor, and checked against the DAT; chdman
-/// builds the CHD from them, then extracts it again, and every track it gives back must match the DAT's. Only then
+/// builds the CHD from them, then Stage Select reads it back, and every track it gives back must match the DAT's. Only then
 /// is the CHD copied into `file`, with its header's SHA-1, of its data and metadata, to check it by from then on. A CHD whose
 /// extraction does not match is never staged; the item fails, and says why.
 fn stage_chd(
@@ -404,8 +380,8 @@ fn stage_chd(
     // The ROMs read are no longer needed once the CHD holds them: what it gives back is checked against the DAT.
     std::fs::remove_dir_all(&input)
         .map_err(|e| Failure::Item(format!("{}: {e}", input.display())))?;
-    // The CHD extracted is the one copied and hashed: held open, and unchanged from before it is extracted until it is
-    // copied.
+    // The CHD extracted is the one copied and hashed: held open, read through that descriptor, and unchanged from before
+    // it is extracted until it is copied.
     let mut built =
         File::open(&out).map_err(|e| Failure::Item(format!("{}: {e}", out.display())))?;
     let seen = |file: &File| {
@@ -414,15 +390,20 @@ fn stage_chd(
             .map_err(|e| Failure::Item(format!("{}: {e}", out.display())))
     };
     let before = seen(&built)?;
-    let header = chdman
-        .verify(&dir, kind, cue.as_deref(), &item.roms, cancelled)
-        .map_err(|s| match stop(s) {
-            Failure::Item(why) => Failure::Item(format!(
-                "its CHD was not put in place, because extracting it did not give back the DAT's files: {why}"
-            )),
-            other => other,
-        })?;
-    let _ = std::fs::remove_dir_all(dir.join("x"));
+    let header = chd::verify(
+        &built,
+        kind,
+        cue.as_deref(),
+        &item.roms,
+        &work.scratch,
+        cancelled,
+    )
+    .map_err(|s| match stop(s) {
+        Failure::Item(why) => Failure::Item(format!(
+            "its CHD was not put in place, because reading it back did not give back the DAT's files: {why}"
+        )),
+        other => other,
+    })?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0; 1 << 16];
     let mut written = 0u64;
@@ -477,15 +458,13 @@ fn stage_chd(
 }
 
 /// Checks that `found`, a CHD you put in the folder at item `seq`'s target, holds the disc of `game` whose ROMs are
-/// `roms`, as a build checks a CHD it made: copied into a scratch directory, and extracted there once by chdman, every
-/// track it gives back matched against the DAT's. A CD's cue sheet is not in its CHD, so the DAT's is read from the
-/// Source Set, from `cue`, the source the cleanup's plan found, and checked against the DAT; the CHD's tracks are
-/// matched by it, and the layout chdman gives back must be its layout. Before anything is copied, its header and a
-/// CD's track metadata must not say it holds more than the disc does, and nothing past its size when first seen is
-/// copied; while chdman extracts it, it is stopped once it writes more than the DAT's files. `found` must hold
-/// still, by `fstat`, from before it is copied until after. Returns the SHA-256 of what was copied, and its header, to
-/// check it by from then on; nothing is written to the folder. `found` is counted as read from the Library Folder's
-/// Root, `work.to`; its copy as written for the Job alone, `work.scratch`; the cue sheet as read from the Source Set's
+/// `roms`, as a build checks a CHD it made: read where it is, through `found`, every track it gives back matched
+/// against the DAT's (ADR 0035). A CD's cue sheet is not in its CHD, so the DAT's is read from the Source Set, from
+/// `cue`, the source the cleanup's plan found, and checked against the DAT; the CHD's tracks are matched by it, and the
+/// layout they give back must be its layout. Before anything else is read, its header and a CD's track metadata must
+/// not say it holds more than the disc does. `found` must hold still, by `fstat`, from before it is read until after.
+/// Returns the SHA-256 of all of it, and its header, to check it by from then on; nothing is written to the folder.
+/// `found` is counted as read from the Library Folder's Root, `work.to`; the cue sheet as read from the Source Set's
 /// Root, `work.from`.
 fn verify_found_chd(
     found: &File,
@@ -503,10 +482,6 @@ fn verify_found_chd(
             .map_err(|e| Failure::Item(e.to_string()))
     };
     let before = seen(found)?;
-    let chdman = Chdman {
-        deadline: work.limits.for_bytes(roms.iter().map(|r| r.size).sum()),
-        ..work.chdman.clone().map_err(Failure::Item)?
-    };
     let dir = chd_dir(&work.tmp, work.build, seq);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| Failure::Item(format!("{}: {e}", dir.display())))?;
@@ -544,15 +519,8 @@ fn verify_found_chd(
             .and_then(|names| chd::cue_matches(&names, roms))
             .map_err(|why| Failure::Item(format!("its cue sheet in the source set: {why}")))?,
     };
-    let unfit = |why| Failure::Item(format!("{why}; it was not copied or extracted"));
+    let unfit = |why| Failure::Item(format!("{why}; it was not read further"));
     chd::fits(found, kind, &bins).map_err(unfit)?;
-    let out = dir.join("out.chd");
-    let mut copy = File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(&out)
-        .map_err(|e| Failure::Item(format!("{}: {e}", out.display())))?;
     let mut reader = found;
     reader
         .seek(SeekFrom::Start(0))
@@ -560,39 +528,32 @@ fn verify_found_chd(
     let mut reader = reader.take(before.file.size);
     let mut hasher = Sha256::new();
     let mut buf = vec![0; 1 << 16];
-    let reading = work.to.reader();
-    loop {
-        if (work.cancelled)() {
-            return Err(Failure::Cancelled);
+    {
+        let _reading = work.to.reader();
+        loop {
+            if (work.cancelled)() {
+                return Err(Failure::Cancelled);
+            }
+            let n = work
+                .to
+                .read_from(&mut reader, &mut buf)
+                .map_err(|e| Failure::Item(e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
         }
-        let n = work
-            .to
-            .read_from(&mut reader, &mut buf)
-            .map_err(|e| Failure::Item(e.to_string()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        io::Write::write_all(&mut Metered::new(&mut copy, &work.scratch), &buf[..n])
-            .map_err(|e| Failure::Item(format!("{}: {e}", out.display())))?;
     }
-    work.to.file_read();
-    work.scratch.file_written();
-    // Given back before chdman waits for its archive gate permit, which is never waited for holding one.
-    drop(reading);
+    let header = chd::verify_adopted(found, kind, cue.as_deref(), roms, &work.to, work.cancelled)
+        .map_err(|s| match s {
+        chd::Stop::Cancelled => Failure::Cancelled,
+        chd::Stop::Failed(why) | chd::Stop::Corrupt(why) => Failure::Item(format!(
+            "reading it did not give back the DAT's files: {why}"
+        )),
+    })?;
     if seen(found)? != before {
         return Err(Failure::Item("it changed while it was read".into()));
     }
-    chd::fits(&copy, kind, &bins).map_err(unfit)?;
-    drop(copy);
-    let header = chdman
-        .verify_adopted(&dir, kind, cue.as_deref(), roms, work.cancelled)
-        .map_err(|s| match s {
-            chd::Stop::Cancelled => Failure::Cancelled,
-            chd::Stop::Failed(why) | chd::Stop::Corrupt(why) => Failure::Item(format!(
-                "extracting it did not give back the DAT's files: {why}"
-            )),
-        })?;
     Ok((hex(&hasher.finalize()), header))
 }
 
@@ -1260,14 +1221,7 @@ fn stage_from_placed_chd(
         });
     }
     let dir = chd_dir(&work.tmp, work.build, seq);
-    let extracted = match extract_placed_chd(
-        work,
-        placed,
-        &held,
-        dir,
-        (placed.sha256.as_deref(), &work.from),
-        &|| (),
-    ) {
+    let extracted = match extract_placed_chd(work, placed, &held, dir, (None, &work.from), &|| ()) {
         Ok(extracted) => extracted,
         Err(Unextracted::Content(why)) => {
             let why = format!("{}: {why}", source.path);
@@ -2878,23 +2832,16 @@ impl Store {
             .map(|p| (stage_select_api::storage::placed_path(p.folder, &p.path), p))
             .collect();
         let chd_work = ChdWork {
-            // A CHD is made and checked with chdman, a return extracts any CHD it takes home, and an item read from a
-            // placed CHD reads it so; a Disk is copied and read without it (ADR 0035).
-            chdman: match work.iter().any(|w| {
-                (w.item.chd && !w.item.disk)
-                    || w.item
-                        .sources
-                        .iter()
-                        .any(|s| placed_chds.contains_key(&s.path))
-            }) || !returning.is_empty()
-            {
+            // Only a CHD a Build makes runs chdman: one it reads, placed or a Disk, or extracts, is read by Stage Select
+            // itself (ADR 0035).
+            chdman: match work.iter().any(|w| w.item.chd && !w.item.disk) {
                 true => self
                     .chdman_with(threads, meter.tally(None))
                     .map(|chdman| Chdman {
                         deadline: limits.base,
                         ..chdman
                     }),
-                false => Err("no item is a CHD, and nothing is returned".into()),
+                false => Err("no item is a CHD to make".into()),
             },
             store: self,
             to: meter.tally(Some(&folder_row.root)),
@@ -2934,9 +2881,6 @@ impl Store {
                 placed
             },
         };
-        if chd_work.chdman.is_ok() {
-            std::fs::create_dir_all(&chd_work.tmp).map_err(|e| Error::Io(e.to_string()))?;
-        }
         let mut cancelled = false;
         // Each removal that failed, by its target with why, which ends the Build Failed once the rest is done.
         let mut unremoved: Vec<(String, String)> = Vec::new();

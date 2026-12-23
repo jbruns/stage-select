@@ -533,8 +533,9 @@ impl Store {
     /// After an unexpected stop ([`Store::last_stop`]), none is queued again: each ends Interrupted, whatever its
     /// attempt, and every Job is held until the Operator queues one again or lets Jobs run.
     pub fn recover_jobs(&self, workers: Workers) -> Result<Vec<Interruption>> {
-        // What an Audit killed while chdman extracted a placed CHD left in the store's scratch directory: no Job runs
-        // yet, so none of it is in use.
+        // What an Audit killed while chdman extracted a placed CHD left in the store's scratch directory, in a store
+        // an earlier release ran: an Audit now reads a CHD's tracks where it is (#516), so only such a store holds
+        // any. No Job runs yet, so none of it is in use.
         for entry in std::fs::read_dir(self.dir().join(crate::TMP))
             .into_iter()
             .flatten()

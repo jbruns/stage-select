@@ -68,9 +68,8 @@ struct PlacedRead {
     records: Vec<PlacedFile>,
     /// For a Job, its pools for the folder's Root: its readers, and the Host's hash workers.
     pools: Option<crate::ceilings::JobPools>,
-    /// Those of `files` that are CHDs, and how chdman reads them.
+    /// Those of `files` that are CHDs.
     chds: Vec<stage_select_engine::PlacedChd>,
-    chd: stage_select_engine::ChdAudit,
 }
 
 /// The payload reads recorded for a Source Set, as an Audit of it reuses and records them.
@@ -1148,21 +1147,6 @@ impl Store {
     /// pools of each folder's Root for the Job `job`, if it runs in one.
     fn placed_reads(&self, set: i64, job: Option<i64>) -> Result<Vec<PlacedRead>> {
         let chds = self.read(|c| crate::placements::placed_chds_of(c, set))?;
-        // chdman, found as a Build finds it, only for an Audit that has a CHD to read.
-        let chdman = match chds.is_empty() {
-            true => Err("no placed game is a CHD".to_owned()),
-            false => {
-                let threads = self.chdman_threads()?;
-                let tally =
-                    job.map_or_else(Default::default, |job| self.meter.job(job).tally(None));
-                self.chdman_with(threads, tally)
-            }
-        };
-        let chd = stage_select_engine::ChdAudit {
-            chdman,
-            limits: self.settings()?.chd_limits(),
-            tmp: self.dir().join(crate::TMP),
-        };
         let mut records: HashMap<i64, Vec<PlacedFile>> = HashMap::new();
         for file in self.read(|c| crate::placements::placed_files_of(c, set))? {
             records.entry(file.library_folder).or_default().push(file);
@@ -1192,7 +1176,6 @@ impl Store {
                     records: records.remove(&folder).unwrap_or_default(),
                     pools,
                     chds,
-                    chd: chd.clone(),
                 })
             })
             .collect()
@@ -1283,7 +1266,6 @@ impl Store {
                     self.meter.job(job).tally(Some(&p.resolved.root))
                 }),
                 chds: p.chds.clone(),
-                chd: p.chd.clone(),
             })
             .collect();
         #[cfg_attr(not(feature = "test-seams"), allow(unused_mut))]

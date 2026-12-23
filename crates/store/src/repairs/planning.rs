@@ -1479,10 +1479,10 @@ fn released_note(game: &str, r: &Released) -> String {
     let (chd, release) = (&r.chd, &r.release);
     let found = match r.freed {
         Freed::Damaged if !r.proven => format!(
-            "{chd} is the only copy of {game}, and the audit couldn't read it: chdman couldn't extract it. A damaged CHD \
-             does that, but so does chdman missing or stopped, or too little free space, so it is left as it is unless \
-             you choose otherwise. Audit it fully again once chdman can run; if it still can't be read, choose to set \
-             it aside."
+            "{chd} is the only copy of {game}, and the audit couldn't read every track of it. A damaged CHD does \
+             that, but so does a file that can't be read for another reason, such as its permissions or a failing \
+             disk, so it is left as it is unless you choose otherwise. Audit it fully again once that is put right; if \
+             it still can't be read, choose to set it aside."
         ),
         Freed::Damaged => format!("{chd} is the only copy of {game}, and it didn't verify."),
         Freed::Healthy if !r.proven => format!(

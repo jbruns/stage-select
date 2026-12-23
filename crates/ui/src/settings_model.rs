@@ -497,8 +497,8 @@ pub fn romm_releases(
 /// The most a 7z's header may take while it is read, beside its dictionary.
 const HEADER_MIB: u64 = 24;
 
-/// What one chdman run is estimated to take as it makes or extracts a CHD: not measured (`docs/memory.md`). A Disk's
-/// read runs no chdman (ADR 0035).
+/// What one chdman run is estimated to take as it makes a CHD: not measured (`docs/memory.md`). No read of a
+/// CHD runs chdman (ADR 0035).
 const CHDMAN_MIB: u64 = 145;
 
 /// What the archive workers may cost in memory with `draft`'s largest dictionary: about the archive workers Ceiling
@@ -528,11 +528,11 @@ pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
     let each = if sevenz >= CHDMAN_MIB {
         format!(
             "({mib} MiB + {HEADER_MIB} MiB for its header) for a 7z, more than the {CHDMAN_MIB} MiB estimated, \
-             not measured, for chdman making or extracting a CHD"
+             not measured, for chdman making a CHD"
         )
     } else {
         format!(
-            "{CHDMAN_MIB} MiB, estimated and not measured, for chdman making or extracting a CHD, more than a 7z's \
+            "{CHDMAN_MIB} MiB, estimated and not measured, for chdman making a CHD, more than a 7z's \
              {mib} MiB + {HEADER_MIB} MiB"
         )
     };
@@ -953,7 +953,7 @@ mod tests {
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
                 "Up to about 304 MiB of memory: 2 archive workers × (128 MiB + 24 MiB for its header) for a 7z, more \
-                 than the 145 MiB estimated, not measured, for chdman making or extracting a CHD."
+                 than the 145 MiB estimated, not measured, for chdman making a CHD."
             )
         );
         draft
@@ -964,7 +964,7 @@ mod tests {
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
                 "Up to about 8.2 GiB of memory: 8 archive workers × (1024 MiB + 24 MiB for its header) for a 7z, \
-                 more than the 145 MiB estimated, not measured, for chdman making or extracting a CHD."
+                 more than the 145 MiB estimated, not measured, for chdman making a CHD."
             )
         );
         // Below a chdman run's estimate, the dictionary no longer sets it.
@@ -973,7 +973,7 @@ mod tests {
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
                 "Up to about 1.1 GiB of memory: 8 archive workers × 145 MiB, estimated and not measured, for chdman \
-                 making or extracting a CHD, more than a 7z's 64 MiB + 24 MiB."
+                 making a CHD, more than a 7z's 64 MiB + 24 MiB."
             )
         );
         draft.max_dictionary_mib = "lots".into();

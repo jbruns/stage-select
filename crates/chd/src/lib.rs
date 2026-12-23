@@ -13,7 +13,11 @@
 //!
 //! A read is two halves, so that a caller can run them on two threads: a [`Walker`] reads the map and each hunk's
 //! stored bytes, and a [`Digester`] expands each hunk, checks its CRC and hashes it. [`verify`] runs both on one.
+//!
+//! A CD's, a GD-ROM's or a DVD's tracks are taken from the expanded hunks as they come, as [`cd`] says: what chdman's
+//! `extractcd` or `extractdvd` would write, without a file written.
 
+pub mod cd;
 mod codecs;
 mod crc16;
 mod header;
