@@ -3,6 +3,9 @@
 //! and gives it back when its [`Permit`] drops, so a smaller pool holds back the next file and stops nothing under
 //! way.
 //!
+//! A permit may also be lent ([`Pool::try_lend`]): taken only when one is free and nobody waits, and counted apart, so
+//! that a worker that wants one sees the pool as having room and waits for it to come back.
+//!
 //! Taking a free permit while nobody waits is one compare-and-swap; nothing locks. Once anybody waits, workers queue
 //! in order of arrival, so a Job that gives back a permit and asks again at once can't keep it from another Job that
 //! waited first. A permit is given back on drop, so a worker that panics or returns early gives it back too.
@@ -20,6 +23,8 @@ const RECHECK: Duration = Duration::from_millis(50);
 pub struct Pool {
     limit: AtomicUsize,
     inside: AtomicUsize,
+    /// How many of those inside are lent.
+    lent: AtomicUsize,
     /// How many wait in `queue`, read without its lock.
     waiting: AtomicUsize,
     queue: Mutex<Queue>,
@@ -44,6 +49,18 @@ impl Drop for Permit<'_> {
     }
 }
 
+/// A permit lent by [`Pool::try_lend`], given back when dropped.
+#[derive(Debug)]
+#[must_use = "a permit is given back as soon as it drops"]
+pub struct Lent<'p>(Permit<'p>);
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        // Counted as lent no longer, then given back as it drops.
+        self.0.0.lent.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// A [`Permit`] that holds its pool, for a guard that can't borrow it.
 #[derive(Debug)]
 #[must_use = "a permit is given back as soon as it drops"]
@@ -61,6 +78,7 @@ impl Pool {
         Pool {
             limit: AtomicUsize::new(limit.max(1)),
             inside: AtomicUsize::new(0),
+            lent: AtomicUsize::new(0),
             waiting: AtomicUsize::new(0),
             queue: Mutex::default(),
             freed: Condvar::new(),
@@ -84,6 +102,16 @@ impl Pool {
     /// How many permits are taken now.
     pub fn taken(&self) -> usize {
         self.inside.load(Ordering::SeqCst)
+    }
+
+    /// How many of the permits taken are lent ([`Pool::try_lend`]).
+    pub fn lent(&self) -> usize {
+        self.lent.load(Ordering::SeqCst)
+    }
+
+    /// Whether a worker that isn't lent one could take a permit now, or would wait only for those lent to come back.
+    pub fn has_room(&self) -> bool {
+        self.taken().saturating_sub(self.lent()) < self.limit()
     }
 
     /// How many workers wait for a permit now.
@@ -123,6 +151,16 @@ impl Pool {
             0 => self.try_take(),
             _ => None,
         }
+    }
+
+    /// Lends a permit if one is free and nobody waits for one, without waiting: for a worker that helps another with
+    /// a permit nobody is using (#517). It is counted as lent until it drops, so that [`Pool::has_room`] leaves it
+    /// out, and a worker that wants one waits for it rather than look elsewhere; then none is lent until that worker
+    /// is in.
+    pub fn try_lend(&self) -> Option<Lent<'_>> {
+        let permit = self.try_enter()?;
+        self.lent.fetch_add(1, Ordering::SeqCst);
+        Some(Lent(permit))
     }
 
     /// Waits for a permit of the pool `pool` and takes it.
@@ -239,6 +277,40 @@ mod tests {
             assert!(Instant::now() < deadline, "{n} never waited");
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn a_permit_is_lent_only_when_one_is_free_and_nobody_waits_and_a_worker_that_wants_one_waits_for_it()
+     {
+        bounded(|| {
+            let pool = Pool::new(2);
+            let own = pool.enter();
+            let lent = pool.try_lend().expect("one is free");
+            assert_eq!((pool.taken(), pool.lent()), (2, 1));
+            assert!(pool.try_lend().is_none(), "none is free");
+            // Room for a worker that isn't lent one: it waits for the lent one to come back.
+            assert!(pool.has_room());
+            std::thread::scope(|s| {
+                let waiter = s.spawn(|| pool.enter());
+                until_waiting(&pool, 1);
+                drop(lent);
+                let theirs = waiter.join().unwrap();
+                assert_eq!((pool.taken(), pool.lent()), (2, 0));
+                assert!(!pool.has_room());
+                drop(theirs);
+            });
+            // One free, but a worker waits for it: it isn't lent.
+            pool.set_limit(1);
+            std::thread::scope(|s| {
+                let waiter = s.spawn(|| pool.enter());
+                until_waiting(&pool, 1);
+                pool.set_limit(2);
+                assert!(pool.try_lend().is_none(), "a worker waits");
+                drop(waiter.join().unwrap());
+            });
+            drop(own);
+            assert_eq!((pool.taken(), pool.lent()), (0, 0));
+        });
     }
 
     #[test]

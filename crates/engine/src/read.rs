@@ -9,11 +9,15 @@
 //!
 //! A reader holds its permit while it waits for a hash worker; a hash worker takes its permit only once it has a
 //! payload, and then waits only for that payload's reader, which already holds its own. So no worker holding a hash
-//! worker permit ever waits for a reader permit, and Jobs sharing both pools can't deadlock. Jobs that read a Root
-//! without this pipeline take the same Root's permits through their [`Tally`] (see [`crate::meter`]), one at a time.
+//! worker permit ever waits for a reader permit, and Jobs sharing both pools can't deadlock. A large Disk's helpers
+//! hold only permits lent to them, which nobody was using and nobody waited for, and wait for nothing while they hold
+//! one; their hash worker waits only for them and its reader. Jobs that read a Root without this pipeline take the
+//! same Root's permits through their [`Tally`] (see [`crate::meter`]), one at a time.
 //!
 //! A Disk's CHD is read like any payload (ADR 0035): its reader walks the CHD's map and reads each hunk's stored bytes,
-//! and hands them to a hash worker, which expands each hunk, checks its CRC and hashes it. No other program runs.
+//! and hands them to a hash worker, which expands each hunk, checks its CRC and hashes it. No other program runs. A
+//! large Disk whose hunks are mostly compressed has them expanded ahead on hash worker permits nobody is using, and its
+//! hash worker hashes them in turn (see [`in_order`]).
 //!
 //! A file to be hashed whole as well as by its payloads, a Placed file whose SHA-256 is not on record, is read once
 //! ([`Teed`]) and handed to one hash worker for the whole of it, stored bytes and payloads alike: a reader that held
@@ -24,18 +28,19 @@
 //! written, and no other program runs.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvError, SyncSender, sync_channel};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use sha2::Digest;
 
 use crate::meter::{JobMeter, ReaderPermit, Reading, Switched, Tally};
 use crate::payload::{Checksums, Hasher};
-use crate::pool::Pool;
+use crate::pool::{Lent, Pool};
 use crate::{
     AuditEvidence, FileStamp, HeaderRule, PayloadRead, PayloadReads, Progress, WholeFile, Workers,
 };
@@ -212,20 +217,23 @@ enum HashJob {
     },
     /// A Disk's CHD: each hunk's work, in order, in batches, to expand, check and hash with `digester`, counting the
     /// bytes hashed in `tally`; and where to send its raw SHA-1, or why there is none. `started` is dropped once the
-    /// hash worker holds its permit, and its reader reads no hunk until then.
+    /// hash worker holds its permit, and its reader reads no hunk until then. `split` says whether it is large enough
+    /// to expand its batches ahead on permits nobody is using ([`in_order`]).
     Disk {
         work: Receiver<Vec<stage_select_chd::Work>>,
         digester: Box<stage_select_chd::Digester>,
+        split: bool,
         tally: Tally,
         started: SyncSender<()>,
         done: SyncSender<Result<[u8; 20], stage_select_chd::Failure>>,
     },
     /// A placed CHD's tracks: each hunk's work, as for a Disk, its bytes taken as `tracks` says and each track hashed
     /// under the Header Rule `header`; and where to send each track's checksums, in order, or why there are none.
-    /// `started` is as for a Disk.
+    /// `started` and `split` are as for a Disk.
     Tracks {
         work: Receiver<Vec<stage_select_chd::Work>>,
         digester: Box<stage_select_chd::Digester>,
+        split: bool,
         tracks: stage_select_chd::cd::Tracks,
         header: Option<HeaderRule>,
         tally: Tally,
@@ -255,6 +263,20 @@ const BATCH_HUNKS: usize = 256;
 /// The most stored bytes in a batch, past which it is handed over whatever its count: a batch holds less than this and
 /// one hunk's stored bytes, however large a hunk.
 const BATCH_BYTES: usize = 256 << 10;
+
+/// The most bytes a batch's compressed hunks expand to, past which it is handed over whatever its count: so a batch
+/// expanded ahead ([`in_order`]) holds less than this and one hunk, however well its hunks compress (#517).
+const BATCH_EXPANDS_TO: usize = 1 << 20;
+
+/// The smallest Disk, by its logical size, whose batches are expanded ahead on hash worker permits nobody is using
+/// (#517). At the 40 to 45 MB a second one hash worker expands a laserdisc or a dense hard disk on the Host, a Disk of
+/// this size takes at least 12 seconds, and the largest take 17 minutes; a smaller one is done in seconds whatever
+/// helps it, while the next Disk keeps its hash worker busy. A CD's 650 to 870 MB, and a GD-ROM's, are above it.
+const SPLIT_FROM: u64 = 512 << 20;
+
+/// The most batches of a Disk held at once ahead of the one its hash worker hashes, each on a permit lent to it
+/// ([`in_order`]): one hash worker hashes several hundred MB a second, as many as these expand.
+const AHEAD_MOST: usize = 8;
 
 /// Hands a payload to a free hash worker, waiting for one: false if none is running.
 type Hand<'h> = &'h dyn Fn(HashJob) -> bool;
@@ -338,8 +360,10 @@ struct Crew<'a> {
 }
 
 impl<'a> Crew<'a> {
+    /// Whether `pool` has room for another worker, counting permits lent to a Disk's helpers as room: they come back
+    /// within a batch to a worker that waits for one ([`in_order`]).
     fn has_room(pool: &Pool) -> bool {
-        pool.taken() < pool.limit()
+        pool.has_room()
     }
 
     /// Starts a thread running `f`, unless the system can't create it.
@@ -541,18 +565,21 @@ impl<'a> Crew<'a> {
                 HashJob::Disk {
                     work,
                     digester,
+                    split,
                     tally,
                     started,
                     done,
                 } => {
                     drop(started);
-                    let digested = digest(work, *digester, &tally);
+                    let hashers = split.then_some(self.pools.hashers);
+                    let digested = digest(work, *digester, hashers, &tally);
                     free();
                     let _ = done.send(digested);
                 }
                 HashJob::Tracks {
                     work,
                     digester,
+                    split,
                     tracks,
                     header,
                     tally,
@@ -560,7 +587,8 @@ impl<'a> Crew<'a> {
                     done,
                 } => {
                     drop(started);
-                    let hashed = hash_tracks(work, *digester, tracks, header, &tally);
+                    let hashers = split.then_some(self.pools.hashers);
+                    let hashed = hash_tracks(work, *digester, tracks, header, hashers, &tally);
                     free();
                     let _ = done.send(hashed);
                 }
@@ -910,6 +938,7 @@ fn read_hunks(file: &File, how: How, jobs: Hand) -> Result<String, crate::chd::U
     let handed = jobs(HashJob::Disk {
         work: work_rx,
         digester,
+        split: header.logical_bytes >= SPLIT_FROM,
         tally: how.tally.clone(),
         started: started_tx,
         done: done_tx,
@@ -920,7 +949,7 @@ fn read_hunks(file: &File, how: How, jobs: Hand) -> Result<String, crate::chd::U
     // Disconnected once the hash worker has its permit, or has stopped, which the walk then hears.
     let _ = started.recv();
     let mut walker = stage_select_chd::Walker::new(&source, &header).map_err(unverified)?;
-    let walked = hand_hunks(&mut walker, &work, how);
+    let walked = hand_hunks(&mut walker, &work, header.hunk_bytes as usize, how);
     drop(work);
     let digested = done
         .recv()
@@ -933,32 +962,287 @@ fn read_hunks(file: &File, how: How, jobs: Hand) -> Result<String, crate::chd::U
 }
 
 /// Expands, checks and hashes each hunk's `work` with `digester`, as a hash worker does for a Disk's reader, counting
-/// the bytes hashed in `tally`. Returns its raw SHA-1, or why there is none: once a hunk fails, the rest are dropped,
-/// which stops its reader.
+/// the bytes hashed in `tally`, with batches expanded ahead on the permits `hashers` lends ([`in_order`]). Returns its
+/// raw SHA-1, or why there is none: once a hunk fails, the rest are dropped, which stops its reader.
 fn digest(
     work: Receiver<Vec<stage_select_chd::Work>>,
     mut digester: stage_select_chd::Digester,
+    hashers: Option<&Pool>,
     tally: &Tally,
 ) -> Result<[u8; 20], stage_select_chd::Failure> {
-    for batch in work {
-        let mut hashed = 0;
-        for hunk in batch {
-            hashed += digester.digest(hunk)?;
-        }
-        tally.hashed(hashed);
-    }
+    in_order(
+        work,
+        &mut digester,
+        hashers,
+        tally,
+        &mut |digester, batch| {
+            let mut hashed = 0;
+            for hunk in batch {
+                hashed += digester.digest(hunk)?;
+            }
+            tally.hashed(hashed);
+            Ok(())
+        },
+    )?;
     Ok(digester.finish())
+}
+
+/// What a Disk's hash worker does with one batch, in turn: digests it with the Disk's digester.
+type Each<'e> = &'e mut dyn FnMut(
+    &mut stage_select_chd::Digester,
+    Vec<stage_select_chd::Work>,
+) -> Result<(), stage_select_chd::Failure>;
+
+/// Gives `each` every batch of a Disk's hunks from `work`, in turn, to digest with `digester`, until one fails, the
+/// reader stops or the Job is cancelled, as `tally` says.
+///
+/// With `hashers`, the pool of the hash worker running this, a Disk large enough ([`SPLIT_FROM`]) has its hunks
+/// expanded on several threads (#517). A batch most of whose hunks are compressed is expanded ahead by a helper, on a
+/// permit `hashers` lends ([`Pool::try_lend`]): only one nobody is using and nobody waits for, never waited for, and
+/// given back once its batch is hashed, so the Pace reaches it at the next batch. A batch no permit is free for is the
+/// hash worker's own, and no more are taken until it is digested; so with none free, the read is the hash worker's
+/// alone, as a smaller Disk's is. The hash worker hashes every batch in turn, whoever expanded it, and expands one
+/// ahead itself rather than wait for a helper. At most [`AHEAD_MOST`] batches are held.
+///
+/// Each batch holds at most [`BATCH_EXPANDS_TO`] and one hunk expanded, so each lent permit holds about that, a batch's
+/// stored bytes and a helper's codecs: see `docs/memory.md`. A helper waits for nothing but a batch, and holds nothing
+/// once none is waiting, so no permit it holds waits on a reader or another permit.
+fn in_order(
+    work: Receiver<Vec<stage_select_chd::Work>>,
+    digester: &mut stage_select_chd::Digester,
+    hashers: Option<&Pool>,
+    tally: &Tally,
+    each: Each,
+) -> Result<(), stage_select_chd::Failure> {
+    use stage_select_chd::Failure;
+    let Some(hashers) = hashers else {
+        for batch in work {
+            each(digester, batch)?;
+        }
+        return Ok(());
+    };
+    let job = tally.job();
+    let cancelled = || job.is_some_and(JobMeter::cancelled);
+    let window = Mutex::new(Window {
+        batches: VecDeque::new(),
+        first: 0,
+        helpers: 0,
+        stop: false,
+    });
+    let expanded = Condvar::new();
+    std::thread::scope(|s| {
+        let helper = |mut expander: stage_select_chd::Expander| {
+            let (window, expanded) = (&window, &expanded);
+            move || help(window, expanded, &mut expander)
+        };
+        let ran = (|| -> Result<(), Failure> {
+            let mut open = true;
+            loop {
+                if cancelled() {
+                    return Err(Failure::Cancelled);
+                }
+                let mut w = lock(&window);
+                // The next batch in turn, when it is ready, or the hash worker's own.
+                let ready = match w.batches.front() {
+                    Some(Ahead {
+                        state: State::Expanded(_),
+                        ..
+                    })
+                    | Some(Ahead {
+                        state: State::Waiting(_),
+                        lent: None,
+                    }) => true,
+                    // A helper panicked: the scope says so as it ends.
+                    Some(Ahead {
+                        state: State::Lost, ..
+                    }) => return Err(Failure::Cancelled),
+                    _ => false,
+                };
+                if ready {
+                    let ahead = w.batches.pop_front().expect("a batch is first");
+                    w.first += 1;
+                    drop(w);
+                    let (State::Expanded(batch) | State::Waiting(batch)) = ahead.state else {
+                        unreachable!("only a ready batch is taken")
+                    };
+                    each(digester, batch)?;
+                    // Its permit, if lent, is given back now that its batch is hashed.
+                    drop(ahead.lent);
+                    continue;
+                }
+                let own = w.batches.iter().any(|a| a.lent.is_none());
+                if open && w.batches.len() < AHEAD_MOST && !own {
+                    drop(w);
+                    let Ok(batch) = work.recv() else {
+                        open = false;
+                        continue;
+                    };
+                    let compressed = batch.iter().filter(|h| h.is_compressed()).count();
+                    let lent = (2 * compressed > batch.len())
+                        .then(|| hashers.try_lend())
+                        .flatten()
+                        .map(|permit| (job.map(JobMeter::hashing), permit));
+                    let mut w = lock(&window);
+                    let help = lent.is_some();
+                    w.batches.push_back(Ahead {
+                        state: State::Waiting(batch),
+                        lent,
+                    });
+                    // A helper for each lent batch not yet expanded.
+                    let undone = (w.batches.iter())
+                        .filter(|a| a.lent.is_some() && !matches!(a.state, State::Expanded(_)))
+                        .count();
+                    if help && w.helpers < undone {
+                        w.helpers += 1;
+                        drop(w);
+                        let started = std::thread::Builder::new()
+                            .spawn_scoped(s, helper(digester.expander()));
+                        // Without it, the hash worker expands the batch itself.
+                        if started.is_err() {
+                            lock(&window).helpers -= 1;
+                        }
+                    }
+                    continue;
+                }
+                // Rather than wait, it expands the first batch nobody has taken.
+                if let Some(i) =
+                    (w.batches.iter()).position(|a| matches!(a.state, State::Waiting(_)))
+                {
+                    let State::Waiting(mut batch) =
+                        std::mem::replace(&mut w.batches[i].state, State::Expanding)
+                    else {
+                        unreachable!("it was waiting")
+                    };
+                    let at = w.first + i as u64;
+                    drop(w);
+                    for hunk in &mut batch {
+                        digester.expand_ahead(hunk);
+                    }
+                    let mut w = lock(&window);
+                    let i = (at - w.first) as usize;
+                    w.batches[i].state = State::Expanded(batch);
+                    continue;
+                }
+                if w.batches.is_empty() && !open {
+                    return Ok(());
+                }
+                // Waits for a helper to finish a batch.
+                drop(expanded.wait(w).unwrap_or_else(PoisonError::into_inner));
+            }
+        })();
+        // Helpers stop at their next batch, and the permits of batches not hashed are given back.
+        let mut w = lock(&window);
+        w.stop = true;
+        w.batches.clear();
+        ran
+    })
+}
+
+/// The batches of a Disk held ahead of its hash worker ([`in_order`]), shared with its helpers.
+struct Window<'p> {
+    /// In turn, the next to hash first.
+    batches: VecDeque<Ahead<'p>>,
+    /// The place in turn of the first of `batches`.
+    first: u64,
+    /// Helpers running.
+    helpers: usize,
+    /// Set when the hash worker is done: no helper takes another batch.
+    stop: bool,
+}
+
+/// One batch held ahead of its hash worker.
+struct Ahead<'p> {
+    state: State,
+    /// The permit lent for it, and its count at work, given back once it is hashed; none for the hash worker's own.
+    lent: Option<(Option<crate::meter::Active<'p>>, Lent<'p>)>,
+}
+
+enum State {
+    /// Nobody has taken it yet.
+    Waiting(Vec<stage_select_chd::Work>),
+    /// Being expanded.
+    Expanding,
+    /// Expanded, ready to hash.
+    Expanded(Vec<stage_select_chd::Work>),
+    /// Its helper panicked.
+    Lost,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A helper of a Disk's hash worker ([`in_order`]): expands each lent batch of `window` nobody has taken, with
+/// `expander`, the first first, telling `expanded` as each is done, until none is waiting or the hash worker is done.
+fn help(window: &Mutex<Window>, expanded: &Condvar, expander: &mut stage_select_chd::Expander) {
+    /// Marks the batch at `at` lost if its helper panics, so its hash worker doesn't wait for it.
+    struct Taken<'w, 'p> {
+        window: &'w Mutex<Window<'p>>,
+        expanded: &'w Condvar,
+        at: Option<u64>,
+    }
+    impl Drop for Taken<'_, '_> {
+        fn drop(&mut self) {
+            if let Some(at) = self.at {
+                let mut w = lock(self.window);
+                if let Some(ahead) = at
+                    .checked_sub(w.first)
+                    .and_then(|i| w.batches.get_mut(i as usize))
+                {
+                    ahead.state = State::Lost;
+                }
+                self.expanded.notify_all();
+            }
+        }
+    }
+    loop {
+        let mut w = lock(window);
+        let next = (w.batches.iter())
+            .position(|a| a.lent.is_some() && matches!(a.state, State::Waiting(_)));
+        let (Some(i), false) = (next, w.stop) else {
+            w.helpers -= 1;
+            return;
+        };
+        let State::Waiting(mut batch) =
+            std::mem::replace(&mut w.batches[i].state, State::Expanding)
+        else {
+            unreachable!("it was waiting")
+        };
+        let at = w.first + i as u64;
+        drop(w);
+        let mut taken = Taken {
+            window,
+            expanded,
+            at: Some(at),
+        };
+        for hunk in &mut batch {
+            expander.expand(hunk);
+        }
+        taken.at = None;
+        let mut w = lock(window);
+        // Gone if the hash worker is done.
+        if let Some(ahead) = at
+            .checked_sub(w.first)
+            .and_then(|i| w.batches.get_mut(i as usize))
+        {
+            ahead.state = State::Expanded(batch);
+        }
+        drop(w);
+        expanded.notify_all();
+    }
 }
 
 /// Reads each hunk's stored bytes with `walker`, in order, and hands them to its hash worker through `work` in batches,
 /// until every hunk is handed over, the hash worker stops, which it does once a hunk fails, or the Job is cancelled.
+/// Its hunks are of `hunk_bytes`.
 fn hand_hunks<S: stage_select_chd::Source>(
     walker: &mut stage_select_chd::Walker<'_, S>,
     work: &SyncSender<Vec<stage_select_chd::Work>>,
+    hunk_bytes: usize,
     how: How,
 ) -> Result<(), stage_select_chd::Failure> {
     let cancelled = || how.tally.job().is_some_and(JobMeter::cancelled);
-    let (mut batch, mut bytes) = (Vec::with_capacity(BATCH_HUNKS), 0);
+    let (mut batch, mut bytes, mut expands_to) = (Vec::with_capacity(BATCH_HUNKS), 0, 0);
     loop {
         if cancelled() {
             return Err(stage_select_chd::Failure::Cancelled);
@@ -967,10 +1251,17 @@ fn hand_hunks<S: stage_select_chd::Source>(
         let last = next.is_none();
         if let Some(hunk) = next {
             bytes += hunk.stored_bytes();
+            if hunk.is_compressed() {
+                expands_to += hunk_bytes;
+            }
             batch.push(hunk);
         }
-        if (last && !batch.is_empty()) || batch.len() == BATCH_HUNKS || bytes >= BATCH_BYTES {
-            bytes = 0;
+        if (last && !batch.is_empty())
+            || batch.len() == BATCH_HUNKS
+            || bytes >= BATCH_BYTES
+            || expands_to >= BATCH_EXPANDS_TO
+        {
+            (bytes, expands_to) = (0, 0);
             let full = std::mem::replace(&mut batch, Vec::with_capacity(BATCH_HUNKS));
             // A hash worker that stopped sends why.
             if work.send(full).is_err() {
@@ -983,18 +1274,20 @@ fn hand_hunks<S: stage_select_chd::Source>(
     }
 }
 
-/// Expands and checks each hunk's `work` with `digester`, as [`digest`] does, and hashes each track `tracks` takes from
-/// them under the Header Rule `header`, counting the bytes expanded in `tally`. Returns each track's checksums, in
+/// Expands and checks each hunk's `work` with `digester`, as [`digest`] does, with batches expanded ahead on the permits
+/// `pool` lends, and hashes each track `tracks` takes from them under the Header Rule `header`, counting the bytes
+/// expanded in `tally`. Returns each track's checksums, in
 /// order, or why there are none: once a hunk fails, the rest are dropped, which stops its reader.
 fn hash_tracks(
     work: Receiver<Vec<stage_select_chd::Work>>,
     mut digester: stage_select_chd::Digester,
     mut tracks: stage_select_chd::cd::Tracks,
     header: Option<HeaderRule>,
+    pool: Option<&Pool>,
     tally: &Tally,
 ) -> Result<Vec<Checksums>, stage_select_chd::Failure> {
     let mut hashers: Vec<Hasher> = Vec::new();
-    for batch in work {
+    in_order(work, &mut digester, pool, tally, &mut |digester, batch| {
         let mut expanded = 0;
         for hunk in batch {
             let bytes = digester.expand(hunk)?;
@@ -1008,7 +1301,8 @@ fn hash_tracks(
             })?;
         }
         tally.hashed(expanded);
-    }
+        Ok(())
+    })?;
     let count = tracks.count();
     tracks.finish()?;
     hashers.resize_with(count, || Hasher::with_header(header));
@@ -1171,6 +1465,7 @@ fn read_tracks(
         let handed = jobs(HashJob::Tracks {
             work: work_rx,
             digester,
+            split: header.logical_bytes >= SPLIT_FROM,
             tracks,
             header: how.header,
             tally: how.tally.clone(),
@@ -1182,7 +1477,7 @@ fn read_tracks(
         }
         let _ = started.recv();
         let mut walker = stage_select_chd::Walker::new(&source, &header).map_err(failed)?;
-        let walked = hand_hunks(&mut walker, &work, how);
+        let walked = hand_hunks(&mut walker, &work, header.hunk_bytes as usize, how);
         drop(work);
         let hashed = done.recv().map_err(|_| WORKER_STOPPED.to_owned())?;
         let sums = first_failure(walked, hashed).map_err(failed)?;
@@ -2153,5 +2448,244 @@ mod tests {
         assert_eq!(sums.header, Some(16));
         assert_eq!(sums.size, rom.len() as u64);
         assert_eq!(sums.crc, format!("{:08x}", crc32fast::hash(&rom)));
+    }
+
+    /// The hunk size of [`deflated`]'s CHDs: 16 compressed hunks to a batch.
+    const SPLIT_HUNK: u32 = 64 << 10;
+
+    /// A CHD of `hunks` hunks of [`SPLIT_HUNK`], as `hunk` gives each: deflated, stored as it is, or the same as an
+    /// earlier one. Returns its path.
+    fn deflated(
+        dir: &Path,
+        hunks: u64,
+        hunk: impl Fn(u64) -> stage_select_test_fixtures::chd::V5Hunk,
+    ) -> PathBuf {
+        let path = dir.join(format!("{hunks}.chd"));
+        let chd = stage_select_test_fixtures::chd::v5_references(hunks, SPLIT_HUNK, hunk);
+        std::fs::write(&path, chd).unwrap();
+        path
+    }
+
+    /// Text that deflates, distinct for each hunk `h`.
+    fn text(h: u64) -> stage_select_test_fixtures::chd::V5Hunk {
+        let bytes = format!("hunk {h} of a disk read on several threads ")
+            .into_bytes()
+            .into_iter()
+            .cycle()
+            .take(SPLIT_HUNK as usize)
+            .collect();
+        stage_select_test_fixtures::chd::V5Hunk::Deflated(bytes)
+    }
+
+    /// Reads the CHD at `path` as a Disk's reader and hash worker do, the hash worker holding a permit of `hashers`
+    /// and the Disk large enough to split. `sent` is told how many batches were handed over before each is, as the
+    /// reader hands it. Returns its raw SHA-1, or why there is none.
+    fn split_read(
+        path: &Path,
+        hashers: &Pool,
+        tally: &Tally,
+        sent: &mut dyn FnMut(usize),
+    ) -> Result<[u8; 20], stage_select_chd::Failure> {
+        let file = File::open(path).unwrap();
+        let header = stage_select_chd::read_header(&file).unwrap();
+        let digester = stage_select_chd::Digester::new(&header).unwrap();
+        let (work, work_rx) = sync_channel(BATCHES_IN_FLIGHT);
+        std::thread::scope(|s| {
+            let hashing = s.spawn(|| {
+                let _own = hashers.enter();
+                digest(work_rx, digester, Some(hashers), tally)
+            });
+            let mut walker = stage_select_chd::Walker::new(&file, &header).unwrap();
+            let (mut batch, mut expands_to, mut n) = (Vec::new(), 0, 0);
+            loop {
+                let next = walker.next().unwrap();
+                let last = next.is_none();
+                if let Some(hunk) = next {
+                    expands_to += usize::from(hunk.is_compressed()) * header.hunk_bytes as usize;
+                    batch.push(hunk);
+                }
+                if (last && !batch.is_empty())
+                    || batch.len() == BATCH_HUNKS
+                    || expands_to >= BATCH_EXPANDS_TO
+                {
+                    expands_to = 0;
+                    sent(n);
+                    n += 1;
+                    if work.send(std::mem::take(&mut batch)).is_err() {
+                        break;
+                    }
+                }
+                if last {
+                    break;
+                }
+            }
+            drop(work);
+            hashing.join().unwrap()
+        })
+    }
+
+    /// The raw SHA-1 the CHD at `path` records.
+    fn raw_sha1(path: &Path) -> [u8; 20] {
+        stage_select_chd::read_header(&File::open(path).unwrap())
+            .unwrap()
+            .raw_sha1
+    }
+
+    #[test]
+    fn a_large_disks_compressed_batches_are_expanded_on_free_hash_worker_permits_and_hash_as_on_one()
+     {
+        bounded(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = deflated(dir.path(), 400, |h| match h % 50 {
+                7 => stage_select_test_fixtures::chd::V5Hunk::Stored(
+                    stage_select_test_fixtures::chd::noise(h, SPLIT_HUNK as usize),
+                ),
+                9 => stage_select_test_fixtures::chd::V5Hunk::SameAs(h - 2),
+                _ => text(h),
+            });
+            let hashers = Pool::new(6);
+
+            let raw = split_read(&path, &hashers, &Tally::default(), &mut |_| {});
+
+            assert_eq!(raw.unwrap(), raw_sha1(&path));
+            assert!(hashers.most_at_once() > 1, "permits were lent");
+            assert_eq!((hashers.taken(), hashers.lent()), (0, 0), "each given back");
+        });
+    }
+
+    #[test]
+    fn with_no_hash_worker_permit_free_a_large_disk_is_its_hash_workers_alone() {
+        bounded(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = deflated(dir.path(), 200, text);
+            let hashers = Pool::new(1);
+
+            let raw = split_read(&path, &hashers, &Tally::default(), &mut |_| {});
+
+            assert_eq!(raw.unwrap(), raw_sha1(&path));
+            assert_eq!(hashers.most_at_once(), 1);
+        });
+    }
+
+    #[test]
+    fn a_batch_of_hunks_mostly_not_compressed_is_never_expanded_ahead() {
+        bounded(|| {
+            let dir = tempfile::tempdir().unwrap();
+            // Stored as they are, and references, as a sparse hard disk's are.
+            let path = deflated(dir.path(), 400, |h| match h {
+                h if h < 4 => stage_select_test_fixtures::chd::V5Hunk::Stored(
+                    stage_select_test_fixtures::chd::noise(h, SPLIT_HUNK as usize),
+                ),
+                h if h % 8 == 0 => text(h),
+                h => stage_select_test_fixtures::chd::V5Hunk::SameAs(h % 4),
+            });
+            let hashers = Pool::new(6);
+
+            let raw = split_read(&path, &hashers, &Tally::default(), &mut |_| {});
+
+            assert_eq!(raw.unwrap(), raw_sha1(&path));
+            assert_eq!(hashers.most_at_once(), 1);
+        });
+    }
+
+    #[test]
+    fn a_change_of_pace_reaches_a_split_disk_at_its_next_batch() {
+        bounded(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = deflated(dir.path(), 640, text);
+            let hashers = Pool::new(1);
+            let (raised_at, lowered_at) = (4, 16);
+            let mut most_before_raise = 0;
+            let mut taken_once_lowered = Vec::new();
+
+            let raw = split_read(&path, &hashers, &Tally::default(), &mut |n| {
+                if n < raised_at {
+                    most_before_raise = hashers.most_at_once();
+                }
+                if n == raised_at {
+                    hashers.set_limit(4);
+                }
+                if n == lowered_at {
+                    hashers.set_limit(1);
+                }
+                // A batch is taken only once fewer than AHEAD_MOST are held, so those lent before the Pace dropped
+                // are hashed, and their permits given back, by then.
+                if n > lowered_at + AHEAD_MOST {
+                    taken_once_lowered.push(hashers.taken());
+                }
+            });
+
+            assert_eq!(raw.unwrap(), raw_sha1(&path));
+            assert_eq!(most_before_raise, 1, "none lent at a Pace of one");
+            assert!(hashers.most_at_once() > 1, "lent once the Pace rose");
+            assert!(!taken_once_lowered.is_empty());
+            assert!(
+                taken_once_lowered.iter().all(|&t| t == 1),
+                "none lent once the Pace dropped: {taken_once_lowered:?}"
+            );
+        });
+    }
+
+    #[test]
+    fn a_damaged_hunk_of_a_split_disk_fails_as_it_does_on_one_hash_worker() {
+        bounded(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = deflated(dir.path(), 400, text);
+            // Damages a deflated hunk past the first batches, and a later one.
+            let mut bytes = std::fs::read(&path).unwrap();
+            let len = bytes.len();
+            bytes[len / 3] ^= 0x5a;
+            bytes[len * 2 / 3] ^= 0x5a;
+            std::fs::write(&path, &bytes).unwrap();
+            let alone = {
+                let file = File::open(&path).unwrap();
+                let header = stage_select_chd::read_header(&file).unwrap();
+                stage_select_chd::verify(&file, &header, &|| false, &mut |_| {})
+            };
+            let hashers = Pool::new(6);
+
+            let raw = split_read(&path, &hashers, &Tally::default(), &mut |_| {});
+
+            let (Err(split), Err(alone)) = (raw, alone) else {
+                panic!("damaged")
+            };
+            assert!(
+                matches!(split, stage_select_chd::Failure::Damaged(_)),
+                "{split}"
+            );
+            assert_eq!(split.why(), alone.why());
+            assert!(hashers.most_at_once() > 1, "permits were lent");
+            assert_eq!((hashers.taken(), hashers.lent()), (0, 0), "each given back");
+        });
+    }
+
+    #[test]
+    fn a_split_disks_read_stops_at_a_cancel_and_gives_back_every_permit() {
+        bounded(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = deflated(dir.path(), 400, text);
+            let meter = crate::meter::Meter::default();
+            let job = meter.job(1);
+            let tally = job.tally(None);
+            let hashers = Pool::new(6);
+            let mut handed = 0;
+
+            let raw = split_read(&path, &hashers, &tally, &mut |n| {
+                if n == 8 {
+                    meter.cancel(1);
+                }
+                handed = n;
+            });
+
+            assert!(
+                matches!(raw, Err(stage_select_chd::Failure::Cancelled)),
+                "{raw:?}"
+            );
+            assert!(
+                handed < 25,
+                "it stopped: {handed} of 25 batches handed over"
+            );
+            assert_eq!((hashers.taken(), hashers.lent()), (0, 0), "each given back");
+        });
     }
 }

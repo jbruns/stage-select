@@ -4,6 +4,7 @@
 //! The tests that run chdman find it as the Service does: `STAGE_SELECT_CHDMAN`, else `chdman` on the `PATH`. Where it
 //! is missing they are skipped, except in CI, where they fail.
 
+mod ahead;
 mod damage;
 mod hand_made;
 mod made_by_chdman;

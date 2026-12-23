@@ -1,6 +1,9 @@
 //! A CHD's read in two halves: the [`Walker`] reads the map and each hunk's stored bytes, and the [`Digester`] expands
 //! and hashes each hunk. A hunk that refers to an earlier one is hashed from a few expanded hunks the digester keeps;
 //! the walker decides which, so that the two need not talk but through the [`Work`] it hands over, in order.
+//!
+//! An [`Expander`] may expand a hunk's work first, on another thread, so that its digester only hashes it: one CHD's
+//! hunks are then expanded on several threads at once and hashed in order by one (#517).
 
 use sha1::{Digest, Sha1};
 
@@ -54,6 +57,10 @@ enum Data {
     Zero,
     /// An 8-byte pattern, repeated.
     Mini(u64),
+    /// Expanded ahead by an [`Expander`], its CRC checked: a hunk's bytes.
+    Expanded(Vec<u8>),
+    /// Why an [`Expander`] couldn't expand it, for its digester to say when it reaches it.
+    Failed(Failure),
 }
 
 impl Work {
@@ -66,6 +73,17 @@ impl Work {
             } => b.len(),
             _ => 0,
         }
+    }
+
+    /// Whether this work expands a hunk with a codec: the work worth giving an [`Expander`].
+    pub fn is_compressed(&self) -> bool {
+        matches!(
+            self.0,
+            Step::Load {
+                data: Data::Codec(..),
+                ..
+            }
+        )
     }
 }
 
@@ -378,13 +396,129 @@ fn slots(hunk_bytes: usize) -> usize {
     (CACHE_BYTES / hunk_bytes).clamp(1, CACHE_MOST)
 }
 
-/// Expands each hunk a [`Walker`] reads, checks its CRC, and hashes it into the raw SHA-1.
-pub struct Digester {
+/// The codecs a CHD's header names, each made when it first expands a hunk, and what expands a hunk with them.
+struct Codecs {
     version: u32,
     hunk_bytes: usize,
-    /// The codecs the header names, each made when it first expands a hunk.
     tags: [u32; 4],
-    codecs: Vec<Option<Codec>>,
+    /// None until the first hunk.
+    made: Option<Vec<Option<Codec>>>,
+}
+
+impl Codecs {
+    fn new(header: &Header) -> Result<Codecs, Failure> {
+        for &tag in &header.codecs {
+            codecs::refuse_unknown(tag, header.version)?;
+        }
+        Ok(Codecs {
+            version: header.version,
+            hunk_bytes: header.hunk_bytes as usize,
+            tags: header.codecs,
+            made: None,
+        })
+    }
+
+    /// The same codecs, none made yet.
+    fn unmade(&self) -> Codecs {
+        Codecs {
+            made: None,
+            ..*self
+        }
+    }
+
+    /// Makes each codec, unless they are made: a codec that can't take the CHD's hunks fails its first hunk.
+    fn make(&mut self) -> Result<(), Failure> {
+        if self.made.is_none() {
+            let made = (self.tags.iter())
+                .map(|&tag| Codec::new(tag, self.version, self.hunk_bytes as u32))
+                .collect::<Result<_, _>>()?;
+            self.made = Some(made);
+        }
+        Ok(())
+    }
+
+    /// Expands hunk `hunk`'s `data` into `out`, a hunk's bytes, and checks it against `crc`.
+    fn load(
+        &mut self,
+        hunk: u64,
+        data: Data,
+        crc: Option<u32>,
+        out: &mut [u8],
+    ) -> Result<(), Failure> {
+        match data {
+            Data::Codec(i, stored) => {
+                self.make()?;
+                let codecs = self.made.as_mut().expect("made above");
+                let Some(Some(codec)) = codecs.get_mut(usize::from(i)) else {
+                    return damaged(format!(
+                        "hunk {hunk} is compressed with a codec its header doesn't name"
+                    ));
+                };
+                codec.expand(hunk, &stored, out)?;
+            }
+            Data::Raw(bytes) => out.copy_from_slice(&bytes),
+            Data::Zero => out.fill(0),
+            Data::Mini(pattern) => {
+                let pattern = pattern.to_be_bytes();
+                for (i, b) in out.iter_mut().enumerate() {
+                    *b = pattern[i % 8];
+                }
+            }
+            // Its CRC was checked as it was expanded.
+            Data::Expanded(bytes) => {
+                out.copy_from_slice(&bytes);
+                return Ok(());
+            }
+            Data::Failed(failure) => return Err(failure),
+        }
+        if let Some(crc) = crc {
+            let ok = match self.version {
+                5 => u32::from(crate::crc16::checksum(out)) == crc,
+                _ => crc32fast::hash(out) == crc,
+            };
+            if !ok {
+                return damaged(format!("hunk {hunk} doesn't match the CRC its map records"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Expands `work` ahead, if it is compressed, as [`Expander::expand`] says.
+    fn ahead(&mut self, work: &mut Work) {
+        let Step::Load {
+            hunk,
+            data: data @ Data::Codec(..),
+            crc,
+            ..
+        } = &mut work.0
+        else {
+            return;
+        };
+        let stored = std::mem::replace(data, Data::Zero);
+        let mut out = vec![0; self.hunk_bytes];
+        *data = match self.load(*hunk, stored, *crc, &mut out) {
+            Ok(()) => Data::Expanded(out),
+            Err(failure) => Data::Failed(failure),
+        };
+    }
+}
+
+/// Expands a CHD's compressed hunks, and checks their CRCs, ahead of its [`Digester`] and on a thread of its own, so
+/// that the digester only hashes them: made by [`Digester::expander`], with codecs of its own.
+pub struct Expander(Codecs);
+
+impl Expander {
+    /// Expands `work` if it is compressed ([`Work::is_compressed`]), and checks its CRC, leaving any other work as it
+    /// is. A hunk it can't expand, or that fails its CRC, is left for the digester to fail as it reaches it, in turn,
+    /// as it would have failed expanding the hunk itself. Holds nothing for the CHD until it expands a hunk.
+    pub fn expand(&mut self, work: &mut Work) {
+        self.0.ahead(work);
+    }
+}
+
+/// Expands each hunk a [`Walker`] reads, checks its CRC, and hashes it into the raw SHA-1.
+pub struct Digester {
+    codecs: Codecs,
     /// The hunks kept, a hunk's bytes each: none until the first hunk is digested.
     kept: Vec<u8>,
     sha: Sha1,
@@ -397,18 +531,23 @@ impl Digester {
     /// digests the first (#524), so a reader can make it before it has a hash worker. Refuses a CHD compressed with a
     /// codec this reader doesn't know.
     pub fn new(header: &Header) -> Result<Digester, Failure> {
-        for &tag in &header.codecs {
-            codecs::refuse_unknown(tag, header.version)?;
-        }
         Ok(Digester {
-            version: header.version,
-            hunk_bytes: header.hunk_bytes as usize,
-            tags: header.codecs,
-            codecs: Vec::new(),
+            codecs: Codecs::new(header)?,
             kept: Vec::new(),
             sha: Sha1::new(),
             remaining: header.logical_bytes,
         })
+    }
+
+    /// An [`Expander`] for this digester's work, with codecs of its own, none made yet.
+    pub fn expander(&self) -> Expander {
+        Expander(self.codecs.unmade())
+    }
+
+    /// Expands `work` ahead, as an [`Expander`] would, with this digester's own codecs: for a hash worker that would
+    /// otherwise wait for the work before it.
+    pub fn expand_ahead(&mut self, work: &mut Work) {
+        self.codecs.ahead(work);
     }
 
     /// Does `work`, returning the bytes it added to the raw SHA-1.
@@ -419,11 +558,9 @@ impl Digester {
     /// Does `work`, returning the bytes it added to the raw SHA-1: the hunk's logical bytes, which a CD's or DVD's
     /// tracks are taken from in order.
     pub fn expand(&mut self, work: Work) -> Result<&[u8], Failure> {
-        let hb = self.hunk_bytes;
+        let hb = self.codecs.hunk_bytes;
         if self.kept.is_empty() {
-            self.codecs = (self.tags.iter())
-                .map(|&tag| Codec::new(tag, self.version, hb as u32))
-                .collect::<Result<_, _>>()?;
+            self.codecs.make()?;
             self.kept = vec![0; slots(hb) * hb];
         }
         let slot = match work.0 {
@@ -435,35 +572,7 @@ impl Digester {
                 slot,
             } => {
                 let out = &mut self.kept[slot * hb..(slot + 1) * hb];
-                match data {
-                    Data::Codec(i, stored) => {
-                        let Some(Some(codec)) = self.codecs.get_mut(usize::from(i)) else {
-                            return damaged(format!(
-                                "hunk {hunk} is compressed with a codec its header doesn't name"
-                            ));
-                        };
-                        codec.expand(hunk, &stored, out)?;
-                    }
-                    Data::Raw(bytes) => out.copy_from_slice(&bytes),
-                    Data::Zero => out.fill(0),
-                    Data::Mini(pattern) => {
-                        let pattern = pattern.to_be_bytes();
-                        for (i, b) in out.iter_mut().enumerate() {
-                            *b = pattern[i % 8];
-                        }
-                    }
-                }
-                if let Some(crc) = crc {
-                    let ok = match self.version {
-                        5 => u32::from(crate::crc16::checksum(out)) == crc,
-                        _ => crc32fast::hash(out) == crc,
-                    };
-                    if !ok {
-                        return damaged(format!(
-                            "hunk {hunk} doesn't match the CRC its map records"
-                        ));
-                    }
-                }
+                self.codecs.load(hunk, data, crc, out)?;
                 slot
             }
         };
