@@ -9,6 +9,7 @@ mod hand_made;
 mod made_by_chdman;
 mod mutation;
 mod no_sys;
+mod tracks;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -406,6 +406,12 @@ pub struct Digester {
 impl Digester {
     /// Does `work`, returning the bytes it added to the raw SHA-1.
     pub fn digest(&mut self, work: Work) -> Result<u64, Failure> {
+        self.expand(work).map(|bytes| bytes.len() as u64)
+    }
+
+    /// Does `work`, returning the bytes it added to the raw SHA-1: the hunk's logical bytes, which a CD's or DVD's
+    /// tracks are taken from in order.
+    pub fn expand(&mut self, work: Work) -> Result<&[u8], Failure> {
         let hb = self.hunk_bytes;
         let slot = match work.0 {
             Step::Again { slot } => slot,
@@ -448,11 +454,11 @@ impl Digester {
                 slot
             }
         };
-        let n = self.remaining.min(hb as u64);
-        self.sha
-            .update(&self.kept[slot * hb..slot * hb + n as usize]);
-        self.remaining -= n;
-        Ok(n)
+        let n = self.remaining.min(hb as u64) as usize;
+        let bytes = &self.kept[slot * hb..slot * hb + n];
+        self.sha.update(bytes);
+        self.remaining -= n as u64;
+        Ok(bytes)
     }
 
     /// The raw SHA-1 of every hunk digested.

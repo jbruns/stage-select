@@ -986,15 +986,15 @@ fn a_release_stopped_and_started_again_leaves_each_disc_placed_or_kept() {
     }
 }
 
-/// A placed CHD the audit couldn't read, chdman not there to extract it, isn't proven damaged: the repair offers to set
-/// it aside but leaves it placed unless you choose to, and says why.
+/// A placed CHD the audit couldn't read isn't proven damaged, since a file can fail to read for other reasons: the
+/// repair offers to set it aside but leaves it placed unless you choose to, and says why.
 #[test]
 fn a_placed_chd_the_audit_couldnt_read_is_set_aside_only_by_your_choice() {
     let Some(chdman) = chdman() else { return };
     let mut env = Env::new(Some(&chdman));
     let folder = place_orbit(&mut env, &chdman);
     env.audit(stage_select_engine::AuditEvidence::Full);
-    without_chdman(&mut env);
+    unreadable(&mut env, &["Orbit (USA).chd"]);
     env.audit(stage_select_engine::AuditEvidence::Full);
 
     let plan = env.repair_plan(&[]);
@@ -1009,7 +1009,7 @@ fn a_placed_chd_the_audit_couldnt_read_is_set_aside_only_by_your_choice() {
     assert!(
         item.note
             .as_deref()
-            .is_some_and(|n| n.contains("couldn't read it") && n.contains("only copy")),
+            .is_some_and(|n| n.contains("couldn't read every track") && n.contains("only copy")),
         "{item:?}"
     );
 
@@ -1025,10 +1025,19 @@ fn a_placed_chd_the_audit_couldnt_read_is_set_aside_only_by_your_choice() {
     );
 }
 
-/// Names chdman where none is, so that a full audit can't read a CHD; the source set stays writable.
-fn without_chdman(env: &mut Env) {
+/// Damages a hunk of each placed CHD at `paths`, in the play library folder, so that a full audit can't read it; the
+/// source set stays writable.
+fn unreadable(env: &mut Env, paths: &[&str]) {
     crate::let_change(&env.store, SET);
-    env.store.use_chdman(Some(env.tmp.path().join("no-chdman")));
+    for path in paths {
+        let path = env.dir().join(path);
+        let mut bytes = std::fs::read(&path).unwrap();
+        // The stored hunks follow the header and the metadata.
+        for b in &mut bytes[4096..4128] {
+            *b ^= 0x5a;
+        }
+        std::fs::write(&path, &bytes).unwrap();
+    }
 }
 
 /// A two-disc release the audit couldn't read is left by default, and choosing to set one disc aside sets every disc
@@ -1038,7 +1047,7 @@ fn choosing_to_set_aside_one_disc_the_audit_couldnt_read_sets_its_release_aside(
     let Some(chdman) = chdman() else { return };
     let mut env = Env::new(Some(&chdman));
     let (folder, _) = damaged_saga(&mut env, &chdman, 2);
-    without_chdman(&mut env);
+    unreadable(&mut env, &SAGA_CHDS);
     env.audit(stage_select_engine::AuditEvidence::Full);
 
     let plan = env.repair_plan(&[]);

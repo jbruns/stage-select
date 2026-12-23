@@ -102,13 +102,12 @@ pub struct Placed<'a> {
     pub pools: Option<Pools<'a>>,
     /// Where the payload bytes read of it are counted: the Library Folder's Root's.
     pub tally: meter::Tally,
-    /// Those of `files` that are CHDs, placed under Place Converted Games, and how to run chdman to read them.
+    /// Those of `files` that are CHDs, placed under Place Converted Games.
     pub chds: Vec<PlacedChd>,
-    pub chd: ChdAudit,
 }
 
-/// A Placed Game's file that is a CHD (ADR 0023): a full Audit extracts it with chdman and reads each track it gives
-/// back as a payload of its own, named for the ROM it is to be; a quick inventory takes its header's SHA-1, while it is
+/// A Placed Game's file that is a CHD (ADR 0023): a full Audit reads each track it gives back, without writing it
+/// (ADR 0035), as a payload of its own, named for the ROM it is to be; a quick inventory takes its header's SHA-1, while it is
 /// the one it held when it was placed, as Claim Evidence of each. A CD's cue sheet, which a CHD doesn't hold, is read
 /// from where it is kept, in the store, in either.
 #[derive(Debug, Clone)]
@@ -122,16 +121,6 @@ pub struct PlacedChd {
     pub roms: Vec<stage_select_api::build::ExpectedRom>,
     /// A CD's cue sheet as kept in the store, or why it can't be read.
     pub cue: Option<Result<Vec<u8>, String>>,
-}
-
-/// How an Audit runs chdman to extract a placed CHD: chdman, or why it can't be run; how long each run may take; and
-/// the scratch directory it extracts into, a folder of its own for each CHD, removed once read. A Disk's CHD is read
-/// without it, by Stage Select itself (ADR 0035).
-#[derive(Debug, Clone)]
-pub struct ChdAudit {
-    pub chdman: Result<chd::Chdman, String>,
-    pub limits: chd::Limits,
-    pub tmp: std::path::PathBuf,
 }
 
 /// A file as `stat` sees it: what the change test compares. An earlier read of a file is reused only while every
@@ -431,12 +420,11 @@ fn walk_placed(placed: &Placed) -> (Walked, Vec<Option<FileStamp>>) {
                 let is_zip = rel
                     .rsplit_once('.')
                     .is_some_and(|(_, e)| e.eq_ignore_ascii_case("zip"));
-                let chd = placed.chds.iter().find(|c| c.rel == *rel).map(|c| {
-                    Box::new(read::ChdRead {
-                        placed: c.clone(),
-                        audit: placed.chd.clone(),
-                    })
-                });
+                let chd = placed
+                    .chds
+                    .iter()
+                    .find(|c| c.rel == *rel)
+                    .map(|c| Box::new(read::ChdRead { placed: c.clone() }));
                 let stamp = metadata.and_then(|m| FileStamp::from_metadata(&m));
                 items.push(Item::File { rel: at.clone() });
                 files.push(ToRead {

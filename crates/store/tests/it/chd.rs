@@ -569,9 +569,10 @@ fn a_chd_whose_metadata_changed_over_the_same_data_is_drift() {
 #[cfg(unix)]
 #[test]
 fn a_chd_whose_extraction_does_not_match_the_dat_is_never_put_in_place() {
+    let Some(real) = chdman() else { return };
     let root = tempfile::tempdir().unwrap();
-    // It makes a CHD, and gives back tracks of the right sizes but other bytes.
-    let fake = fake_chdman(root.path(), "mismatched");
+    // It makes a CHD of tracks of the right sizes but other bytes.
+    let fake = saga_chdman(root.path(), &real, "mismatched");
     let env = Env::new(Some(&fake));
     let (folder, selection) = env.folder(&[CD]);
     let plan = env.plan(&folder, selection);
@@ -1018,7 +1019,7 @@ const SAGA_CHDS: [&str; 2] = [
 fn when_one_disc_fails_to_verify_no_disc_of_its_game_changes_format() {
     let Some(real) = chdman() else { return };
     let root = tempfile::tempdir().unwrap();
-    // Disc 2's CHD gives back other bytes.
+    // Disc 2's CHD holds other bytes.
     let fake = saga_chdman(root.path(), &real, "saga-disc-2-differs");
     let env = Env::new(Some(&fake));
     let (folder, _, plan) = saga_converting(&env);
@@ -2501,22 +2502,6 @@ fn use_chdman(env: &mut Env, chdman: &Path) {
     env.store.use_chdman(Some(chdman.to_path_buf()));
 }
 
-/// Gives chdman `seconds` for any disc.
-fn chd_seconds(env: &Env, seconds: u64) {
-    env.store
-        .update_settings(
-            &stage_select_api::settings::SettingsUpdate {
-                chd: Some(stage_select_api::settings::ChdTimeouts {
-                    seconds,
-                    seconds_per_gib: 0,
-                }),
-                ..Default::default()
-            },
-            "Operator",
-        )
-        .unwrap();
-}
-
 /// Whether Orbit is placed as it was before `job` tried to return it, as `before`, with nothing of it home, and the
 /// item failed saying it stays placed.
 fn orbit_stayed(env: &Env, job: &stage_select_api::Job, before: &[u8]) -> String {
@@ -2538,36 +2523,6 @@ fn orbit_stayed(env: &Env, job: &stage_select_api::Job, before: &[u8]) -> String
     assert!(env.in_set(CD).is_empty(), "{:?}", env.in_set(CD));
     assert_eq!(env.cues(), [orbit_cue()]);
     error
-}
-
-/// A return whose chdman runs out of time says nothing of what the placed CHD holds: the game stays placed, unflagged,
-/// the latest audit's verdict as it was, and the next build tries again.
-#[cfg(unix)]
-#[test]
-fn a_return_whose_chdman_times_out_leaves_the_game_placed_unflagged_and_the_audit_as_it_was() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let folder = place_orbit(&mut env, &chdman);
-    env.audit(stage_select_engine::AuditEvidence::Full);
-    let audit = latest_report(&env);
-    let before = std::fs::read(env.dir().join("Orbit (USA).chd")).unwrap();
-    let fakes = tempfile::tempdir().unwrap();
-    use_chdman(&mut env, &fake_chdman(fakes.path(), "slow"));
-    chd_seconds(&env, 1);
-    let selection = env.select(&[]);
-    let job = env.build(&env.plan(&folder, selection));
-    let error = orbit_stayed(&env, &job, &before);
-    assert!(error.contains("took longer than 1 second"), "{error}");
-    assert!(env.store.review_flags(SET).unwrap().is_empty());
-    assert_eq!(latest_report(&env), audit);
-
-    // With chdman as it should be, the next build returns it.
-    use_chdman(&mut env, &chdman);
-    chd_seconds(&env, 600);
-    let selection = env.select(&[]);
-    let job = env.build(&env.plan(&folder, selection));
-    assert_eq!(job.state, JobState::Succeeded, "{:?}", states(&env, &job));
-    assert_eq!(orbit_home(&env), orbit_roms());
 }
 
 /// Builds, with `chdman`, Orbit's CHD from its cue sheet and a first track whose last byte differs from the DAT's.
@@ -2593,7 +2548,7 @@ fn orbit_with_another_track(chdman: &Path, dir: &Path) -> PathBuf {
     out
 }
 
-/// A placed CHD that a return proves doesn't hold its disc as the DAT lists it, as a CHD chdman says is damaged or one
+/// A placed CHD that a return proves doesn't hold its disc as the DAT lists it, as a CHD whose hunks are damaged or one
 /// that gives back a track of other bytes, stays placed with nothing deleted or written home, and its game needs review
 /// with the reason; no audit's verdict changes. A Full Audit that verifies the CHD clears the flag, and so does a
 /// return that verifies it home.
@@ -2602,13 +2557,14 @@ fn a_placed_chd_proven_damaged_stays_placed_and_its_game_is_flagged_until_verifi
     let Some(chdman) = chdman() else { return };
     let made = tempfile::tempdir().unwrap();
     let other = orbit_with_another_track(&chdman, made.path());
-    // How the copy chdman reads differs from what the DAT lists: its last byte flipped, as a CHD damaged where it is
-    // placed would read but holding still, as it must to be returned at all; or a CHD of a track of other bytes.
+    // How the placed CHD differs from what the DAT lists, once it is read whole for the return and just before its
+    // tracks are read: its last byte flipped, as a CHD damaged where it is placed would read but holding still, as it
+    // must to be returned at all; or a CHD of a track of other bytes.
     type Damage = (&'static str, &'static str, Box<dyn Fn(&Path) + Send + Sync>);
     let damages: [Damage; 2] = [
         (
             "damaged",
-            "chdman extractcd failed",
+            "its CHD is damaged",
             Box::new(|copy: &Path| {
                 let mut bytes = std::fs::read(copy).unwrap();
                 *bytes.last_mut().unwrap() ^= 0xff;
@@ -2632,22 +2588,21 @@ fn a_placed_chd_proven_damaged_stays_placed_and_its_game_is_flagged_until_verifi
             (id, report.summary.clone(), orbit_found(&report, &folder))
         };
         let audit = verdict(&env);
-        let before = std::fs::read(env.dir().join("Orbit (USA).chd")).unwrap();
-        let tmp = env.store.dir().join("tmp");
+        let chd = env.dir().join("Orbit (USA).chd");
+        let good = std::fs::read(&chd).unwrap();
+        let placed = chd.clone();
         env.store
             .hook_faults(Some(std::sync::Arc::new(move |fault| {
-                if matches!(fault, stage_select_store::Fault::ReturnChdCopied(_)) {
-                    for e in std::fs::read_dir(&tmp).unwrap() {
-                        let copy = e.unwrap().path().join("out.chd");
-                        if copy.is_file() {
-                            damage(&copy);
-                        }
-                    }
+                if matches!(fault, stage_select_store::Fault::ReturnChdExtracting(_)) {
+                    damage(&placed);
                 }
             })));
         let job = env.build(&plan);
         env.store.hook_faults(None);
-        let error = orbit_stayed(&env, &job, &before);
+        let damaged = std::fs::read(&chd).unwrap();
+        assert_ne!(damaged, good, "{label}");
+        let error = orbit_stayed(&env, &job, &damaged);
+        std::fs::write(&chd, &good).unwrap();
         assert!(error.contains(said), "{label}: {error}");
         let flags = env.store.review_flags(SET).unwrap();
         assert_eq!(flags.len(), 1, "{label}: {flags:?}");
@@ -2833,8 +2788,8 @@ fn a_placed_chd_whose_return_stops_at_any_step_has_one_recorded_copy_and_is_retu
     let Some(chdman) = chdman() else { return };
     let kills: [Kill; 9] = [
         (
-            "copied for chdman",
-            |f| matches!(f, Fault::ReturnChdCopied(_)),
+            "about to extract",
+            |f| matches!(f, Fault::ReturnChdExtracting(_)),
             1,
         ),
         (
@@ -3206,6 +3161,35 @@ fn cue_blob(env: &Env) -> PathBuf {
         .path()
 }
 
+/// A full audit reads each track of a placed CHD where it is, with no chdman and nothing written to the store's
+/// `tmp/` folder: with that folder read-only and chdman gone, every track still has Payload Evidence and matches.
+#[cfg(unix)]
+#[test]
+fn a_full_audit_reads_a_placed_chds_tracks_without_chdman_or_tmp() {
+    use std::os::unix::fs::PermissionsExt;
+    use stage_select_api::report::{EvidenceLevel, Finding};
+    use stage_select_engine::AuditEvidence;
+    let Some(chdman) = chdman() else { return };
+    let mut env = Env::new(Some(&chdman));
+    let folder = place_orbit(&mut env, &chdman);
+    env.store.use_chdman(Some(env.tmp.path().join("no-chdman")));
+    let tmp = env.store.dir().join(stage_select_store::TMP);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let listed = |tmp: &Path| std::fs::read_dir(tmp).unwrap().count();
+    let before = listed(&tmp);
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let report = env.audit(AuditEvidence::Full);
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (entries, _) = orbit_found(&report, &folder);
+    assert_eq!(entries.len(), 3, "{entries:?}");
+    for e in &entries {
+        assert_eq!(e.finding, Finding::Matched, "{e:?}");
+        assert_eq!(e.evidence.as_ref().unwrap().level, EvidenceLevel::Payload, "{e:?}");
+    }
+    assert_eq!(listed(&tmp), before);
+}
+
 /// A quick inventory never takes a placed CHD's tracks on Payload Evidence, not even an earlier full audit's: it
 /// claims them by its header, and never makes its game Verified.
 #[test]
@@ -3359,25 +3343,23 @@ fn a_repair_rebuilds_a_game_whose_placed_chd_is_gone_in_the_source_set() {
     );
 }
 
-/// Flags Orbit for review, placed as a CHD in `folder`, as a return proving its CHD damaged does: its copy chdman reads
-/// flipped in its last byte. Its CHD where it is placed is left as it was.
+/// Flags Orbit for review, placed as a CHD in `folder`, as a return proving its CHD damaged does: its CHD flipped in its
+/// last byte as the return reads it, then put back as it was.
 fn flag_orbit(env: &Env, plan: &Plan) {
-    let tmp = env.store.dir().join("tmp");
+    let chd = env.dir().join("Orbit (USA).chd");
+    let good = std::fs::read(&chd).unwrap();
+    let placed = chd.clone();
     env.store
         .hook_faults(Some(std::sync::Arc::new(move |fault| {
-            if matches!(fault, stage_select_store::Fault::ReturnChdCopied(_)) {
-                for e in std::fs::read_dir(&tmp).unwrap() {
-                    let copy = e.unwrap().path().join("out.chd");
-                    if copy.is_file() {
-                        let mut bytes = std::fs::read(&copy).unwrap();
-                        *bytes.last_mut().unwrap() ^= 0xff;
-                        std::fs::write(&copy, &bytes).unwrap();
-                    }
-                }
+            if matches!(fault, stage_select_store::Fault::ReturnChdExtracting(_)) {
+                let mut bytes = std::fs::read(&placed).unwrap();
+                *bytes.last_mut().unwrap() ^= 0xff;
+                std::fs::write(&placed, &bytes).unwrap();
             }
         })));
     env.build(plan);
     env.store.hook_faults(None);
+    std::fs::write(&chd, &good).unwrap();
     assert_eq!(env.store.review_flags(SET).unwrap().len(), 1);
 }
 

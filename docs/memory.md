@@ -365,17 +365,18 @@ window. The other memory 7z needs is small and fixed: members stream through the
   be read at once, across every ingest scan and Change Plan. The permit is taken before the header is read and held
   to the last member, so header decoding counts against it too.
 - The same gate bounds chdman (#501, ADR 0018's amendment of 2026-12-07). Every chdman run takes a permit before it
-  starts and holds it until chdman exits: an Audit's extraction of a placed CHD, and a Build's or a cleanup's create,
-  extract and verify. It is one pool: at most `archive_workers` 7z decodes and chdman processes run at once, of either
-  kind. Since #515 a Disk's CHD is read in process, by an Audit, an Ingest scan or a Build that copies it, and runs no
-  chdman and takes no permit (ADR 0035). `createcd`, `extractcd` and their DVD forms are not yet measured.
+  starts and holds it until chdman exits: since #516 only a Build's `createcd` and `createdvd`. It is one pool: at
+  most `archive_workers` 7z decodes and chdman processes run at once, of either kind. Since #515 a Disk's CHD is read
+  in process, and since #516 so are a CD's, a GD-ROM's and a DVD's tracks, in an Audit of a placed CHD, a Build
+  checking the CHD it made or extracting a placed one, a Return and a cleanup: none runs chdman or takes a permit
+  (ADR 0035). `createcd` and `createdvd` are not yet measured.
 - A repack decodes each solid block once. Members needed later in the ZIP are staged in the Store's
   `tmp/7z-<id>` and bounded by their declared sizes while they stream, so this uses disk, not memory. Interrupted-move
   recovery at startup removes any staging a kill left behind.
 
 7z and chdman therefore add at most `archive_workers` × the larger of one 7z's cost, `max_dictionary_mib` + 24 MiB,
-and one chdman's, to the peaks above. Since #515 chdman runs only where a Build or a cleanup makes a CHD or extracts
-one, or an Audit extracts a placed CHD; no read of a Disk runs it. Its cost there is not measured: the 145 MiB the
+and one chdman's, to the peaks above. Since #516 chdman runs only where a Build makes a CHD; no read of a CHD runs
+it. Its cost there is not measured: the 145 MiB the
 Settings page uses is an estimate, the largest `chdman verify` of a CD-sized CHD seen above, until it is. The
 Operator sizes the limit at about:
 

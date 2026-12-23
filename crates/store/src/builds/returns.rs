@@ -922,8 +922,8 @@ impl Store {
     }
 
     /// Extracts each placed CHD of the release of `r`, Build item `seq`, as [`super::extract_placed_chd`] does: held
-    /// while it is the file the plan found, and copied while it is the file read whole before, into a scratch
-    /// directory of its own. Nothing is written home.
+    /// while it is the file the plan found, and read while it is the file read whole before, into a scratch directory
+    /// of its own. Nothing is written home.
     fn extract_placed(
         &self,
         p: &Returning,
@@ -948,14 +948,16 @@ impl Store {
                 Ok(held) => held,
                 Err(why) => return Ok(Err(Unextracted::Other(why))),
             };
-            // What chdman reads is what was read of it before, and what a return verified it by.
+            // What is read of it is what was read whole before, and what a return verified it by: it must have held still
+            // since.
             let read = rows
                 .iter()
                 .find(|row| row.n == k)
-                .and_then(|row| row.sha256.as_deref());
+                .and_then(|row| row.sha256.as_ref())
+                .map(|_| pl.ctime_ns);
             let dir = work.tmp.join(format!("chd-{}-return-{seq}-{k}", p.build));
-            let copied = || self.fault_point(Fault::ReturnChdCopied(seq));
-            match super::extract_placed_chd(work, placed, &held, dir, (read, p.from), &copied) {
+            let extracting = || self.fault_point(Fault::ReturnChdExtracting(seq));
+            match super::extract_placed_chd(work, placed, &held, dir, (read, p.from), &extracting) {
                 Ok(extracted) => {
                     for (rom, path) in &extracted.files {
                         out.files

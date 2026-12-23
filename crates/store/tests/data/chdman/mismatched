@@ -1,7 +1,14 @@
 #!/bin/sh
-# A chdman that makes a CHD, and gives back tracks of a two-track CD's sizes, 300 and 200 sectors, but other bytes.
+# The chdman `real` beside it, except that the CD it makes holds tracks of the disc's sizes but other bytes: zeros.
+real="$(dirname "$0")/real"
 case "$1" in
-createcd) printf 'MComprHD' > out.chd ;;
-extractcd) : > x/x.cue; head -c 705600 /dev/zero > x/t1.bin; head -c 470400 /dev/zero > x/t2.bin ;;
-*) exit 2 ;;
+createcd)
+    mkdir other || exit 1
+    cp in/*.cue other/ || exit 1
+    for f in in/*.bin; do head -c "$(wc -c < "$f")" /dev/zero > "other/$(basename "$f")" || exit 1; done
+    main=$(basename "$3")
+    shift 3
+    exec "$real" createcd -i "other/$main" "$@"
+    ;;
+*) exec "$real" "$@" ;;
 esac
