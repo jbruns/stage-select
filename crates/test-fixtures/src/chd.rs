@@ -106,6 +106,9 @@ pub fn v4(raw: &[u8], hunk_bytes: u32) -> Vec<u8> {
 pub enum V5Hunk {
     /// Stored as it is.
     Stored(Vec<u8>),
+    /// Stored compressed with the header's zlib codec, as chdman's Deflate: these bytes, which must compress smaller
+    /// than a hunk.
+    Deflated(Vec<u8>),
     /// The same as this earlier hunk.
     SameAs(u64),
 }
@@ -152,9 +155,10 @@ impl BitWriter {
 
 /// A version 5 hard disk CHD of `hunks` hunks of `hunk_bytes`, its map compressed, as `hunk` gives each: stored hunks
 /// uncompressed, and references written with the map's shorthands and runs as chdman writes them. Its header names
-/// the zlib codec, which no hunk uses, so that its map is a compressed one. Returns the file's bytes; what it holds is
-/// never more than the stored hunks and the map, however many hunks it has.
+/// the zlib codec, which only [`V5Hunk::Deflated`] hunks use, so that its map is a compressed one. Returns the file's
+/// bytes; what it holds is never more than the stored hunks and the map, however many hunks it has.
 pub fn v5_references(hunks: u64, hunk_bytes: u32, hunk: impl Fn(u64) -> V5Hunk) -> Vec<u8> {
+    const CODEC_0: u64 = 0;
     const NONE: u64 = 4;
     const SELF: u64 = 5;
     const RLE_SMALL: u64 = 7;
@@ -167,8 +171,15 @@ pub fn v5_references(hunks: u64, hunk_bytes: u32, hunk: impl Fn(u64) -> V5Hunk) 
     let meta = geometry(logical);
     let meta_at = 124u64;
     let data_at = meta_at + 16 + meta.len() as u64;
+    // Each stored hunk's bytes in the file, and as it expands.
     let mut stored: Vec<Vec<u8>> = Vec::new();
+    let mut expanded: Vec<Vec<u8>> = Vec::new();
     let mut where_stored: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
+    // A deflated hunk's length takes as many bits as a hunk's; with none, the map has no lengths.
+    let length_bits = match (0..hunks).any(|h| matches!(hunk(h), V5Hunk::Deflated(_))) {
+        true => 32 - hunk_bytes.leading_zeros(),
+        false => 0,
+    };
     let mut raw_sha = Sha1::new();
     let mut map_crc = 0xffffu16;
     let mut types: Vec<u64> = Vec::new();
@@ -189,13 +200,35 @@ pub fn v5_references(hunks: u64, hunk_bytes: u32, hunk: impl Fn(u64) -> V5Hunk) 
                 raw[10..12].copy_from_slice(&crc.to_be_bytes());
                 offset += u64::from(hunk_bytes);
                 where_stored.insert(h, stored.len());
-                stored.push(bytes);
+                stored.push(bytes.clone());
+                expanded.push(bytes);
+            }
+            V5Hunk::Deflated(bytes) => {
+                assert_eq!(bytes.len(), hunk_bytes as usize);
+                let crc = crc16(&bytes);
+                raw_sha.update(&bytes);
+                let mut deflate =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                std::io::Write::write_all(&mut deflate, &bytes).unwrap();
+                let deflated = deflate.finish().unwrap();
+                assert!(deflated.len() < hunk_bytes as usize, "it compresses");
+                types.push(CODEC_0);
+                entries.write(deflated.len() as u64, length_bits);
+                entries.write(u64::from(crc), 16);
+                raw[0] = CODEC_0 as u8;
+                raw[1..4].copy_from_slice(&(deflated.len() as u32).to_be_bytes()[1..4]);
+                raw[4..10].copy_from_slice(&offset.to_be_bytes()[2..8]);
+                raw[10..12].copy_from_slice(&crc.to_be_bytes());
+                offset += deflated.len() as u64;
+                where_stored.insert(h, stored.len());
+                stored.push(deflated);
+                expanded.push(bytes);
             }
             V5Hunk::SameAs(target) => {
                 let i = *where_stored
                     .get(&target)
                     .expect("a reference is to a stored hunk before it");
-                raw_sha.update(&stored[i]);
+                raw_sha.update(&expanded[i]);
                 if target == last_self {
                     types.push(SELF_0);
                 } else if target == last_self + 1 {
@@ -250,7 +283,7 @@ pub fn v5_references(hunks: u64, hunk_bytes: u32, hunk: impl Fn(u64) -> V5Hunk) 
     }
     let map_bits = bits.bytes;
     let raw_sha1: [u8; 20] = raw_sha.finalize().into();
-    let map_at = data_at + (stored.len() as u64) * u64::from(hunk_bytes);
+    let map_at = data_at + stored.iter().map(|s| s.len() as u64).sum::<u64>();
     let mut out = Vec::new();
     out.extend_from_slice(b"MComprHD");
     out.extend_from_slice(&124u32.to_be_bytes());
@@ -277,7 +310,7 @@ pub fn v5_references(hunks: u64, hunk_bytes: u32, hunk: impl Fn(u64) -> V5Hunk) 
     out.extend_from_slice(&(map_bits.len() as u32).to_be_bytes());
     out.extend_from_slice(&data_at.to_be_bytes()[2..8]);
     out.extend_from_slice(&map_crc.to_be_bytes());
-    out.extend_from_slice(&[0, self_bits as u8, 0, 0]);
+    out.extend_from_slice(&[length_bits as u8, self_bits as u8, 0, 0]);
     out.extend_from_slice(&map_bits);
     out
 }

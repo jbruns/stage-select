@@ -12,7 +12,8 @@
 //! what a read holds doesn't grow with the hunk count, but for a checkpoint every few thousand hunks.
 //!
 //! A read is two halves, so that a caller can run them on two threads: a [`Walker`] reads the map and each hunk's
-//! stored bytes, and a [`Digester`] expands each hunk, checks its CRC and hashes it. [`verify`] runs both on one.
+//! stored bytes, and a [`Digester`] expands each hunk, checks its CRC and hashes it. [`verify`] runs both on one. An
+//! [`Expander`] may expand compressed hunks ahead of the digester, on more threads, which then only hashes them.
 //!
 //! A CD's, a GD-ROM's or a DVD's tracks are taken from the expanded hunks as they come, as [`cd`] says: what chdman's
 //! `extractcd` or `extractdvd` would write, without a file written.
@@ -25,7 +26,7 @@ mod map;
 mod walk;
 
 pub use header::{Header, Refusal, read_header};
-pub use walk::{Digester, Verified, Walker, Work};
+pub use walk::{Digester, Expander, Verified, Walker, Work};
 
 use std::io;
 

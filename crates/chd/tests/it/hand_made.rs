@@ -53,6 +53,31 @@ fn a_version_5_chd_of_hunks_referring_back_verifies_as_chdman_does() {
     }
 }
 
+#[test]
+fn a_version_5_chd_of_deflated_hunks_verifies_as_chdman_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("deflated.chd");
+    // Deflated hunks, stored ones and references to both.
+    let text = |h: u64| -> Vec<u8> {
+        format!("hunk {h} deflates ")
+            .bytes()
+            .cycle()
+            .take(4096)
+            .collect()
+    };
+    let chd = v5_references(200, 4096, |h| match h {
+        h if h % 10 == 3 => V5Hunk::Stored(noise(h, 4096)),
+        h if h % 10 == 7 => V5Hunk::SameAs(h - 4),
+        h => V5Hunk::Deflated(text(h)),
+    });
+    std::fs::write(&path, chd).unwrap();
+
+    assert_verifies(&path);
+    if let Some(chdman) = chdman() {
+        assert!(chdman_verifies(&chdman, &path), "chdman verifies it too");
+    }
+}
+
 /// Hunk `h` of a CHD whose first `stored` hunks are stored and the rest refer back: in turn at first, then in runs of
 /// 300, then to every other one.
 pub fn references(stored: u64) -> impl Fn(u64) -> V5Hunk {
