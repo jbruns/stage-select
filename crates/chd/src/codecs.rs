@@ -35,6 +35,7 @@ pub fn name(tag: u32, version: u32) -> String {
 /// Makes a codec for hunks of the given size.
 type Make = fn(u32) -> chd::Result<Box<dyn CompressionCodec>>;
 
+/// Makes a codec of chd-rs's type `C` for hunks of `hunk_bytes`.
 fn make<C: CompressionCodec + CodecImplementation + 'static>(
     hunk_bytes: u32,
 ) -> chd::Result<Box<dyn CompressionCodec>> {
@@ -67,8 +68,8 @@ fn maker(tag: u32, version: u32) -> Result<Option<Make>, Failure> {
     Ok(Some(make))
 }
 
-/// Whether a header of `version` may name the codec `tag`: refuses one this reader doesn't know, making nothing.
-pub fn known(tag: u32, version: u32) -> Result<(), Failure> {
+/// Refuses the codec `tag` a header of `version` names if this reader doesn't know it, making nothing.
+pub fn refuse_unknown(tag: u32, version: u32) -> Result<(), Failure> {
     maker(tag, version).map(drop)
 }
 

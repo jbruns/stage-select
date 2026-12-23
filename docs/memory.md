@@ -312,7 +312,8 @@ Measured with a counting allocator, a release build on macOS, one Disk read on o
 | Raw, zstd                             | 1 MiB        | 5.54 MiB    | 2.54 MiB   |
 
 And a full Audit of 48 Disks, each a CHD of 1 MiB hunks stored as they are, the costliest a hunk can be to hand over,
-with 48 readers: the engine's `disk_memory` test, which fails above 4 MiB a reader.
+with 48 readers: the engine's `disk_memory` test, which fails above 4 MiB a reader. With 48 hash workers the peak
+varies from run to run with how many Disks the threads have open at once, hence a range.
 
 | Readers and hash workers        | Before #524 | After #524 |
 |---------------------------------|------------:|-----------:|

@@ -180,14 +180,9 @@ impl<'s, S: Source> Walker<'s, S> {
             src,
             header: header.clone(),
             map,
-            kept: Kept::new(slots(hunk_bytes)),
+            kept: Kept::new(slots(hunk_bytes as usize)),
             hunk: 0,
         })
-    }
-
-    /// The digester for this CHD's work: [`Digester::new`].
-    pub fn digester(&self) -> Result<Digester, Failure> {
-        Digester::new(&self.header)
     }
 
     /// The next hunk's work, its stored bytes read; none once every hunk's is given.
@@ -379,8 +374,8 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The expanded hunks kept for hunks of `hunk_bytes`, the one being expanded among them: as many as [`CACHE_BYTES`]
 /// holds, at least one and at most [`CACHE_MOST`].
-fn slots(hunk_bytes: u32) -> usize {
-    (CACHE_BYTES / hunk_bytes as usize).clamp(1, CACHE_MOST)
+fn slots(hunk_bytes: usize) -> usize {
+    (CACHE_BYTES / hunk_bytes).clamp(1, CACHE_MOST)
 }
 
 /// Expands each hunk a [`Walker`] reads, checks its CRC, and hashes it into the raw SHA-1.
@@ -403,7 +398,7 @@ impl Digester {
     /// codec this reader doesn't know.
     pub fn new(header: &Header) -> Result<Digester, Failure> {
         for &tag in &header.codecs {
-            codecs::known(tag, header.version)?;
+            codecs::refuse_unknown(tag, header.version)?;
         }
         Ok(Digester {
             version: header.version,
@@ -426,10 +421,10 @@ impl Digester {
     pub fn expand(&mut self, work: Work) -> Result<&[u8], Failure> {
         let hb = self.hunk_bytes;
         if self.kept.is_empty() {
-            self.kept = vec![0; slots(hb as u32) * hb];
             self.codecs = (self.tags.iter())
                 .map(|&tag| Codec::new(tag, self.version, hb as u32))
                 .collect::<Result<_, _>>()?;
+            self.kept = vec![0; slots(hb) * hb];
         }
         let slot = match work.0 {
             Step::Again { slot } => slot,

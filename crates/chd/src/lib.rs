@@ -157,7 +157,7 @@ pub fn verify<S: Source>(
     hashed: &mut dyn FnMut(u64),
 ) -> Result<Verified, Failure> {
     let mut walker = Walker::new(src, header)?;
-    let mut digester = walker.digester()?;
+    let mut digester = Digester::new(header)?;
     loop {
         if cancelled() {
             return Err(Failure::Cancelled);
