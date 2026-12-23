@@ -9,6 +9,7 @@ mod sevenz_fixtures;
 mod additions;
 mod arcade;
 mod arcade_build;
+mod audit_summaries;
 mod beneath;
 mod bios_family;
 mod builds;

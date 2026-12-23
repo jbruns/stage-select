@@ -248,6 +248,58 @@ pub fn statements_run() -> u64 {
     STATEMENTS.with(std::cell::Cell::get)
 }
 
+#[cfg(feature = "test-seams")]
+thread_local! {
+    static PAGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many database pages the reads of every store in the process have touched on this thread, from their reader
+/// connections' page caches or from the file: what a read costs once a write has left those caches stale, as an
+/// Audit's writes do. Only with the `test-seams` feature.
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub fn pages_read() -> u64 {
+    PAGES.with(std::cell::Cell::get)
+}
+
+/// Runs `f` on the reader `conn`, counting the pages it touches to [`pages_read`] with the `test-seams` feature.
+fn counting_pages<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    #[cfg(feature = "test-seams")]
+    {
+        use rusqlite::ffi;
+        let touched = |reset: bool| {
+            [
+                ffi::SQLITE_DBSTATUS_CACHE_HIT,
+                ffi::SQLITE_DBSTATUS_CACHE_MISS,
+            ]
+            .into_iter()
+            .map(|op| {
+                let (mut now, mut highest) = (0, 0);
+                // SAFETY: the handle is `conn`'s, open for this call, and SQLite only writes the two counters.
+                let rc = unsafe {
+                    ffi::sqlite3_db_status(
+                        conn.handle(),
+                        op,
+                        &mut now,
+                        &mut highest,
+                        i32::from(reset),
+                    )
+                };
+                debug_assert_eq!(rc, ffi::SQLITE_OK);
+                u64::try_from(now).unwrap_or(0)
+            })
+            .sum::<u64>()
+        };
+        touched(true);
+        let out = f(conn);
+        let pages = touched(true);
+        PAGES.with(|p| p.set(p.get() + pages));
+        out
+    }
+    #[cfg(not(feature = "test-seams"))]
+    f(conn)
+}
+
 /// How many bytes of files this thread has read: every byte any store read on it, through whatever meter, if any,
 /// counted it, and every byte chdman read for it. So that a read counted to no meter still shows. Only with the
 /// `test-seams` feature.
@@ -934,7 +986,7 @@ impl Store {
         }
         let lent = self.readers.lend(|| Store::open_reader(&self.dir))?;
         let _holding = Holding::new();
-        f(&lent)
+        counting_pages(&lent, f)
     }
 
     /// Runs `f` on a reader connection of its own, opened for it beside those [`Store::read`] lends: for a read that
@@ -943,7 +995,7 @@ impl Store {
     fn read_apart<T>(&self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let conn = Store::open_reader(&self.dir)?;
         let _holding = Holding::new();
-        f(&conn)
+        counting_pages(&conn, f)
     }
 
     /// A new read-only connection to the store in `dir`.

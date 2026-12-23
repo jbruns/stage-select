@@ -306,6 +306,8 @@ impl PayloadReads for StoredReads<'_> {
 const SUMMARY_QUERY: &str = "SELECT a.id, s.name, a.started_at, a.finished_at, r.sha256, r.version,
             a.pruned_at IS NOT NULL, a.matched, a.misnamed, a.conflicting, a.mismatched, a.unmatched, a.unreadable,
             a.complete, a.incomplete, a.missing, a.nothing_to_check, a.evidence,
+            -- From the index of claims alone, audit_entries_claims, never every Entry (#549): it is used only while the
+            -- claim is the literal 'claim', as the index's own WHERE says.
             CASE WHEN a.pruned_at IS NULL THEN
                 (SELECT COUNT(*) FROM audit_entries e WHERE e.audit_id = a.id AND e.evidence_level = 'claim')
             END,
