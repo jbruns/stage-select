@@ -582,7 +582,7 @@ fn a_header_is_decoded_only_once_the_gate_has_a_free_permit() {
     assert!(has_encoded_header(&source));
     let rom = expected("Track 00.bin", &members[0].1);
 
-    for op in ["probe", "repack", "write_loose"] {
+    for op in ["probe", "repack", "write_loose", "unpack"] {
         let gate = Arc::new(Gate::new(1));
         let held = gate.enter();
         let running = {
@@ -617,6 +617,10 @@ fn a_header_is_decoded_only_once_the_gate_has_a_free_permit() {
                             &Default::default(),
                         )
                         .is_ok()
+                    }
+                    "unpack" => {
+                        let scratch = tempfile::tempdir_in(&dir).unwrap();
+                        sevenz::unpack(&file, &decoding, scratch.path()).is_ok()
                     }
                     _ => {
                         let dest = created(&dir.join("Track 00.bin"));
@@ -916,4 +920,71 @@ fn probing_a_7z_of_many_blocks_counts_its_whole_file_pass_and_blocks_as_one_file
         (0, 0),
         "no longer at work"
     );
+}
+
+/// Every member of an archive unpacked once is written loose from that one pass: each block decoded once and the
+/// archive hashed once, in the same read, however many members are written, solid or not; each loose file is exactly its
+/// member, and each write returns the archive's hash.
+#[test]
+fn every_member_unpacked_once_is_written_loose_from_one_decode_of_each_block_and_one_hash() {
+    let mut members = disc();
+    members.push(("Game (USA)/Disc 1/Empty.bin", Vec::new()));
+    for solid in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Game.7z");
+        write_7z(&source, &borrowed(&members), Method::Lzma2, solid);
+        let whole = std::fs::read(&source).unwrap();
+        let meter = stage_select_engine::meter::Meter::default();
+        let job = meter.start(1, stage_select_engine::ONE_WORKER_EACH);
+        let gate = Gate::new(1);
+        let decoding = Decoding {
+            gate: &gate,
+            max_dictionary_mib: 128,
+            read: &job.tally(Some("ingest")),
+        };
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+
+        let unpacked = sevenz::unpack(&File::open(&source).unwrap(), &decoding, &scratch).unwrap();
+        // Written in another order than the archive's.
+        for (i, (member, bytes)) in members.iter().enumerate().rev() {
+            let rom = expected(member.rsplit('/').next().unwrap(), bytes);
+            let path = dir.path().join(format!("{i}.bin"));
+            let read = unpacked
+                .write_loose(&created(&path), &rom, member, &job.tally(Some("library")))
+                .unwrap();
+            assert_eq!(read, (sha256_hex(&whole), whole.len() as u64), "{member}");
+            verify_loose(&File::open(&path).unwrap(), &rom, &Default::default()).unwrap();
+            assert_eq!(&std::fs::read(&path).unwrap(), bytes, "{member}");
+        }
+
+        // One block for all of them when solid, else one each.
+        let blocks = if solid { 1 } else { members.len() };
+        assert_eq!(gate.blocks_decoded(), blocks, "solid: {solid}");
+        assert_eq!(meter.root("ingest").files_read, 1, "solid: {solid}");
+        // A solid archive is read once; a seek to each other block's packed stream refills the read's buffer.
+        if solid {
+            assert_eq!(meter.root("ingest").read, whole.len() as u64);
+        }
+        assert_eq!(meter.root("library").files_written, members.len() as u64);
+        let (member, bytes) = &members[1];
+        let wrong = expected("Track 01.bin", &bytes[1..]);
+        let refused = unpacked.write_loose(
+            &created(&dir.path().join("wrong.bin")),
+            &wrong,
+            member,
+            &Default::default(),
+        );
+        assert!(refused.is_err(), "{refused:?}");
+        let missing = unpacked.write_loose(
+            &created(&dir.path().join("missing.bin")),
+            &wrong,
+            "Game (USA)/Nowhere.bin",
+            &Default::default(),
+        );
+        assert!(
+            matches!(&missing, Err(why) if why.contains("it is not in the archive")),
+            "{missing:?}"
+        );
+    }
 }

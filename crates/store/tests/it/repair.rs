@@ -6790,6 +6790,116 @@ fn a_game_filled_from_a_7z_into_a_loose_source_set_is_stored_loose() {
     );
 }
 
+/// Quest, one Game of eight tracks stored as a loose folder in Alpha, missing there, and a solid 7z of every one of
+/// its tracks in the Ingest Folder; with the plan that fills it, one Fill step and one move per track.
+fn quest_from_a_solid_7z() -> (Env, Vec<(String, Vec<u8>)>, RepairPlan) {
+    let tracks: Vec<(String, Vec<u8>)> = (1..=8u64)
+        .map(|n| {
+            let name = format!("Quest (USA) (Track {n:02}).bin");
+            (name, noise(n, 20_000 + n as usize * 1_000))
+        })
+        .collect();
+    let roms = tracks
+        .iter()
+        .map(|(name, bytes)| rom(name.clone().leak(), bytes))
+        .collect();
+    let env = Env::with("No-Intro", &[("Quest (USA)", roms)]);
+    set_source_policy(&env, StorageFormat::LooseFolder, false);
+    env.audit(AuditEvidence::Full);
+    let members: Vec<(&str, &[u8])> = tracks
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), bytes.as_slice()))
+        .collect();
+    env.ingest("Quest (USA).7z", |p| {
+        sevenz_fixtures::write_7z(p, &members, sevenz_fixtures::Method::Lzma2, true)
+    });
+    let plan = env.plan();
+    let fills = plan
+        .content
+        .steps
+        .iter()
+        .filter(|s| matches!(s.step, RepairStep::Fill { .. }))
+        .count();
+    assert_eq!(fills, tracks.len(), "{:#?}", plan.content.steps);
+    (env, tracks, plan)
+}
+
+/// The scratch 7z archives were unpacked into in the store's tmp.
+fn sevenz_scratch(env: &Env) -> Vec<std::ffi::OsString> {
+    std::fs::read_dir(env.store.dir().join("tmp"))
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n.to_string_lossy().starts_with("7z-"))
+        .collect()
+}
+
+#[test]
+fn a_plan_moving_every_member_of_a_solid_7z_hashes_it_once_and_decodes_its_block_once() {
+    let (env, tracks, plan) = quest_from_a_solid_7z();
+    let archive = std::fs::metadata(env.tmp.path().join("in/Quest (USA).7z"))
+        .unwrap()
+        .len();
+    let gate = env.store.archive_gate_seam();
+    let (blocks, ingest) = (gate.blocks_decoded(), env.store.meter().root("in"));
+
+    env.approve(&plan);
+
+    assert_eq!(gate.blocks_decoded() - blocks, 1, "blocks decoded");
+    let ingest = env.store.meter().root("in") - ingest;
+    assert_eq!(ingest.files_read, 1, "archive hashes");
+    assert_eq!(ingest.read, archive, "bytes read from the archive");
+    for (name, bytes) in &tracks {
+        let path = env.set().join("Quest (USA)").join(name);
+        assert_eq!(&std::fs::read(&path).unwrap(), bytes, "{name}");
+    }
+    assert!(
+        sevenz_scratch(&env).is_empty(),
+        "{:?}",
+        sevenz_scratch(&env)
+    );
+}
+
+/// The archive is hashed once for the plan only while it holds still: one written to after the first track is moved
+/// from it is never moved from again, though its bytes are the same and its tracks are unpacked already.
+#[test]
+fn a_solid_7z_written_to_between_its_moves_is_never_moved_from_again() {
+    let (env, tracks, plan) = quest_from_a_solid_7z();
+    let first = step_seq(&plan, |s| matches!(s, RepairStep::Fill { .. }));
+    let archive = env.tmp.path().join("in/Quest (USA).7z");
+    env.store.hook_faults(Some(std::sync::Arc::new(move |at| {
+        if at == Fault::RepairStepDone(first) {
+            let bytes = std::fs::read(&archive).unwrap();
+            std::fs::write(&archive, bytes).unwrap();
+        }
+    })));
+    let approved = env
+        .store
+        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.run_repair_job(&approved);
+    env.store.hook_faults(None);
+
+    let moved: Vec<String> = Env::files(&env.set().join("Quest (USA)"));
+    assert_eq!(moved, [tracks[0].0.clone()]);
+    let done = env.store.repair_plan(plan.id).unwrap();
+    let outcome = item_outcome(&done, "game:Quest (USA)");
+    assert!(!outcome.done, "{outcome:?}");
+    assert!(
+        outcome
+            .error
+            .as_deref()
+            .is_some_and(|why| why.contains("no longer the file the plan was made for")),
+        "{outcome:?}"
+    );
+    assert!(env.tmp.path().join("in/Quest (USA).7z").exists());
+    assert!(
+        sevenz_scratch(&env).is_empty(),
+        "{:?}",
+        sevenz_scratch(&env)
+    );
+}
+
 #[test]
 fn a_repair_you_cancel_while_a_capped_build_reads_stops_at_once_and_changes_nothing() {
     let big: Vec<u8> = (0..4u32 << 20)

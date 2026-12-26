@@ -2059,7 +2059,10 @@ impl Store {
                 job.state.as_str()
             )));
         }
-        let ran = self.run_repair(plan, id, progress);
+        let ran = {
+            let _forget = self.forget_unpacked_when_dropped();
+            self.run_repair(plan, id, progress)
+        };
         let why = match &ran {
             Ok(Ok(())) => None,
             Ok(Err(why)) => Some(why.clone()),

@@ -1598,7 +1598,7 @@ impl Store {
                 named
                     .and_then(|named| match (m.loose, named.as_slice()) {
                         (true, [(rom, member)]) => {
-                            sevenz::write_loose(&file, rom, member, &source, &decoding, to)
+                            self.sevenz_loose(m, (&file, to), rom, member, &source, &decoding)
                         }
                         (true, _) => Err(format!(
                             "a loose file holds one ROM, not {}; a game with more stays a ZIP",
@@ -1681,6 +1681,67 @@ impl Store {
         }
         self.fault_point(Fault::IngestStaged);
         self.publish(m, &file, dest, &staged_name, dest_name, sha)
+    }
+
+    /// Writes `rom`, member `member` of the 7z `source`, the original of `m`, loose into the staged file `file`.
+    /// Returns the SHA-256 and size of `source`, hashed as it was read.
+    ///
+    /// A 7z several Fill steps read, one move each (`leave`), is hashed once for them and each of its blocks decoded
+    /// once: the first move unpacks every member into the store's scratch in the same read that hashes it, and each
+    /// later move from the same original, while it is still the file planned, writes its member from there. So every
+    /// byte written was decoded in a pass whose hash is checked against the plan's, as when each move reads the
+    /// archive again; and each move still checks the original holds still before and after, and its copy against its
+    /// ROM. The last move, and the end of the repair, forget it.
+    fn sevenz_loose(
+        &self,
+        m: &MoveRow,
+        (file, to): (&std::fs::File, &Tally),
+        rom: &ExpectedRom,
+        member: &str,
+        source: &std::fs::File,
+        decoding: &sevenz::Decoding,
+    ) -> std::result::Result<(String, u64), String> {
+        let key = UnpackKey::of(m);
+        // Taken out, so that nothing waits on the lock while an archive decodes: a move of another original leaves it.
+        let held = {
+            let mut held = self.unpacked.lock().unwrap_or_else(|e| e.into_inner());
+            match held.as_ref() {
+                Some(u) if u.key == key => held.take(),
+                _ => None,
+            }
+        };
+        let held = match (held, m.leave) {
+            (Some(held), _) => Some(held),
+            (None, true) => {
+                let scratch = Scratch::new(
+                    self.dir()
+                        .join(crate::TMP)
+                        .join(format!("{SEVENZ_SCRATCH}{}", m.id)),
+                )
+                .map_err(|e| format!("{}: {e}", m.name))?;
+                let unpacked = sevenz::unpack(source, decoding, &scratch.0)?;
+                Some(Unpacking {
+                    key,
+                    unpacked,
+                    _scratch: scratch,
+                })
+            }
+            (None, false) => None,
+        };
+        let Some(held) = held else {
+            return sevenz::write_loose(file, rom, member, source, decoding, to);
+        };
+        let written = held.unpacked.write_loose(file, rom, member, to);
+        if m.leave {
+            *self.unpacked.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
+        }
+        written
+    }
+
+    /// Forgets the 7z unpacked for the moves of one original, removing its scratch, once dropped: at the end of a
+    /// repair, however it ends.
+    pub(crate) fn forget_unpacked_when_dropped(&self) -> ForgetUnpacked<'_> {
+        ForgetUnpacked(self)
     }
 
     /// Copies the original `source` of `m` into the staged file `file`, reading each once: `source` as it is copied,
@@ -2596,8 +2657,53 @@ pub(super) fn remove_sevenz_scratch(tmp: &std::path::Path) -> std::io::Result<()
     Ok(())
 }
 
-/// A directory a 7z's members wait in for their turn in a repack: made empty, and removed with whatever is left in it
-/// once the repack is done, or failed.
+/// A 7z unpacked for the moves of one original that several Fill steps read ([`Store::sevenz_loose`]): its members in
+/// scratch, removed when it is dropped.
+pub(crate) struct Unpacking {
+    key: UnpackKey,
+    unpacked: sevenz::Unpacked,
+    _scratch: Scratch,
+}
+
+/// The original a 7z was unpacked from: whose moves may write from it, only while it is still the file planned.
+#[derive(Debug, PartialEq, Eq)]
+struct UnpackKey {
+    folder: i64,
+    item: Option<i64>,
+    name: String,
+    seen: Seen,
+    sha256: Option<String>,
+}
+
+impl UnpackKey {
+    fn of(m: &MoveRow) -> UnpackKey {
+        UnpackKey {
+            folder: m.folder,
+            item: m.item,
+            name: m.name.clone(),
+            seen: m.seen.clone(),
+            sha256: m.sha256.clone(),
+        }
+    }
+}
+
+/// Forgets the 7z unpacked for one original's moves when dropped ([`Store::forget_unpacked_when_dropped`]).
+pub(crate) struct ForgetUnpacked<'a>(&'a Store);
+
+impl Drop for ForgetUnpacked<'_> {
+    fn drop(&mut self) {
+        let held = self
+            .0
+            .unpacked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        drop(held);
+    }
+}
+
+/// A directory a 7z's members wait in for their turn in a repack, or for their moves: made empty, and removed with
+/// whatever is left in it once the repack is done, or failed, or the moves are.
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
