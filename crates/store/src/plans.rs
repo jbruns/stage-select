@@ -24,7 +24,7 @@ use stage_select_api::{DatFormat, DatRevisionRecord, Job, Workers};
 use stage_select_engine::build::{Probe, holds_as, is_torrentzip};
 use stage_select_engine::dat::Dat;
 use stage_select_engine::matched::roms_named;
-use stage_select_engine::{FileStamp, entry_name, named_chd, sha256_hex};
+use stage_select_engine::{FileStamp, entry_name, sha256_hex};
 
 use super::checks::{Ack, Scan, ScanInput, Seen, read_acks, read_probes, scan, store_check};
 use super::dats::revision_by_id;
@@ -1460,12 +1460,13 @@ impl<'a> Sources<'a> {
         let mut missing = Vec::new();
         for rom in roms {
             let mut best: Option<Candidate> = None;
+            let disk = (self.dat.lists_disk(game, &rom.name)).then_some(rom.name.as_str());
             for entry in self.entries_of(game, &rom.name) {
                 let copyable = entry.member.is_some() && self.copyable(&entry.path, game, roms);
                 // A file is statted only to see whether one that would come first is still there.
-                if (best.as_ref()).is_some_and(|b| {
-                    rank(b.entry, b.copyable, &rom.name) <= rank(entry, copyable, &rom.name)
-                }) {
+                if (best.as_ref())
+                    .is_some_and(|b| rank(b.entry, b.copyable, disk) <= rank(entry, copyable, disk))
+                {
                     continue;
                 }
                 if let Some((file, identity, ctime_ns)) = self.file(&entry.path) {
@@ -1522,19 +1523,20 @@ fn sourced_whole(sources: &mut Sources, dat: &Dat, arcade: bool, title: &str) ->
             .all(|rom| !sources.entries_of(title, &rom.name).is_empty())
 }
 
-/// Matched over Misnamed or Conflicting; a source that can be copied as it is; a CHD named `rom`, a Disk, over one the
-/// Audit counted for it under another name, such as a sibling's; then path order.
+/// Matched over Misnamed or Conflicting; a source that can be copied as it is; for `disk`, the name of a Disk of the
+/// DAT when the ROM is one, a CHD named for it over one the Audit counted for it under another name, such as a
+/// sibling's; then path order.
 fn rank<'e>(
     entry: &'e Held,
     copyable: bool,
-    rom: &str,
+    disk: Option<&str>,
 ) -> (bool, bool, bool, &'e str, Option<&'e str>) {
-    let chd_named_otherwise =
-        entry.member.is_none() && named_chd(&*entry.path) && entry_name(&entry.path, None) != rom;
+    let named_otherwise =
+        disk.is_some_and(|disk| entry_name(&entry.path, entry.member.as_deref()) != disk);
     (
         entry.finding != Finding::Matched,
         !copyable,
-        chd_named_otherwise,
+        named_otherwise,
         &entry.path,
         entry.member.as_deref(),
     )
