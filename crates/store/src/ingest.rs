@@ -3148,7 +3148,18 @@ impl Store {
                     Ok(())
                 })?;
             } else if let Err(why) = self.drive_move(mv)? {
-                left.push(why);
+                // A move that failed for good is what became of its item, as in the approval: only one still
+                // unfinished is left.
+                let ended: bool = self.read(|c| {
+                    Ok(c.query_row(
+                        "SELECT state IN ('done', 'failed') FROM ingest_moves WHERE id = ?1",
+                        [mv],
+                        |r| r.get(0),
+                    )?)
+                })?;
+                if !ended {
+                    left.push(why);
+                }
             }
             if let Some(progress) = progress {
                 progress(Progress {
@@ -3174,14 +3185,8 @@ impl Store {
             Some(_) => JobState::Failed,
             None => JobState::Succeeded,
         };
-        self.write(|tx| {
-            finish_running(tx, &self.meter, id, to, why.as_deref())?;
-            // Left for you to queue again, once you've fixed what stopped it, as after an unexpected stop.
-            if why.is_some() {
-                tx.execute("UPDATE jobs SET queue_again = 1 WHERE id = ?1", [id])?;
-            }
-            Ok(())
-        })?;
+        // Whether you may queue it again follows from its plan, as it ends: see `finish_running`.
+        self.write(|tx| finish_running(tx, &self.meter, id, to, why.as_deref()))?;
         // An Audit owed by a DAT import the plan never made ends now that the plan has finished.
         self.end_unimported_reaudits()?;
         self.job(id)

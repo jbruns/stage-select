@@ -245,7 +245,7 @@ pub(crate) fn job_by_id(c: &Connection, id: i64) -> Result<Job> {
 /// Moves the Running Job `id` to `to`, failing if it is not Running. What `meter` counted for it so far, the most
 /// workers it had at work at once, and the most memory the Service held while it ran, with a last sample taken now,
 /// are recorded in the same write, so that it keeps its average throughput and whoever sees it end sees that too;
-/// nothing, if it isn't metered.
+/// nothing, if it isn't metered. A Failed Ingest Job may be queued again exactly while its plan has a move unfinished.
 pub(crate) fn finish_running(
     tx: &Transaction,
     meter: &Meter,
@@ -275,6 +275,18 @@ pub(crate) fn finish_running(
     )?;
     if updated != 1 {
         return Err(Error::Io(format!("job {id} is no longer running")));
+    }
+    // An Ingest Job that failed, by whatever path, is yours to queue again once you've fixed why exactly while its
+    // plan still has a move unfinished: one that failed for good is an outcome of the plan, which then finishes.
+    if to == JobState::Failed {
+        tx.execute(
+            "UPDATE jobs SET queue_again = EXISTS (
+                 SELECT 1 FROM ingest_moves m WHERE m.plan_id = jobs.ingest_plan_id
+                 AND m.state NOT IN ('done', 'failed')
+                 AND NOT EXISTS (SELECT 1 FROM additions a WHERE a.move_id = m.id))
+             WHERE id = ?1 AND kind = 'ingest'",
+            [id],
+        )?;
     }
     release_holds(tx, id)
 }

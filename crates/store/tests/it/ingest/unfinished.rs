@@ -414,3 +414,87 @@ fn a_job_that_could_not_finish_a_move_is_queued_again_by_the_next_start_too() {
             .is_some()
     );
 }
+
+#[test]
+fn a_move_that_fails_for_good_is_the_plans_outcome_and_offers_nothing_to_queue_again() {
+    let env = Env::new();
+    assessed(&env, &["mystery.a26"]);
+    let plan = cut_off_pending(&env, "mystery.a26");
+    let [job] = start(&env, true).try_into().unwrap();
+    // Replaced before the job reached it: no longer the file the plan was made for.
+    std::fs::remove_file(env.dir("in").join("mystery.a26")).unwrap();
+    env.put("mystery.a26", b"someone else's");
+
+    let ended = run(&env, job.id);
+
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert!(!ended.queue_again);
+    let plan = env.store.ingest_plan(plan.id).unwrap();
+    assert!(plan.finished_at.is_some());
+    assert!(
+        !plan.outcomes[0].moved && plan.outcomes[0].error.is_some(),
+        "{plan:#?}"
+    );
+}
+
+#[test]
+fn a_job_that_fails_by_any_path_is_yours_to_queue_again_exactly_while_its_plan_has_a_move_unfinished()
+ {
+    let env = Env::new();
+    assessed(&env, &["mystery.a26"]);
+    let plan = cut_off(&env, "mystery.a26");
+    let [job] = start(&env, true).try_into().unwrap();
+    assert_eq!(env.store.claim_job().unwrap().unwrap().id, job.id);
+
+    // As the service records a job whose run returned an error, before its move ended.
+    let failed = env
+        .store
+        .fail_job(job.id, "the folder could not be synced")
+        .unwrap();
+
+    assert_eq!(failed.state, JobState::Failed);
+    assert!(failed.queue_again, "{failed:?}");
+    let (_, again) = env.store.queue_again(job.id, "Operator", WORKERS).unwrap();
+    let ended = run(&env, again.id);
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert!(
+        env.store
+            .ingest_plan(plan.id)
+            .unwrap()
+            .finished_at
+            .is_some()
+    );
+}
+
+#[test]
+fn a_job_that_fails_once_its_plan_has_finished_offers_nothing_to_queue_again() {
+    let env = Env::new();
+    assessed(&env, &["mystery.a26"]);
+    let plan = cut_off(&env, "mystery.a26");
+    let [job] = start(&env, true).try_into().unwrap();
+    assert_eq!(env.store.claim_job().unwrap().unwrap().id, job.id);
+    // Its move ended before the job did, as when the job fails after driving it.
+    let db =
+        rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
+    db.execute(
+        "UPDATE ingest_moves SET state = 'failed', error = 'gone' WHERE plan_id = ?1",
+        [plan.id],
+    )
+    .unwrap();
+
+    let failed = env
+        .store
+        .fail_job(job.id, "the folder could not be synced")
+        .unwrap();
+
+    assert_eq!(failed.state, JobState::Failed);
+    assert!(!failed.queue_again, "{failed:?}");
+    let refused = env
+        .store
+        .queue_again(job.id, "Operator", WORKERS)
+        .unwrap_err();
+    assert!(
+        matches!(refused, stage_select_store::Error::Conflict(_)),
+        "{refused:?}"
+    );
+}
