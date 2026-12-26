@@ -2085,7 +2085,9 @@ impl Store {
 
     /// Asks the Queued or Running Repair, Build or Additions Job `id` to stop at its next safe point. A repair stops
     /// between two steps, or within a Build for an item nothing was yet changed for: each step that changed something,
-    /// and every step of the same item, still ends as planned; every other is skipped. A build stops between two
+    /// and every step of the same item, still ends as planned; every other is skipped. A Fill whose 7z waits at the
+    /// archive gate, or an addition's move whose 7z does, stops waiting and fails, leaving the 7z as it was, even for
+    /// an item already changed. A build stops between two
     /// files, or within the staging of one: each file it put in place stays, recorded as built,
     /// and the original a conversion replaced is disposed of before it stops. An Additions Job stops between two
     /// additions: each it started is settled, and each it had not fails. A Calibration stops between two steps,
@@ -2294,12 +2296,17 @@ impl Store {
                 && !is_terminal(&step.state)
                 && matches!(step.step, RepairStep::Build { .. })
                 && !committed_items(&self.read(|c| steps_of(c, id))?).contains(&step.item);
+            // A Fill's 7z stops waiting at the archive gate on a cancel, and the Fill fails, leaving its item as it
+            // was: the cancel is then taken at once too, so the Job ends cancelled even when it was the last step.
+            let gated = !cancelled
+                && !is_terminal(&step.state)
+                && matches!(step.step, RepairStep::Fill { .. });
             if !is_terminal(&step.state)
                 && let Err(why) = self.run_step(&repairing, &step, droppable)?
             {
                 return Ok(Err(why));
             }
-            if droppable && self.cancel_requested(job)? {
+            if (droppable || gated) && self.cancel_requested(job)? {
                 cancelled = true;
                 if let Err(why) = self.cancel_uncommitted(&repairing)? {
                     return Ok(Err(why));

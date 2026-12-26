@@ -1802,6 +1802,9 @@ impl Store {
                 "restoring" => self.restore_retired(&row)?,
                 _ => self.settle(&row, job)?,
             };
+            // A move out of an Ingest Folder whose 7z a cancel stopped waiting at the archive gate fails, leaving
+            // its item as it was: the cancel is then taken at once, so the Job ends cancelled even after its last.
+            cancelled = cancelled || (row.move_id.is_some() && self.cancel_requested(job)?);
             if let Settled::Blocked(why) = &settled {
                 blocked.push(format!("addition {}: {why}", row.addition.id));
             }
