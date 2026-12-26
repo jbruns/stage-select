@@ -36,21 +36,56 @@ pub fn write_7z(path: &Path, members: &[(&str, &[u8])], method: Method, solid: b
     let mut writer = ArchiveWriter::new(fs::File::create(path).unwrap()).unwrap();
     writer.set_content_methods(vec![EncoderConfiguration::new(method.encoder())]);
     if solid {
-        let entries = members
-            .iter()
-            .map(|(name, _)| ArchiveEntry::new_file(name))
-            .collect();
-        let readers = members
-            .iter()
-            .map(|(_, payload)| SourceReader::new(*payload))
-            .collect();
-        writer.push_archive_entries(entries, readers).unwrap();
+        push_solid(&mut writer, members);
     } else {
         for (name, payload) in members {
             writer
                 .push_archive_entry(ArchiveEntry::new_file(name), Some(*payload))
                 .unwrap();
         }
+    }
+    writer.finish().unwrap();
+}
+
+/// Pushes `members` to `writer` in one block.
+fn push_solid(writer: &mut ArchiveWriter<fs::File>, members: &[(&str, &[u8])]) {
+    let entries = members
+        .iter()
+        .map(|(name, _)| ArchiveEntry::new_file(name))
+        .collect();
+    let readers = members
+        .iter()
+        .map(|(_, payload)| SourceReader::new(*payload))
+        .collect();
+    writer.push_archive_entries(entries, readers).unwrap();
+}
+
+/// Where [`write_7z_with_empty`] writes its empty entries: before the block or after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyAt {
+    Before,
+    After,
+}
+
+/// Writes a 7z at `path` holding `members` in one LZMA2 block, and an empty entry with no stream, as 7-Zip writes an
+/// empty file, for each name of `empty`, at `at`.
+pub fn write_7z_with_empty(path: &Path, members: &[(&str, &[u8])], empty: &[&str], at: EmptyAt) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writer = ArchiveWriter::new(fs::File::create(path).unwrap()).unwrap();
+    writer.set_content_methods(vec![EncoderConfiguration::new(EncoderMethod::LZMA2)]);
+    let push_empty = |writer: &mut ArchiveWriter<fs::File>| {
+        for name in empty {
+            writer
+                .push_archive_entry(ArchiveEntry::new_file(name), None::<&[u8]>)
+                .unwrap();
+        }
+    };
+    if at == EmptyAt::Before {
+        push_empty(&mut writer);
+    }
+    push_solid(&mut writer, members);
+    if at == EmptyAt::After {
+        push_empty(&mut writer);
     }
     writer.finish().unwrap();
 }

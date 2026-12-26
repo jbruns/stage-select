@@ -923,8 +923,8 @@ fn probing_a_7z_of_many_blocks_counts_its_whole_file_pass_and_blocks_as_one_file
 }
 
 /// Every member of an archive unpacked once is written loose from that one pass: each block decoded once and the
-/// archive hashed once, in the same read, however many members are written, solid or not; each loose file is exactly its
-/// member, and each write returns the archive's hash.
+/// archive hashed once, in the same read, however many members are written, solid or not; each loose file is exactly
+/// its member, and each write returns the archive's hash.
 #[test]
 fn every_member_unpacked_once_is_written_loose_from_one_decode_of_each_block_and_one_hash() {
     let mut members = disc();
@@ -1009,53 +1009,20 @@ fn a_member_unpacked_is_written_loose_only_as_the_rom_it_is() {
     );
 }
 
-/// Writes a 7z at `path`: `solid` in one block, and an empty entry with no stream for each name of `empty`, before the
-/// block or after it, as 7-Zip writes an empty file.
-fn with_streamless(path: &Path, solid: &[(&str, &[u8])], empty: &[&str], empty_first: bool) {
-    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
-    let mut writer = ArchiveWriter::new(File::create(path).unwrap()).unwrap();
-    let push_empty = |writer: &mut ArchiveWriter<File>| {
-        for name in empty {
-            writer
-                .push_archive_entry(ArchiveEntry::new_file(name), None::<&[u8]>)
-                .unwrap();
-        }
-    };
-    if empty_first {
-        push_empty(&mut writer);
-    }
-    writer
-        .push_archive_entries(
-            solid
-                .iter()
-                .map(|(name, _)| ArchiveEntry::new_file(name))
-                .collect(),
-            solid
-                .iter()
-                .map(|(_, bytes)| SourceReader::new(*bytes))
-                .collect(),
-        )
-        .unwrap();
-    if !empty_first {
-        push_empty(&mut writer);
-    }
-    writer.finish().unwrap();
-}
-
-/// A member named twice is unpacked as the first entry of that name in archive order, whatever its size, as one written
-/// loose straight from the archive is: so the extra empty entries a scan accepts never shadow the ROM it matched, and an
-/// empty entry first is what both take.
+/// A name held twice is unpacked as its first entry in archive order, whatever its size, as a member written loose
+/// straight from the archive is: so the extra empty entries a scan accepts after the ROMs never shadow the ROMs it
+/// matched; and with the empty entries first, both paths take the empty entry and refuse it as the wrong size.
 #[test]
 fn a_name_held_twice_is_unpacked_as_its_first_entry_as_it_is_written_loose_straight_from_the_archive()
  {
     let one = noise(1, 70_000);
     let two = noise(2, 5_000);
     let names = ["Track 01.bin", "Track 02.bin"];
-    let solid: Vec<(&str, &[u8])> = vec![(names[0], &one), (names[1], &two)];
-    for empty_first in [false, true] {
+    let members: Vec<(&str, &[u8])> = vec![(names[0], &one), (names[1], &two)];
+    for at in [EmptyAt::After, EmptyAt::Before] {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("Game.7z");
-        with_streamless(&source, &solid, &names, empty_first);
+        write_7z_with_empty(&source, &members, &names, at);
         let gate = Gate::new(1);
         let decoding = Decoding {
             gate: &gate,
@@ -1076,23 +1043,26 @@ fn a_name_held_twice_is_unpacked_as_its_first_entry_as_it_is_written_loose_strai
                 &File::open(&source).unwrap(),
                 &decoding,
                 &Default::default(),
-            );
-            let from_unpacked =
-                unpacked.write_loose(&created(&from_scratch), &rom, name, &Default::default());
-            let first: &[u8] = if empty_first { &[] } else { bytes };
-            assert_eq!(
-                written.is_ok(),
-                !empty_first,
-                "{name}, empty first: {empty_first}: {written:?}"
-            );
-            assert_eq!(
-                from_unpacked.is_ok(),
-                !empty_first,
-                "{name}, empty first: {empty_first}: {from_unpacked:?}"
-            );
-            if !empty_first {
-                assert_eq!(std::fs::read(&straight).unwrap(), first);
-                assert_eq!(std::fs::read(&from_scratch).unwrap(), first);
+            )
+            .map(drop);
+            let from_unpacked = unpacked
+                .write_loose(&created(&from_scratch), &rom, name, &Default::default())
+                .map(drop);
+            match at {
+                EmptyAt::After => {
+                    assert_eq!(written, Ok(()), "{name}");
+                    assert_eq!(from_unpacked, Ok(()), "{name}");
+                    assert_eq!(&std::fs::read(&straight).unwrap(), bytes, "{name}");
+                    assert_eq!(&std::fs::read(&from_scratch).unwrap(), bytes, "{name}");
+                }
+                EmptyAt::Before => {
+                    let refused = format!(
+                        "{name}: its payload is 0 bytes, not the DAT's {}",
+                        bytes.len()
+                    );
+                    assert_eq!(written, Err(refused.clone()), "{name}");
+                    assert_eq!(from_unpacked, Err(refused), "{name}");
+                }
             }
         }
     }

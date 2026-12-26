@@ -923,7 +923,8 @@ fn finish(source: Source) -> Result<(String, u64), String> {
         .map_err(|e| e.to_string())
 }
 
-/// The index of member `name` of `archive`.
+/// The index of member `name` of `archive`: its first entry in archive order, whatever its size. [`unpack`] keeps to
+/// the same rule, so that a member is the same entry whichever writes it.
 fn member_index(archive: &Archive, name: &str) -> Result<usize, String> {
     archive
         .files
@@ -1203,15 +1204,14 @@ pub struct Unpacked {
 
 /// Decodes every block of `source`, a 7z archive, once within `decoding`'s bounds, in the same read that hashes it
 /// whole, writing each member into `scratch`, an empty directory the caller made and removes, read no further than its
-/// declared size: of a name held more than once, only its first entry in archive order. One permit of the gate is held throughout, from before the header is read. Each member is then
-/// written loose by [`Unpacked::write_loose`] without reading the archive again.
+/// declared size: of a name held more than once, only the entry [`member_index`] finds. One permit of the gate is held
+/// throughout, from before the header is read. Each member is then written loose by [`Unpacked::write_loose`] without
+/// reading the archive again.
 pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpacked, String> {
     let _permit = decoding.gate.enter();
     let _active = at_work(decoding);
     let (judged, mut source) = open(source, decoding)?;
     let spill_to = spill_tally(decoding);
-    // Each name is the first entry of it in archive order, whatever its size, as [`member_index`] finds it; only those
-    // are written to scratch.
     let mut first: HashMap<&str, usize> = HashMap::new();
     for (i, entry) in judged.archive.files.iter().enumerate() {
         if !entry.is_directory {
@@ -1265,8 +1265,8 @@ pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpa
 
 impl Unpacked {
     /// Writes `rom` into `dest`, a new, empty file the caller created, as a loose file: its payload, member `member` of
-    /// the archive as it was unpacked. Returns the SHA-256 and size of the archive, hashed as it was unpacked. A payload
-    /// of the wrong size is refused; checksums are checked by [`crate::build::verify_loose`] afterwards.
+    /// the archive as it was unpacked. Returns the SHA-256 and size of the archive, hashed as it was unpacked. A
+    /// payload of the wrong size is refused; checksums are checked by [`crate::build::verify_loose`] afterwards.
     pub fn write_loose(
         &self,
         dest: &File,
