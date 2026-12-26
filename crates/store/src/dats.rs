@@ -18,6 +18,10 @@ pub(super) const REVISION_COLUMNS: &str = "r.id, r.sha256, d.provider, d.name, r
      r.imported_at, r.source_url, r.blob_dropped_at IS NULL, r.format, r.description, r.author, r.homepage, \
      r.header_url, r.header_date, r.cue_sheets";
 
+/// Where [`Store::dat_revisions`] reads a revision's kept count of uncovered cue sheets: the column after
+/// [`REVISION_COLUMNS`].
+const UNCOVERED_COLUMN: usize = 16;
+
 pub(super) fn revision_from_row(row: &Row) -> rusqlite::Result<(i64, DatRevisionRecord)> {
     let provider: String = row.get(2)?;
     let name: String = row.get(3)?;
@@ -85,7 +89,8 @@ fn cue_sheets(dat: &Dat) -> usize {
     cue_roms(dat).count()
 }
 
-/// Records the `.cue` sheets `dat` lists, and how many, as the DAT Revision `id`'s, replacing any recorded before.
+/// Records the `.cue` sheets `dat` lists, and how many, as the DAT Revision `id`'s, replacing any recorded before. The
+/// caller recounts those no kept cue pack holds ([`recount_uncovered`]).
 fn record_cue_sheets(c: &Connection, id: i64, dat: &Dat) -> Result<()> {
     c.execute("DELETE FROM dat_cue_sheets WHERE revision_id = ?1", [id])?;
     let mut insert = c.prepare(
@@ -108,17 +113,23 @@ fn record_cue_sheets(c: &Connection, id: i64, dat: &Dat) -> Result<()> {
     Ok(())
 }
 
-/// How many of each catalogued DAT Revision's `.cue` sheets, by its id, no cue pack for its DAT whose file is kept
-/// holds, matched as a repair matches them ([`crate::repairs::planning::CueSheet`]): its size and every checksum the
-/// DAT gives. A revision listing none, or never counted, has no entry.
-fn uncovered_cue_sheets(c: &Connection) -> Result<HashMap<i64, u64>> {
+/// Recounts how many of the `.cue` sheets of each catalogued revision of the DAT `dat_id`, or of every DAT, no cue pack
+/// for its DAT whose file is kept holds, matched as a repair matches them ([`crate::repairs::planning::CueSheet`]): its
+/// size and every checksum the DAT gives. Keeps the count in the revision's row, where [`Store::dat_revisions`] reads
+/// it, so reading the catalogue reads no cue sheet (#549): null for a revision listing none, or never counted. Run
+/// whenever a revision's cue sheets or its DAT's kept cue packs change.
+pub(crate) fn recount_uncovered(c: &Connection, dat_id: Option<i64>) -> Result<()> {
+    c.execute(
+        "UPDATE dat_revisions SET cue_sheets_uncovered = NULL WHERE ?1 IS NULL OR dat_id = ?1",
+        [dat_id],
+    )?;
     let mut stmt = c.prepare(
         "SELECT r.id, d.provider || '/' || d.name, s.size, s.crc, s.md5, s.sha1, s.sha256
          FROM dat_cue_sheets s JOIN dat_revisions r ON r.id = s.revision_id JOIN dats d ON d.id = r.dat_id
-         WHERE r.deleted_at IS NULL AND r.cue_sheets > 0",
+         WHERE r.deleted_at IS NULL AND r.cue_sheets > 0 AND (?1 IS NULL OR r.dat_id = ?1)",
     )?;
     let listed = stmt
-        .query_map([], |r| {
+        .query_map([dat_id], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -136,7 +147,7 @@ fn uncovered_cue_sheets(c: &Connection) -> Result<HashMap<i64, u64>> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     // Each DAT's kept cue sheets, by size.
     let mut kept: HashMap<String, HashMap<u64, Vec<Checksums>>> = HashMap::new();
-    let mut uncovered = HashMap::new();
+    let mut uncovered: HashMap<i64, u64> = HashMap::new();
     for (id, dat, rom) in listed {
         if !kept.contains_key(&dat) {
             let mut by_size: HashMap<u64, Vec<_>> = HashMap::new();
@@ -151,11 +162,27 @@ fn uncovered_cue_sheets(c: &Connection) -> Result<HashMap<i64, u64>> {
         });
         *uncovered.entry(id).or_insert(0) += u64::from(!held);
     }
-    Ok(uncovered)
+    let mut update =
+        c.prepare("UPDATE dat_revisions SET cue_sheets_uncovered = ?2 WHERE id = ?1")?;
+    for (id, count) in uncovered {
+        update.execute(params![id, count as i64])?;
+    }
+    Ok(())
 }
 
-/// Counts the `.cue` sheets of each catalogued DAT Revision imported before they were counted, from its kept file. A
-/// revision whose file is gone, or no longer reads as a DAT, stays uncounted.
+/// [`recount_uncovered`] for the DAT `dat`, named `<provider>/<name>` as a cue pack names it; nothing for a DAT not
+/// imported.
+pub(crate) fn recount_uncovered_of(c: &Connection, dat: &str) -> Result<()> {
+    let (provider, name) = split_dat(dat)?;
+    match find_dat(c, provider, name)? {
+        Some(id) => recount_uncovered(c, Some(id)),
+        None => Ok(()),
+    }
+}
+
+/// Counts the `.cue` sheets of each catalogued DAT Revision imported before they were counted, from its kept file, then
+/// recounts every revision's uncovered ones. A revision whose file is gone, or no longer reads as a DAT, stays
+/// uncounted.
 pub(super) fn count_cue_sheets(store: &Store) -> Result<()> {
     let uncounted: Vec<(i64, String, String)> = store.read(|c| {
         // A store migrated only part of the way, as a test of an earlier migration opens one, has no count to fill.
@@ -183,7 +210,16 @@ pub(super) fn count_cue_sheets(store: &Store) -> Result<()> {
         };
         store.write(|tx| record_cue_sheets(tx, id, &dat))?;
     }
-    Ok(())
+    // Every revision's uncovered cue sheets, once the store has the column for them: a DAT recognised as it opened
+    // matches the cue packs of its new name, and a store migrated to 27 has none counted yet.
+    store.write(|tx| {
+        let kept: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('dat_revisions') WHERE name = 'cue_sheets_uncovered')",
+            [],
+            |r| r.get(0),
+        )?;
+        if kept { recount_uncovered(tx, None) } else { Ok(()) }
+    })
 }
 
 /// Whether a deleted DAT Revision with this SHA-256 keeps its row for history.
@@ -679,6 +715,9 @@ impl Store {
                 // A revision whose file was gone before its cue sheets were counted is counted as it comes back.
                 if existing.cue_sheets.is_none() {
                     record_cue_sheets(&tx, id, dat)?;
+                    let dat_id: i64 =
+                        tx.query_row("SELECT dat_id FROM dat_revisions WHERE id = ?1", [id], |r| r.get(0))?;
+                    recount_uncovered(&tx, Some(dat_id))?;
                 }
                 tx.commit()?;
                 let restored = DatRevisionRecord {
@@ -747,6 +786,7 @@ impl Store {
             )?;
             let id = revision_by_sha(&tx, &dat.sha256)?.expect("just inserted").0;
             record_cue_sheets(&tx, id, dat)?;
+            recount_uncovered(&tx, Some(dat_id))?;
             crate::ingest::index::record(&tx, id, dat)?;
             reorder_revisions(&tx, dat_id)?;
             let record = revision_by_sha(&tx, &dat.sha256)?.expect("just inserted").1;
@@ -792,22 +832,25 @@ impl Store {
     /// each with what stops you deleting it.
     pub fn dat_revisions(&self) -> Result<Vec<DatRevisionRecord>> {
         self.read(|c| {
+            // The count of uncovered cue sheets kept with each revision ([`recount_uncovered`]), never the sheets.
             let sql = format!(
-                "SELECT {REVISION_COLUMNS} FROM dat_revisions r JOIN dats d ON d.id = r.dat_id
+                "SELECT {REVISION_COLUMNS}, r.cue_sheets_uncovered FROM dat_revisions r JOIN dats d ON d.id = r.dat_id
                  WHERE r.deleted_at IS NULL
                  ORDER BY d.id, r.header_order, r.id"
             );
             let mut stmt = c.prepare(&sql)?;
             let rows = stmt
-                .query_map([], revision_from_row)?
+                .query_map([], |row| {
+                    let (id, mut rev) = revision_from_row(row)?;
+                    rev.cue_sheets_uncovered = row.get::<_, Option<i64>>(UNCOVERED_COLUMN)?.map(|n| n as u64);
+                    Ok((id, rev))
+                })?
                 .collect::<Result<Vec<_>, _>>()?;
             let mut blockers = crate::dat_deletion::blockers_of(c, None)?;
-            let uncovered = uncovered_cue_sheets(c)?;
             Ok(rows
                 .into_iter()
                 .map(|(id, mut rev)| {
                     rev.blockers = Some(blockers.remove(&id).unwrap_or_default());
-                    rev.cue_sheets_uncovered = uncovered.get(&id).copied();
                     rev
                 })
                 .collect())

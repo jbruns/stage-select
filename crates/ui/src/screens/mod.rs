@@ -31,7 +31,7 @@ mod welcome;
 pub use audit::AuditScreen;
 #[cfg(feature = "bench")]
 pub use bench::Bench;
-pub use dats::DatRevisions;
+pub use dats::{DatRevisions, provide_catalogue};
 pub use ingest::{Ingest, OldAdditionsLink, OldFolderLink};
 pub use jobs::{Activity, Jobs};
 pub use kept::KeptFiles;

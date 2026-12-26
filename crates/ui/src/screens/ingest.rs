@@ -467,7 +467,7 @@ fn evidence(a: &Assessment) -> AnyView {
             </li>
         }
     });
-    let dats = (!a.matches.is_empty()).then(super::dats::dats_resource);
+    let dats = (!a.matches.is_empty()).then(super::dats::use_catalogue);
     let matches = a
         .matches
         .iter()
