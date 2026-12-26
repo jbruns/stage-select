@@ -63,7 +63,10 @@ DAT fetch, kept files from an approved repair, or a running or interrupted job. 
 screen shows a running job all the same: the page itself hands the newest job's state and progress to its live
 stream, and the Service never sees it. activity-running-detail does the same for the newest job that names a DAT
 revision, opens its detail, hands its stream 20 progress events, and asserts the detail follows them and that naming
-its DAT revision requested `/dats` no time, however often the detail redrew. A step the Service
+its DAT revision requested `/dats` no time, however often the detail redrew. activity-catalogue hands its stream a failed job
+naming the CD Player DAT's older revision, deletes that revision as Delete older revisions… does, and asserts the
+job's detail says the revision is no longer in the store, though no job ran; then it imports the revision again,
+makes `/dats` fail once, and asserts the detail names the revision again when you come back after it recovers. A step the Service
 refuses (as an older ref may) is reported and skipped, and so is any screen whose route needs what it would have
 made.
 
@@ -265,6 +268,7 @@ SCREENS = {
     "kept-restore-across": "/activity/kept",
     "activity-running": "/activity",
     "activity-running-detail": "/activity",
+    "activity-catalogue": "/activity",
     "welcome": "/welcome",
     "settings": "/settings",
     "roots": "/settings/roots",
@@ -360,7 +364,7 @@ PROFILES_MEASURE = """
 """
 
 # The screens the layout assertions measure. Later slices add theirs.
-LAYOUT_SCREENS = {"activity-running-detail", "systems", "systems-cells", "systems-list", "systems-rail", "systems-filtered", "systems-landing",
+LAYOUT_SCREENS = {"activity-running-detail", "activity-catalogue", "systems", "systems-cells", "systems-list", "systems-rail", "systems-filtered", "systems-landing",
                   "systems-landing-filtered", "source-set", "old-source-set-link", "systems-rail-end", "systems-keys-in-dialog",
                   "profile", "profile-system", "new-profile",
                   "activity-kept", "activity-kept-place", "kept-across", "kept-deletion", "library-kept",
@@ -1302,6 +1306,86 @@ def running_detail(page):
     return page
 
 
+# Hands the live stream a failed job, version `version`, like the newest that names a DAT revision but numbered `id`
+# and naming the DAT revision `sha`, in this page alone; the Service never sees it.
+FAKE_FAILED = """
+async ([id, sha, version]) => {
+  const like = (await (await fetch('/api/v1/jobs')).json()).find((j) => j.dat_revision);
+  const failed = { ...like, id, version, state: 'failed', dat_revision: sha, error: 'Stopped by the screenshot tool.',
+                   finished_at: like.finished_at || like.created_at, queue_again: false, throughput: undefined };
+  window.__events.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(failed) }));
+}
+"""
+
+
+def catalogue_refresh(page):
+    """A failed job naming the CD Player DAT's older revision, while you delete that revision, which runs no job, and
+    while the workbench's catalogue of DAT revisions fails once and recovers: the job's detail says the revision is no
+    longer in the store, and names it again, imported once more, after `/dats` recovers (#549)."""
+    page.wait_for_function("() => window.__events?.readyState === 1", timeout=15000)
+    revisions = page.evaluate("async () => (await (await fetch('/api/v1/dat-revisions')).json())")
+    older = next(r for r in revisions if r["dat"] == f"Redump/{CD_PLAYER}")
+    job = 1 + max(j["id"] for j in page.evaluate("async () => (await (await fetch('/api/v1/jobs')).json())"))
+    detail = page.locator("dl.facts", has_text="DAT revision")
+
+    def named():
+        detail.wait_for()
+        page.wait_for_timeout(500)
+        text = " ".join(detail.inner_text().split())
+        return text.split("DAT revision", 1)[1][:60].strip()
+
+    def go(href):
+        # The open detail makes the bar inert until it closes.
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(300)
+        page.locator(f"nav a[href='{href}']").click()
+        page.wait_for_timeout(500)
+
+    def open_job():
+        page.locator(".list-row", has_text=f"#{job}").first.locator(".list-cell").nth(1).click()
+
+    page.evaluate(FAKE_FAILED, [job, older["sha256"], 1])
+    open_job()
+    first = named()
+    go("/dats")
+    filter_list(page, CD_PLAYER)
+    page.locator(".list-row").first.locator("input[type=checkbox]").click()
+    page.locator(".list-bar").get_by_role("button", name="Delete older revisions…").click()
+    page.locator(".plan-approve button.primary").first.click()
+    page.wait_for_function(
+        "async (sha) => !(await (await fetch('/api/v1/dat-revisions')).json()).some((r) => r.sha256 === sha)",
+        arg=older["sha256"], timeout=15000)
+    page.wait_for_timeout(500)
+    go("/activity")
+    open_job()
+    gone = named()
+    DRIVEN_CHECKS.append((
+        CD_PLAYER in first and gone.startswith("a DAT revision no longer in the store"),
+        f"activity-catalogue: the job's detail names its revision ({first!r}), and after you delete it, which runs "
+        f"no job, says so ({gone!r})",
+    ))
+    # The revision back as the seed made it, for what follows and the screens after this one.
+    u = urllib.parse.urlsplit(page.url)
+    Api(f"{u.scheme}://{u.netloc}").upload_dat(f"{CD_PLAYER} (2026-01-01).dat", disc_dat_xml(CD_PLAYER))
+    # `/dats` fails as the job settles again, so the catalogue's fetch fails.
+    page.route("**/api/v1/dats", lambda route: route.fulfill(status=500, body='{"error":"down"}'))
+    page.evaluate(FAKE_FAILED, [job, older["sha256"], 2])
+    page.wait_for_timeout(500)
+    down = named()
+    page.unroute("**/api/v1/dats")
+    page.wait_for_timeout(3500)
+    go("/dats")
+    go("/activity")
+    open_job()
+    back = named()
+    DRIVEN_CHECKS.append((
+        down.startswith("a DAT revision") and CD_PLAYER in back,
+        f"activity-catalogue: while /dats fails the detail falls back ({down!r}), and when you come back after it "
+        f"recovers it names the revision again ({back!r})",
+    ))
+    return page
+
+
 class Top:
     """The page from its top down to the bottom of `below`, for a screenshot."""
 
@@ -1695,6 +1779,7 @@ def cue_removal(page):
 
 DRIVEN = {
     "activity-running-detail": running_detail,
+    "activity-catalogue": catalogue_refresh,
     "settings-override": settings_override,
     "kept-across": kept_across,
     "kept-restore-across": kept_restore_across,
@@ -1727,7 +1812,7 @@ RUNNING = {"activity-running"}
 
 # Screens that show only what the seed made, besides any whose route names `{…}`: a job to run, DAT rows to drive, a
 # profile or an ingest folder by its seeded name. `--empty` leaves them out.
-SEEDED = {"activity-running", "activity-running-detail", "row-states", "profile", "ingest", "ingest-folder", "folder-picker", "additions",
+SEEDED = {"activity-running", "activity-running-detail", "activity-catalogue", "row-states", "profile", "ingest", "ingest-folder", "folder-picker", "additions",
           "additions-retire", "dats-delete-refused", "dats-deletion", "cue-removal", "dats-revision-link"}
 
 

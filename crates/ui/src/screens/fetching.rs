@@ -63,7 +63,7 @@ pub(crate) fn fetch_actions(
 
 /// Fetching from a provider now, by its key, and where fetching stands. It lives with the DATs page, so a fetch's
 /// pending status and problem outlive a change of view, and a fetch that brings anything bumps `changed`, the DATs
-/// page's count of changes to what its views list, whichever is open.
+/// page's count of changes to what its views list, whichever is open, and refreshes the workbench's catalogue.
 #[derive(Clone, Copy)]
 pub struct Fetching {
     pub fetch: Action<String, Result<FetchStatus, String>>,
@@ -73,6 +73,7 @@ pub struct Fetching {
 impl Fetching {
     pub fn new(changed: RwSignal<u32>) -> Self {
         let live = use_live();
+        let catalogue = expect_context::<super::dats::Catalogue>();
         // Bumped by each fetch's answer and by each poll.
         let fetched = RwSignal::new(0u32);
         let fetch = Action::new_local(move |provider: &String| {
@@ -100,6 +101,8 @@ impl Fetching {
             successes.set_value(Some(now.clone()));
             if before.is_some_and(|before| before != now) {
                 changed.update(|n| *n += 1);
+                // What names DAT Revisions elsewhere sees what the fetch brought.
+                catalogue.refresh();
             }
         });
         // The event stream carries jobs only, so a fetch that the schedule starts, or one still running after its

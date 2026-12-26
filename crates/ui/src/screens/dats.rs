@@ -924,25 +924,64 @@ pub fn revision_text(
     }
 }
 
+/// How long after a failed fetch of the [`Catalogue`] a view that names a DAT Revision may ask for it again.
+const CATALOGUE_RETRY_MS: f64 = 3000.0;
+
 /// Every DAT and its DAT Revisions as the workbench names DAT Revisions by: fetched once for the whole workbench, and
-/// again when a Job ends or the event stream resyncs. A view that names a DAT Revision reads this rather than fetching
-/// its own, so a view redrawn on every progress event, as an open Job's detail is, sends no request each time
-/// (#549).
+/// again when a Job ends, the event stream resyncs, a write of yours is accepted (an upload or deletion is no Job) or
+/// a fetch brings DATs ([`Catalogue::refresh`]). A view that names a DAT Revision reads this rather than fetching its
+/// own, so a view redrawn on every progress event, as an open Job's detail is, sends no request each time (#549). A
+/// failed fetch isn't kept: the next view that names a DAT Revision asks again, at most once every
+/// [`CATALOGUE_RETRY_MS`], so a view redrawn on every event doesn't ask on each.
 #[derive(Clone, Copy)]
-pub struct Catalogue(LocalResource<Result<Vec<Dat>, String>>);
+pub struct Catalogue {
+    dats: LocalResource<Result<Vec<Dat>, String>>,
+    again: RwSignal<u64>,
+    failed_at: StoredValue<Option<f64>>,
+}
+
+impl Catalogue {
+    /// Fetches the catalogue again.
+    pub fn refresh(self) {
+        self.again.update(|n| *n += 1);
+    }
+}
 
 /// Provides [`Catalogue`] to the app.
 pub fn provide_catalogue() {
     let live = use_live();
-    provide_context(Catalogue(LocalResource::new(move || {
+    let writes = api::writes();
+    let again = RwSignal::new(0u64);
+    let failed_at = StoredValue::new(None);
+    let dats = LocalResource::new(move || {
         live.settled.track();
-        api::get::<Vec<Dat>>("/dats")
-    })));
+        writes.track();
+        again.track();
+        async move {
+            let dats = api::get::<Vec<Dat>>("/dats").await;
+            failed_at.set_value(dats.is_err().then(js_sys::Date::now));
+            dats
+        }
+    });
+    provide_context(Catalogue {
+        dats,
+        again,
+        failed_at,
+    });
 }
 
-/// The workbench's [`Catalogue`].
+/// The workbench's [`Catalogue`], asked for again first if its last fetch failed long enough ago.
 pub fn use_catalogue() -> LocalResource<Result<Vec<Dat>, String>> {
-    expect_context::<Catalogue>().0
+    let catalogue = expect_context::<Catalogue>();
+    let failed = catalogue
+        .failed_at
+        .get_value()
+        .is_some_and(|at| js_sys::Date::now() - at >= CATALOGUE_RETRY_MS);
+    if failed {
+        catalogue.failed_at.set_value(None);
+        catalogue.refresh();
+    }
+    catalogue.dats
 }
 
 /// A DAT Revision, named by its DAT and version from the workbench's [`Catalogue`].
