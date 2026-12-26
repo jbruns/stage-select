@@ -1,0 +1,18 @@
+[package]
+name = "chd-writer"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Throwaway prototype for #519: make CD, GD-ROM and DVD CHDs with chd-rs's writer and our own layout"
+
+# Not a member of the Stage Select workspace.
+[workspace]
+
+[dependencies]
+# BSD-3-Clause, published, pinned, pure Rust. The writer only; the cue sheet, the track layout and the metadata are
+# our own. `encode` brings the writer and its encoders; `std` the codecs. No default features (no C, no fast_* paths).
+chd = { version = "=0.4.0", default-features = false, features = ["std", "encode"] }
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
