@@ -1278,7 +1278,7 @@ impl<'a> Sources<'a> {
         for (g, n) in self.keys_of(game, rom) {
             let mut of_key: Vec<usize> = Vec::new();
             for r in roms_named(self.dat, g, n) {
-                of_key.extend(self.candidates.holding(&self.dat.roms[r]));
+                of_key.extend(self.candidates.holding(self.dat, r));
             }
             // In the order the Audit listed them, each once, whichever ROM of the key it holds.
             of_key.sort_unstable();
@@ -1294,7 +1294,7 @@ impl<'a> Sources<'a> {
     /// Whether only Claim Evidence holds `game`'s ROM `rom`, under any of its keys.
     fn only_claimed(&self, game: &str, rom: &str) -> bool {
         (self.keys_of(game, rom).iter()).any(|(g, n)| {
-            roms_named(self.dat, g, n).any(|r| self.candidates.claimed(&self.dat.roms[r]))
+            roms_named(self.dat, g, n).any(|r| self.candidates.claimed(self.dat, r))
         })
     }
 
