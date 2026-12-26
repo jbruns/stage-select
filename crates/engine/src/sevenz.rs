@@ -771,11 +771,11 @@ fn decode_block<R: Read + Seek>(
 
 /// Reads `file`, a 7z archive, from its start: judges its header, hashes it whole, then decodes each member within
 /// `decoding`'s bounds and hashes it, holding none of it. One permit of the gate is held throughout, from before the
-/// header is read; a cancel of its Job while it waits for one fails it with [`Cancelled`] ([`crate::meter::is_cancelled`]),
-/// unread. As [`crate::build::probe_within`] does for a ZIP, an archive holding another archive, by name or
-/// by its first bytes, or expanding past `limits`, is refused, and so is one whose header lists more than `limits`
-/// allow or whose dictionary passes the limit, unread. One that is encrypted, damaged or uses a method that is not
-/// read is read with the reason in its error.
+/// header is read; a cancel of its Job while it waits for one fails it with [`Cancelled`]
+/// ([`crate::meter::is_cancelled`]), unread. As [`crate::build::probe_within`] does for a ZIP, an archive holding
+/// another archive, by name or by its first bytes, or expanding past `limits`, is refused, and so is one whose header
+/// lists more than `limits` allow or whose dictionary passes the limit, unread. One that is encrypted, damaged or uses
+/// a method that is not read is read with the reason in its error.
 pub fn probe(file: &File, limits: &ZipLimits, decoding: &Decoding) -> io::Result<Probed> {
     let _permit = decoding.enter().map_err(io::Error::other)?;
     let _active = at_work(decoding);
@@ -1124,7 +1124,8 @@ impl Turns<'_> {
 /// Writes `rom` into `dest`, a new, empty file the caller created, as a loose file: its payload, read from member
 /// `member` of `source`, a 7z archive, within `decoding`'s bounds. Returns the SHA-256 and size of `source`, hashed
 /// as it was read. One permit of the gate is held throughout, from before the header is read, and the member's block
-/// is decoded once; a cancel of its Job while it waits for the permit fails it, unread and with nothing written. A payload of the wrong size is refused; checksums are checked by
+/// is decoded once; a cancel of its Job while it waits for the permit fails it, unread and with nothing written. A
+/// payload of the wrong size is refused; checksums are checked by
 /// [`crate::build::verify_loose`] afterwards.
 pub fn write_loose(
     dest: &File,

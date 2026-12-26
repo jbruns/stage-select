@@ -1205,10 +1205,10 @@ changed anything for. What a cancelled job still does to finish or roll back wha
 before: a file a build already put in place, a repair's steps for a game it already changed, and an addition it
 started. A cancel never lets bytes past a cap, nor leaves the next jobs to wait for them.
 
-A 7z or a chdman run waiting its turn among the `archive_workers` stops waiting as soon as you cancel its job, and
-holds nothing. For a repair or an additions job, the move it was for fails and leaves the 7z where it was, even for a
-game the repair already changed something for; the job then ends as cancelled. For a build, the disc ends as any disc
-does when you cancel.
+A 7z or a chdman run waiting its turn among the `archive_workers` stops waiting as soon as you cancel its job, so the
+job ends without waiting for another to finish. For a repair or an additions job, the move it was for fails and leaves
+the 7z where it was, even for a game the repair already changed something for; the job then ends as cancelled. For a
+build, chdman never runs: nothing is written for the disc, and it stays to be built.
 
 Every job that reads a root shares that root's readers, whatever the job: an audit, a build, an ingest, a repair or a
 check each takes one reader for each file it reads, and a copy takes one of the root it reads from.

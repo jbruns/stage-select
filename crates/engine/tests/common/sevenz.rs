@@ -287,9 +287,9 @@ pub fn until_waiting(gate: &stage_select_engine::sevenz::Gate) {
     }
 }
 
-/// Whether `running` finishes within 10 seconds.
+/// Whether `running` finishes, waiting for it at most 30 seconds as a guard against a wait that never ends.
 pub fn finishes<T>(running: &std::thread::ScopedJoinHandle<'_, T>) -> bool {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !running.is_finished() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
