@@ -527,6 +527,9 @@ pub enum Fault {
     IngestReadWhole,
     /// After the incremental Audits a DAT import from an Ingest Folder owes are recorded, before the DAT is imported.
     IngestDatOwed,
+    /// After an approval of an ingest plan has moved an item, or left it, before it goes on to the next or records
+    /// the plan finished.
+    IngestItemMoved,
     /// After a repair plan is made, before it is recorded.
     RepairPlanned,
     /// After a repair's step with this sequence number writes and checks its staged file, before the store records it.

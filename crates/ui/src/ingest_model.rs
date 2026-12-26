@@ -513,6 +513,56 @@ pub fn shown_plan(plans: &[IngestPlan], wanted: Option<i64>) -> Option<i64> {
     wanted.or_else(|| plans.first().map(|p| p.id))
 }
 
+/// Where a plan you approved that hasn't finished stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unfinished {
+    /// Its approval is moving the items.
+    Moving,
+    /// The service stopped unexpectedly before it moved them all, and its job, the one here, waits for you to queue
+    /// it again.
+    Stopped(i64),
+    /// The job here, queued or running, is finishing the moves a stop of the service cut off.
+    Finishing(i64),
+    /// The job here couldn't finish them; the service queues another when it next starts.
+    Stalled(i64),
+}
+
+impl Unfinished {
+    /// What it says on the plan, after "You approved it …".
+    pub fn text(self) -> String {
+        match self {
+            Unfinished::Moving => "It's moving the items now.".into(),
+            Unfinished::Stopped(_) => {
+                "The service stopped unexpectedly before it moved all the items, so the plan \
+                                       is unfinished. Queue its job again to finish moving them."
+                    .into()
+            }
+            Unfinished::Finishing(job) => {
+                format!(
+                    "A stop of the service cut it off; job #{job} is finishing moving the items."
+                )
+            }
+            Unfinished::Stalled(job) => format!(
+                "A stop of the service cut it off, and job #{job} couldn't finish moving the items. The service \
+                 tries again when it next starts."
+            ),
+        }
+    }
+}
+
+/// Where `plan` stands if you approved it and it hasn't finished.
+pub fn unfinished(plan: &IngestPlan) -> Option<Unfinished> {
+    if plan.approval.is_none() || plan.finished_at.is_some() {
+        return None;
+    }
+    Some(match plan.job.as_deref() {
+        None => Unfinished::Moving,
+        Some(job) if job.queue_again => Unfinished::Stopped(job.id),
+        Some(job) if !job.state.is_final() => Unfinished::Finishing(job.id),
+        Some(job) => Unfinished::Stalled(job.id),
+    })
+}
+
 /// Where the item of `plan` whose outcome, if it has one yet, is `ended` stands.
 pub fn outcome(plan: &IngestPlan, ended: Option<&IngestOutcome>) -> Outcome {
     match ended {
@@ -1561,6 +1611,34 @@ mod tests {
             "finished_at": finished.then_some("2026-01-02T00:00:00Z"),
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn an_approved_plan_a_stop_cut_off_says_whether_its_job_waits_for_you() {
+        let job = |state: &str, queue_again: bool| -> stage_select_api::Job {
+            serde_json::from_value(serde_json::json!({
+                "id": 7, "kind": "ingest", "state": state, "source_set": "", "dat_revision": "",
+                "actor": "Operator", "attempt": 1, "requeued_from": null, "queue_again": queue_again,
+                "audit": null, "error": null, "workers": {"readers": 1, "hashers": 1},
+                "created_at": "t", "started_at": null, "finished_at": null, "version": 1,
+                "ingest_plan": 4, "ingest_folder": "in"
+            }))
+            .unwrap()
+        };
+        assert_eq!(unfinished(&plan(4, false, false)), None);
+        assert_eq!(unfinished(&plan(4, true, true)), None);
+        let mut approved = plan(4, true, false);
+        assert_eq!(unfinished(&approved), Some(Unfinished::Moving));
+        approved.job = Some(Box::new(job("interrupted", true)));
+        assert_eq!(unfinished(&approved), Some(Unfinished::Stopped(7)));
+        assert!(Unfinished::Stopped(7).text().contains("unfinished"));
+        approved.job = Some(Box::new(job("running", false)));
+        assert_eq!(unfinished(&approved), Some(Unfinished::Finishing(7)));
+        approved.job = Some(Box::new(job("failed", false)));
+        assert_eq!(unfinished(&approved), Some(Unfinished::Stalled(7)));
+        let mut done = plan(4, true, true);
+        done.job = Some(Box::new(job("succeeded", false)));
+        assert_eq!(unfinished(&done), None);
     }
 
     #[test]

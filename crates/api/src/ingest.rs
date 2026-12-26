@@ -472,6 +472,10 @@ pub struct IngestPlan {
     pub finished_at: Option<String>,
     #[serde(default)]
     pub outcomes: Vec<IngestOutcome>,
+    /// The latest Job that finishes the moves a stop of the Service cut off, when a stop cut any off: an approved
+    /// plan that isn't finished and has none is still being carried out by its approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<Box<crate::Job>>,
 }
 
 /// A file a plan kept aside in an Ingest Folder's kept files.

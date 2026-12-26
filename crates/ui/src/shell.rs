@@ -171,6 +171,7 @@ mod tests {
             selection: None,
             library_folder: None,
             ingest_folder: None,
+            ingest_plan: None,
             settling: None,
             repair: None,
             additions_set: None,

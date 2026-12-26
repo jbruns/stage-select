@@ -1040,7 +1040,15 @@ fn Items(
             let n = plan.content.items.len();
             let what = ingest_model::items_text(n);
             let href = ingest_model::plan_href(&folder, id);
+            let stopped = matches!(ingest_model::unfinished(&plan), Some(ingest_model::Unfinished::Stopped(_)));
             match plan.approval {
+                Some(_) if stopped => view! {
+                    <Message kind=MessageKind::NOTICE>
+                        {format!("Plan #{id} you approved is unfinished: the service stopped before it moved all {what} out of ingest folder {folder}. ")}
+                        <A href=href>{format!("Review plan #{id}")}</A>
+                    </Message>
+                }
+                .into_any(),
                 Some(_) => view! {
                     <p class="banner" role="status">
                         <span class="spinner" aria-hidden="true"></span>

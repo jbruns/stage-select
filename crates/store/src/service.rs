@@ -155,6 +155,7 @@ impl Store {
                    AND o.source_set_id IS j.source_set_id AND o.profile_version_id IS j.profile_version_id
                    AND o.library_folder_id IS j.library_folder_id AND o.ingest_folder_id IS j.ingest_folder_id
                    AND o.additions_set_id IS j.additions_set_id AND o.repair_plan_id IS j.repair_plan_id
+                   AND o.ingest_plan_id IS j.ingest_plan_id
                    AND (o.kind NOT IN ('audit', 'selection')
                         OR (o.dat_revision_id IS j.dat_revision_id AND o.evidence IS j.evidence))
                  ORDER BY o.id LIMIT 1",
@@ -198,6 +199,20 @@ impl Store {
                         return Err(Error::Conflict(format!("repair {plan} is finished")));
                     }
                     crate::repairs::queue_repair_job(tx, plan, Some(job.id))
+                });
+            }
+            JobKind::Ingest => {
+                let plan = job.ingest_plan.ok_or_else(missing)?;
+                return self.write(|tx| {
+                    let finished: bool = tx.query_row(
+                        "SELECT finished_at IS NOT NULL FROM ingest_plans WHERE id = ?1",
+                        [plan],
+                        |r| r.get(0),
+                    )?;
+                    if finished {
+                        return Err(Error::Conflict(format!("ingest plan {plan} is finished")));
+                    }
+                    crate::ingest::queue_ingest_job(tx, plan, Some(job.id))
                 });
             }
             JobKind::Additions => {

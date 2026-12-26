@@ -2091,7 +2091,8 @@ impl Store {
     /// additions: each it started is settled, and each it had not fails. A Calibration stops between two steps,
     /// keeping what it measured of the Host and each Root it finished; a Queued one ends at once. A Kept Files Job
     /// stops between two files: each it deleted or restored stays so, and the rest stay kept; a Queued one ends at
-    /// once.
+    /// once. An Ingest Job stops before each move it hasn't begun, which fails and leaves its item as it is; a move a
+    /// stop cut off half-way is still finished.
     pub fn cancel_job(&self, id: i64) -> Result<Job> {
         self.write(|tx| {
             let job = job_by_id(tx, id)?;
@@ -2102,10 +2103,11 @@ impl Store {
                     | JobKind::Additions
                     | JobKind::Calibration
                     | JobKind::KeptFiles
+                    | JobKind::Ingest
             ) {
                 return Err(Error::Refused(format!(
-                    "job {id} is not a repair, a build, an additions job, a calibration or a kept files job; only \
-                     those can be cancelled"
+                    "job {id} is not a repair, a build, an additions job, a calibration, a kept files job or an \
+                     ingest job; only those can be cancelled"
                 )));
             }
             if job.state.is_final() {
@@ -5518,13 +5520,34 @@ impl Store {
                         && matches!(&s.step, RepairStep::Fill { item: other, .. } if other == item)
                         && matches!(s.state.as_str(), "failed" | "skipped")
                 });
-                // The registration the item was found in, never one made since at the same root.
-                let Some((folder, generation)) = self.write(|tx| {
+                // The registration the item was found in, never one made since at the same root, while nothing else
+                // moves out of it: not an ingest plan of it that hasn't finished its moves, nor another move of the
+                // item.
+                let reserved = self.write(|tx| {
                     let folder = item_folder(tx, *item)?;
                     if crate::lifecycle::check_live(tx, RegistrationKind::IngestFolder, folder)
                         .is_err()
                     {
-                        return Ok(None);
+                        return Ok(Err(format!(
+                            "ingest folder {ingest_root} is no longer registered"
+                        )));
+                    }
+                    if let Some(why) = crate::ingest::plan_unfinished(tx, folder, None)? {
+                        return Ok(Err(format!(
+                            "{name} in ingest folder {ingest_root} was left as it is: {why}"
+                        )));
+                    }
+                    let moving: bool = tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM ingest_moves WHERE item_id = ?1
+                                        AND state NOT IN ('done', 'failed'))",
+                        [*item],
+                        |r| r.get(0),
+                    )?;
+                    if moving {
+                        return Ok(Err(format!(
+                            "{name} in ingest folder {ingest_root} is still being moved by an earlier plan; it was \
+                             left as it is"
+                        )));
                     }
                     tx.execute(
                         "UPDATE ingest_folders SET generation = generation + 1 WHERE id = ?1",
@@ -5535,14 +5558,11 @@ impl Store {
                         [folder],
                         |r| r.get(0),
                     )?;
-                    Ok(Some((folder, generation as u64)))
-                })?
-                else {
-                    return self.step_failed(
-                        step,
-                        "failed",
-                        format!("ingest folder {ingest_root} is no longer registered"),
-                    );
+                    Ok(Ok((folder, generation as u64)))
+                })?;
+                let (folder, generation) = match reserved {
+                    Ok(reserved) => reserved,
+                    Err(why) => return self.step_failed(step, "failed", why),
                 };
                 // A file of a loose folder goes into the folder, made first if it is missing: a Placed Game's in the
                 // Library Folder holding it, where it is completed.

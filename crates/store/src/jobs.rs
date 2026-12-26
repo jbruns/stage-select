@@ -54,7 +54,7 @@ pub(super) const JOB_QUERY: &str =
             rs.task_id, rs.detail, rs.requested_at, rs.ended_at, rs.additions, j.bytes_read, j.bytes_written,
             j.duration_ms, b.id, j.settling_items, j.settles_at, j.memory_source, j.memory_anon_peak,
             j.memory_total_peak, j.memory_limit_state, j.memory_limit, j.queue_again,
-            j.most_readers, j.most_hashers
+            j.most_readers, j.most_hashers, j.ingest_plan_id
      FROM jobs j
      LEFT JOIN source_sets s ON s.id = j.source_set_id
      LEFT JOIN dat_revisions r ON r.id = j.dat_revision_id
@@ -99,6 +99,7 @@ pub(super) fn job_from_row(row: &Row) -> rusqlite::Result<Job> {
         plan: row.get(20)?,
         build: row.get(36)?,
         ingest_folder: row.get(21)?,
+        ingest_plan: row.get(47)?,
         settling: match (row.get::<_, Option<i64>>(37)?, row.get(38)?) {
             (Some(items), Some(settles_at)) => Some(IngestSettling {
                 items: items as u64,
@@ -528,7 +529,9 @@ impl Store {
     /// Job that was itself queued again becomes Failed. A Build Job becomes Interrupted and is not queued again, since
     /// its plan may no longer hold, or Failed with its error when it had failed and was recovering its folder;
     /// [`Store::recover_builds`] then cleans up its folder. A Check Job becomes Interrupted too, as do an Ingest Scan,
-    /// a stat walk and a Calibration, which keeps what it finished. Each Job's change is one transaction.
+    /// a stat walk and a Calibration, which keeps what it finished. A Repair or Ingest Job becomes Interrupted and
+    /// another is queued, whatever its attempt: what it carries out is recorded step by step, so it runs on from where
+    /// it stopped. Each Job's change is one transaction.
     ///
     /// After an unexpected stop ([`Store::last_stop`]), none is queued again: each ends Interrupted, whatever its
     /// attempt, and every Job is held until the Operator queues one again or lets Jobs run.
@@ -613,6 +616,20 @@ impl Store {
                             requeued: Some(job_by_id(tx, requeued)?),
                         });
                     }
+                    if kind == JobKind::Ingest.as_str() {
+                        // Every move is a durable intent, so its plan's moves always run on from where they stopped.
+                        finish_running(tx, &self.meter, id, JobState::Interrupted, Some(INTERRUPTED))?;
+                        let plan: i64 = tx.query_row(
+                            "SELECT ingest_plan_id FROM jobs WHERE id = ?1",
+                            [id],
+                            |r| r.get(0),
+                        )?;
+                        let requeued = crate::ingest::queue_ingest_job(tx, plan, Some(id))?;
+                        return Ok(Interruption {
+                            job: job_by_id(tx, id)?,
+                            requeued: Some(job_by_id(tx, requeued)?),
+                        });
+                    }
                     if kind == JobKind::Additions.as_str() {
                         // Every addition records its step before it is taken; another Job settles what this left.
                         finish_running(tx, &self.meter, id, JobState::Interrupted, Some(INTERRUPTED))?;
@@ -664,6 +681,9 @@ impl Store {
         let again = !build && kind != JobKind::KeptFiles.as_str();
         let why = match never_requeued_why(kind) {
             _ if build => BUILD_INTERRUPTED.to_owned(),
+            _ if kind == JobKind::Ingest.as_str() => {
+                format!("{INTERRUPTED}. Queue it again to finish moving the plan's items")
+            }
             Some(why) => why.to_owned(),
             None => format!("{INTERRUPTED}. Queue it again to run it"),
         };
