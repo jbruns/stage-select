@@ -24,7 +24,7 @@ use stage_select_api::{DatFormat, DatRevisionRecord, Job, Workers};
 use stage_select_engine::build::{Probe, holds_as, is_torrentzip};
 use stage_select_engine::dat::Dat;
 use stage_select_engine::matched::roms_named;
-use stage_select_engine::{FileStamp, entry_name, sha256_hex};
+use stage_select_engine::{FileStamp, entry_name, named_chd, sha256_hex};
 
 use super::checks::{Ack, Scan, ScanInput, Seen, read_acks, read_probes, scan, store_check};
 use super::dats::revision_by_id;
@@ -1463,9 +1463,9 @@ impl<'a> Sources<'a> {
             for entry in self.entries_of(game, &rom.name) {
                 let copyable = entry.member.is_some() && self.copyable(&entry.path, game, roms);
                 // A file is statted only to see whether one that would come first is still there.
-                if (best.as_ref())
-                    .is_some_and(|b| rank(b.entry, b.copyable, rom) <= rank(entry, copyable, rom))
-                {
+                if (best.as_ref()).is_some_and(|b| {
+                    rank(b.entry, b.copyable, &rom.name) <= rank(entry, copyable, &rom.name)
+                }) {
                     continue;
                 }
                 if let Some((file, identity, ctime_ns)) = self.file(&entry.path) {
@@ -1522,17 +1522,19 @@ fn sourced_whole(sources: &mut Sources, dat: &Dat, arcade: bool, title: &str) ->
             .all(|rom| !sources.entries_of(title, &rom.name).is_empty())
 }
 
-/// Matched over Misnamed or Conflicting; a source that can be copied as it is; a file named for `rom` over one the
-/// Audit counted for it under another name, such as a CHD named for a sibling's Disk; then path order.
+/// Matched over Misnamed or Conflicting; a source that can be copied as it is; a CHD named `rom`, a Disk, over one the
+/// Audit counted for it under another name, such as a sibling's; then path order.
 fn rank<'e>(
     entry: &'e Held,
     copyable: bool,
-    rom: &ExpectedRom,
+    rom: &str,
 ) -> (bool, bool, bool, &'e str, Option<&'e str>) {
+    let chd_named_otherwise =
+        entry.member.is_none() && named_chd(&*entry.path) && entry_name(&entry.path, None) != rom;
     (
         entry.finding != Finding::Matched,
         !copyable,
-        entry.member.is_none() && entry_name(&entry.path, None) != rom.name,
+        chd_named_otherwise,
         &entry.path,
         entry.member.as_deref(),
     )

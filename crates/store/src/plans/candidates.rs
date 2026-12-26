@@ -204,7 +204,7 @@ impl Candidates {
         // The read of the last file an Entry listing no ROM was in.
         let mut last: Option<(String, StampedReads)> = None;
         // Whether a `.chd` file is read as a Disk, asked of the DAT once: the answer walks every ROM of it.
-        let disks = dat.has_disks();
+        let lists_disks = dat.has_disks();
         let mut entries = c.prepare(&format!(
             "SELECT {ENTRY_COLUMNS} FROM audit_entries WHERE audit_id = ?1 ORDER BY seq"
         ))?;
@@ -219,9 +219,9 @@ impl Candidates {
             let path = row.get_ref(0)?.as_str().map_err(corrupt)?;
             let member = row.get_ref(1)?.as_str_or_null().map_err(corrupt)?;
             let counting_chd = || -> Result<bool> {
-                Ok(member.is_none()
+                Ok(lists_disks
+                    && member.is_none()
                     && named_chd(path)
-                    && disks
                     && row.get_ref(3)?.as_str().map_err(corrupt)? != "[]")
             };
             if finding == Finding::Matched
