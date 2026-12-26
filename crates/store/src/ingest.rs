@@ -3046,8 +3046,8 @@ impl Store {
     /// approved ingest plan whose moves a stop left unfinished an Ingest Job to finish them, unless one is Queued or one
     /// an unexpected stop cut off waits for you to queue it again. After an unexpected stop, a plan whose approval was
     /// making the moves, which no Job had made, gets one Interrupted, to queue again, and every Job is held, as for a
-    /// Job the stop cut off. Otherwise its Job is queued, as when the last one failed, and stands for one that failed and
-    /// waited for you to queue it again. Returns the Jobs recorded.
+    /// Job the stop cut off. Otherwise its Job is queued, as when the last one failed, and stands for one that failed
+    /// and waited for you to queue it again. Returns the Jobs recorded.
     pub fn recover_ingest_plans(&self) -> Result<Vec<Job>> {
         let unexpected = self.last_stop()? == LastStop::Unexpected;
         self.write(|tx| {
