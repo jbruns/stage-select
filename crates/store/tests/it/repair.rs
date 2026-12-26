@@ -6904,7 +6904,7 @@ fn a_fill_whose_7z_a_cancel_stopped_at_the_archive_gate_leaves_its_games_other_f
     });
 
     assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
-    assert_eq!(env.listing(), before, "the cancelled repair changed the game");
+    assert_eq!(env.listing(), before, "the cancel changed the game");
     assert_eq!(env.ingest_listing(), ["track 2.7z", "track 3.bin"]);
     let done = env.store.repair_plan(plan.id).unwrap();
     for outcome in &done.outcomes {

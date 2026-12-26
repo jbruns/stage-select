@@ -1207,7 +1207,8 @@ started. A cancel never lets bytes past a cap, nor leaves the next jobs to wait 
 
 A 7z or a chdman run waiting its turn among the `archive_workers` stops waiting as soon as you cancel its job, so the
 job ends without waiting for another to finish. For a repair, the file it was for isn't written and the 7z stays where
-it was; the repair leaves the rest of that game alone too, unless it had already changed something for it. For an
+it was; the repair leaves the rest of that game alone too, unless it had already changed something for it, when it
+finishes the rest of that game as planned. For an
 additions job, the addition fails and the 7z stays where it was. Either job then ends as cancelled. For a build,
 chdman never runs: nothing is written for the disc, and it stays to be built.
 
