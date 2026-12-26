@@ -1297,25 +1297,29 @@ fn audit_and_plan(env: &Env, titles: &[&str]) -> Plan {
     plan
 }
 
-#[test]
-fn a_clones_disk_whose_chd_its_family_holds_under_a_siblings_name_is_copied_from_it() {
-    let Some(chdman) = chdman() else { return };
-    let scratch = tempfile::tempdir().unwrap();
-    let (racer, racera) = (
-        scratch.path().join("racer.chd"),
-        scratch.path().join("racera.chd"),
-    );
+/// The Racer family, whose two clones need one CHD under names of their own: its machines, with the parent's CHD and
+/// the clones' made in `dir`.
+fn racers(chdman: &Path, dir: &Path) -> (String, PathBuf, PathBuf) {
+    let (racer, racera) = (dir.join("racer.chd"), dir.join("racera.chd"));
     let (parent, clone) = (
-        make_chd_of(&chdman, &racer, 21),
-        make_chd_of(&chdman, &racera, 22),
+        make_chd_of(chdman, &racer, 21),
+        make_chd_of(chdman, &racera, 22),
     );
-    // Both clones need one CHD under names of their own, and the family's folder holds it only under the first's.
     let machines = format!(
         r#"  <machine name="racer"><description>Racer</description><disk name="racer" sha1="{parent}"/></machine>
   <machine name="racera" cloneof="racer" romof="racer"><description>Racer (A)</description><disk name="racera" sha1="{clone}"/></machine>
   <machine name="racerb" cloneof="racer" romof="racer"><description>Racer (B)</description><disk name="racerb" sha1="{clone}"/></machine>
 "#
     );
+    (machines, racer, racera)
+}
+
+#[test]
+fn a_clones_disk_whose_chd_its_family_holds_under_a_siblings_name_is_copied_from_it() {
+    let Some(chdman) = chdman() else { return };
+    let scratch = tempfile::tempdir().unwrap();
+    let (machines, racer, racera) = racers(&chdman, scratch.path());
+    // The family's folder holds the clones' CHD only under the first's name.
     let env = with_chds(
         &chdman,
         &machines,
@@ -1344,6 +1348,29 @@ fn a_clones_disk_whose_chd_its_family_holds_under_a_siblings_name_is_copied_from
     assert_eq!(folder.incomplete, None);
     let check = env.check();
     assert!(check.drift.is_empty(), "{:#?}", check.drift);
+}
+
+#[test]
+fn a_disks_chd_under_its_own_name_is_copied_before_one_under_a_siblings() {
+    let Some(chdman) = chdman() else { return };
+    let scratch = tempfile::tempdir().unwrap();
+    let (machines, racer, racera) = racers(&chdman, scratch.path());
+    // The family's folder holds the clones' CHD under both their names; the sibling's comes first by path.
+    let env = with_chds(
+        &chdman,
+        &machines,
+        &[
+            ("racer/racer.chd", &racer),
+            ("racer/racera.chd", &racera),
+            ("racer/racerb.chd", &racera),
+        ],
+    );
+
+    let plan = audit_and_plan(&env, &["racerb"]);
+
+    let disk = item(&plan, "racerb/racerb.chd");
+    assert_eq!((disk.kind, disk.disk), (ItemKind::Copy, true), "{disk:#?}");
+    assert_eq!(disk.sources[0].path, "racer/racerb.chd");
 }
 
 #[test]

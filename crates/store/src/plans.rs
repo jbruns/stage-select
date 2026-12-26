@@ -24,7 +24,7 @@ use stage_select_api::{DatFormat, DatRevisionRecord, Job, Workers};
 use stage_select_engine::build::{Probe, holds_as, is_torrentzip};
 use stage_select_engine::dat::Dat;
 use stage_select_engine::matched::roms_named;
-use stage_select_engine::{FileStamp, sha256_hex};
+use stage_select_engine::{FileStamp, entry_name, sha256_hex};
 
 use super::checks::{Ack, Scan, ScanInput, Seen, read_acks, read_probes, scan, store_check};
 use super::dats::revision_by_id;
@@ -1464,7 +1464,7 @@ impl<'a> Sources<'a> {
                 let copyable = entry.member.is_some() && self.copyable(&entry.path, game, roms);
                 // A file is statted only to see whether one that would come first is still there.
                 if (best.as_ref())
-                    .is_some_and(|b| rank(b.entry, b.copyable) <= rank(entry, copyable))
+                    .is_some_and(|b| rank(b.entry, b.copyable, rom) <= rank(entry, copyable, rom))
                 {
                     continue;
                 }
@@ -1522,11 +1522,17 @@ fn sourced_whole(sources: &mut Sources, dat: &Dat, arcade: bool, title: &str) ->
             .all(|rom| !sources.entries_of(title, &rom.name).is_empty())
 }
 
-/// Matched over Misnamed or Conflicting; a source that can be copied as it is; then path order.
-fn rank(entry: &Held, copyable: bool) -> (bool, bool, &str, Option<&str>) {
+/// Matched over Misnamed or Conflicting; a source that can be copied as it is; a file named for `rom` over one the
+/// Audit counted for it under another name, such as a CHD named for a sibling's Disk; then path order.
+fn rank<'e>(
+    entry: &'e Held,
+    copyable: bool,
+    rom: &ExpectedRom,
+) -> (bool, bool, bool, &'e str, Option<&'e str>) {
     (
         entry.finding != Finding::Matched,
         !copyable,
+        entry.member.is_none() && entry_name(&entry.path, None) != rom.name,
         &entry.path,
         entry.member.as_deref(),
     )
