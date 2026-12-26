@@ -268,7 +268,9 @@ pub fn IngestPlanReview(plan: i64, refresh: RwSignal<u64>) -> impl IntoView {
                                 {job.map(|job| view! { <A href=job_href(job)>{format!("Open job #{job}")}</A> })}
                             </p>
                             {match unfinished {
-                                Unfinished::Stopped(job) => Some(view! { <QueueAgain job /> }),
+                                Unfinished::Stopped(job) | Unfinished::Failed(job) => {
+                                    Some(view! { <QueueAgain job /> })
+                                }
                                 _ => None,
                             }}
                         </Message>

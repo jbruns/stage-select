@@ -168,9 +168,10 @@ pub(crate) fn plan_unfinished(
     folder: i64,
     but: Option<i64>,
 ) -> Result<Option<String>> {
-    let plan: Option<(i64, bool)> = c
+    let plan: Option<(i64, Option<String>)> = c
         .query_row(
-            "SELECT p.id, EXISTS (SELECT 1 FROM jobs j WHERE j.ingest_plan_id = p.id AND j.queue_again = 1)
+            "SELECT p.id, (SELECT j.state FROM jobs j WHERE j.ingest_plan_id = p.id AND j.queue_again = 1
+                           ORDER BY j.id DESC LIMIT 1)
              FROM ingest_plans p
              WHERE p.folder_id = ?1 AND p.approved_at IS NOT NULL AND p.finished_at IS NULL AND p.id IS NOT ?2
                AND json_extract(p.content, '$.action') <> 'addition'
@@ -179,12 +180,16 @@ pub(crate) fn plan_unfinished(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(plan.map(|(plan, stopped)| match stopped {
-        true => format!(
+    Ok(plan.map(|(plan, waiting)| match waiting.as_deref() {
+        Some("failed") => format!(
+            "plan {plan} of the ingest folder is not finished: its job couldn't finish a move. Once you've fixed why, \
+             queue its job again in Activity to finish it"
+        ),
+        Some(_) => format!(
             "plan {plan} of the ingest folder is not finished: the service stopped before it moved all its items. \
              Queue its job again in Activity to finish it"
         ),
-        false => format!(
+        None => format!(
             "plan {plan} of the ingest folder is not finished: it hasn't moved all its items yet. Wait for it to \
              finish"
         ),
@@ -197,13 +202,13 @@ const PLAN_INTERRUPTED: &str = "the service stopped while it was moving the plan
      Queue it again to finish the move it cut off";
 
 /// Queues an Ingest Job finishing the moves of approved ingest plan `plan`, as `last`'s next attempt when it is
-/// queued again. Returns its id.
+/// queued again, keeping a cancel you made of `last`, as a Repair Job queued again does. Returns its id.
 pub(crate) fn queue_ingest_job(tx: &Transaction, plan: i64, last: Option<i64>) -> Result<i64> {
     tx.execute(
         "INSERT INTO jobs (state, kind, actor, attempt, requeued_from, readers, hashers, created_at, ingest_folder_id,
-                           ingest_plan_id)
+                           ingest_plan_id, cancel_requested_at)
          SELECT 'queued', 'ingest', p.approved_by, coalesce((SELECT attempt + 1 FROM jobs WHERE id = ?2), 1), ?2, 1,
-                1, ?3, p.folder_id, p.id
+                1, ?3, p.folder_id, p.id, (SELECT cancel_requested_at FROM jobs WHERE id = ?2)
          FROM ingest_plans p WHERE p.id = ?1 AND p.approved_at IS NOT NULL",
         params![plan, last, now()],
     )?;
@@ -3038,10 +3043,11 @@ impl Store {
     }
 
     /// Run when the Service starts, after [`Store::recover_jobs`] and [`Store::recover_ingest_moves`]: gives each
-    /// approved ingest plan whose moves a stop left unfinished an Ingest Job to finish them, unless one is Queued or
-    /// waits for you to queue it again. After an unexpected stop, a plan whose approval was making the moves, which no
-    /// Job had made, gets one Interrupted, to queue again, and every Job is held, as for a Job the stop cut off.
-    /// Otherwise its Job is queued, as when the last one failed. Returns the Jobs recorded.
+    /// approved ingest plan whose moves a stop left unfinished an Ingest Job to finish them, unless one is Queued or one
+    /// an unexpected stop cut off waits for you to queue it again. After an unexpected stop, a plan whose approval was
+    /// making the moves, which no Job had made, gets one Interrupted, to queue again, and every Job is held, as for a
+    /// Job the stop cut off. Otherwise its Job is queued, as when the last one failed, and stands for one that failed and
+    /// waited for you to queue it again. Returns the Jobs recorded.
     pub fn recover_ingest_plans(&self) -> Result<Vec<Job>> {
         let unexpected = self.last_stop()? == LastStop::Unexpected;
         self.write(|tx| {
@@ -3052,7 +3058,8 @@ impl Store {
                                AND m.state NOT IN ('done', 'failed')
                                AND NOT EXISTS (SELECT 1 FROM additions a WHERE a.move_id = m.id))
                    AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.ingest_plan_id = p.id
-                                   AND (j.state IN ('queued', 'running') OR j.queue_again = 1))
+                                   AND (j.state IN ('queued', 'running')
+                                        OR (j.queue_again = 1 AND j.state = 'interrupted')))
                  ORDER BY p.id",
             )?;
             let unfinished = stmt
@@ -3077,7 +3084,15 @@ impl Store {
                             )?;
                             tx.last_insert_rowid()
                         }
-                        _ => queue_ingest_job(tx, plan, last)?,
+                        _ => {
+                            // One that failed waits for you no longer: this one stands for it.
+                            tx.execute(
+                                "UPDATE jobs SET queue_again = 0, version = version + 1
+                                 WHERE ingest_plan_id = ?1 AND state = 'failed' AND queue_again = 1",
+                                [plan],
+                            )?;
+                            queue_ingest_job(tx, plan, last)?
+                        }
                     };
                     job_by_id(tx, job)
                 })
@@ -3088,7 +3103,8 @@ impl Store {
     /// Runs the Running Ingest Job `id`: makes each move of its plan a stop left unfinished, calling `progress` as
     /// each ends, then finishes the plan once every move has ended. Once you cancel it, a move it hasn't begun fails,
     /// leaving its item as it is, and one a stop cut off half-way is still finished: it can't be left half-made. A move
-    /// it can't finish fails the Job and is left, with why, for the Job the Service queues when it next starts.
+    /// it can't finish fails the Job and is left, with why: the Job may then be queued again, by you once you've fixed
+    /// why, or by the Service when it next starts.
     /// Returns the Job as it ends.
     pub fn run_ingest_job(
         &self,
@@ -3145,11 +3161,12 @@ impl Store {
         let why = match left.as_slice() {
             [] => None,
             [why] => Some(format!(
-                "a move of the plan was left unfinished: {why}. It is tried again when the service next starts"
+                "a move of the plan was left unfinished: {why}. Once that's fixed, queue it again to finish it, or the \
+                 service tries again when it next starts"
             )),
             [why, ..] => Some(format!(
-                "{} moves of the plan were left unfinished, the first because {why}. They are tried again when the \
-                 service next starts",
+                "{} moves of the plan were left unfinished, the first because {why}. Once that's fixed, queue it \
+                 again to finish them, or the service tries again when it next starts",
                 left.len()
             )),
         };
@@ -3157,7 +3174,14 @@ impl Store {
             Some(_) => JobState::Failed,
             None => JobState::Succeeded,
         };
-        self.write(|tx| finish_running(tx, &self.meter, id, to, why.as_deref()))?;
+        self.write(|tx| {
+            finish_running(tx, &self.meter, id, to, why.as_deref())?;
+            // Left for you to queue again, once you've fixed what stopped it, as after an unexpected stop.
+            if why.is_some() {
+                tx.execute("UPDATE jobs SET queue_again = 1 WHERE id = ?1", [id])?;
+            }
+            Ok(())
+        })?;
         // An Audit owed by a DAT import the plan never made ends now that the plan has finished.
         self.end_unimported_reaudits()?;
         self.job(id)

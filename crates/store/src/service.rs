@@ -111,7 +111,8 @@ impl Store {
         })
     }
 
-    /// Queues Job `id`, which an unexpected stop cut off, again, as `actor` asks, and lets Jobs run: a Job doing the
+    /// Queues Job `id`, which an unexpected stop cut off, or an Ingest Job that couldn't finish a move, again, as
+    /// `actor` asks, and lets Jobs run: a Job doing the
     /// same that already waits or runs stands for it. Returns Job `id` as it now is and the one that runs in its
     /// place. Refused when it isn't to be queued again, or what queues its like now refuses.
     pub fn queue_again(&self, id: i64, actor: &str, workers: Workers) -> Result<(Job, Job)> {
@@ -120,8 +121,8 @@ impl Store {
         let job = self.job(id)?;
         if !job.queue_again {
             return Err(Error::Conflict(format!(
-                "job {id} isn't one to queue again: an unexpected stop of the service didn't cut it off, or it was \
-                 queued again already"
+                "job {id} isn't one to queue again: an unexpected stop of the service didn't cut it off, it isn't an \
+                 ingest plan's job that couldn't finish a move, or it was queued again already"
             )));
         }
         let again = match self.queued_alike(id)? {

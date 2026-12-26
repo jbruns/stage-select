@@ -267,3 +267,150 @@ fn a_cancelled_job_still_finishes_a_move_it_began() {
     );
     assert_eq!(env.state("mystery.a26"), ItemState::Moved);
 }
+
+/// As [`cut_off`], but cut off just after the plan recorded its move and before the move began, as a kill there leaves
+/// the store: the move pending, the item where it was.
+fn cut_off_pending(env: &Env, name: &str) -> IngestPlan {
+    let plan = env.plan(IngestAction::Discard, &[name]);
+    env.store.hook_faults(Some(std::sync::Arc::new(|fault| {
+        if fault == Fault::IngestRenaming {
+            panic!("killed");
+        }
+    })));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.store
+            .approve_ingest_plan(plan.id, &plan.digest, "Operator", WORKERS)
+    }));
+    env.store.hook_faults(None);
+    assert!(ran.is_err(), "the approval is cut off");
+    // Nothing was renamed yet: the state the move had a moment before.
+    let db =
+        rusqlite::Connection::open(env.store.dir().join(stage_select_store::DATABASE)).unwrap();
+    let pending = db
+        .execute(
+            "UPDATE ingest_moves SET state = 'pending' WHERE plan_id = ?1",
+            [plan.id],
+        )
+        .unwrap();
+    assert_eq!(pending, 1);
+    env.store.ingest_plan(plan.id).unwrap()
+}
+
+#[test]
+fn a_cancelled_job_leaves_each_move_it_had_not_begun_and_finishes_the_plan() {
+    let env = Env::new();
+    assessed(&env, &["mystery.a26"]);
+    let plan = cut_off_pending(&env, "mystery.a26");
+    let [job] = start(&env, true).try_into().unwrap();
+
+    env.store.cancel_job(job.id).unwrap();
+    let ended = run(&env, job.id);
+
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    let plan = env.store.ingest_plan(plan.id).unwrap();
+    assert!(plan.finished_at.is_some());
+    let [outcome] = plan.outcomes.as_slice() else {
+        panic!("{plan:#?}")
+    };
+    assert!(
+        !outcome.moved
+            && outcome
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("cancelled")),
+        "{outcome:?}"
+    );
+    assert!(env.listing().contains(&"mystery.a26".to_owned()));
+}
+
+#[test]
+fn a_cancel_you_made_holds_for_the_job_a_clean_stop_queues_in_its_place() {
+    let env = Env::new();
+    assessed(&env, &["mystery.a26"]);
+    let plan = cut_off_pending(&env, "mystery.a26");
+    let [job] = start(&env, true).try_into().unwrap();
+    env.store.cancel_job(job.id).unwrap();
+    // Claimed, then cut off by a clean stop before it reached the move.
+    assert_eq!(env.store.claim_job().unwrap().unwrap().id, job.id);
+
+    let jobs = start(&env, true);
+
+    let again = jobs
+        .iter()
+        .find(|j| j.state == JobState::Queued)
+        .expect("queued in its place");
+    assert!(again.cancel_requested_at.is_some(), "{again:?}");
+    run(&env, again.id);
+    let plan = env.store.ingest_plan(plan.id).unwrap();
+    assert!(!plan.outcomes[0].moved, "{plan:#?}");
+    assert!(env.listing().contains(&"mystery.a26".to_owned()));
+}
+
+#[test]
+fn a_job_that_could_not_finish_a_move_is_queued_again_once_you_fix_why_without_a_restart() {
+    let env = Env::new();
+    assessed(&env, &["mystery.a26"]);
+    let plan = cut_off(&env, "mystery.a26");
+    let [job] = start(&env, true).try_into().unwrap();
+    // The ingest folder unavailable for a while, as when its root isn't mounted.
+    let (folder, away) = (env.dir("in"), env.tmp.path().join("in-away"));
+    std::fs::rename(&folder, &away).unwrap();
+
+    let failed = run(&env, job.id);
+
+    assert_eq!(failed.state, JobState::Failed, "{failed:?}");
+    assert!(failed.queue_again, "{failed:?}");
+    let why = failed.error.as_deref().unwrap();
+    assert!(why.contains("queue it again"), "{why}");
+    let unfinished = env.store.ingest_plan(plan.id).unwrap();
+    assert_eq!(unfinished.finished_at, None);
+    assert_eq!(unfinished.job.as_ref().map(|j| j.id), Some(job.id));
+
+    std::fs::rename(&away, &folder).unwrap();
+    let (was, again) = env.store.queue_again(job.id, "Operator", WORKERS).unwrap();
+    assert!(!was.queue_again);
+    let ended = run(&env, again.id);
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert!(
+        env.store
+            .ingest_plan(plan.id)
+            .unwrap()
+            .finished_at
+            .is_some()
+    );
+    assert_eq!(env.state("mystery.a26"), ItemState::Moved);
+}
+
+#[test]
+fn a_job_that_could_not_finish_a_move_is_queued_again_by_the_next_start_too() {
+    let env = Env::new();
+    assessed(&env, &["mystery.a26"]);
+    let plan = cut_off(&env, "mystery.a26");
+    let [job] = start(&env, true).try_into().unwrap();
+    let (folder, away) = (env.dir("in"), env.tmp.path().join("in-away"));
+    std::fs::rename(&folder, &away).unwrap();
+    run(&env, job.id);
+    std::fs::rename(&away, &folder).unwrap();
+
+    let jobs = start(&env, true);
+
+    let [again] = jobs.as_slice() else {
+        panic!("{jobs:#?}")
+    };
+    assert_eq!(
+        (again.state, again.requeued_from),
+        (JobState::Queued, Some(job.id))
+    );
+    assert!(
+        !env.store.job(job.id).unwrap().queue_again,
+        "queued again already"
+    );
+    run(&env, again.id);
+    assert!(
+        env.store
+            .ingest_plan(plan.id)
+            .unwrap()
+            .finished_at
+            .is_some()
+    );
+}

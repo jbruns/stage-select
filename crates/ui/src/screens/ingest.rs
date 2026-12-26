@@ -35,7 +35,7 @@ use crate::parts::list::{
     Clip, Column, Keep, List, ListRow, RowAction, Selected, ToolAction, Width, last_good_rows,
 };
 use crate::parts::list_model;
-use crate::parts::message::{Message, MessageKind, Problem};
+use crate::parts::message::{Live, Message, MessageKind, Problem};
 use crate::parts::outcome::{JobOutcome, job_href};
 use crate::parts::overlay::Tooltip;
 use crate::parts::pending::ActionPending;
@@ -1040,11 +1040,23 @@ fn Items(
             let n = plan.content.items.len();
             let what = ingest_model::items_text(n);
             let href = ingest_model::plan_href(&folder, id);
-            let stopped = matches!(ingest_model::unfinished(&plan), Some(ingest_model::Unfinished::Stopped(_)));
+            let unfinished = ingest_model::unfinished(&plan);
+            let stopped = matches!(unfinished, Some(ingest_model::Unfinished::Stopped(_)));
+            let could_not_finish = matches!(
+                unfinished,
+                Some(ingest_model::Unfinished::Failed(_) | ingest_model::Unfinished::Stalled(_))
+            );
             match plan.approval {
                 Some(_) if stopped => view! {
-                    <Message kind=MessageKind::NOTICE>
+                    <Message kind=MessageKind::NOTICE live=Live::Off>
                         {format!("Plan #{id} you approved is unfinished: the service stopped before it moved all {what} out of ingest folder {folder}. ")}
+                        <A href=href>{format!("Review plan #{id}")}</A>
+                    </Message>
+                }
+                .into_any(),
+                Some(_) if could_not_finish => view! {
+                    <Message kind=MessageKind::NOTICE live=Live::Off>
+                        {format!("Plan #{id} you approved is unfinished: its job couldn't finish moving {what} out of ingest folder {folder}. ")}
                         <A href=href>{format!("Review plan #{id}")}</A>
                     </Message>
                 }

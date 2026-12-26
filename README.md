@@ -2073,8 +2073,10 @@ kept, and never deleted; the plan's outcome says which. Moves into kept files ar
 A move cut off by a stop is finished by an ingest plan job, never before the service serves. After a stop you asked
 for, the job is queued as the service starts and runs as other jobs do. After an unexpected stop it waits, as other
 jobs do: the plan says it's unfinished, and choosing **Queue again**, on the plan or on its job in Activity, finishes
-the move. The job finishes it once the folder's root and marker check out; if you cancel it, a move it began still
-finishes. An item the plan hadn't reached when the service stopped stays where it is, its outcome says so, and you
+the move. The job finishes it once the folder's root and marker check out. If it can't, as while the folder's root
+isn't mounted, it fails and says why; once you've fixed that, choose **Queue again** the same way, or the service
+tries again when it next starts. If you cancel it, a move it began still finishes, and a move it hadn't begun is left
+as it is, even if a stop you asked for cuts the job off and the service queues another. An item the plan hadn't reached when the service stopped stays where it is, its outcome says so, and you
 plan it again. Until the plan finishes, no other plan of the folder can be approved and no repair fills a game from
 the folder.
 

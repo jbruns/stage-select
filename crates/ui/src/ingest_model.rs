@@ -526,6 +526,9 @@ pub enum Unfinished {
     Queued(i64),
     /// The job here is finishing the move a stop of the service cut off.
     Finishing(i64),
+    /// The job here couldn't finish it, and waits for you to queue it again once you've fixed why; the service also
+    /// queues another when it next starts.
+    Failed(i64),
     /// The job here couldn't finish it; the service queues another when it next starts.
     Stalled(i64),
 }
@@ -538,6 +541,7 @@ impl Unfinished {
             Unfinished::Stopped(job)
             | Unfinished::Queued(job)
             | Unfinished::Finishing(job)
+            | Unfinished::Failed(job)
             | Unfinished::Stalled(job) => Some(job),
         }
     }
@@ -558,6 +562,11 @@ impl Unfinished {
                 "A stop of the service cut off one of its moves; job #{job} is finishing it. The items it hadn't \
                  reached stay where they are, for you to plan again."
             ),
+            Unfinished::Failed(job) => format!(
+                "A stop of the service cut off one of its moves, and job #{job} couldn't finish it; it says why. \
+                 Once you've fixed that, queue it again to finish the move. The service also tries again when it \
+                 next starts."
+            ),
             Unfinished::Stalled(job) => format!(
                 "A stop of the service cut off one of its moves, and job #{job} couldn't finish it. The service tries \
                  again when it next starts."
@@ -573,6 +582,7 @@ pub fn unfinished(plan: &IngestPlan) -> Option<Unfinished> {
     }
     Some(match plan.job.as_deref() {
         None => Unfinished::Moving,
+        Some(job) if job.queue_again && job.state == JobState::Failed => Unfinished::Failed(job.id),
         Some(job) if job.queue_again => Unfinished::Stopped(job.id),
         Some(job) if job.state == JobState::Queued => Unfinished::Queued(job.id),
         Some(job) if job.state == JobState::Running => Unfinished::Finishing(job.id),
@@ -1657,6 +1667,9 @@ mod tests {
         assert_eq!(Unfinished::Moving.job(), None);
         approved.job = Some(Box::new(job("failed", false)));
         assert_eq!(unfinished(&approved), Some(Unfinished::Stalled(7)));
+        approved.job = Some(Box::new(job("failed", true)));
+        assert_eq!(unfinished(&approved), Some(Unfinished::Failed(7)));
+        assert!(Unfinished::Failed(7).text().contains("queue it again"));
         let mut done = plan(4, true, true);
         done.job = Some(Box::new(job("succeeded", false)));
         assert_eq!(unfinished(&done), None);
