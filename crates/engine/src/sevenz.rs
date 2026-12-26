@@ -1012,8 +1012,8 @@ pub fn repack(
 
 type ZipOut<'a> = Writer<BufWriter<Metered<'a, &'a File>>>;
 
-/// Where the bytes a 7z's members wait in scratch with are counted, written and read back: for its Job alone, in no
-/// Root.
+/// The tally a 7z's members in scratch are counted to, as they are written there and read back: their Job's alone, in
+/// no Root.
 fn spill_tally(decoding: &Decoding) -> Tally {
     decoding
         .read
@@ -1164,6 +1164,18 @@ pub fn write_loose(
     let copied = copied.ok_or_else(|| format!("{member}: it was not decoded"))?;
     let (copied, size) =
         copied.map_err(|why| stopped(&source, decoding).map_or(why, Judged::why))?;
+    finish_loose(rom, (copied, size), out, to)?;
+    finish(source)
+}
+
+/// Ends a loose file written through `out`: refused unless the `copied` bytes are its ROM's `size`, else flushed,
+/// synced and counted to `to` as one file written.
+fn finish_loose(
+    rom: &ExpectedRom,
+    (copied, size): (u64, u64),
+    out: BufWriter<Metered<&File>>,
+    to: &Tally,
+) -> Result<(), String> {
     if copied != size {
         return Err(wrong_size(rom, copied, size));
     }
@@ -1173,7 +1185,7 @@ pub fn write_loose(
         .into_inner();
     file.sync_all().map_err(|e| e.to_string())?;
     to.file_written();
-    finish(source)
+    Ok(())
 }
 
 /// A 7z decoded whole, once: its members waiting in scratch to be written loose, one ROM each, and the archive's
@@ -1262,15 +1274,7 @@ impl Unpacked {
         let mut out = BufWriter::new(Metered::new(dest, to));
         let (copied, size) = copy_sized(rom, len, Reading::new(file, &self.spill), &mut out)?;
         self.spill.file_read();
-        if copied != size {
-            return Err(wrong_size(rom, copied, size));
-        }
-        let file = out
-            .into_inner()
-            .map_err(|e| e.error().to_string())?
-            .into_inner();
-        file.sync_all().map_err(|e| e.to_string())?;
-        to.file_written();
+        finish_loose(rom, (copied, size), out, to)?;
         Ok((self.sha256.clone(), self.size))
     }
 }

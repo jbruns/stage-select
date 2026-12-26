@@ -1605,12 +1605,7 @@ impl Store {
                             named.len()
                         )),
                         (false, _) => {
-                            let scratch = Scratch::new(
-                                self.dir()
-                                    .join(crate::TMP)
-                                    .join(format!("{SEVENZ_SCRATCH}{}", m.id)),
-                            )
-                            .map_err(|e| format!("{}: {e}", m.name))?;
+                            let scratch = self.sevenz_scratch(m)?;
                             sevenz::repack(&file, &named, &source, &decoding, &scratch.0, to)
                         }
                     })
@@ -1703,22 +1698,19 @@ impl Store {
     ) -> std::result::Result<(String, u64), String> {
         let key = UnpackKey::of(m);
         // Taken out, so that nothing waits on the lock while an archive decodes: a move of another original leaves it.
-        let held = {
-            let mut held = self.unpacked.lock().unwrap_or_else(|e| e.into_inner());
-            match held.as_ref() {
-                Some(u) if u.key == key => held.take(),
+        // Unpacked only within a repair, which forgets it as it ends: never by a move recovery resumes.
+        let (held, repairing) = {
+            let mut slot = self.unpacked.lock().unwrap_or_else(|e| e.into_inner());
+            let held = match slot.held.as_ref() {
+                Some(u) if u.key == key => slot.held.take(),
                 _ => None,
-            }
+            };
+            (held, slot.repairs > 0)
         };
-        let held = match (held, m.leave) {
+        let held = match (held, m.leave && repairing) {
             (Some(held), _) => Some(held),
             (None, true) => {
-                let scratch = Scratch::new(
-                    self.dir()
-                        .join(crate::TMP)
-                        .join(format!("{SEVENZ_SCRATCH}{}", m.id)),
-                )
-                .map_err(|e| format!("{}: {e}", m.name))?;
+                let scratch = self.sevenz_scratch(m)?;
                 let unpacked = sevenz::unpack(source, decoding, &scratch.0)?;
                 Some(Unpacking {
                     key,
@@ -1733,15 +1725,32 @@ impl Store {
         };
         let written = held.unpacked.write_loose(file, rom, member, to);
         if m.leave {
-            *self.unpacked.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
+            let mut slot = self.unpacked.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.repairs > 0 {
+                slot.held = Some(held);
+            }
         }
         written
     }
 
-    /// Forgets the 7z unpacked for the moves of one original, removing its scratch, once dropped: at the end of a
-    /// repair, however it ends.
-    pub(crate) fn forget_unpacked_when_dropped(&self) -> ForgetUnpacked<'_> {
-        ForgetUnpacked(self)
+    /// Lets a 7z several Fill steps read be unpacked once for their moves until the guard returned is dropped: at the
+    /// end of a repair, however it ends, which forgets it and removes its scratch once no other repair runs.
+    pub(crate) fn unpack_while_repairing(&self) -> Repairing<'_> {
+        self.unpacked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .repairs += 1;
+        Repairing(self)
+    }
+
+    /// A new, empty scratch directory in the store's tmp for a 7z's members, named for move `m`.
+    fn sevenz_scratch(&self, m: &MoveRow) -> std::result::Result<Scratch, String> {
+        Scratch::new(
+            self.dir()
+                .join(crate::TMP)
+                .join(format!("{SEVENZ_SCRATCH}{}", m.id)),
+        )
+        .map_err(|e| format!("{}: {e}", m.name))
     }
 
     /// Copies the original `source` of `m` into the staged file `file`, reading each once: `source` as it is copied,
@@ -2687,18 +2696,25 @@ impl UnpackKey {
     }
 }
 
-/// Forgets the 7z unpacked for one original's moves when dropped ([`Store::forget_unpacked_when_dropped`]).
-pub(crate) struct ForgetUnpacked<'a>(&'a Store);
+/// The 7z unpacked once for the moves of the one original several Fill steps read, if any, and how many repairs
+/// running let one be ([`Store::unpack_while_repairing`]).
+#[derive(Default)]
+pub(crate) struct UnpackSlot {
+    held: Option<Unpacking>,
+    repairs: usize,
+}
 
-impl Drop for ForgetUnpacked<'_> {
+/// A repair running, which lets a 7z be unpacked for its moves until it is dropped
+/// ([`Store::unpack_while_repairing`]).
+pub(crate) struct Repairing<'a>(&'a Store);
+
+impl Drop for Repairing<'_> {
     fn drop(&mut self) {
-        let held = self
-            .0
-            .unpacked
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        drop(held);
+        let mut slot = self.0.unpacked.lock().unwrap_or_else(|e| e.into_inner());
+        slot.repairs -= 1;
+        if slot.repairs == 0 {
+            slot.held = None;
+        }
     }
 }
 

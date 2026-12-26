@@ -967,24 +967,44 @@ fn every_member_unpacked_once_is_written_loose_from_one_decode_of_each_block_and
             assert_eq!(meter.root("ingest").read, whole.len() as u64);
         }
         assert_eq!(meter.root("library").files_written, members.len() as u64);
-        let (member, bytes) = &members[1];
-        let wrong = expected("Track 01.bin", &bytes[1..]);
-        let refused = unpacked.write_loose(
-            &created(&dir.path().join("wrong.bin")),
-            &wrong,
-            member,
-            &Default::default(),
-        );
-        assert!(refused.is_err(), "{refused:?}");
-        let missing = unpacked.write_loose(
-            &created(&dir.path().join("missing.bin")),
-            &wrong,
-            "Game (USA)/Nowhere.bin",
-            &Default::default(),
-        );
-        assert!(
-            matches!(&missing, Err(why) if why.contains("it is not in the archive")),
-            "{missing:?}"
-        );
     }
+}
+
+/// A member unpacked is written loose only as the ROM it is: one of another size, or one the archive doesn't hold, is
+/// refused.
+#[test]
+fn a_member_unpacked_is_written_loose_only_as_the_rom_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let members = disc();
+    let source = dir.path().join("Game.7z");
+    write_7z(&source, &borrowed(&members), Method::Lzma2, true);
+    let gate = Gate::new(1);
+    let decoding = Decoding {
+        gate: &gate,
+        max_dictionary_mib: 128,
+        read: &Default::default(),
+    };
+    let scratch = tempfile::tempdir_in(dir.path()).unwrap();
+    let unpacked =
+        sevenz::unpack(&File::open(&source).unwrap(), &decoding, scratch.path()).unwrap();
+    let (member, bytes) = &members[1];
+    let shorter = expected("Track 01.bin", &bytes[1..]);
+
+    let refused = unpacked.write_loose(
+        &created(&dir.path().join("short.bin")),
+        &shorter,
+        member,
+        &Default::default(),
+    );
+    assert!(refused.is_err(), "{refused:?}");
+    let missing = unpacked.write_loose(
+        &created(&dir.path().join("missing.bin")),
+        &shorter,
+        "Game (USA)/Nowhere.bin",
+        &Default::default(),
+    );
+    assert_eq!(
+        missing,
+        Err("Game (USA)/Nowhere.bin: it is not in the archive".to_owned())
+    );
 }

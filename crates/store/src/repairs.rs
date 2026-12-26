@@ -2060,7 +2060,7 @@ impl Store {
             )));
         }
         let ran = {
-            let _forget = self.forget_unpacked_when_dropped();
+            let _unpacking = self.unpack_while_repairing();
             self.run_repair(plan, id, progress)
         };
         let why = match &ran {
