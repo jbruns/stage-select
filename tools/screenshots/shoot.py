@@ -63,10 +63,11 @@ DAT fetch, kept files from an approved repair, or a running or interrupted job. 
 screen shows a running job all the same: the page itself hands the newest job's state and progress to its live
 stream, and the Service never sees it. activity-running-detail does the same for the newest job that names a DAT
 revision, opens its detail, hands its stream 20 progress events, and asserts the detail follows them and that naming
-its DAT revision requested `/dats` no time, however often the detail redrew. activity-catalogue hands its stream a failed job
-naming the CD Player DAT's older revision, deletes that revision as Delete older revisions… does, and asserts the
-job's detail says the revision is no longer in the store, though no job ran; then it imports the revision again,
-makes `/dats` fail once, and asserts the detail names the revision again when you come back after it recovers. A step the Service
+its DAT revision requested `/dats` no time, however often the detail redrew. activity-catalogue hands its stream a
+failed job naming the CD Player DAT's older revision, deletes that revision as Delete older revisions… does, and
+asserts the job's detail says the revision is no longer in the store, though no job ran; imports it again through
+Import a DAT, and asserts the detail names it again; then makes `/dats` fail once, and asserts the detail falls back
+and names the revision again once `/dats` answers. A step the Service
 refuses (as an older ref may) is reported and skipped, and so is any screen whose route needs what it would have
 made.
 
@@ -1319,9 +1320,9 @@ async ([id, sha, version]) => {
 
 
 def catalogue_refresh(page):
-    """A failed job naming the CD Player DAT's older revision, while you delete that revision, which runs no job, and
-    while the workbench's catalogue of DAT revisions fails once and recovers: the job's detail says the revision is no
-    longer in the store, and names it again, imported once more, after `/dats` recovers (#549)."""
+    """A failed job naming the CD Player DAT's older revision, while you delete that revision and import it again,
+    neither of which runs a job, and while the workbench's catalogue of DAT revisions fails once and recovers: the
+    job's detail follows each (#549)."""
     page.wait_for_function("() => window.__events?.readyState === 1", timeout=15000)
     revisions = page.evaluate("async () => (await (await fetch('/api/v1/dat-revisions')).json())")
     older = next(r for r in revisions if r["dat"] == f"Redump/{CD_PLAYER}")
@@ -1364,24 +1365,40 @@ def catalogue_refresh(page):
         f"activity-catalogue: the job's detail names its revision ({first!r}), and after you delete it, which runs "
         f"no job, says so ({gone!r})",
     ))
-    # The revision back as the seed made it, for what follows and the screens after this one.
-    u = urllib.parse.urlsplit(page.url)
-    Api(f"{u.scheme}://{u.netloc}").upload_dat(f"{CD_PLAYER} (2026-01-01).dat", disc_dat_xml(CD_PLAYER))
-    # `/dats` fails as the job settles again, so the catalogue's fetch fails.
+    # The revision back as the seed made it, imported through the workbench, for what follows and the screens after.
+    go("/dats")
+    page.locator("main").get_by_role("button", name="Import a DAT").first.click()
+    upload = page.locator("section[aria-label='Import a DAT']")
+    upload.locator("input[type=file]").set_input_files({
+        "name": f"{CD_PLAYER} (2026-01-01).dat", "mimeType": "application/xml", "buffer": disc_dat_xml(CD_PLAYER)})
+    upload.get_by_role("button", name="Import").click()
+    upload.locator(".message").first.wait_for(timeout=15000)
+    go("/activity")
+    open_job()
+    again = named()
+    DRIVEN_CHECKS.append((
+        CD_PLAYER in again,
+        f"activity-catalogue: after you import it again, which runs no job, the detail names it again ({again!r})",
+    ))
+    # `/dats` fails as the job settles again, so the catalogue's fetch fails; it is asked for again once it answers.
     page.route("**/api/v1/dats", lambda route: route.fulfill(status=500, body='{"error":"down"}'))
     page.evaluate(FAKE_FAILED, [job, older["sha256"], 2])
     page.wait_for_timeout(500)
     down = named()
     page.unroute("**/api/v1/dats")
-    page.wait_for_timeout(3500)
     go("/dats")
     go("/activity")
     open_job()
+    try:
+        page.wait_for_function("(name) => document.querySelector('dl.facts')?.innerText.includes(name)",
+                               arg=CD_PLAYER, timeout=30000)
+    except Exception:
+        pass  # The check below says what it shows instead.
     back = named()
     DRIVEN_CHECKS.append((
         down.startswith("a DAT revision") and CD_PLAYER in back,
-        f"activity-catalogue: while /dats fails the detail falls back ({down!r}), and when you come back after it "
-        f"recovers it names the revision again ({back!r})",
+        f"activity-catalogue: while /dats fails the detail falls back ({down!r}), and names the revision again "
+        f"once /dats answers ({back!r})",
     ))
     return page
 

@@ -99,10 +99,15 @@ impl Fetching {
             let now = succeeded(&now);
             let before = successes.get_value();
             successes.set_value(Some(now.clone()));
-            if before.is_some_and(|before| before != now) {
-                changed.update(|n| *n += 1);
-                // What names DAT Revisions elsewhere sees what the fetch brought.
-                catalogue.refresh();
+            match before {
+                Some(before) if before != now => {
+                    changed.update(|n| *n += 1);
+                    // What names DAT Revisions elsewhere sees what the fetch brought.
+                    catalogue.refresh();
+                }
+                // A fetch the schedule ran while the page was closed is noticed only now, as it opens.
+                None => catalogue.refresh(),
+                Some(_) => {}
             }
         });
         // The event stream carries jobs only, so a fetch that the schedule starts, or one still running after its
