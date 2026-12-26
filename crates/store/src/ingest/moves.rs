@@ -490,6 +490,16 @@ fn io(e: io::Error) -> Error {
 
 type Outcome = Result<std::result::Result<Moved, String>>;
 
+/// How a move's failure begins when you cancelled its Job while its 7z waited at the archive gate: it ended before it
+/// read or wrote anything, its staged file removed and its original left as it was.
+const STOPPED_AT_GATE: &str = "you cancelled the job before its 7z was read";
+
+/// Whether a move failed with `why` only because its Job was cancelled while its 7z waited at the archive gate, so
+/// that it changed nothing.
+pub(crate) fn stopped_at_gate(why: &str) -> bool {
+    why.starts_with(STOPPED_AT_GATE)
+}
+
 /// A kept file to record.
 struct KeptRow {
     generation: u64,
@@ -1656,6 +1666,10 @@ impl Store {
         };
         let source_sha = match written {
             Ok(sha) => sha,
+            // Only a 7z waits at the archive gate, and its wait is the one thing a cancel stops here.
+            Err(why) if sevenz && why == meter::Cancelled.to_string() => {
+                return fail(format!("{STOPPED_AT_GATE}; {} was left as it is", m.name));
+            }
             Err(why) => {
                 return fail(format!("{why}; {} was left as it is", m.name));
             }
