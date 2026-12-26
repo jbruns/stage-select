@@ -682,7 +682,7 @@ impl Store {
         let why = match never_requeued_why(kind) {
             _ if build => BUILD_INTERRUPTED.to_owned(),
             _ if kind == JobKind::Ingest.as_str() => {
-                format!("{INTERRUPTED}. Queue it again to finish moving the plan's items")
+                format!("{INTERRUPTED}. Queue it again to finish the plan's move it cut off")
             }
             Some(why) => why.to_owned(),
             None => format!("{INTERRUPTED}. Queue it again to run it"),

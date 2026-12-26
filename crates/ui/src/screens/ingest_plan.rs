@@ -259,12 +259,7 @@ pub fn IngestPlanReview(plan: i64, refresh: RwSignal<u64>) -> impl IntoView {
                 (None, _) => None,
                 (Some(a), None) => {
                     let unfinished = ingest_model::unfinished(&p).unwrap_or(Unfinished::Moving);
-                    let job = match unfinished {
-                        Unfinished::Moving => None,
-                        Unfinished::Stopped(job) | Unfinished::Finishing(job) | Unfinished::Stalled(job) => {
-                            Some(job)
-                        }
-                    };
+                    let job = unfinished.job();
                     let said = format!("You approved it {}. {} ", when(&a.at), unfinished.text());
                     Some(view! {
                         <Message kind=MessageKind::NOTICE live=Live::Off>

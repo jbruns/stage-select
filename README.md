@@ -2073,9 +2073,10 @@ kept, and never deleted; the plan's outcome says which. Moves into kept files ar
 A move cut off by a stop is finished by an ingest plan job, never before the service serves. After a stop you asked
 for, the job is queued as the service starts and runs as other jobs do. After an unexpected stop it waits, as other
 jobs do: the plan says it's unfinished, and choosing **Queue again**, on the plan or on its job in Activity, finishes
-moving its items. The job moves each item once the folder's root and marker check out; if you cancel it, a move it
-began still finishes, and every item it hasn't begun to move is left as it is. Until the plan finishes, no other plan
-of the folder can be approved, and no repair fills a game from the folder.
+the move. The job finishes it once the folder's root and marker check out; if you cancel it, a move it began still
+finishes. An item the plan hadn't reached when the service stopped stays where it is, its outcome says so, and you
+plan it again. Until the plan finishes, no other plan of the folder can be approved and no repair fills a game from
+the folder.
 
 You can put a kept item back into the ingest folder by restoring it: pick it among the folder's kept files, review the
 plan and approve it. It goes back to where it was, by a rename that never replaces anything, and only while that name

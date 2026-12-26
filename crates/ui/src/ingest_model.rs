@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use stage_select_api::JobState;
 use stage_select_api::additions::NewAddition;
 use stage_select_api::dat::shown_version;
 use stage_select_api::ingest::{
@@ -518,33 +519,48 @@ pub fn shown_plan(plans: &[IngestPlan], wanted: Option<i64>) -> Option<i64> {
 pub enum Unfinished {
     /// Its approval is moving the items.
     Moving,
-    /// The service stopped unexpectedly before it moved them all, and its job, the one here, waits for you to queue
-    /// it again.
+    /// The service stopped unexpectedly while it moved them, and its job, the one here, waits for you to queue it
+    /// again.
     Stopped(i64),
-    /// The job here, queued or running, is finishing the moves a stop of the service cut off.
+    /// The job here is queued to finish the move a stop of the service cut off.
+    Queued(i64),
+    /// The job here is finishing the move a stop of the service cut off.
     Finishing(i64),
-    /// The job here couldn't finish them; the service queues another when it next starts.
+    /// The job here couldn't finish it; the service queues another when it next starts.
     Stalled(i64),
 }
 
 impl Unfinished {
+    /// The job that finishes the plan's move, once a stop cut it off.
+    pub fn job(self) -> Option<i64> {
+        match self {
+            Unfinished::Moving => None,
+            Unfinished::Stopped(job)
+            | Unfinished::Queued(job)
+            | Unfinished::Finishing(job)
+            | Unfinished::Stalled(job) => Some(job),
+        }
+    }
+
     /// What it says on the plan, after "You approved it …".
     pub fn text(self) -> String {
         match self {
             Unfinished::Moving => "It's moving the items now.".into(),
-            Unfinished::Stopped(_) => {
-                "The service stopped unexpectedly before it moved all the items, so the plan \
-                                       is unfinished. Queue its job again to finish moving them."
-                    .into()
-            }
-            Unfinished::Finishing(job) => {
-                format!(
-                    "A stop of the service cut it off; job #{job} is finishing moving the items."
-                )
-            }
+            Unfinished::Stopped(_) => "The service stopped unexpectedly while it moved the items, so the plan is \
+                                       unfinished. Queue its job again to finish the move it cut off; the items it \
+                                       hadn't reached stay where they are, for you to plan again."
+                .into(),
+            Unfinished::Queued(job) => format!(
+                "A stop of the service cut off one of its moves; job #{job} is queued to finish it. The items it \
+                 hadn't reached stay where they are, for you to plan again."
+            ),
+            Unfinished::Finishing(job) => format!(
+                "A stop of the service cut off one of its moves; job #{job} is finishing it. The items it hadn't \
+                 reached stay where they are, for you to plan again."
+            ),
             Unfinished::Stalled(job) => format!(
-                "A stop of the service cut it off, and job #{job} couldn't finish moving the items. The service \
-                 tries again when it next starts."
+                "A stop of the service cut off one of its moves, and job #{job} couldn't finish it. The service tries \
+                 again when it next starts."
             ),
         }
     }
@@ -558,7 +574,8 @@ pub fn unfinished(plan: &IngestPlan) -> Option<Unfinished> {
     Some(match plan.job.as_deref() {
         None => Unfinished::Moving,
         Some(job) if job.queue_again => Unfinished::Stopped(job.id),
-        Some(job) if !job.state.is_final() => Unfinished::Finishing(job.id),
+        Some(job) if job.state == JobState::Queued => Unfinished::Queued(job.id),
+        Some(job) if job.state == JobState::Running => Unfinished::Finishing(job.id),
         Some(job) => Unfinished::Stalled(job.id),
     })
 }
@@ -1632,8 +1649,12 @@ mod tests {
         approved.job = Some(Box::new(job("interrupted", true)));
         assert_eq!(unfinished(&approved), Some(Unfinished::Stopped(7)));
         assert!(Unfinished::Stopped(7).text().contains("unfinished"));
+        approved.job = Some(Box::new(job("queued", false)));
+        assert_eq!(unfinished(&approved), Some(Unfinished::Queued(7)));
         approved.job = Some(Box::new(job("running", false)));
         assert_eq!(unfinished(&approved), Some(Unfinished::Finishing(7)));
+        assert_eq!(Unfinished::Finishing(7).job(), Some(7));
+        assert_eq!(Unfinished::Moving.job(), None);
         approved.job = Some(Box::new(job("failed", false)));
         assert_eq!(unfinished(&approved), Some(Unfinished::Stalled(7)));
         let mut done = plan(4, true, true);

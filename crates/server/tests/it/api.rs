@@ -1682,7 +1682,6 @@ fn an_ingest_plans_moves_a_stop_cut_off_are_finished_by_a_job_once_the_service_s
         }
         let finished: IngestPlan = client.json(&format!("/ingest-plans/{plan}"));
         assert!(finished.finished_at.is_some(), "cleanly={cleanly}");
-        assert!(finished.outcomes.iter().all(|o| o.moved), "{finished:#?}");
     }
 }
 

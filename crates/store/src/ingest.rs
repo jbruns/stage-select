@@ -161,35 +161,40 @@ pub(crate) fn ingest_busy(c: &Connection, folder: i64) -> Result<Option<String>>
 
 /// Why nothing else may move out of Ingest Folder `folder` now: an approved plan of it, other than `but`, has not
 /// finished moving its items, whether its approval is moving them or its moves wait for an Ingest Job, which a stop
-/// left them to. An addition plan's moves are its Additions Jobs' and stop nothing. `None` when no plan stands in the
-/// way.
+/// left them to. An addition plan's moves are its Additions Jobs', of other items, and stop nothing, as several
+/// additions may wait for one Additions Job. `None` when no plan stands in the way.
 pub(crate) fn plan_unfinished(
     c: &Connection,
     folder: i64,
     but: Option<i64>,
 ) -> Result<Option<String>> {
-    let plan: Option<i64> = c
+    let plan: Option<(i64, bool)> = c
         .query_row(
-            "SELECT id FROM ingest_plans
-             WHERE folder_id = ?1 AND approved_at IS NOT NULL AND finished_at IS NULL AND id IS NOT ?2
-               AND json_extract(content, '$.action') <> 'addition'
-             ORDER BY id LIMIT 1",
+            "SELECT p.id, EXISTS (SELECT 1 FROM jobs j WHERE j.ingest_plan_id = p.id AND j.queue_again = 1)
+             FROM ingest_plans p
+             WHERE p.folder_id = ?1 AND p.approved_at IS NOT NULL AND p.finished_at IS NULL AND p.id IS NOT ?2
+               AND json_extract(p.content, '$.action') <> 'addition'
+             ORDER BY p.id LIMIT 1",
             params![folder, but],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    Ok(plan.map(|plan| {
-        format!(
-            "plan {plan} of the ingest folder is not finished: it hasn't moved all its items yet. If the service \
-             stopped before it did, queue its job again in Activity"
-        )
+    Ok(plan.map(|(plan, stopped)| match stopped {
+        true => format!(
+            "plan {plan} of the ingest folder is not finished: the service stopped before it moved all its items. \
+             Queue its job again in Activity to finish it"
+        ),
+        false => format!(
+            "plan {plan} of the ingest folder is not finished: it hasn't moved all its items yet. Wait for it to \
+             finish"
+        ),
     }))
 }
 
 /// Why a stop interrupted the moves an approval of an ingest plan was making, after an unexpected stop: no Job was
 /// making them, so a start records one to queue again.
-const PLAN_INTERRUPTED: &str = "the service stopped while it was moving the plan's items out of the ingest folder. Queue it again to finish \
-     moving them";
+const PLAN_INTERRUPTED: &str = "the service stopped while it was moving the plan's items out of the ingest folder. \
+     Queue it again to finish the move it cut off";
 
 /// Queues an Ingest Job finishing the moves of approved ingest plan `plan`, as `last`'s next attempt when it is
 /// queued again. Returns its id.

@@ -84,7 +84,7 @@ fn a_plans_move_an_unexpected_stop_cut_off_waits_for_you_to_queue_it_again() {
     let why = job.error.as_deref().unwrap();
     assert!(
         why.contains("stopped unexpectedly")
-            && why.ends_with("Queue it again to finish moving them"),
+            && why.ends_with("Queue it again to finish the move it cut off"),
         "{why}"
     );
     assert_eq!(plan.job.as_ref().map(|j| j.id), Some(job.id));
