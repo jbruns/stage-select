@@ -908,11 +908,6 @@ async fn cue_rows() -> Result<Vec<CueRow>, String> {
     ))
 }
 
-/// Every DAT and its DAT Revisions, to name a DAT Revision by.
-pub fn dats_resource() -> LocalResource<Result<Vec<Dat>, String>> {
-    LocalResource::new(|| api::get::<Vec<Dat>>("/dats"))
-}
-
 /// The text naming the DAT Revision `sha256` once `dats` loads: its DAT and version, never its SHA-256. `version` is
 /// what a record gave with it, shown until then or if it can't be found.
 pub fn revision_text(
@@ -929,13 +924,72 @@ pub fn revision_text(
     }
 }
 
-/// A DAT Revision, named by its DAT and version.
+/// How long after a failed fetch of the [`Catalogue`] it is asked for again, doubling with each failure in a row up to
+/// 16 times as long.
+const CATALOGUE_RETRY_MS: u64 = 3000;
+
+/// Every DAT and its DAT Revisions as the workbench names DAT Revisions by: fetched once for the whole workbench, and
+/// again when a Job ends, the event stream resyncs, a write the Operator made is accepted (an upload or a deletion
+/// runs no Job) or a fetch brings DATs ([`Catalogue::refresh`]). A view that names a DAT Revision reads this rather
+/// than fetching its own, so a view redrawn on every progress event, as an open Job's detail is, sends no request
+/// each time (#549). A failed fetch isn't kept: it is asked for again after [`CATALOGUE_RETRY_MS`], however often
+/// the views reading it redraw.
+#[derive(Clone, Copy)]
+pub struct Catalogue {
+    dats: LocalResource<Result<Vec<Dat>, String>>,
+    again: RwSignal<u64>,
+}
+
+impl Catalogue {
+    /// Fetches the catalogue again.
+    pub fn refresh(self) {
+        self.again.update(|n| *n += 1);
+    }
+}
+
+/// Provides [`Catalogue`] to the app.
+pub fn provide_catalogue() {
+    let live = use_live();
+    let writes = api::writes();
+    let again = RwSignal::new(0u64);
+    // Failed fetches in a row.
+    let failures = StoredValue::new(0u32);
+    let dats = LocalResource::new(move || {
+        live.settled.track();
+        writes.track();
+        again.track();
+        async move {
+            let dats = api::get::<Vec<Dat>>("/dats").await;
+            if dats.is_ok() {
+                failures.set_value(0);
+            } else {
+                let after = CATALOGUE_RETRY_MS << failures.get_value().min(4);
+                failures.update_value(|n| *n += 1);
+                set_timeout(
+                    move || {
+                        again.try_update(|n| *n += 1);
+                    },
+                    std::time::Duration::from_millis(after),
+                );
+            }
+            dats
+        }
+    });
+    provide_context(Catalogue { dats, again });
+}
+
+/// The workbench's [`Catalogue`].
+pub fn use_catalogue() -> LocalResource<Result<Vec<Dat>, String>> {
+    expect_context::<Catalogue>().dats
+}
+
+/// A DAT Revision, named by its DAT and version from the workbench's [`Catalogue`].
 #[component]
 pub fn RevisionName(
     #[prop(into)] sha256: String,
     #[prop(optional, into)] version: Option<String>,
 ) -> impl IntoView {
-    revision_text(dats_resource(), sha256, version)
+    revision_text(use_catalogue(), sha256, version)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1530,7 +1584,9 @@ fn CuePackUpload(dat: Option<String>, on_done: Callback<()>) -> impl IntoView {
     let form = NodeRef::<Form>::new();
     let outcome = RwSignal::new(None::<Result<CuePackImport, String>>);
     let busy = RwSignal::new(false);
-    let dats = dats_resource();
+    // Its own fetch, not the workbench's catalogue: the DATs to choose from as the form opens, one you just imported
+    // among them.
+    let dats = LocalResource::new(|| api::get::<Vec<Dat>>("/dats"));
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let Some(el) = form.get_untracked() else {
