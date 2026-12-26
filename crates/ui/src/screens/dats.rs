@@ -1546,6 +1546,8 @@ fn CuePackUpload(dat: Option<String>, on_done: Callback<()>) -> impl IntoView {
     let form = NodeRef::<Form>::new();
     let outcome = RwSignal::new(None::<Result<CuePackImport, String>>);
     let busy = RwSignal::new(false);
+    // Its own fetch, not the workbench's catalogue: the DATs to choose from as the form opens, one you just imported
+    // among them.
     let dats = LocalResource::new(|| api::get::<Vec<Dat>>("/dats"));
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();

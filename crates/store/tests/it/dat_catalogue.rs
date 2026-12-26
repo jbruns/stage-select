@@ -18,7 +18,7 @@ fn cue(g: usize) -> (String, Vec<u8>) {
     (name, sheet.into_bytes())
 }
 
-/// A Redump DAT revision `version` of `games` Games, each a cue sheet and its track.
+/// A Redump DAT Revision `version` of `games` Games, each a cue sheet and its track.
 fn disc_dat(version: &str, games: usize) -> String {
     let mut xml = format!(
         "<?xml version=\"1.0\"?>\n<datafile>\n  <header>\n    <name>Test - Disc Console</name>\n    \

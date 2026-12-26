@@ -18,6 +18,10 @@ pub(super) const REVISION_COLUMNS: &str = "r.id, r.sha256, d.provider, d.name, r
      r.imported_at, r.source_url, r.blob_dropped_at IS NULL, r.format, r.description, r.author, r.homepage, \
      r.header_url, r.header_date, r.cue_sheets";
 
+/// Where [`Store::dat_revisions`] reads a revision's kept count of uncovered cue sheets: the column after
+/// [`REVISION_COLUMNS`].
+const UNCOVERED_COLUMN: usize = 16;
+
 pub(super) fn revision_from_row(row: &Row) -> rusqlite::Result<(i64, DatRevisionRecord)> {
     let provider: String = row.get(2)?;
     let name: String = row.get(3)?;
@@ -838,7 +842,7 @@ impl Store {
             let rows = stmt
                 .query_map([], |row| {
                     let (id, mut rev) = revision_from_row(row)?;
-                    rev.cue_sheets_uncovered = row.get::<_, Option<i64>>(16)?.map(|n| n as u64);
+                    rev.cue_sheets_uncovered = row.get::<_, Option<i64>>(UNCOVERED_COLUMN)?.map(|n| n as u64);
                     Ok((id, rev))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
