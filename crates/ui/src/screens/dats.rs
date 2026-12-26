@@ -908,11 +908,6 @@ async fn cue_rows() -> Result<Vec<CueRow>, String> {
     ))
 }
 
-/// Every DAT and its DAT Revisions, to name a DAT Revision by.
-pub fn dats_resource() -> LocalResource<Result<Vec<Dat>, String>> {
-    LocalResource::new(|| api::get::<Vec<Dat>>("/dats"))
-}
-
 /// The text naming the DAT Revision `sha256` once `dats` loads: its DAT and version, never its SHA-256. `version` is
 /// what a record gave with it, shown until then or if it can't be found.
 pub fn revision_text(
@@ -929,13 +924,34 @@ pub fn revision_text(
     }
 }
 
-/// A DAT Revision, named by its DAT and version.
+/// Every DAT and its DAT Revisions as the workbench names DAT Revisions by: fetched once for the whole workbench, and
+/// again when a Job ends or the event stream resyncs. A view that names a DAT Revision reads this rather than fetching
+/// its own, so a view redrawn on every progress event, as an open Job's detail is, sends no request each time
+/// (#549).
+#[derive(Clone, Copy)]
+pub struct Catalogue(LocalResource<Result<Vec<Dat>, String>>);
+
+/// Provides [`Catalogue`] to the app.
+pub fn provide_catalogue() {
+    let live = use_live();
+    provide_context(Catalogue(LocalResource::new(move || {
+        live.settled.track();
+        api::get::<Vec<Dat>>("/dats")
+    })));
+}
+
+/// The workbench's [`Catalogue`].
+pub fn use_catalogue() -> LocalResource<Result<Vec<Dat>, String>> {
+    expect_context::<Catalogue>().0
+}
+
+/// A DAT Revision, named by its DAT and version from the workbench's [`Catalogue`].
 #[component]
 pub fn RevisionName(
     #[prop(into)] sha256: String,
     #[prop(optional, into)] version: Option<String>,
 ) -> impl IntoView {
-    revision_text(dats_resource(), sha256, version)
+    revision_text(use_catalogue(), sha256, version)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1530,7 +1546,7 @@ fn CuePackUpload(dat: Option<String>, on_done: Callback<()>) -> impl IntoView {
     let form = NodeRef::<Form>::new();
     let outcome = RwSignal::new(None::<Result<CuePackImport, String>>);
     let busy = RwSignal::new(false);
-    let dats = dats_resource();
+    let dats = LocalResource::new(|| api::get::<Vec<Dat>>("/dats"));
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let Some(el) = form.get_untracked() else {

@@ -150,11 +150,14 @@ impl Store {
                     return Ok((existing, ImportOutcome::AlreadyImported));
                 }
                 write_blob(&packs, &sha, bytes)?;
-                conn.execute(
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute(
                     "UPDATE cue_packs SET blob_dropped_at = NULL, restored_at = ?2 WHERE sha256 = ?1",
                     params![sha, now()],
                 )?;
-                let restored = pack_by_sha(conn, &sha)?.expect("just restored");
+                super::dats::recount_uncovered_of(&tx, dat)?;
+                let restored = pack_by_sha(&tx, &sha)?.expect("just restored");
+                tx.commit()?;
                 return Ok((restored, ImportOutcome::Restored));
             }
             write_blob(&packs, &sha, bytes)?;
@@ -193,6 +196,7 @@ impl Store {
                     ],
                 )?;
             }
+            super::dats::recount_uncovered_of(&tx, dat)?;
             let record = pack_by_sha(&tx, &sha)?.expect("just inserted");
             tx.commit()?;
             Ok((record, ImportOutcome::Added))
@@ -240,11 +244,18 @@ impl Store {
                 .query_map([], |r| r.get(0))?
                 .collect::<Result<Vec<String>, _>>()?;
             let at = now();
+            let mut dats = std::collections::BTreeSet::new();
             for sha in &shas {
                 tx.execute(
                     "UPDATE cue_packs SET blob_dropped_at = ?1 WHERE sha256 = ?2",
                     params![at, sha],
                 )?;
+                dats.insert(tx.query_row("SELECT dat FROM cue_packs WHERE sha256 = ?1", [sha], |r| {
+                    r.get::<_, String>(0)
+                })?);
+            }
+            for dat in &dats {
+                super::dats::recount_uncovered_of(&tx, dat)?;
             }
             tx.commit()?;
             // The writer is still held, so no import restores one of these in between.
@@ -313,6 +324,7 @@ impl Store {
                 [sha256],
             )?;
             tx.execute("DELETE FROM cue_packs WHERE sha256 = ?1", [sha256])?;
+            super::dats::recount_uncovered_of(&tx, &pack.dat)?;
             let kept: i64 = tx.query_row(
                 "SELECT count(*) FROM cue_packs WHERE dat = ?1 AND blob_dropped_at IS NULL",
                 [&pack.dat],

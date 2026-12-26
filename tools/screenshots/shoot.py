@@ -61,7 +61,9 @@ target/screenshots/.work/<label>/:
 It doesn't seed curation, RomM, notifications, a stale library folder, a
 DAT fetch, kept files from an approved repair, or a running or interrupted job. The activity-running
 screen shows a running job all the same: the page itself hands the newest job's state and progress to its live
-stream, and the Service never sees it. A step the Service
+stream, and the Service never sees it. activity-running-detail does the same for the newest job that names a DAT
+revision, opens its detail, hands its stream 20 progress events, and asserts the detail follows them and that naming
+its DAT revision requested `/dats` no time, however often the detail redrew. A step the Service
 refuses (as an older ref may) is reported and skipped, and so is any screen whose route needs what it would have
 made.
 
@@ -262,6 +264,7 @@ SCREENS = {
     "kept-across": "/activity/kept",
     "kept-restore-across": "/activity/kept",
     "activity-running": "/activity",
+    "activity-running-detail": "/activity",
     "welcome": "/welcome",
     "settings": "/settings",
     "roots": "/settings/roots",
@@ -357,7 +360,7 @@ PROFILES_MEASURE = """
 """
 
 # The screens the layout assertions measure. Later slices add theirs.
-LAYOUT_SCREENS = {"systems", "systems-cells", "systems-list", "systems-rail", "systems-filtered", "systems-landing",
+LAYOUT_SCREENS = {"activity-running-detail", "systems", "systems-cells", "systems-list", "systems-rail", "systems-filtered", "systems-landing",
                   "systems-landing-filtered", "source-set", "old-source-set-link", "systems-rail-end", "systems-keys-in-dialog",
                   "profile", "profile-system", "new-profile",
                   "activity-kept", "activity-kept-place", "kept-across", "kept-deletion", "library-kept",
@@ -1245,6 +1248,60 @@ def audit_entry(page):
     return page
 
 
+# Shows the newest job that names a DAT revision running, in this page alone as RUN does, and returns its id and
+# version.
+RUN_WITH_REVISION = """
+async () => {
+  const job = (await (await fetch('/api/v1/jobs')).json()).find((j) => j.dat_revision);
+  const version = job.version + 1;
+  const running = { ...job, state: 'running', version, finished_at: null, error: null, throughput: undefined };
+  window.__events.dispatchEvent(new MessageEvent('state', { data: JSON.stringify(running) }));
+  return [job.id, version];
+}
+"""
+
+# Hands the live stream `count` progress events for the job, each one more file done, a frame apart.
+PROGRESS = """
+async ([job, version, count]) => {
+  for (let done = 1; done <= count; done++) {
+    const data = JSON.stringify({ job, version, files_done: done, files_total: 40 });
+    window.__events.dispatchEvent(new MessageEvent('progress', { data }));
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+"""
+
+
+def running_detail(page):
+    """A running job's detail open while its progress arrives, as it redraws on each event: naming its DAT revision
+    sends no request, however often it redraws (#549)."""
+    page.wait_for_function("() => window.__events?.readyState === 1", timeout=15000)
+    job, version = page.evaluate(RUN_WITH_REVISION)
+    page.locator(".list-row", has_text=f"#{job}").first.locator(".list-cell").nth(1).click()
+    detail = page.locator("dl.facts", has_text="DAT revision")
+    detail.wait_for()
+    asked = []
+
+    def dats(r):
+        if urllib.parse.urlsplit(r.url).path.endswith("/api/v1/dats"):
+            asked.append(r.url)
+
+    page.on("request", dats)
+    page.evaluate(PROGRESS, [job, version, 20])
+    page.wait_for_timeout(500)
+    page.remove_listener("request", dats)
+    shown = detail.inner_text()
+    DRIVEN_CHECKS.append((
+        not asked,
+        f"activity-running-detail: 20 progress events with job #{job}'s detail open request /dats {len(asked)} times",
+    ))
+    DRIVEN_CHECKS.append((
+        "20 / 40 files" in shown,
+        f"activity-running-detail: the detail follows the progress ({' '.join(shown.split())[:120]!r})",
+    ))
+    return page
+
+
 class Top:
     """The page from its top down to the bottom of `below`, for a screenshot."""
 
@@ -1637,6 +1694,7 @@ def cue_removal(page):
 
 
 DRIVEN = {
+    "activity-running-detail": running_detail,
     "settings-override": settings_override,
     "kept-across": kept_across,
     "kept-restore-across": kept_restore_across,
@@ -1669,7 +1727,7 @@ RUNNING = {"activity-running"}
 
 # Screens that show only what the seed made, besides any whose route names `{…}`: a job to run, DAT rows to drive, a
 # profile or an ingest folder by its seeded name. `--empty` leaves them out.
-SEEDED = {"activity-running", "row-states", "profile", "ingest", "ingest-folder", "folder-picker", "additions",
+SEEDED = {"activity-running", "activity-running-detail", "row-states", "profile", "ingest", "ingest-folder", "folder-picker", "additions",
           "additions-retire", "dats-delete-refused", "dats-deletion", "cue-removal", "dats-revision-link"}
 
 

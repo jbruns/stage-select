@@ -17,6 +17,7 @@ mod calibration;
 mod chd;
 mod counts_towards;
 mod coverage;
+mod dat_catalogue;
 mod dat_change;
 mod dat_deletion;
 mod discs;

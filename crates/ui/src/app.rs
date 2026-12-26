@@ -33,6 +33,7 @@ use NotFound as Bench;
 #[component]
 pub fn App() -> impl IntoView {
     provide_live();
+    crate::screens::provide_catalogue();
     provide_seen_jobs();
     provide_context(IngestChanged(RwSignal::new(0)));
     provide_planner();
