@@ -4,16 +4,15 @@
 //! that holds such a ROM only what a plan reads is kept, its payload once for all the Entries that share it.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 
 use rusqlite::Connection;
 use stage_select_api::report::{EvidenceLevel, Finding, RomRef};
 use stage_select_engine::dat::{Dat, DumpStatus, Rom};
-use stage_select_engine::entry_name;
 use stage_select_engine::matched::{
     Holding, Payload, holds_under, matched, name_held_under, roms_named, roms_under,
 };
+use stage_select_engine::{entry_name, named_chd};
 
 use crate::Result;
 use crate::audits::{
@@ -103,10 +102,10 @@ impl<'d> Wanted<'d> {
         }
     }
 
-    /// Each wanted Disk among `counts`, what a CHD's Entry Counts Towards, by its index.
-    fn disks_counted(&self, counts: &[RomRef]) -> Vec<usize> {
+    /// Each wanted Disk among `roms`, what a CHD's Entry Counts Towards, by its index.
+    fn disks_counted(&self, roms: &[RomRef]) -> Vec<usize> {
         let dat = self.dat;
-        let mut found: Vec<usize> = (counts.iter())
+        let mut found: Vec<usize> = (roms.iter())
             .flat_map(|c| roms_named(dat, &c.game, &c.name))
             .filter(|r| dat.roms[*r].disk && self.roms.contains(r))
             .collect();
@@ -183,7 +182,8 @@ pub(super) struct Candidates {
     /// Each of `what` by its payload.
     by_payload: Holding<usize>,
     /// For each wanted Disk, by its index, the candidates whose CHD the Audit counted it present by, under any name, in
-    /// the Audit's order: a Disk's source is a CHD the Audit counts for it (#539).
+    /// the Audit's order: a source beside those found by the Disk's name and SHA-1, so that a Build finds every CHD the
+    /// Audit counts for a Disk (#539).
     counted: HashMap<usize, Vec<usize>>,
     files: HashMap<Arc<str>, File>,
 }
@@ -212,13 +212,19 @@ impl Candidates {
             if !matched(finding) {
                 continue;
             }
-            // Most are passed over by their names alone, unread. A CHD isn't: it may Count Towards a Disk under
-            // another name.
+            // Most are passed over by their names alone, unread. A CHD that Counts Towards anything isn't: it may
+            // Count Towards a Disk under another name.
             let path = row.get_ref(0)?.as_str().map_err(corrupt)?;
             let member = row.get_ref(1)?.as_str_or_null().map_err(corrupt)?;
+            let counting_chd = || -> Result<bool> {
+                Ok(dat.has_disks()
+                    && member.is_none()
+                    && named_chd(path)
+                    && row.get_ref(3)?.as_str().map_err(corrupt)? != "[]")
+            };
             if finding == Finding::Matched
-                && !(dat.has_disks() && member.is_none() && is_chd(path))
                 && !wanted.names.contains(entry_name(path, member))
+                && !counting_chd()?
             {
                 continue;
             }
@@ -238,11 +244,11 @@ impl Candidates {
             };
             let name = name_held_under(finding, &entry.path, entry.member.as_deref());
             // A CHD holds each wanted Disk the Audit counted it for, under any name (ADR 0025).
-            let counts: Vec<usize> = match payload {
+            let disks: Vec<usize> = match payload {
                 Payload::Disk { .. } => wanted.disks_counted(&entry.roms),
                 _ => Vec::new(),
             };
-            if counts.is_empty() && !wanted.holds(name, &payload) {
+            if disks.is_empty() && !wanted.holds(name, &payload) {
                 continue;
             }
             let name: Option<Box<str>> = name.map(Into::into);
@@ -276,7 +282,7 @@ impl Candidates {
                 true => out.what[what].read.push(n),
                 false => out.what[what].claimed.push(n),
             }
-            for r in counts {
+            for r in disks {
                 out.counted.entry(r).or_default().push(n);
             }
             out.files.entry(path).or_default().held.push(n);
@@ -384,13 +390,6 @@ impl Candidates {
             }
         }
     }
-}
-
-/// Whether the file at `path` is a CHD, as an Audit of a DAT that lists Disks reads one.
-fn is_chd(path: &str) -> bool {
-    Path::new(path)
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("chd"))
 }
 
 fn finding(text: &str) -> Result<Finding> {

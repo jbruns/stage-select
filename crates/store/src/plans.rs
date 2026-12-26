@@ -1293,9 +1293,8 @@ impl<'a> Sources<'a> {
 
     /// Whether only Claim Evidence holds `game`'s ROM `rom`, under any of its keys.
     fn only_claimed(&self, game: &str, rom: &str) -> bool {
-        (self.keys_of(game, rom).iter()).any(|(g, n)| {
-            roms_named(self.dat, g, n).any(|r| self.candidates.claimed(self.dat, r))
-        })
+        (self.keys_of(game, rom).iter())
+            .any(|(g, n)| roms_named(self.dat, g, n).any(|r| self.candidates.claimed(self.dat, r)))
     }
 
     /// The Placed Game's file at `path`, as its Source Set's Audits name it, opened in the Library Folder holding it

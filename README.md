@@ -1837,6 +1837,9 @@ A library folder of a MAME ListXML holds each selected game ready to play, as MA
   folder, `<parent>/`, and checked: the copy is read whole, every hunk expanded and checked, and must give back the
   SHA-1s its header records, and that SHA-1 must be the disk's. No chdman runs for it. A CHD damaged since the latest
   audit fails its build item, and nothing of its game is put in place. A clone's disks go in the clone's own folder.
+  A disk can be copied from any CHD the latest audit counts for it, under whatever name: a clone's disk your source set
+  holds under a sibling's name, or two disks of one SHA-1 a game lists under two names, are copied from that one CHD,
+  and nothing in your source set is renamed or copied again.
 
 A game whose own ROMs are all there, but not every ROM of a dependency, such as a device's, isn't built: its plan item
 has no source and names the dependency, and the folder is incomplete as **missing dependency**. A disk your source set
