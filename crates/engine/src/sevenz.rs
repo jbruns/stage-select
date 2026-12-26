@@ -1194,7 +1194,8 @@ fn finish_loose(
 pub struct Unpacked {
     sha256: String,
     size: u64,
-    /// Each member's file in scratch, by name; the first member of a name, as [`member_index`] finds it.
+    /// Each member's file in scratch, by name: the first entry of the name in archive order, as [`member_index`] finds
+    /// it, whatever its size.
     members: HashMap<String, PathBuf>,
     /// Where the members' bytes are counted, written and read back: for the Job alone, in no Root.
     spill: Tally,
@@ -1202,18 +1203,27 @@ pub struct Unpacked {
 
 /// Decodes every block of `source`, a 7z archive, once within `decoding`'s bounds, in the same read that hashes it
 /// whole, writing each member into `scratch`, an empty directory the caller made and removes, read no further than its
-/// declared size. One permit of the gate is held throughout, from before the header is read. Each member is then
+/// declared size: of a name held more than once, only its first entry in archive order. One permit of the gate is held throughout, from before the header is read. Each member is then
 /// written loose by [`Unpacked::write_loose`] without reading the archive again.
 pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpacked, String> {
     let _permit = decoding.gate.enter();
     let _active = at_work(decoding);
     let (judged, mut source) = open(source, decoding)?;
     let spill_to = spill_tally(decoding);
+    // Each name is the first entry of it in archive order, whatever its size, as [`member_index`] finds it; only those
+    // are written to scratch.
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    for (i, entry) in judged.archive.files.iter().enumerate() {
+        if !entry.is_directory {
+            first.entry(entry.name.as_str()).or_insert(i);
+        }
+    }
+    let taken = |i: usize, entry: &ArchiveEntry| first.get(entry.name.as_str()) == Some(&i);
     let mut members = HashMap::new();
     for (i, entry) in judged.archive.files.iter().enumerate() {
-        if !entry.is_directory && judged.block_of(i).is_none() {
+        if !entry.is_directory && taken(i, entry) && judged.block_of(i).is_none() {
             let path = spill(scratch, i, entry, &mut io::empty(), &spill_to)?;
-            members.entry(entry.name.clone()).or_insert(path);
+            members.insert(entry.name.clone(), path);
         }
     }
     for b in 0..judged.archive.blocks.len() {
@@ -1224,12 +1234,12 @@ pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpa
             &mut source,
             decoding,
             &mut |i, entry, member| {
-                if entry.is_directory {
+                if entry.is_directory || !taken(i, entry) {
                     return Ok(true);
                 }
                 match spill(scratch, i, entry, member, &spill_to) {
                     Ok(path) => {
-                        members.entry(entry.name.clone()).or_insert(path);
+                        members.insert(entry.name.clone(), path);
                         Ok(true)
                     }
                     Err(why) => {

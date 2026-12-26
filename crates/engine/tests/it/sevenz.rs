@@ -1008,3 +1008,92 @@ fn a_member_unpacked_is_written_loose_only_as_the_rom_it_is() {
         Err("Game (USA)/Nowhere.bin: it is not in the archive".to_owned())
     );
 }
+
+/// Writes a 7z at `path`: `solid` in one block, and an empty entry with no stream for each name of `empty`, before the
+/// block or after it, as 7-Zip writes an empty file.
+fn with_streamless(path: &Path, solid: &[(&str, &[u8])], empty: &[&str], empty_first: bool) {
+    use sevenz_rust2::{ArchiveEntry, ArchiveWriter, SourceReader};
+    let mut writer = ArchiveWriter::new(File::create(path).unwrap()).unwrap();
+    let push_empty = |writer: &mut ArchiveWriter<File>| {
+        for name in empty {
+            writer
+                .push_archive_entry(ArchiveEntry::new_file(name), None::<&[u8]>)
+                .unwrap();
+        }
+    };
+    if empty_first {
+        push_empty(&mut writer);
+    }
+    writer
+        .push_archive_entries(
+            solid
+                .iter()
+                .map(|(name, _)| ArchiveEntry::new_file(name))
+                .collect(),
+            solid
+                .iter()
+                .map(|(_, bytes)| SourceReader::new(*bytes))
+                .collect(),
+        )
+        .unwrap();
+    if !empty_first {
+        push_empty(&mut writer);
+    }
+    writer.finish().unwrap();
+}
+
+/// A member named twice is unpacked as the first entry of that name in archive order, whatever its size, as one written
+/// loose straight from the archive is: so the extra empty entries a scan accepts never shadow the ROM it matched, and an
+/// empty entry first is what both take.
+#[test]
+fn a_name_held_twice_is_unpacked_as_its_first_entry_as_it_is_written_loose_straight_from_the_archive()
+ {
+    let one = noise(1, 70_000);
+    let two = noise(2, 5_000);
+    let names = ["Track 01.bin", "Track 02.bin"];
+    let solid: Vec<(&str, &[u8])> = vec![(names[0], &one), (names[1], &two)];
+    for empty_first in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Game.7z");
+        with_streamless(&source, &solid, &names, empty_first);
+        let gate = Gate::new(1);
+        let decoding = Decoding {
+            gate: &gate,
+            max_dictionary_mib: 128,
+            read: &Default::default(),
+        };
+        let scratch = tempfile::tempdir_in(dir.path()).unwrap();
+        let unpacked =
+            sevenz::unpack(&File::open(&source).unwrap(), &decoding, scratch.path()).unwrap();
+        for (name, bytes) in [(names[0], &one), (names[1], &two)] {
+            let rom = expected(name, bytes);
+            let straight = dir.path().join(format!("straight {name}"));
+            let from_scratch = dir.path().join(format!("unpacked {name}"));
+            let written = sevenz::write_loose(
+                &created(&straight),
+                &rom,
+                name,
+                &File::open(&source).unwrap(),
+                &decoding,
+                &Default::default(),
+            );
+            let from_unpacked =
+                unpacked.write_loose(&created(&from_scratch), &rom, name, &Default::default());
+            let first: &[u8] = if empty_first { &[] } else { bytes };
+            assert_eq!(
+                written.is_ok(),
+                !empty_first,
+                "{name}, empty first: {empty_first}: {written:?}"
+            );
+            assert_eq!(
+                from_unpacked.is_ok(),
+                !empty_first,
+                "{name}, empty first: {empty_first}: {from_unpacked:?}"
+            );
+            if !empty_first {
+                assert_eq!(std::fs::read(&straight).unwrap(), first);
+                assert_eq!(std::fs::read(&from_scratch).unwrap(), first);
+            }
+        }
+    }
+}
