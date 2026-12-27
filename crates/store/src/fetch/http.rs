@@ -226,7 +226,7 @@ impl Http {
             pace(false);
             let transport = |e: ureq::Error| FetchError::Transport {
                 url: url.clone(),
-                message: e.to_string(),
+                message: certificate_refusal(&e).map_or_else(|| e.to_string(), Into::into),
             };
             let mut request = self.agent.get(&url);
             if let Some(accept) = accept {
@@ -300,12 +300,19 @@ impl Http {
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        let response = request.send(body).map_err(|e| match e {
-            ureq::Error::Timeout(_) => format!("no answer within {} seconds", timeout.as_secs()),
-            ureq::Error::Io(e) => e.kind().to_string(),
-            ureq::Error::HostNotFound => "its host was not found".into(),
-            ureq::Error::ConnectionFailed => "the connection failed".into(),
-            _ => "the request failed".into(),
+        let response = request.send(body).map_err(|e| {
+            if let Some(why) = certificate_refusal(&e) {
+                return why.into();
+            }
+            match e {
+                ureq::Error::Timeout(_) => {
+                    format!("no answer within {} seconds", timeout.as_secs())
+                }
+                ureq::Error::Io(e) => e.kind().to_string(),
+                ureq::Error::HostNotFound => "its host was not found".into(),
+                ureq::Error::ConnectionFailed => "the connection failed".into(),
+                _ => "the request failed".into(),
+            }
         })?;
         Ok(response.status().as_u16())
     }
@@ -339,15 +346,22 @@ impl Http {
             Some(body) => request.send(body),
             None => request.send_empty(),
         };
-        let failed = |e: ureq::Error| match e {
-            ureq::Error::Timeout(_) => {
-                format!("no answer within {} seconds", timeout.as_secs_f32())
+        let failed = |e: ureq::Error| {
+            if let Some(why) = certificate_refusal(&e) {
+                return why.into();
             }
-            ureq::Error::Io(e) => e.kind().to_string(),
-            ureq::Error::HostNotFound => "its host was not found".into(),
-            ureq::Error::ConnectionFailed => "the connection failed".into(),
-            ureq::Error::BodyExceedsLimit(_) => format!("its answer is larger than {limit} bytes"),
-            _ => "the request failed".into(),
+            match e {
+                ureq::Error::Timeout(_) => {
+                    format!("no answer within {} seconds", timeout.as_secs_f32())
+                }
+                ureq::Error::Io(e) => e.kind().to_string(),
+                ureq::Error::HostNotFound => "its host was not found".into(),
+                ureq::Error::ConnectionFailed => "the connection failed".into(),
+                ureq::Error::BodyExceedsLimit(_) => {
+                    format!("its answer is larger than {limit} bytes")
+                }
+                _ => "the request failed".into(),
+            }
         };
         let mut response = sent.map_err(failed)?;
         let status = response.status().as_u16();
@@ -368,6 +382,32 @@ pub enum Method {
     Post,
     Put,
     Delete,
+}
+
+/// What was wrong with the server's certificate, if a request failed because the handshake refused it. Certificates are
+/// verified against the Mozilla roots compiled into Stage Select (webpki-roots), never a CA bundle on the Host or in the
+/// image, so one a private CA signed is never trusted.
+fn certificate_refusal(e: &ureq::Error) -> Option<&'static str> {
+    use rustls::CertificateError as Cert;
+    let tls = match e {
+        ureq::Error::Rustls(tls) => tls,
+        ureq::Error::Io(io) => io.get_ref()?.downcast_ref::<rustls::Error>()?,
+        _ => return None,
+    };
+    let rustls::Error::InvalidCertificate(cert) = tls else {
+        return None;
+    };
+    Some(match cert {
+        Cert::UnknownIssuer => {
+            "its certificate isn't signed by a certificate authority Stage Select trusts"
+        }
+        Cert::Expired | Cert::ExpiredContext { .. } => "its certificate has expired",
+        Cert::NotValidYet | Cert::NotValidYetContext { .. } => "its certificate isn't valid yet",
+        Cert::NotValidForName | Cert::NotValidForNameContext { .. } => {
+            "its certificate isn't for this host"
+        }
+        _ => "its certificate was refused",
+    })
 }
 
 /// The URL a redirect's `location` names, relative to `from`.
@@ -391,4 +431,63 @@ fn disposition_file_name(header: &str) -> Option<String> {
     let name = value.trim_matches('"');
     let name = name.rsplit(['/', '\\']).next()?.trim();
     (!name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use rustls::{CertificateError, Error as TlsError};
+
+    use super::certificate_refusal;
+
+    /// rustls's error as ureq hands it back mid-handshake: an I/O error of kind `InvalidData` around it.
+    fn mid_handshake(e: TlsError) -> ureq::Error {
+        ureq::Error::Io(io::Error::new(io::ErrorKind::InvalidData, e))
+    }
+
+    #[test]
+    fn a_certificate_no_trusted_authority_signed_is_named() {
+        let unknown = TlsError::InvalidCertificate(CertificateError::UnknownIssuer);
+        assert_eq!(
+            certificate_refusal(&mid_handshake(unknown.clone())),
+            Some("its certificate isn't signed by a certificate authority Stage Select trusts")
+        );
+        assert_eq!(
+            certificate_refusal(&ureq::Error::Rustls(unknown)),
+            Some("its certificate isn't signed by a certificate authority Stage Select trusts")
+        );
+    }
+
+    #[test]
+    fn other_certificate_faults_are_named() {
+        let refusal = |e| certificate_refusal(&mid_handshake(TlsError::InvalidCertificate(e)));
+        assert_eq!(
+            refusal(CertificateError::Expired),
+            Some("its certificate has expired")
+        );
+        assert_eq!(
+            refusal(CertificateError::NotValidYet),
+            Some("its certificate isn't valid yet")
+        );
+        assert_eq!(
+            refusal(CertificateError::NotValidForName),
+            Some("its certificate isn't for this host")
+        );
+        assert_eq!(
+            refusal(CertificateError::BadSignature),
+            Some("its certificate was refused")
+        );
+    }
+
+    #[test]
+    fn a_failure_that_isnt_the_certificate_names_none() {
+        assert_eq!(
+            certificate_refusal(&mid_handshake(TlsError::DecryptError)),
+            None
+        );
+        let reset = ureq::Error::Io(io::Error::from(io::ErrorKind::ConnectionReset));
+        assert_eq!(certificate_refusal(&reset), None);
+        assert_eq!(certificate_refusal(&ureq::Error::HostNotFound), None);
+    }
 }

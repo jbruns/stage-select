@@ -2806,6 +2806,7 @@ dependencies = [
  "lzma-rust2 0.25.0",
  "rusqlite",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "sevenz-rust2",
