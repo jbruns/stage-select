@@ -427,12 +427,11 @@ disk, and nothing decoded is kept.
   contents, and refuses an archive naming an entry over 4096 bytes in UTF-8 (#529). The bound is on a member's whole
   path within the archive, its folders and its name, not on one component. It is Linux's `PATH_MAX`, which counts a
   path's terminating NUL, so that no path is so long. Such a name could be written nowhere, even before it is joined
-  under a folder, and match no ROM, and the crate would hold it twice as it parsed it. The bound is a path's, not one
-  component's 255 bytes, as a member's name holds its folders too. Names whose declared size runs past the header's
-  end are checked as far as it, as the crate reads them. A
-  compressed header is decoded under the same dictionary check, into a buffer of the size it declares, allocated
-  once: a decode that runs past that size is refused at the byte past it, so the buffer never grows. `sevenz_memory.rs` shows that a header listing millions
-  of entries and one too large for a game's archive are both refused at a small, fixed peak.
+  under a folder, and match no ROM, and the crate would hold it twice as it parsed it. Names whose declared size runs
+  past the header's end are checked as far as it, as the crate reads them. A compressed header is decoded under the
+  same dictionary check, into a buffer of the size it declares, allocated once: a decode that runs past that size is
+  refused at the byte past it, so the buffer never grows. `sevenz_memory.rs` shows that a header listing millions of
+  entries and one too large for a game's archive are both refused at a small, fixed peak.
 - zstd's window is checked on every frame, not only the first: the packed stream is followed frame by frame as it
   is read, and a frame whose header declares a window that, with the dictionaries of the block's other coders, is
   over the limit (or alone over 128 MiB) stops the decode before libzstd sees that header. The refusal is shown in
@@ -448,8 +447,7 @@ disk, and nothing decoded is kept.
   the whole archive once. Members needed later are staged in the Store's `tmp/7z-<id>` and bounded by their declared
   sizes while they stream, so this uses disk, not memory, however large the block. A staged member is held in memory
   by its index alone, and its path in scratch is built when it is used, so what a read holds doesn't grow with the
-  length of the scratch directory's path. Interrupted-move recovery at
-  startup removes any staging a kill left behind.
+  length of the scratch directory's path. Interrupted-move recovery at startup removes any staging a kill left behind.
 
 ### What one 7z holds
 
@@ -505,9 +503,9 @@ above, are the worst: 12 MiB of them.
 
 Before #529, an ingest scan's probe and a Repair's `unpack` copied every member's name beside the parsed header's,
 31.6 and 31.5 MiB beside the dictionary; each now takes the name from the header once the blocks are decoded.
-`unpack` also held a full path in scratch for each staged member while the block decoded: 4096 paths, 3.7 MiB with the
-900-byte scratch path above (26.6 MiB in all), and about 12 MiB more with one of 3,000 bytes. It now holds each by its
-index. And a
+`unpack` also held a full path in scratch for each staged member while the block decoded, each with room to spare:
+4096 of them took it to 26.64 MiB beside the dictionary with the 900-byte scratch path above, 7.9 MiB more, and more
+yet with a longer path. It now holds each member by its index. And a
 header of one entry whose name was nearly all of its 8 MiB, of characters of three UTF-8 bytes, held 35.97 MiB as the
 crate parsed it: the header and the crate's copy, the name as UTF-16 and the name as 12 MiB of UTF-8. It is now
 refused, at a peak of the raw header alone (the test fails at 9 MiB).

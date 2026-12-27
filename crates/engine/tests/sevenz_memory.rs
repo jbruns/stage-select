@@ -213,9 +213,9 @@ fn peak_while_unpacked_within(mib: u32, path: &Path, first: usize) -> usize {
     peak
 }
 
-/// A scratch directory whose path is as long as this platform lets a file in it be opened by (macOS's 1,024 bytes,
-/// less room for a member's index), so that what a read holds can't depend on a short one: the directory, and the
-/// temporary one it lies in, which removes it.
+/// A scratch directory whose path is about 900 bytes long, so that what a read holds can't depend on a short one: as
+/// long as a file in it can be opened by on macOS, whose paths hold at most 1,024 bytes, leaving room for a member's
+/// index. Returns the directory, and the temporary one it lies in, which removes it.
 fn long_scratch() -> (tempfile::TempDir, std::path::PathBuf) {
     let temp = tempfile::tempdir().unwrap();
     let mut scratch = temp.path().to_path_buf();

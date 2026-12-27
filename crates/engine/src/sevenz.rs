@@ -1126,14 +1126,14 @@ fn spill_tally(decoding: &Decoding) -> Tally {
         .unwrap_or_default()
 }
 
-/// The file of `scratch` member `i` is staged in, named for its index. Built when it is used, so that what a read holds
-/// for its staged members doesn't grow with the length of the scratch directory's path.
+/// The path in `scratch` that member `i` is staged at, named for its index. Built when it is used, so that what a read
+/// holds for its staged members doesn't grow with the length of the scratch directory's path.
 fn staged(scratch: &Path, i: usize) -> PathBuf {
     scratch.join(i.to_string())
 }
 
-/// Writes member `i`, `entry`, decoded now from `member`, into its new file of `scratch`, [`staged`], read no further
-/// than its declared size, its bytes counted to `tally`.
+/// Writes member `i`, `entry`, decoded now from `member`, into a new file at its [`staged`] path in `scratch`, read no
+/// further than its declared size, its bytes counted to `tally`.
 fn spill(
     scratch: &Path,
     i: usize,
