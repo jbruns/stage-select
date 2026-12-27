@@ -96,6 +96,22 @@ pub const LZMA2_1536_MIB: u8 = 37;
 /// Writes a 7z at `path`, its header written by hand, holding one member `name` of `size` bytes in one block of one
 /// coder, `method` with `props`, its packed stream `packed`. Nothing checks that `packed` decodes to anything.
 pub fn crafted_7z(path: &Path, method: &[u8], props: &[u8], name: &str, packed: &[u8], size: u64) {
+    assemble(
+        path,
+        packed,
+        &crafted_header(method, props, &[(name, size)], packed, &[]),
+    );
+}
+
+/// The plain header [`crafted_7z`] writes, for `members`, each a name and a size, in one block whose packed stream is
+/// `packed`, and after them an empty file with no stream for each name of `empty`, as 7-Zip lists an empty file.
+pub fn crafted_header(
+    method: &[u8],
+    props: &[u8],
+    members: &[(&str, u64)],
+    packed: &[u8],
+    empty: &[String],
+) -> Vec<u8> {
     let mut header = vec![0x01, 0x04];
     // Pack info: one packed stream at the start.
     header.extend([0x06, 0x00, 0x01, 0x09]);
@@ -111,19 +127,55 @@ pub fn crafted_7z(path: &Path, method: &[u8], props: &[u8], name: &str, packed: 
         header.extend(props);
     }
     header.push(0x0C);
-    number(&mut header, size);
-    // The end of the unpack info, a substreams info of one stream per folder, and the end of the streams info.
-    header.extend([0x00, 0x08, 0x00, 0x00]);
-    // Files info: the one member's name, UTF-16LE and terminated.
-    let mut utf16: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
-    utf16.extend([0, 0]);
-    header.extend([0x05, 0x01, 0x11]);
+    number(&mut header, members.iter().map(|(_, size)| size).sum());
+    // The end of the unpack info, then a substreams info: the block's count of members and each one's size but the
+    // last, which is what the block's size leaves.
+    header.extend([0x00, 0x08]);
+    if members.len() > 1 {
+        header.push(0x0D);
+        number(&mut header, members.len() as u64);
+        header.push(0x09);
+        for (_, size) in &members[..members.len() - 1] {
+            number(&mut header, *size);
+        }
+    }
+    // The end of the substreams info, and of the streams info.
+    header.extend([0x00, 0x00]);
+    // Files info: the members, then the empty files: which have no stream and are files, not folders, and every name,
+    // UTF-16LE and terminated.
+    let mut utf16 = Vec::new();
+    let names = members.iter().map(|(name, _)| *name);
+    for name in names.chain(empty.iter().map(String::as_str)) {
+        utf16.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+        utf16.extend([0, 0]);
+    }
+    let entries = members.len() + empty.len();
+    header.push(0x05);
+    number(&mut header, entries as u64);
+    if !empty.is_empty() {
+        // Bit vectors, most significant bit first: no entry after the members has a stream, and each is a file.
+        let bits = |set: &dyn Fn(usize) -> bool, len: usize| -> Vec<u8> {
+            let mut v = vec![0u8; len.div_ceil(8)];
+            for i in (0..len).filter(|&i| set(i)) {
+                v[i / 8] |= 0x80 >> (i % 8);
+            }
+            v
+        };
+        let streamless = bits(&|i| i >= members.len(), entries);
+        header.push(0x0E);
+        number(&mut header, streamless.len() as u64);
+        header.extend(streamless);
+        let files = bits(&|_| true, empty.len());
+        header.push(0x0F);
+        number(&mut header, files.len() as u64);
+        header.extend(files);
+    }
+    header.push(0x11);
     number(&mut header, utf16.len() as u64 + 1);
     header.push(0x00);
     header.extend(utf16);
     header.extend([0x00, 0x00]);
-
-    assemble(path, packed, &header);
+    header
 }
 
 /// Writes a 7z at `path`, its header written by hand, holding one member `name` of `size` bytes in one block of a chain
@@ -216,8 +268,14 @@ pub fn header_of_many_files(files: u64) -> Vec<u8> {
 }
 
 /// Writes a 7z at `path` whose next header is encoded: `plain`, compressed with LZMA2 and a 1 MiB dictionary, stored
-/// after `packed`.
+/// after `packed`, the packed streams `plain` lists.
 pub fn encoded_7z(path: &Path, packed: &[u8], plain: &[u8]) {
+    encoded_7z_declaring(path, packed, plain, 16);
+}
+
+/// As [`encoded_7z`], its LZMA2 coder declaring the dictionary of LZMA2 property `prop` (see [`LZMA2_1536_MIB`]),
+/// whatever the 1 MiB it was compressed with.
+pub fn encoded_7z_declaring(path: &Path, packed: &[u8], plain: &[u8], prop: u8) {
     let mut options = lzma_rust2::Lzma2Options::with_preset(1);
     options.lzma_options.dict_size = 1 << 20;
     let mut writer = lzma_rust2::Lzma2Writer::new(Vec::new(), options);
@@ -229,7 +287,7 @@ pub fn encoded_7z(path: &Path, packed: &[u8], plain: &[u8]) {
     number(&mut header, compressed.len() as u64);
     // One folder of one LZMA2 coder, a 1 MiB dictionary, with the plain header's size and checksum.
     header.extend([
-        0x00, 0x07, 0x0B, 0x01, 0x00, 0x01, 0x21, 0x21, 0x01, 16, 0x0C,
+        0x00, 0x07, 0x0B, 0x01, 0x00, 0x01, 0x21, 0x21, 0x01, prop, 0x0C,
     ]);
     number(&mut header, plain.len() as u64);
     header.extend([0x0A, 0x01]);

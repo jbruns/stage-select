@@ -2679,8 +2679,9 @@ that minor release's latest. CI also publishes `sha-<commit>` (the full commit S
 Stage Select's memory grows with the DATs you select against and the files in a job, not with the size of the files:
 [docs/memory.md](docs/memory.md) has the measurements and how to take them. `archive_workers` bounds the work that
 holds the most memory, reading 7z archives: at most that many are read at once, across every job. Reading a 7z holds
-its dictionary, up to `max_dictionary_mib`, and up to 24 MiB for its header. That's why a calibration doesn't measure
-`archive_workers`: what limits it is memory, not the CPUs or the disks. Reading a CHD, a disk's or the tracks of one
+its dictionary, up to `max_dictionary_mib`, and up to 24 MiB beside it for its header, its names and its decoder,
+measured with the largest header read. Below a `max_dictionary_mib` of 8, reading the header takes more, up to 32 MiB.
+That's why a calibration doesn't measure `archive_workers`: what limits it is memory, not the CPUs or the disks. Reading a CHD, a disk's or the tracks of one
 placed or made, in an audit, an ingest scan, a build, a return or a cleanup, is a reader's work, and holds a few MiB
 however large the CHD.
 
@@ -2692,11 +2693,12 @@ wait their turn without holding a hash worker. Each one you add may hold up to 2
 same hash workers, so it adds no threads but competes with audits and other builds for them. A CD, a GD-ROM or a DVD
 image of 1 GiB or less never waits. Size the service's memory limit at about:
 
-> 2 × the peak you measure without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB) +
-> `hashers` in force × 2.5 MiB + for each build that may run at once, 1.5 MiB + 115 bytes × the hunks of its largest
-> disc up to 262,144 (at most about 30 MiB) + `large_chds` × 229 MiB
+> 2 × the peak you measure without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB, at
+> least 32 MiB) + `hashers` in force × 2.5 MiB + for each build that may run at once, 1.5 MiB + 115 bytes × the hunks
+> of its largest disc up to 262,144 (at most about 30 MiB) + `large_chds` × 229 MiB
 
-With the defaults, 2 workers and 128 MiB, 7z adds about 304 MiB. If you unpack many 7z archives, or ones made with
+With the defaults, 2 workers and 128 MiB, 7z adds about 304 MiB. Making CHDs adds up to about 261 MiB more with one
+build at a time and the default `large_chds` of 1, and 2.5 MiB for each hash worker. If you unpack many 7z archives, or ones made with
 large dictionaries, raise both settings and the memory limit with them. A change to `archive_workers` takes effect at
 the next archive read, and one to `large_chds` at the next large CHD begun, a waiting one included, under the pace
 like the other ceilings; a change to `max_dictionary_mib` takes effect on the

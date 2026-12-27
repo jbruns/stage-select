@@ -25,6 +25,7 @@ use crate::build::{
     hash_all, sized, wrong_size,
 };
 use crate::meter::{Cancelled, JobMeter, Metered, Reading, Tally};
+use crate::payload::Checksums;
 use crate::pool::Pool;
 use crate::torrentzip::{Writer, compare_names};
 use header::Fault;
@@ -797,7 +798,7 @@ pub fn probe(file: &File, limits: &ZipLimits, decoding: &Decoding) -> io::Result
         error: None,
         header_rule: None,
     };
-    let judged = match judged {
+    let mut judged = match judged {
         Ok(judged) => judged,
         Err(judged) => {
             probe.error = Some(judged.why());
@@ -831,7 +832,9 @@ pub fn probe(file: &File, limits: &ZipLimits, decoding: &Decoding) -> io::Result
         )));
     }
 
-    let mut read: Vec<Option<Payload>> = vec![None; archive.files.len()];
+    // Each member's checksums while the blocks decode, named only once they are done, so that no name is held twice
+    // beside the dictionary: a header's names may come to 12 MiB.
+    let mut read: Vec<Option<Checksums>> = vec![None; archive.files.len()];
     let mut refused = None;
     let mut source = judged.guard(BufReader::new(Reading::new(file, decoding.read)), decoding)?;
     for b in 0..archive.blocks.len() {
@@ -864,7 +867,7 @@ pub fn probe(file: &File, limits: &ZipLimits, decoding: &Decoding) -> io::Result
                     ));
                     return Ok(false);
                 }
-                read[i] = Some(Payload::new(Some(entry.name.clone()), sums));
+                read[i] = Some(sums);
                 Ok(true)
             },
         );
@@ -880,21 +883,21 @@ pub fn probe(file: &File, limits: &ZipLimits, decoding: &Decoding) -> io::Result
             }
         }
     }
-    for (i, file) in archive.files.iter().enumerate() {
-        if file.is_directory {
+    for (i, sums) in read.into_iter().enumerate() {
+        if judged.archive.files[i].is_directory {
             continue;
         }
-        let payload = match read[i].take() {
-            Some(payload) => payload,
-            None if judged.block_of(i).is_none() => {
-                Payload::new(Some(file.name.clone()), hash_all(&mut io::empty())?)
-            }
+        let sums = match sums {
+            Some(sums) => sums,
+            None if judged.block_of(i).is_none() => hash_all(&mut io::empty())?,
             None => {
-                probe.error = Some(format!("it is damaged: {} was not decoded", file.name));
+                let name = &judged.archive.files[i].name;
+                probe.error = Some(format!("it is damaged: {name} was not decoded"));
                 return Ok(Probed::Read(probe));
             }
         };
-        probe.payloads.push(payload);
+        let name = std::mem::take(&mut judged.archive.files[i].name);
+        probe.payloads.push(Payload::new(Some(name), sums));
     }
     Ok(Probed::Read(probe))
 }
@@ -1225,7 +1228,7 @@ pub struct Unpacked {
 pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpacked, String> {
     let _permit = decoding.gate.enter();
     let _active = at_work(decoding);
-    let (judged, mut source) = open(source, decoding)?;
+    let (mut judged, mut source) = open(source, decoding)?;
     let spill_to = spill_tally(decoding);
     let mut first: HashMap<&str, usize> = HashMap::new();
     for (i, entry) in judged.archive.files.iter().enumerate() {
@@ -1234,11 +1237,12 @@ pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpa
         }
     }
     let taken = |i: usize, entry: &ArchiveEntry| first.get(entry.name.as_str()) == Some(&i);
-    let mut members = HashMap::new();
+    // Each member's file by index while the blocks decode, so that no name is held twice beside the dictionary: a
+    // header's names may come to 12 MiB.
+    let mut spilled = Vec::new();
     for (i, entry) in judged.archive.files.iter().enumerate() {
         if !entry.is_directory && taken(i, entry) && judged.block_of(i).is_none() {
-            let path = spill(scratch, i, entry, &mut io::empty(), &spill_to)?;
-            members.insert(entry.name.clone(), path);
+            spilled.push((i, spill(scratch, i, entry, &mut io::empty(), &spill_to)?));
         }
     }
     for b in 0..judged.archive.blocks.len() {
@@ -1254,7 +1258,7 @@ pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpa
                 }
                 match spill(scratch, i, entry, member, &spill_to) {
                     Ok(path) => {
-                        members.insert(entry.name.clone(), path);
+                        spilled.push((i, path));
                         Ok(true)
                     }
                     Err(why) => {
@@ -1270,6 +1274,12 @@ pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpa
         }
     }
     let (sha256, size) = finish(source)?;
+    drop(first);
+    let files = &mut judged.archive.files;
+    let members = spilled
+        .into_iter()
+        .map(|(i, path)| (std::mem::take(&mut files[i].name), path))
+        .collect();
     Ok(Unpacked {
         sha256,
         size,

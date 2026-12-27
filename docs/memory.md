@@ -408,39 +408,106 @@ above, with nothing else running. #490 is met when the highest anonymous memory 
 
 ## 7z: the archive gate
 
-Decoding a 7z (ADR 0018) needs its dictionary in memory: LZMA and LZMA2 allocate it whole, and zstd allocates its
-window. The other memory 7z needs is small and fixed: members stream through the hasher, and nothing is cached.
+Decoding a 7z (ADR 0018) needs its dictionary in memory: LZMA and LZMA2 grow their window to the dictionary as the
+block decodes, and zstd allocates its window. Beside it a 7z holds at most 24 MiB, as measured below: its header's
+entries and names, its decoder's tables and its buffers. Members stream through the hasher, the writer or scratch on
+disk, and nothing decoded is kept.
 
 - The dictionary each block declares is read from the header before anything is decoded. An archive that needs more
   than `[ingest] max_dictionary_mib` (128 MiB by default) is refused without allocating it. The test
   `crates/engine/tests/sevenz_memory.rs` shows that the peak allocation for a refused 1.5 GiB dictionary stays under
-  1 MiB and does not grow with the dictionary.
+  1 MiB and does not grow with the dictionary. A block of several coders is held to the sum of their dictionaries.
 - The header is bounded before the 7z crate parses it. A raw or decoded header over 8 MiB is refused unread, and
   Stage Select walks the header itself to read its counts of files, blocks, packed streams and substreams; any over
   4096 is refused before the crate allocates an entry for each. A compressed header is decoded under the same
-  dictionary check. The header phase holds at most three copies of the header (raw, decoded, the crate's), so 24 MiB,
-  plus at most 4096 entries. `sevenz_memory.rs` shows that a header listing millions of entries and one too large
-  for a game's archive are both refused at a small, fixed peak.
+  dictionary check. `sevenz_memory.rs` shows that a header listing millions of entries and one too large for a game's
+  archive are both refused at a small, fixed peak.
 - zstd's window is checked on every frame, not only the first: the packed stream is followed frame by frame as it
   is read, and a frame whose header declares a window that, with the dictionaries of the block's other coders, is
-  over the limit (or alone over 128 MiB) stops the decode before libzstd sees that header. libzstd allocates through C malloc, which the counting allocator can't see, so this
-  bound is shown by the refusal in `crates/engine/tests/it/sevenz.rs` rather than by a measured peak.
+  over the limit (or alone over 128 MiB) stops the decode before libzstd sees that header. The refusal is shown in
+  `crates/engine/tests/it/sevenz.rs`, and what libzstd holds for a window at the limit below.
 - One global gate in the Store lets at most `[ingest] archive_workers` (2 by default, before the Pace's share) archives
   be read at once, across every ingest scan and Change Plan. The permit is taken before the header is read and held
-  to the last member, so header decoding counts against it too.
+  to the last member, so header decoding counts against it too. Each permit is one archive on one thread: everything
+  below is per permit, and nothing a 7z holds is shared between permits or grows with their number.
 - The gate bounded chdman too, from #501 until #520 (ADR 0018's amendment of 2026-12-07). Since #515 a Disk's CHD is
   read in process, since #516 so are a disc's tracks, and since #520 a Build makes a disc's CHD in process too
   (ADR 0013): nothing runs chdman, and nothing but a 7z takes a permit of the gate.
-- A repack decodes each solid block once. Members needed later in the ZIP are staged in the Store's
-  `tmp/7z-<id>` and bounded by their declared sizes while they stream, so this uses disk, not memory. Interrupted-move
-  recovery at startup removes any staging a kill left behind.
+- A repack decodes each solid block once, and so does a Repair filling a Game loose from a 7z (#531), which decodes
+  the whole archive once. Members needed later are staged in the Store's `tmp/7z-<id>` and bounded by their declared
+  sizes while they stream, so this uses disk, not memory, however large the block. Interrupted-move recovery at
+  startup removes any staging a kill left behind.
 
-7z therefore adds at most `archive_workers` × (`max_dictionary_mib` + 24 MiB) to the peaks above, and making CHDs
-adds what "Making a CHD" below measures. The Operator sizes the limit at about:
+### What one 7z holds
 
-> 2 × the largest peak without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB)
-> + the hash workers in force × 2.5 MiB + for each Build that may run at once, 1.5 MiB + 115 bytes × the hunks of
-> the largest disc of at most 262,144 hunks it makes a CHD of (30.25 MiB at most) + `large_chds` × 229 MiB
+Measured for #529 on synthetic archives built at test time, each declaring the default 128 MiB dictionary and holding
+129 MiB of zeros, so that the window fills whole. Three methods:
+
+- **Counting allocator**: the tests of `crates/engine/tests/sevenz_memory.rs`, which fail above the bounds they
+  state, run on macOS. They count Rust's allocations alone. They count a reallocation as the block growing where it
+  lies, as the Service's allocator grows a large one (see below).
+- **libzstd's own count**: libzstd allocates through C malloc, which the counting allocator can't see, so the test
+  decodes the same frame with libzstd's streaming decoder, as the 7z crate's decoder does, and reads
+  `ZSTD_sizeof_DStream`: its context, window and buffers.
+- **Peak resident memory** of a fresh process doing one decode, which sees both: `ru_maxrss` on macOS, and `VmHWM` in
+  a `rust:1.99.1-alpine` container (musl, statically linked, the toolchain the image builds the Service with) on
+  Linux aarch64. A one-off check, not a test.
+
+| Archive, decoded whole into scratch                          | Beside the dictionary, counted | macOS, peak rise | musl, peak rise |
+|--------------------------------------------------------------|-------------------------------:|-----------------:|----------------:|
+| LZMA, lc 3 lp 0                                              |                       0.09 MiB |       130.78 MiB |      128.41 MiB |
+| LZMA, lc 8 lp 4, the widest literal tables                   |                       6.08 MiB |                  |                 |
+| LZMA2                                                        |                       0.09 MiB |       130.67 MiB |      128.34 MiB |
+| zstd, a 128 MiB window and no content size                   |   0.13 MiB + libzstd 0.47 MiB |       129.11 MiB |      128.84 MiB |
+
+So one decode holds its dictionary and well under a MiB, but for LZMA's literal tables: 1.5 KiB × 2^(lc + lp), 6 MiB
+at lc 8 lp 4, the most an LZMA stream may declare (LZMA2 holds lc + lp to 4). lzma-rust2 clones those tables for a
+speculative decode only in its push decoder, which the 7z crate doesn't use.
+
+The rest grows with the header, never with a block's size or a member's: up to 4096 entries, and their names, which
+the header stores as UTF-16 and the crate decodes to UTF-8, so 8 MiB of header can hold 12 MiB of names. The costliest
+archive read, an encoded header of 8 MiB declaring a 128 MiB dictionary, listing 4096 members in one LZMA block of
+lc 8 lp 4, each named with 1,020 characters of three UTF-8 bytes, holds beside its dictionary (counting allocator; the
+test fails at 21 MiB):
+
+| Read          | Beside the dictionary |
+|---------------|----------------------:|
+| `unpack`      |             19.28 MiB |
+| probe         |             19.63 MiB |
+| repack        |             18.85 MiB |
+| `write_loose` |             18.51 MiB |
+
+Before #529, an ingest scan's probe and a Repair's `unpack` copied every member's name beside the parsed header's,
+31.6 and 31.5 MiB beside the dictionary; each now takes the name from the header once the blocks are decoded.
+
+Before any block is decoded, reading that header holds at most 28.3 MiB (the same tests, which fail at 32 MiB): the
+raw header, the decoded one, the crate's copy, and its entries and names. The block's dictionary isn't allocated
+yet, and an LZMA or LZMA2 header decoder's window grows only to the header's 8 MiB. A zstd-encoded header's decoder
+allocates the window its frame declares, up to the limit, beside the raw and decoded header, so at most the dictionary
++ 16 MiB by libzstd's count, though it writes no more than the header's 8 MiB of it.
+
+So one 7z holds at most `max_dictionary_mib` + 24 MiB, and 32 MiB under a `max_dictionary_mib` of 8, where reading
+its header is the larger.
+
+**The allocator.** lzma-rust2 grows its window by doubling it. musl's allocator, which the Service is statically
+linked with, moves a large block's pages with `mremap` when it grows, so the old window is never held beside the new:
+the musl column shows it. An allocator that copied a growing block would hold the old window beside the new for a
+moment, half the dictionary more: counting each reallocation as a copy, LZMA and LZMA2 held 192.09 MiB at the default.
+The rule assumes the Service's allocator; a build of the Service against another would need 1.5 × `max_dictionary_mib`
+in the term.
+
+These figures are measured off the Host. Its own reading, the memory the Service held for a Job reading a large solid
+7z, belongs to the acceptance on the Host (#532), and is recorded here then.
+
+### The rule
+
+7z therefore adds at most `archive_workers` × (`max_dictionary_mib` + 24 MiB) to the peaks above, counting a
+`max_dictionary_mib` under 8 as 8, and making CHDs adds what "Making a CHD" below measures. The Operator sizes the
+limit at about:
+
+> 2 × the largest peak without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB, at least
+> 32 MiB) + the hash workers in force × 2.5 MiB + for each Build that may run at once, 1.5 MiB + 115 bytes × the hunks
+> of the largest disc of at most 262,144 hunks it makes a CHD of (30.25 MiB at most) + `large_chds` × 229 MiB
 
 `large_chds` is the Ceiling of large CHDs in the making at once, across every Job, 1 by default (see "Large CHDs"
 below).
@@ -452,10 +519,11 @@ once" above). An Audit's peak measured with Disks among its files counts that al
 leaves out up to readers × 4 MiB.
 
 On 0.19.0 the largest peak of that Source Set is planning a Build, 1,226 MiB, so the rule gives 2 × 1,226 + 304,
-about 2.7G, with the defaults, before any CHD is made. The Audit alone, at 666 MiB, would give about 1.6G.
+about 2.7G, with the defaults, before any CHD is made. Making CHDs, one Build at a time with the default `large_chds`
+of 1, adds at most 260.75 MiB (1.5 + 30.25 + 229) and 2.5 MiB a hash worker: about 3G in all. The Audit alone, at
+666 MiB, would give about 1.6G before any CHD is made.
 
-With the 400M limit above and the defaults, that is about 704M. Measure an ingest scan of a large solid 7z after
-release to confirm the term, and record it here.
+With the 400M limit above and the defaults, the 7z term makes that about 704M.
 
 ## Making a CHD
 

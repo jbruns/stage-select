@@ -1,6 +1,8 @@
-//! Refusing a 7z over the dictionary limit allocates nothing for its dictionary: the most memory held while it is
-//! refused stays small, and the same for a dictionary twice as large. A test binary of its own, so that its counting
-//! allocator sees no other test binary's allocations. Its tests take [`ONE_AT_A_TIME`], so that none sees another's.
+//! What a 7z holds at the archive gate. Refusing one over the dictionary limit allocates nothing for its dictionary:
+//! the most memory held while it is refused stays small, and the same for a dictionary twice as large. Decoding one at
+//! the default limit holds its dictionary and at most the rest the memory rule's archive term counts (docs/memory.md):
+//! these tests fail above the figures it gives. A test binary of its own, so that its counting allocator sees no other
+//! test binary's allocations. Its tests take [`ONE_AT_A_TIME`], so that none sees another's.
 
 #[path = "common/sevenz.rs"]
 mod sevenz_fixtures;
@@ -12,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use sevenz_fixtures::*;
+use stage_select_api::settings::DEFAULT_MAX_DICTIONARY_MIB;
 use stage_select_engine::build::{Probed, ZipLimits};
 use stage_select_engine::sevenz::{self, Decoding, Gate};
 
@@ -33,6 +36,23 @@ unsafe impl GlobalAlloc for Counting {
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) };
         HELD.fetch_sub(layout.size(), Ordering::SeqCst);
+    }
+
+    /// Counted as the block growing or shrinking where it lies, not as a new block beside the old one: the Service's
+    /// allocator, musl's, moves a large block's pages with `mremap` rather than copying them, so a dictionary window
+    /// that doubles as it fills holds its new size alone, never the old beside it.
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let new = unsafe { System.realloc(ptr, layout, new_size) };
+        if !new.is_null() {
+            if new_size >= layout.size() {
+                let grown = new_size - layout.size();
+                let held = HELD.fetch_add(grown, Ordering::SeqCst) + grown;
+                PEAK.fetch_max(held, Ordering::SeqCst);
+            } else {
+                HELD.fetch_sub(layout.size() - new_size, Ordering::SeqCst);
+            }
+        }
+        new
     }
 }
 
@@ -135,4 +155,273 @@ fn a_header_too_large_to_be_a_games_is_refused_unread() {
     );
 
     assert!(peak < 64 << 10, "{peak} bytes held");
+}
+
+const MIB: usize = 1 << 20;
+/// The default largest dictionary, which each archive below declares and decodes past.
+const DICTIONARY: usize = DEFAULT_MAX_DICTIONARY_MIB as usize * MIB;
+/// The member each archive below holds: zeros, a mebibyte more than the dictionary, so that its window fills whole.
+const MEMBER: usize = DICTIONARY + MIB;
+/// LZMA2's dictionary property for 128 MiB.
+const LZMA2_128_MIB: u8 = 30;
+const LZMA: [u8; 3] = [3, 1, 1];
+const LZMA2: [u8; 1] = [0x21];
+const ZSTD: [u8; 4] = [4, 0xF7, 0x11, 1];
+/// The most the memory rule counts for a 7z beside its dictionary, from what the tests below measure.
+const BESIDE_THE_DICTIONARY: usize = 24 * MIB;
+
+/// The most bytes held at once, above those held before, while `run` runs.
+fn peak_while(run: impl FnOnce()) -> usize {
+    let before = HELD.load(Ordering::SeqCst);
+    PEAK.store(before, Ordering::SeqCst);
+    run();
+    PEAK.load(Ordering::SeqCst) - before
+}
+
+/// The default dictionary limit, inside a gate of its own.
+fn at_the_default_limit(run: impl FnOnce(&Decoding)) {
+    let gate = Gate::new(1);
+    run(&Decoding {
+        gate: &gate,
+        max_dictionary_mib: DEFAULT_MAX_DICTIONARY_MIB,
+        read: &Default::default(),
+    });
+}
+
+/// The most bytes held at once while `path` is decoded whole into scratch, as a Repair filling a Game loose from it
+/// decodes it, at the default dictionary limit; its first member `first` bytes long.
+fn peak_while_unpacked(path: &Path, first: usize) -> usize {
+    let file = File::open(path).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let mut peak = 0;
+    at_the_default_limit(|decoding| {
+        peak = peak_while(|| {
+            sevenz::unpack(&file, decoding, scratch.path()).unwrap();
+        });
+        assert_eq!(decoding.gate.blocks_decoded(), 1);
+    });
+    let written = std::fs::metadata(scratch.path().join("0")).unwrap().len();
+    assert_eq!(written, first as u64, "the member is decoded whole");
+    peak
+}
+
+/// A raw LZMA stream of `len` zeros with `lc` and `lp`, compressed with a 1 MiB dictionary, and its 7z properties
+/// declaring the default limit's dictionary, which a stream compressed with a smaller one decodes within.
+fn lzma_member(lc: u32, lp: u32, len: usize) -> (Vec<u8>, Vec<u8>) {
+    let mut options = lzma_rust2::LzmaOptions::with_preset(0);
+    options.dict_size = 1 << 20;
+    options.lc = lc;
+    options.lp = lp;
+    let mut writer = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+    write_zeros(&mut writer, len);
+    let mut props = vec![writer.props()];
+    props.extend((DICTIONARY as u32).to_le_bytes());
+    (props, writer.finish().unwrap())
+}
+
+/// An LZMA2 stream of [`MEMBER`] zeros, compressed with a 1 MiB dictionary.
+fn lzma2_member() -> Vec<u8> {
+    let mut options = lzma_rust2::Lzma2Options::with_preset(0);
+    options.lzma_options.dict_size = 1 << 20;
+    let mut writer = lzma_rust2::Lzma2Writer::new(Vec::new(), options);
+    write_zeros(&mut writer, MEMBER);
+    writer.finish().unwrap()
+}
+
+/// A zstd frame of [`MEMBER`] zeros, its window 128 MiB and its content size unsaid, so that the decoder allocates the
+/// whole window.
+fn zstd_member() -> Vec<u8> {
+    let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
+    encoder
+        .set_parameter(zstd::zstd_safe::CParameter::WindowLog(27))
+        .unwrap();
+    encoder.include_contentsize(false).unwrap();
+    write_zeros(&mut encoder, MEMBER);
+    encoder.finish().unwrap()
+}
+
+fn write_zeros(writer: &mut impl std::io::Write, len: usize) {
+    let zeros = vec![0; MIB];
+    for _ in 0..len / MIB {
+        writer.write_all(&zeros).unwrap();
+    }
+}
+
+/// What libzstd itself holds once it has decoded `frame` whole, streaming, as the 7z crate's decoder does: its own count
+/// of its context, window and buffers. libzstd allocates through C malloc, which the counting allocator can't see.
+fn libzstd_holds_decoding(frame: &[u8]) -> usize {
+    let mut context = zstd::zstd_safe::DCtx::create();
+    let mut out = vec![0; zstd::zstd_safe::DCtx::out_size()];
+    let mut input = zstd::zstd_safe::InBuffer::around(frame);
+    let mut decoded = 0;
+    while input.pos() < frame.len() {
+        let mut output = zstd::zstd_safe::OutBuffer::around(&mut out[..]);
+        context.decompress_stream(&mut output, &mut input).unwrap();
+        decoded += output.pos();
+    }
+    assert_eq!(decoded, MEMBER);
+    context.sizeof()
+}
+
+/// What one 7z decode holds at the default dictionary limit, for each method, with its dictionary or window filled
+/// whole: the dictionary, and a little more. LZMA's literal tables grow with its lc and lp, to 6 MiB at the most an
+/// LZMA stream may declare, lc 8 and lp 4; LZMA2's are held to lc + lp of 4.
+#[test]
+fn a_7z_decode_holds_its_dictionary_and_a_little_more() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Game.7z");
+
+    let (props, packed) = lzma_member(3, 0, MEMBER);
+    crafted_7z(&path, &LZMA, &props, "Game.bin", &packed, MEMBER as u64);
+    let lzma = peak_while_unpacked(&path, MEMBER);
+    let (props, packed) = lzma_member(8, 4, MEMBER);
+    crafted_7z(&path, &LZMA, &props, "Game.bin", &packed, MEMBER as u64);
+    let lzma_widest = peak_while_unpacked(&path, MEMBER);
+    crafted_7z(
+        &path,
+        &LZMA2,
+        &[LZMA2_128_MIB],
+        "Game.bin",
+        &lzma2_member(),
+        MEMBER as u64,
+    );
+    let lzma2 = peak_while_unpacked(&path, MEMBER);
+    let frame = zstd_member();
+    crafted_7z(&path, &ZSTD, &[], "Game.bin", &frame, MEMBER as u64);
+    let zstd_beside_libzstd = peak_while_unpacked(&path, MEMBER);
+    let libzstd = libzstd_holds_decoding(&frame);
+
+    // Measured beside the 128 MiB dictionary: 0.09 MiB for LZMA and LZMA2, 6.08 MiB with LZMA's widest literal
+    // tables, and for zstd 0.13 MiB beside the 128.47 MiB libzstd counts.
+    for (method, peak) in [("LZMA", lzma), ("LZMA2", lzma2)] {
+        assert!(peak >= DICTIONARY, "{method}: the window fills: {peak}");
+        assert!(peak < DICTIONARY + MIB, "{method}: {peak} bytes held");
+    }
+    assert!(
+        lzma_widest < DICTIONARY + 7 * MIB,
+        "LZMA lc 8 lp 4: {lzma_widest} bytes held"
+    );
+    assert!(libzstd >= DICTIONARY, "zstd: the window fills: {libzstd}");
+    assert!(
+        zstd_beside_libzstd + libzstd < DICTIONARY + MIB,
+        "zstd: {zstd_beside_libzstd} bytes beside libzstd's {libzstd}"
+    );
+}
+
+/// The most entries a header is read with.
+const ENTRIES: usize = 4096;
+
+/// [`ENTRIES`] names, which make a header of 8 MiB, the largest read: each name 1020 characters, of three bytes each
+/// once decoded from the header's two, so that they come to 12 MiB.
+fn longest_names() -> Vec<String> {
+    (0..ENTRIES)
+        .map(|i| format!("{i:04}{}", "漢".repeat(1016)))
+        .collect()
+}
+
+/// The most a 7z holds at once beside its dictionary, whatever reads it: its header as large and its entries as many as
+/// are read, all in one block, their names at their longest decoded, and LZMA's widest literal tables. Each name is
+/// held once.
+#[test]
+fn the_largest_header_and_widest_lzma_hold_under_24_mib_beside_the_dictionary() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let names = longest_names();
+    let each = MEMBER / ENTRIES;
+    let members: Vec<(&str, u64)> = names.iter().map(|n| (n.as_str(), each as u64)).collect();
+    let (props, packed) = lzma_member(8, 4, MEMBER);
+    let plain = crafted_header(&LZMA, &props, &members, &packed, &[]);
+    assert!(plain.len() > 8 * MIB - (16 << 10), "{}", plain.len());
+    let path = dir.path().join("Game.7z");
+    encoded_7z_declaring(&path, &packed, &plain, LZMA2_128_MIB);
+    drop(plain);
+    let file = File::open(&path).unwrap();
+    let last = names.last().unwrap().as_str();
+    let rom = stage_select_api::build::ExpectedRom {
+        name: "Game.bin".into(),
+        size: each as u64,
+        crc: None,
+        md5: None,
+        sha1: None,
+        sha256: None,
+        header: None,
+    };
+    let mut peaks = vec![("unpack", peak_while_unpacked(&path, each))];
+    at_the_default_limit(|decoding| {
+        let probed = peak_while(|| {
+            let probed = sevenz::probe(&file, &ZipLimits::default(), decoding).unwrap();
+            assert!(
+                matches!(&probed, Probed::Read(read) if read.error.is_none() && read.payloads.len() == ENTRIES),
+                "{probed:?}"
+            );
+        });
+        peaks.push(("probe", probed));
+        let loose = dir.path().join("Game.bin");
+        let written = peak_while(|| {
+            let dest = File::create_new(&loose).unwrap();
+            sevenz::write_loose(&dest, &rom, last, &file, decoding, &Default::default()).unwrap();
+        });
+        peaks.push(("write_loose", written));
+        let zip = dir.path().join("Game.zip");
+        let scratch = tempfile::tempdir().unwrap();
+        let repacked = peak_while(|| {
+            let dest = File::create_new(&zip).unwrap();
+            let roms = [(&rom, last)];
+            sevenz::repack(
+                &dest,
+                &roms,
+                &file,
+                decoding,
+                scratch.path(),
+                &Default::default(),
+            )
+            .unwrap();
+        });
+        peaks.push(("repack", repacked));
+    });
+
+    // Measured: 19.28 MiB beside the dictionary for unpack, 19.63 for probe, 18.85 for repack and 18.51 for
+    // write_loose: 12 MiB of names, 6 MiB of LZMA's literal tables, the entries, their checksums and the buffers.
+    for (read, peak) in &peaks {
+        assert!(*peak >= DICTIONARY, "{read}: the window fills: {peak}");
+    }
+    let beside: Vec<_> = peaks
+        .iter()
+        .map(|(read, peak)| (*read, peak - DICTIONARY))
+        .collect();
+    assert!(
+        beside.iter().all(|(_, beside)| *beside < 21 * MIB),
+        "bytes held beside the dictionary: {beside:?}"
+    );
+}
+
+/// While a 7z's header is read, before any block is decoded, it holds at most 32 MiB, the archive term's floor: the
+/// largest header read, raw and decoded and parsed, its names at their longest. Its dictionary isn't allocated yet.
+#[test]
+fn the_largest_header_holds_under_the_floor_of_32_mib_while_it_is_read() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let stored = lzma2_stored(&[0; 4096]);
+    let mut names = longest_names();
+    let member = names.remove(0);
+    let plain = crafted_header(&LZMA2, &[0], &[(&member, 4096)], &stored, &names);
+    let path = dir.path().join("Game.7z");
+    encoded_7z_declaring(&path, &stored, &plain, LZMA2_128_MIB);
+    drop(plain);
+    let file = File::open(&path).unwrap();
+
+    let mut peak = 0;
+    at_the_default_limit(|decoding| {
+        peak = peak_while(|| {
+            let probed = sevenz::probe(&file, &ZipLimits::default(), decoding).unwrap();
+            assert!(
+                matches!(&probed, Probed::Read(read) if read.error.is_none()),
+                "{probed:?}"
+            );
+        });
+    });
+
+    // Measured: 28.3 MiB.
+    assert!(peak < 8 * MIB + BESIDE_THE_DICTIONARY, "{peak} bytes held");
 }

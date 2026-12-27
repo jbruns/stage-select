@@ -491,12 +491,17 @@ pub fn romm_releases(
     (was_on && (!now_on || moved)).then_some(ROMM_RELEASES)
 }
 
-/// The most a 7z's header may take while it is read, beside its dictionary.
-const HEADER_MIB: u64 = 24;
+/// The most a 7z holds beside its dictionary while it decodes: its header's entries and names, its decoder's tables
+/// and its buffers, as measured (docs/memory.md).
+const BESIDE_MIB: u64 = 24;
+/// The most a 7z holds while its header is read, before its dictionary is allocated: under a dictionary of less than
+/// 8 MiB, the larger.
+const HEADER_FLOOR_MIB: u64 = 32;
 
 /// What the archive workers may cost in memory with `draft`'s largest dictionary: the archive workers Ceiling times a
-/// 7z's dictionary and its header's room, with the workers you typed or else those in `jobs`. None while either isn't
-/// a whole number. Making a CHD takes no archive worker (ADR 0013).
+/// 7z's dictionary and what it holds beside it, or the most its header takes where that is more, with the workers you
+/// typed or else those in `jobs`. None while either isn't a whole number. Making a CHD takes no archive worker
+/// (ADR 0013).
 pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
     let mib: u64 = draft.max_dictionary_mib.trim().parse().ok()?;
     let workers: u64 = match draft
@@ -508,7 +513,7 @@ pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
         Some(typed) => typed.parse().ok()?,
         None => jobs.host.archive_workers.ceiling?,
     };
-    let sevenz = mib.saturating_add(HEADER_MIB);
+    let sevenz = mib.saturating_add(BESIDE_MIB).max(HEADER_FLOOR_MIB);
     let total = workers.saturating_mul(sevenz);
     let amount = if total >= 1024 && total.is_multiple_of(1024) {
         format!("{} GiB", total / 1024)
@@ -518,8 +523,13 @@ pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
         format!("{total} MiB")
     };
     let noun = if workers == 1 { "worker" } else { "workers" };
+    let each = if mib.saturating_add(BESIDE_MIB) < HEADER_FLOOR_MIB {
+        format!("{HEADER_FLOOR_MIB} MiB for a 7z, the most reading its header takes")
+    } else {
+        format!("({mib} MiB + {BESIDE_MIB} MiB for its header and decoder) for a 7z")
+    };
     Some(format!(
-        "Up to about {amount} of memory: {workers} archive {noun} × ({mib} MiB + {HEADER_MIB} MiB for its header) for a 7z."
+        "Up to about {amount} of memory: {workers} archive {noun} × {each}."
     ))
 }
 
@@ -1010,7 +1020,7 @@ mod tests {
         assert_eq!(
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
-                "Up to about 304 MiB of memory: 2 archive workers × (128 MiB + 24 MiB for its header) for a 7z."
+                "Up to about 304 MiB of memory: 2 archive workers × (128 MiB + 24 MiB for its header and decoder) for a 7z."
             )
         );
         draft
@@ -1020,7 +1030,7 @@ mod tests {
         assert_eq!(
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
-                "Up to about 8.2 GiB of memory: 8 archive workers × (1024 MiB + 24 MiB for its header) for a 7z."
+                "Up to about 8.2 GiB of memory: 8 archive workers × (1024 MiB + 24 MiB for its header and decoder) for a 7z."
             )
         );
         // A small dictionary is no longer held up to an estimate for making a CHD.
@@ -1028,7 +1038,22 @@ mod tests {
         assert_eq!(
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
-                "Up to about 704 MiB of memory: 8 archive workers × (64 MiB + 24 MiB for its header) for a 7z."
+                "Up to about 704 MiB of memory: 8 archive workers × (64 MiB + 24 MiB for its header and decoder) for a 7z."
+            )
+        );
+        // Under 8 MiB, reading the largest header holds more than the dictionary and the rest.
+        draft.max_dictionary_mib = "4".into();
+        assert_eq!(
+            archive_memory(&saved.jobs, &draft).as_deref(),
+            Some(
+                "Up to about 256 MiB of memory: 8 archive workers × 32 MiB for a 7z, the most reading its header takes."
+            )
+        );
+        draft.max_dictionary_mib = "8".into();
+        assert_eq!(
+            archive_memory(&saved.jobs, &draft).as_deref(),
+            Some(
+                "Up to about 256 MiB of memory: 8 archive workers × (8 MiB + 24 MiB for its header and decoder) for a 7z."
             )
         );
         draft.max_dictionary_mib = "lots".into();
