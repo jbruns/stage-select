@@ -651,6 +651,47 @@ fn gd_rom(given: &[Given], tracks: &mut [Track]) -> Result<(), String> {
             "its cue sheet's GD-ROM track 1 has a pregap, a layout Stage Select can't yet show it makes as chdman does".into(),
         );
     }
+    // chdman's extractcd gives the pregaps back only as Redump lays them out, and only when the single-density area
+    // has more than one track (else its first track is padded, and it reads another layout): each track but the
+    // first of each area starts with a pregap its file holds, of 150 frames, or 225 for a last track of data. A sheet
+    // laid out otherwise makes a CHD whose tracks would not come back as the files they were made of.
+    let high = given
+        .iter()
+        .position(|g| g.high_density)
+        .expect("checked above");
+    if high == 1 {
+        return Err(
+            "its cue sheet's GD-ROM has one track in its single-density area, a layout Stage Select can't yet show \
+             it makes as chdman does"
+                .into(),
+        );
+    }
+    if let Some(g) = given
+        .iter()
+        .find(|g| g.index00.is_none() && g.index01.is_some_and(|at| at > 0))
+    {
+        return Err(format!(
+            "its cue sheet's GD-ROM track {} starts its INDEX 01 past the start of its file with no INDEX 00, a \
+             layout Stage Select can't yet show it makes as chdman does",
+            g.number
+        ));
+    }
+    for k in 1..tracks.len() {
+        let last_data = k + 1 == tracks.len() && tracks[k].kind != Kind::Audio;
+        let due = match (k == high, last_data) {
+            (true, _) => 0,
+            (false, true) => 225,
+            (false, false) => 150,
+        };
+        if tracks[k].pregap != due {
+            return Err(format!(
+                "its cue sheet's GD-ROM track {} has a pregap of {} frames where chdman gives back {due}, so its \
+                 tracks would not come back as their files",
+                k + 1,
+                tracks[k].pregap
+            ));
+        }
+    }
     for k in 1..tracks.len() {
         let pregap = tracks[k].pregap;
         if pregap >= tracks[k].frames {
@@ -1249,6 +1290,130 @@ mod tests {
         assert!(!gd("REM SINGLE-DENSITY AREA", "\"REM HIGH-DENSITY AREA"));
         assert!(!gd("REM SINGLE-DENSITY AREA", "REM\u{a0}HIGH-DENSITY AREA"));
         assert!(!gd("REM SINGLE-DENSITY AREA", "REMARK HIGH-DENSITY AREA"));
+    }
+
+    #[test]
+    fn a_gd_rom_whose_pregaps_chdman_would_not_give_back_is_refused() {
+        // chdman's extractcd gives each GD-ROM track but the first of each density area a pregap of 150 frames taken
+        // from the track before, 225 for a last track of data: a sheet whose pregaps differ would not come back.
+        let sizes = |n: usize| -> Vec<(String, u64)> {
+            (1..=n).map(|k| (format!("t{k}.bin"), 1000 * S)).collect()
+        };
+        let gd = |tracks: &[(&str, &str, &str)]| {
+            let mut cue = String::new();
+            for (k, (area, mode, index)) in tracks.iter().enumerate() {
+                cue.push_str(area);
+                cue.push_str(&format!(
+                    "FILE t{}.bin BINARY\nTRACK {:02} {mode}\n{index}",
+                    k + 1,
+                    k + 1
+                ));
+            }
+            let files = sizes(tracks.len());
+            let files: Vec<(&str, u64)> = files.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+            parse(&cue, &files)
+        };
+        const SD: &str = "REM SINGLE-DENSITY AREA\n";
+        const HD: &str = "REM HIGH-DENSITY AREA\n";
+        const NONE: &str = "INDEX 01 00:00:00\n";
+        const P150: &str = "INDEX 00 00:00:00\nINDEX 01 00:02:00\n";
+        const P225: &str = "INDEX 00 00:00:00\nINDEX 01 00:03:00\n";
+        const P75: &str = "INDEX 00 00:00:00\nINDEX 01 00:01:00\n";
+        const LATE: &str = "INDEX 01 00:02:00\n";
+        // Redump's, as the oracle tests make them.
+        assert!(
+            gd(&[
+                (SD, "MODE1/2352", NONE),
+                ("", "AUDIO", P150),
+                (HD, "MODE1/2352", NONE)
+            ])
+            .is_ok()
+        );
+        assert!(
+            gd(&[
+                (SD, "MODE1/2352", NONE),
+                ("", "AUDIO", P150),
+                (HD, "MODE1/2352", NONE),
+                ("", "AUDIO", P150),
+                ("", "MODE1/2352", P225)
+            ])
+            .is_ok()
+        );
+        let refused = |tracks: &[(&str, &str, &str)], why: &str| {
+            let refused = gd(tracks).unwrap_err();
+            assert!(refused.contains(why), "{refused}");
+        };
+        // The reviewer's: track 2 with no pregap.
+        refused(
+            &[
+                (SD, "MODE1/2352", NONE),
+                ("", "AUDIO", NONE),
+                (HD, "MODE1/2352", NONE),
+            ],
+            "track 2",
+        );
+        refused(
+            &[
+                (SD, "MODE1/2352", NONE),
+                ("", "AUDIO", P75),
+                (HD, "MODE1/2352", NONE),
+            ],
+            "track 2",
+        );
+        refused(
+            &[
+                (SD, "MODE1/2352", NONE),
+                ("", "AUDIO", P225),
+                (HD, "MODE1/2352", NONE),
+            ],
+            "track 2",
+        );
+        // In the high-density area: a pregap on its first track, and a last data track's of 150, not 225.
+        refused(
+            &[
+                (SD, "MODE1/2352", NONE),
+                ("", "AUDIO", P150),
+                (HD, "MODE1/2352", P150),
+            ],
+            "track 3",
+        );
+        refused(
+            &[
+                (SD, "MODE1/2352", NONE),
+                ("", "AUDIO", P150),
+                (HD, "MODE1/2352", NONE),
+                ("", "AUDIO", P150),
+                ("", "MODE1/2352", P150),
+            ],
+            "track 5",
+        );
+        refused(
+            &[
+                (SD, "MODE1/2352", NONE),
+                ("", "AUDIO", P150),
+                (HD, "MODE1/2352", NONE),
+                ("", "AUDIO", NONE),
+            ],
+            "track 4",
+        );
+        // A single-density area of one track, which chdman extracts by another rule.
+        refused(
+            &[
+                (SD, "MODE1/2352", NONE),
+                (HD, "MODE1/2352", NONE),
+                ("", "AUDIO", P150),
+            ],
+            "one track",
+        );
+        // An INDEX 01 past the start of its file with no INDEX 00, which a GD-ROM's layout has no place for.
+        refused(
+            &[
+                (SD, "MODE1/2352", NONE),
+                ("", "AUDIO", P150),
+                (HD, "MODE1/2352", LATE),
+            ],
+            "INDEX 01",
+        );
     }
 
     #[test]

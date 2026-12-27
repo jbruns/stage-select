@@ -63,6 +63,16 @@ fn cases() -> Vec<Case> {
     vec![
         // Redump's commonest: a data track, then songs whose files hold their pregaps.
         Case::Cd("cd", songs()),
+        // Tracks after the first with no pregap: songs run straight on, and data after a song.
+        Case::Cd(
+            "nogap",
+            vec![
+                track("AUDIO", Audio, 211),
+                track("AUDIO", Audio, 157),
+                track("AUDIO", Audio, 123).pregap(150),
+                track("MODE1/2352", Mode1, 205),
+            ],
+        ),
         // The same, its words spelt as chdman reads them alike: quoted and single-quoted commands and types, tabs,
         // vertical tabs and form feeds between words, and lines ending in a carriage return.
         Case::Spelt("spelt", songs(), |cue| {
