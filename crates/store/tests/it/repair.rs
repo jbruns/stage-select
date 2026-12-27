@@ -6791,6 +6791,131 @@ fn a_game_filled_from_a_7z_into_a_loose_source_set_is_stored_loose() {
 }
 
 #[test]
+fn a_repair_you_cancel_while_its_7z_waits_at_the_archive_gate_ends_at_once_holding_nothing() {
+    // Written as a TorrentZip, repacked from the 7z, and loose, its one member written out.
+    for loose in [false, true] {
+        let env = Env::new();
+        if loose {
+            set_source_policy(&env, StorageFormat::Loose, false);
+        }
+        env.audit(AuditEvidence::Full);
+        env.ingest("pong.7z", |p| {
+            sevenz_fixtures::write_7z(
+                p,
+                &[("Pong (USA).a26", b"pong")],
+                sevenz_fixtures::Method::Lzma2,
+                true,
+            )
+        });
+        let plan = env.plan();
+        assert_eq!(item(&plan, "game:Pong (USA)").kind, RepairKind::Fill);
+        let approved = env
+            .store
+            .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+            .unwrap();
+        let job = approved.job.unwrap();
+        let gate = env.store.archive_gate_seam();
+        let readers = env.store.meter().job(job).tally(Some("in"));
+
+        let ended = std::thread::scope(|scope| {
+            let release = sevenz_fixtures::hold_every_permit(scope, gate);
+            let running = scope.spawn(|| env.run_repair_job(&approved));
+            sevenz_fixtures::until_waiting(gate);
+            assert!(
+                readers.readers().is_none_or(|r| r.taken() == 0),
+                "it holds a reader while it waits for the gate"
+            );
+            env.store.cancel_job(job).unwrap();
+            let finished = sevenz_fixtures::finishes(&running);
+            assert_eq!(gate.waiting(), 0, "it still waits for the gate");
+            drop(release);
+            let ended = running.join().unwrap();
+            assert!(finished, "the cancel did not end its wait for the gate");
+            ended
+        });
+
+        assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+        assert!(
+            ended.error.as_deref().unwrap().contains("cancelled"),
+            "{ended:?}"
+        );
+        assert!(
+            readers.readers().is_none_or(|r| r.taken() == 0),
+            "a reader outlived the job"
+        );
+        let done = env.store.repair_plan(plan.id).unwrap();
+        assert!(done.finished_at.is_some(), "{done:?}");
+        assert!(
+            done.outcomes.iter().all(|o| !o.done),
+            "{:#?}",
+            done.outcomes
+        );
+        // Nothing written into the Source Set, nor left staged; the 7z left where it was.
+        assert_eq!(env.listing(), [".stage-select/marker"], "loose: {loose}");
+        assert_eq!(env.ingest_listing(), ["pong.7z"], "loose: {loose}");
+    }
+}
+
+/// A Fill that ended only because its wait at the gate was cancelled changed nothing, so it commits its Game to
+/// nothing: the Game's next Fill, from a loose track, is skipped too.
+#[test]
+fn a_fill_whose_7z_a_cancel_stopped_at_the_archive_gate_leaves_its_games_other_fills_skipped() {
+    let env = Env::with("Redump", &disc_games());
+    let quest = disc_of("Quest (USA)");
+    write_loose_folder(&env.set(), "Quest (USA)", &quest[..2]);
+    env.audit(AuditEvidence::Full);
+    env.ingest("track 2.7z", |p| {
+        sevenz_fixtures::write_7z(
+            p,
+            &[(quest[2].name, &quest[2].payload)],
+            sevenz_fixtures::Method::Lzma2,
+            true,
+        )
+    });
+    env.ingest("track 3.bin", |p| write_file(p, &quest[3].payload));
+    let plan = env.plan();
+    let fills: Vec<&str> = (plan.content.steps.iter())
+        .filter_map(|s| match &s.step {
+            RepairStep::Fill { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(fills, ["track 2.7z", "track 3.bin"], "the 7z's Fill first");
+    let mut before = env.listing();
+    // The marker, written as the repair starts, is all it may add.
+    before.insert(0, ".stage-select/marker".to_owned());
+    let approved = env
+        .store
+        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    let job = approved.job.unwrap();
+    let gate = env.store.archive_gate_seam();
+
+    let ended = std::thread::scope(|scope| {
+        let release = sevenz_fixtures::hold_every_permit(scope, gate);
+        let running = scope.spawn(|| env.run_repair_job(&approved));
+        sevenz_fixtures::until_waiting(gate);
+        env.store.cancel_job(job).unwrap();
+        let finished = sevenz_fixtures::finishes(&running);
+        drop(release);
+        let ended = running.join().unwrap();
+        assert!(finished, "the cancel did not end its wait for the gate");
+        ended
+    });
+
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+    assert_eq!(env.listing(), before, "the cancel changed the game");
+    assert_eq!(env.ingest_listing(), ["track 2.7z", "track 3.bin"]);
+    let done = env.store.repair_plan(plan.id).unwrap();
+    for outcome in &done.outcomes {
+        assert!(
+            !outcome.done && outcome.error.as_deref().unwrap().contains("cancelled"),
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
 fn a_repair_you_cancel_while_a_capped_build_reads_stops_at_once_and_changes_nothing() {
     let big: Vec<u8> = (0..4u32 << 20)
         .map(|n| (n.wrapping_mul(2_654_435_761) >> 13) as u8)

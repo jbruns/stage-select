@@ -2085,10 +2085,12 @@ impl Store {
 
     /// Asks the Queued or Running Repair, Build or Additions Job `id` to stop at its next safe point. A repair stops
     /// between two steps, or within a Build for an item nothing was yet changed for: each step that changed something,
-    /// and every step of the same item, still ends as planned; every other is skipped. A build stops between two
-    /// files, or within the staging of one: each file it put in place stays, recorded as built,
-    /// and the original a conversion replaced is disposed of before it stops. An Additions Job stops between two
-    /// additions: each it started is settled, and each it had not fails. A Calibration stops between two steps,
+    /// and every step of the same item, still ends as planned; every other is skipped. A Fill whose 7z waits at the
+    /// archive gate stops waiting, even for an item already changed, and is skipped, leaving the 7z as it was and
+    /// committing its item to nothing; an addition's move whose 7z waits fails its addition so. A build stops between
+    /// two files, or within the staging of one: each file it put in place stays, recorded as built, and the original a
+    /// conversion replaced is disposed of before it stops. An Additions Job stops between two additions: each it
+    /// started is settled, and each it had not fails. A Calibration stops between two steps,
     /// keeping what it measured of the Host and each Root it finished; a Queued one ends at once. A Kept Files Job
     /// stops between two files: each it deleted or restored stays so, and the rest stay kept; a Queued one ends at
     /// once.
@@ -2294,12 +2296,24 @@ impl Store {
                 && !is_terminal(&step.state)
                 && matches!(step.step, RepairStep::Build { .. })
                 && !committed_items(&self.read(|c| steps_of(c, id))?).contains(&step.item);
+            let fill = !is_terminal(&step.state) && matches!(step.step, RepairStep::Fill { .. });
             if !is_terminal(&step.state)
                 && let Err(why) = self.run_step(&repairing, &step, droppable)?
             {
                 return Ok(Err(why));
             }
-            if droppable && self.cancel_requested(job)? {
+            // A Fill whose 7z a cancel stopped waiting at the archive gate is skipped, having changed nothing: the
+            // cancel is then taken at once, again if it was already, so that it skips the rest of the Fill's item
+            // unless something else changed it, and the Job ends cancelled even when it was the last step.
+            let stopped_fill = fill && {
+                let ran = self.other_step(id, seq as u32)?;
+                ran.state == "skipped"
+                    && ran
+                        .error
+                        .as_deref()
+                        .is_some_and(crate::ingest::moves::stopped_at_gate)
+            };
+            if (stopped_fill || droppable) && self.cancel_requested(job)? {
                 cancelled = true;
                 if let Err(why) = self.cancel_uncommitted(&repairing)? {
                     return Ok(Err(why));
@@ -5658,6 +5672,11 @@ impl Store {
                     )?)
                 })?;
                 match state.as_str() {
+                    // It changed nothing, so it commits its item to nothing: a cancel then skips the item's other
+                    // steps, as for any item nothing was yet changed for.
+                    "failed" if crate::ingest::moves::stopped_at_gate(&why) => {
+                        self.step_failed(step, "skipped", why)
+                    }
                     "failed" => self.step_failed(step, "failed", why),
                     _ => Ok(Err(why)),
                 }

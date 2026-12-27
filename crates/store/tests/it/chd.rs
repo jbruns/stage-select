@@ -640,6 +640,50 @@ fn a_build_you_cancel_while_chdman_runs_stops_it_and_leaves_no_work_space() {
 
 #[cfg(unix)]
 #[test]
+fn a_build_you_cancel_while_its_chdman_waits_at_the_archive_gate_ends_at_once_running_none() {
+    let root = tempfile::tempdir().unwrap();
+    // Each run adds a line to `seen` in the store's scratch directory, above the folder it runs in.
+    let fake = fake_chdman(root.path(), "counts");
+    let env = Env::new(Some(&fake));
+    let seen = env
+        .tmp
+        .path()
+        .join("store")
+        .join(stage_select_store::TMP)
+        .join("seen");
+    let (folder, selection) = env.folder(&[CD]);
+    let plan = env.plan(&folder, selection);
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    let gate = env.store.archive_gate_seam();
+
+    let ended = std::thread::scope(|scope| {
+        let release = crate::sevenz_fixtures::hold_every_permit(scope, gate);
+        let running = scope.spawn(|| env.store.run_build_job(job.id, None).unwrap());
+        crate::sevenz_fixtures::until_waiting(gate);
+        env.store.cancel_job(job.id).unwrap();
+        let finished = crate::sevenz_fixtures::finishes(&running);
+        assert_eq!(gate.waiting(), 0, "it still waits for the gate");
+        drop(release);
+        let ended = running.join().unwrap();
+        assert!(finished, "the cancel did not end its wait for the gate");
+        ended
+    });
+
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+    assert!(!seen.exists(), "chdman ran");
+    assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
+    assert!(!env.dir().join("Orbit (USA).chd").exists());
+    let build = env.store.library_folder(folder.id).unwrap();
+    let detail = env.store.build(build.unfinished.unwrap().build).unwrap();
+    assert_eq!(detail.items[0].state, ItemState::Pending, "{detail:?}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_build_runs_chdman_only_within_a_permit_of_the_archive_gate_7z_decoding_shares() {
     let root = tempfile::tempdir().unwrap();
     // Each run adds a line to `seen` in the store's scratch directory, above the folder it runs in.

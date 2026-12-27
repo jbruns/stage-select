@@ -1205,6 +1205,13 @@ changed anything for. What a cancelled job still does to finish or roll back wha
 before: a file a build already put in place, a repair's steps for a game it already changed, and an addition it
 started. A cancel never lets bytes past a cap, nor leaves the next jobs to wait for them.
 
+A 7z or a chdman run waiting its turn among the `archive_workers` stops waiting as soon as you cancel its job, so the
+job ends without waiting for another to finish. For a repair, the file it was for isn't written and the 7z stays where
+it was; the repair leaves the rest of that game alone too, unless it had already changed something for it, when it
+finishes the rest of that game as planned. For an
+additions job, the addition fails and the 7z stays where it was. Either job then ends as cancelled. For a build,
+chdman never runs: nothing is written for the disc, and it stays to be built.
+
 Every job that reads a root shares that root's readers, whatever the job: an audit, a build, an ingest, a repair or a
 check each takes one reader for each file it reads, and a copy takes one of the root it reads from.
 
@@ -2018,7 +2025,7 @@ limit takes effect without touching the file. Every zstd frame in a 7z is held t
 other dictionaries decoding beside it, and to 128 MiB whatever the limit, as it streams. A header larger than 8 MiB, or one that lists more than 4096 entries, is
 unsupported without being read further; a compressed header is decoded within the same dictionary limit. At most
 `archive_workers` (a host ceiling; see "Jobs") 7z archives are read at once, from their header to their last member, across every scan
-and plan, and chdman runs count among them; others wait their turn. Members are decoded in order and hashed as they stream, never kept, so a solid
+and plan, and chdman runs count among them; others wait their turn, until you cancel their job. Members are decoded in order and hashed as they stream, never kept, so a solid
 archive is decoded once per scan. An encrypted 7z, a damaged one, or one compressed another way (PPMd, BZip2, Deflate) is unreadable, with
 the reason. When a plan moves a 7z's members into a source set or an additions set, they are decoded again and
 written as a TorrentZip, or a loose file, and each is checked against its hashes before it is put in place; the 7z

@@ -253,15 +253,6 @@ fn an_archive_holding_another_archive_is_refused() {
     assert!(refusal(&by_content, 128).contains("Inner.bin"));
 }
 
-/// Waits until an archive waits for `gate`'s permit, failing after 30 seconds.
-fn until_waiting(gate: &Gate) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while gate.waiting() == 0 {
-        assert!(Instant::now() < deadline, "nothing waited for the gate");
-        std::thread::yield_now();
-    }
-}
-
 #[test]
 fn a_decode_waits_until_the_gate_has_a_free_permit() {
     let dir = tempfile::tempdir().unwrap();
@@ -647,6 +638,70 @@ fn a_header_is_decoded_only_once_the_gate_has_a_free_permit() {
 
         assert!(running.join().unwrap(), "{op}");
         assert_eq!(gate.headers_decoded(), 1, "{op}");
+    }
+}
+
+/// Every operation on a 7z, the scan's probe and both writes, stops waiting for the gate once its Job is cancelled:
+/// it fails as cancelled, unread, writing nothing and holding no permit, while every permit is still held elsewhere.
+#[test]
+fn a_wait_for_the_gate_ends_once_its_job_is_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Game.7z");
+    let bytes = noise(0, 64);
+    write_7z(&source, &[("Game.bin", &bytes)], Method::Lzma2, true);
+    let rom = expected("Game.bin", &bytes);
+
+    for op in ["probe", "repack", "write_loose"] {
+        let meter = stage_select_engine::meter::Meter::default();
+        let job = meter.start(1, stage_select_engine::ONE_WORKER_EACH);
+        let gate = Gate::new(2);
+        let dest = dir.path().join(format!("{op}.out"));
+        let scratch = tempfile::tempdir_in(dir.path()).unwrap();
+        let read = job.tally(Some("in"));
+        let decoding = Decoding {
+            gate: &gate,
+            max_dictionary_mib: 128,
+            read: &read,
+        };
+
+        let why = std::thread::scope(|scope| {
+            let release = hold_every_permit(scope, &gate);
+            let running = scope.spawn(|| {
+                let file = File::open(&source).unwrap();
+                let out = created(&dest);
+                let to = job.tally(None);
+                match op {
+                    "probe" => {
+                        let e = sevenz::probe(&file, &ZipLimits::default(), &decoding).unwrap_err();
+                        assert!(stage_select_engine::meter::is_cancelled(&e), "{e}");
+                        e.to_string()
+                    }
+                    "repack" => sevenz::repack(
+                        &out,
+                        &[(&rom, "Game.bin")],
+                        &file,
+                        &decoding,
+                        scratch.path(),
+                        &to,
+                    )
+                    .unwrap_err(),
+                    _ => sevenz::write_loose(&out, &rom, "Game.bin", &file, &decoding, &to)
+                        .unwrap_err(),
+                }
+            });
+            until_waiting(&gate);
+            meter.cancel(1);
+            let finished = finishes(&running);
+            assert_eq!(gate.waiting(), 0, "{op} still waits for the gate");
+            drop(release);
+            assert!(finished, "{op} waited on once its job was cancelled");
+            running.join().unwrap()
+        });
+
+        assert_eq!(why, "you cancelled the job", "{op}");
+        assert_eq!(gate.headers_decoded(), 0, "{op}");
+        assert_eq!(std::fs::metadata(&dest).unwrap().len(), 0, "{op}");
+        assert_eq!(meter.so_far(1).unwrap().counted.read, 0, "{op}");
     }
 }
 

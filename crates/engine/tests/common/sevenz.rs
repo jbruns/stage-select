@@ -250,3 +250,48 @@ pub fn zstd_frame_with_window(log: u8) -> Vec<u8> {
     frame.extend([0x55; 32]);
     frame
 }
+
+/// Holds every permit of `gate`, each on a thread of its own in `scope`, as other Jobs' decodes and chdman runs hold
+/// them, until the sender returned drops. Returns once all are held.
+pub fn hold_every_permit<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    gate: &'scope stage_select_engine::sevenz::Gate,
+) -> std::sync::mpsc::Sender<()> {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Arc::new(std::sync::Mutex::new(released));
+    let (entered, holding) = std::sync::mpsc::channel();
+    for _ in 0..gate.permits() {
+        let (released, entered) = (released.clone(), entered.clone());
+        scope.spawn(move || {
+            let _permit = gate.enter();
+            entered.send(()).unwrap();
+            // Every receive fails once the sender drops.
+            let _ = released.lock().unwrap().recv();
+        });
+    }
+    for _ in 0..gate.permits() {
+        holding.recv().unwrap();
+    }
+    release
+}
+
+/// Waits until something waits for a permit of `gate`, failing after 30 seconds.
+pub fn until_waiting(gate: &stage_select_engine::sevenz::Gate) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while gate.waiting() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "nothing waited for the gate"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Whether `running` finishes, waiting for it at most 30 seconds as a guard against a wait that never ends.
+pub fn finishes<T>(running: &std::thread::ScopedJoinHandle<'_, T>) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !running.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    running.is_finished()
+}
