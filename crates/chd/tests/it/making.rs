@@ -63,6 +63,77 @@ fn cases() -> Vec<Case> {
     vec![
         // Redump's commonest: a data track, then songs whose files hold their pregaps.
         Case::Cd("cd", songs()),
+        // A PREGAP line with an INDEX 00, before it and after the INDEX 01, and after an INDEX 01 alone: chdman keeps
+        // the last pregap it reads, stored in the file if an INDEX 00 came first.
+        Case::Cd(
+            "pregapindex",
+            vec![
+                track("MODE1/2352", Mode1, 301),
+                Track {
+                    after_track: "    PREGAP 00:01:00\n",
+                    ..track("AUDIO", Audio, 205).pregap(150)
+                },
+                Track {
+                    after_index: "    PREGAP 00:01:00\n",
+                    ..track("AUDIO", Audio, 135).pregap(150)
+                },
+                Track {
+                    after_index: "    PREGAP 00:00:30\n",
+                    ..track("MODE1/2352", Mode1, 99)
+                },
+            ],
+        ),
+        // Indexes out of the usual order: later indexes reversed, an INDEX 00 after the INDEX 01, two INDEX 00s, an
+        // index before the INDEX 01 and two INDEX 01s, and an INDEX 00 past the start of its file.
+        Case::Cd(
+            "orders",
+            vec![
+                Track {
+                    after_index: "    INDEX 03 00:00:20\n    INDEX 02 00:00:10\n",
+                    ..track("MODE1/2352", Mode1, 301)
+                },
+                Track {
+                    before: 150,
+                    after_index: "    INDEX 00 00:00:00\n",
+                    ..track("AUDIO", Audio, 205)
+                },
+                Track {
+                    after_track: "    INDEX 00 00:00:10\n",
+                    ..track("AUDIO", Audio, 135).pregap(150)
+                },
+                Track {
+                    before: 150,
+                    after_track: "    INDEX 02 00:00:05\n",
+                    after_index: "    INDEX 01 00:02:10\n",
+                    ..track("AUDIO", Audio, 163)
+                },
+                Track {
+                    before: 30,
+                    after_track: "    INDEX 00 00:00:10\n",
+                    ..track("MODE2/2352", Mode2, 77)
+                },
+            ],
+        ),
+        // Commands in lower or mixed case, which chdman passes over as it does any line it doesn't know.
+        Case::Cd(
+            "lower",
+            vec![
+                Track {
+                    after_index: "    postgap 00:02:00\n    flags DCP\n",
+                    ..track("MODE1/2352", Mode1, 301)
+                },
+                Track {
+                    before: 150,
+                    after_track: "    index 00 00:00:00\n    pregap 00:01:00\n",
+                    ..track("AUDIO", Audio, 205)
+                },
+                Track {
+                    ahead: "rem SESSION 02\n",
+                    after_index: "    Index 02 00:00:10\n",
+                    ..track("AUDIO", Audio, 135).pregap(150)
+                },
+            ],
+        ),
         // Tracks after the first with no pregap: songs run straight on, and data after a song.
         Case::Cd(
             "nogap",

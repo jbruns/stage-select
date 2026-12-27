@@ -217,9 +217,18 @@ struct Given {
     number: u32,
     kind: Kind,
     file: String,
+    /// The last INDEX 00 and INDEX 01 it gives.
     index00: Option<u32>,
     index01: Option<u32>,
-    pregap: Option<u32>,
+    /// chdman's reading of its indexes and pregap, line by line as `parse_cue` takes them: where it counts the track
+    /// from (its `idx[0]`), its pregap, and whether its file holds that pregap (a `pgdatasize`).
+    from: Option<u32>,
+    pregap: u32,
+    stored: bool,
+    /// Whether it has a PREGAP line, and the first way its indexes and pregap depart from Redump's order, which a
+    /// GD-ROM's layout has no oracle test for.
+    pregap_line: bool,
+    unusual: Option<&'static str>,
     postgap: Option<u32>,
     high_density: bool,
 }
@@ -275,16 +284,8 @@ impl Sheet {
                     false => Err(more()),
                 }
             };
-            // chdman reads its commands, file types and track types in upper case alone, and passes over any other
-            // line: one of those in another case would be laid out as chdman never would.
-            let known = ["REM", "FILE", "TRACK", "INDEX", "PREGAP", "POSTGAP"];
-            if !known.contains(&command.as_str())
-                && known.iter().any(|k| k.eq_ignore_ascii_case(&command))
-            {
-                return Err(format!(
-                    "its cue sheet writes {command} in lower case, which chdman doesn't read: {line_text}"
-                ));
-            }
+            // chdman reads its commands in upper case alone: it passes over a line of one in another case, as it
+            // passes over any line it doesn't know, and so does this.
             match command.as_str() {
                 // chdman reads a remark from the line itself, past `REM` and the spaces after it.
                 "REM" => {
@@ -408,7 +409,11 @@ impl Sheet {
                         file: name.clone(),
                         index00: None,
                         index01: None,
-                        pregap: None,
+                        from: None,
+                        pregap: 0,
+                        stored: false,
+                        pregap_line: false,
+                        unusual: None,
                         postgap: None,
                         high_density: gd && high_density,
                     });
@@ -421,50 +426,57 @@ impl Sheet {
                     })?;
                     let at = frames_of(&line.word(), line_text)?;
                     ended(&line)?;
-                    match n {
-                        0 if track.pregap.is_some() => {
-                            return Err(format!(
-                                "its cue sheet's track {} has both a PREGAP and an INDEX 00, a layout Stage Select can't yet show it makes as chdman does",
-                                track.number
-                            ));
-                        }
+                    let unusual = match n {
+                        0 if track.pregap_line => Some("both a PREGAP and an INDEX 00"),
                         0 if track.index00.is_some() || track.index01.is_some() => {
-                            return Err(format!(
-                                "its cue sheet's track {} has an INDEX 00 after another INDEX, a layout Stage Select can't yet show it makes as chdman does",
-                                track.number
-                            ));
+                            Some("an INDEX 00 after another INDEX")
                         }
-                        0 => track.index00 = Some(at),
-                        1 if track.index01.is_some() => {
-                            return Err(format!(
-                                "its cue sheet's track {} has two INDEX 01 lines",
-                                track.number
-                            ));
+                        0 if at > 0 => Some("an INDEX 00 past the start of its file"),
+                        1 if track.index01.is_some() => Some("two INDEX 01 lines"),
+                        2.. if track.index01.is_none() => Some("an index before its INDEX 01"),
+                        _ => None,
+                    };
+                    track.unusual = track.unusual.or(unusual);
+                    // chdman's: an INDEX 01 after an INDEX 00, with no pregap yet, gives the track a pregap its file
+                    // holds, from the one to the other; with no INDEX 00 yet, the track is counted from it. A later
+                    // index marks a place within the track, which a CHD doesn't keep.
+                    match n {
+                        0 => {
+                            track.index00 = Some(at);
+                            track.from = Some(at);
                         }
-                        1 => track.index01 = Some(at),
-                        // A later index marks a place within the track, which a CHD doesn't keep.
-                        _ if track.index01.is_none() => {
-                            return Err(format!(
-                                "its cue sheet's track {} has an INDEX {n} before its INDEX 01",
-                                track.number
-                            ));
+                        1 => {
+                            track.index01 = Some(at);
+                            match track.from {
+                                Some(from) if track.pregap == 0 => {
+                                    track.pregap = at.checked_sub(from).ok_or_else(|| {
+                                        format!(
+                                            "its cue sheet's track {} has its INDEX 01 before its INDEX 00",
+                                            track.number
+                                        )
+                                    })?;
+                                    track.stored = true;
+                                }
+                                Some(_) => {}
+                                None => track.from = Some(at),
+                            }
                         }
                         _ => {}
                     }
                 }
+                // chdman's: a PREGAP line sets the pregap, whatever came before it.
                 "PREGAP" => {
                     current(&mut given)?;
                     let at = frames_of(&line.word(), line_text)?;
                     ended(&line)?;
                     let track = given.last_mut().expect("checked above");
-                    if track.pregap.is_some() || track.index00.is_some() || track.index01.is_some()
-                    {
-                        return Err(format!(
-                            "its cue sheet's track {} has a PREGAP after an INDEX or another PREGAP, a layout Stage Select can't yet show it makes as chdman does",
-                            track.number
-                        ));
+                    if track.pregap_line || track.index00.is_some() || track.index01.is_some() {
+                        track.unusual = track
+                            .unusual
+                            .or(Some("a PREGAP after an INDEX or another PREGAP"));
                     }
-                    track.pregap = Some(at);
+                    track.pregap_line = true;
+                    track.pregap = at;
                 }
                 "POSTGAP" => {
                     current(&mut given)?;
@@ -523,28 +535,10 @@ impl Sheet {
                     g.number, g.file
                 ));
             }
-            // chdman's: an INDEX 00 gives the track a pregap its file holds, from INDEX 00 to INDEX 01, of its own
-            // type; a PREGAP directive one its file doesn't hold, which chdman types MODE1.
-            let (pregap, pregap_kind, pregap_stored) = match (g.pregap, g.index00) {
-                (Some(_), Some(_)) => unreachable!("refused above"),
-                (Some(pregap), None) => (pregap, Kind::Mode1, false),
-                // Redump's sheets of one file a track start each file at its INDEX 00; a file holding frames before
-                // it is a layout no oracle test makes.
-                (None, Some(index00)) if index00 > 0 => {
-                    return Err(format!(
-                        "its cue sheet's track {} starts its INDEX 00 past the start of its file, a layout Stage \
-                         Select can't yet show it makes as chdman does",
-                        g.number
-                    ));
-                }
-                (None, Some(index00)) if index00 > index01 => {
-                    return Err(format!(
-                        "its cue sheet's track {} has its INDEX 00 after its INDEX 01",
-                        g.number
-                    ));
-                }
-                (None, Some(index00)) => (index01 - index00, g.kind, true),
-                (None, None) => (0, Kind::Mode1, false),
+            // chdman types a pregap its file holds as the track's, and one it doesn't as MODE1.
+            let (pregap, pregap_kind, pregap_stored) = match g.stored {
+                true => (g.pregap, g.kind, true),
+                false => (g.pregap, Kind::Mode1, false),
             };
             tracks.push(Track {
                 kind: g.kind,
@@ -651,10 +645,14 @@ fn gd_rom(given: &[Given], tracks: &mut [Track]) -> Result<(), String> {
     if !given.iter().any(|g| g.high_density) {
         return Err("its cue sheet's GD-ROM has no track in its high-density area".into());
     }
-    if let Some(g) = given
-        .iter()
-        .find(|g| g.pregap.is_some() || g.postgap.is_some())
-    {
+    if let Some((g, unusual)) = given.iter().find_map(|g| Some((g, g.unusual?))) {
+        return Err(format!(
+            "its cue sheet's GD-ROM track {} has {unusual}, a layout Stage Select can't yet show it makes as chdman \
+             does",
+            g.number
+        ));
+    }
+    if let Some(g) = given.iter().find(|g| g.pregap_line || g.postgap.is_some()) {
         return Err(format!(
             "its cue sheet's GD-ROM track {} has a PREGAP or POSTGAP line, a layout Stage Select can't yet show it makes as chdman does",
             g.number
@@ -1150,6 +1148,55 @@ mod tests {
     }
 
     #[test]
+    fn indexes_and_pregaps_are_read_line_by_line_as_chdman_reads_them() {
+        let files = [("a.bin", 300 * S)];
+        let meta = |lines: &str| {
+            let sheet = parse(
+                &format!("FILE a.bin BINARY\nTRACK 01 AUDIO\n{lines}"),
+                &files,
+            )
+            .unwrap();
+            let text = sheet.metadata()[0].1.clone();
+            let field = |k: &str| {
+                text.split(' ')
+                    .find_map(|w| w.strip_prefix(k)?.strip_prefix(':'))
+                    .unwrap()
+                    .to_owned()
+            };
+            (field("PREGAP"), field("PGTYPE"), field("FRAMES"))
+        };
+        let m = |p: &str, t: &str| (p.to_owned(), t.to_owned(), "300".to_owned());
+        // A PREGAP line before the indexes wins, and isn't held; after them it sets a pregap held in the file.
+        assert_eq!(
+            meta("PREGAP 00:01:00\nINDEX 00 00:00:00\nINDEX 01 00:02:00\n"),
+            m("75", "MODE1")
+        );
+        assert_eq!(
+            meta("INDEX 00 00:00:00\nINDEX 01 00:02:00\nPREGAP 00:01:00\n"),
+            m("75", "VAUDIO")
+        );
+        // An INDEX 00 after the INDEX 01 gives no pregap; a second INDEX 01 one from the first.
+        assert_eq!(
+            meta("INDEX 01 00:02:00\nINDEX 00 00:00:00\n"),
+            m("0", "MODE1")
+        );
+        assert_eq!(
+            meta("INDEX 01 00:02:00\nINDEX 01 00:02:10\n"),
+            m("10", "VAUDIO")
+        );
+        // An INDEX 00 past the start of the file: the pregap runs from it, and the track is still the whole file.
+        assert_eq!(
+            meta("INDEX 00 00:00:10\nINDEX 01 00:00:40\n"),
+            m("30", "VAUDIO")
+        );
+        // Commands in lower case are passed over.
+        assert_eq!(
+            meta("index 00 00:00:00\npregap 00:01:00\nINDEX 01 00:02:00\n"),
+            m("0", "MODE1")
+        );
+    }
+
+    #[test]
     fn a_pregap_or_postgap_line_is_kept_but_not_stored() {
         let sheet = parse(
             "FILE t1.bin BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\nPOSTGAP 00:02:00\n\
@@ -1221,8 +1268,8 @@ mod tests {
                 .contains("no INDEX 01")
         );
         assert!(
-            refused("FILE a.bin BINARY\nTRACK 01 AUDIO\nPREGAP 00:02:00\nINDEX 00 00:00:00\nINDEX 01 00:00:02\n")
-                .contains("both a PREGAP and an INDEX 00")
+            refused("FILE a.bin BINARY\nTRACK 01 AUDIO\nINDEX 00 00:00:05\nINDEX 01 00:00:02\n")
+                .contains("INDEX 01 before its INDEX 00")
         );
         assert!(
             refused("FILE ../a.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n")
@@ -1474,11 +1521,6 @@ mod tests {
         assert!(
             refused(&format!("FLAGS DCP\n{}", one("INDEX 01 00:00:00")))
                 .contains("FLAGS before any TRACK")
-        );
-        // A file holding frames before its INDEX 00.
-        assert!(
-            refused(&one("INDEX 00 00:00:01\nINDEX 01 00:00:03"))
-                .contains("INDEX 00 past the start")
         );
         // Session remarks it reads otherwise.
         assert!(refused(&format!("REM SESSION\n{}", one("INDEX 01 00:00:00"))).contains("SESSION"));
