@@ -249,7 +249,8 @@ pub async fn run(store: Arc<Store>, jobs: Arc<Jobs>, engine: Option<Arc<Engine>>
                     | JobKind::Check
                     | JobKind::Repair
                     | JobKind::Calibration
-                    | JobKind::KeptFiles => run_one(&store, &jobs, kind, id, version),
+                    | JobKind::KeptFiles
+                    | JobKind::Ingest => run_one(&store, &jobs, kind, id, version),
                     JobKind::Additions => run_additions(&store, id),
                     JobKind::Selection => run_selection(&store, engine, id),
                     JobKind::IngestScan => run_ingest_scan(&store, id),
@@ -346,7 +347,8 @@ impl Drop for Slot {
     }
 }
 
-/// Runs one claimed Audit, Build, Check, Repair, Calibration or Kept Files Job, publishing its progress, and returns the Job as it ended.
+/// Runs one claimed Audit, Build, Check, Repair, Calibration, Kept Files or Ingest Job, publishing its progress, and
+/// returns the Job as it ended.
 fn run_one(store: &Store, jobs: &Jobs, kind: JobKind, id: i64, version: u64) -> Option<Job> {
     let last = Mutex::new(None::<Instant>);
     let progress = |p: Progress| {
@@ -367,6 +369,7 @@ fn run_one(store: &Store, jobs: &Jobs, kind: JobKind, id: i64, version: u64) -> 
         JobKind::Build => store.run_build_job(id, Some(&progress)),
         JobKind::Check => store.run_check_job(id, Some(&progress)),
         JobKind::KeptFiles => store.run_kept_files_job(id, Some(&progress)),
+        JobKind::Ingest => store.run_ingest_job(id, Some(&progress)),
         JobKind::Repair => store.run_repair_job(id, Some(&progress)),
         JobKind::Calibration => store.run_calibration(
             id,

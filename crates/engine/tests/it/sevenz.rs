@@ -253,15 +253,6 @@ fn an_archive_holding_another_archive_is_refused() {
     assert!(refusal(&by_content, 128).contains("Inner.bin"));
 }
 
-/// Waits until an archive waits for `gate`'s permit, failing after 30 seconds.
-fn until_waiting(gate: &Gate) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while gate.waiting() == 0 {
-        assert!(Instant::now() < deadline, "nothing waited for the gate");
-        std::thread::yield_now();
-    }
-}
-
 #[test]
 fn a_decode_waits_until_the_gate_has_a_free_permit() {
     let dir = tempfile::tempdir().unwrap();
@@ -490,7 +481,7 @@ fn a_header_is_decoded_only_once_the_gate_has_a_free_permit() {
     assert!(has_encoded_header(&source));
     let rom = expected("Track 00.bin", &members[0].1);
 
-    for op in ["probe", "repack", "write_loose"] {
+    for op in ["probe", "repack", "write_loose", "unpack"] {
         let gate = Arc::new(Gate::new(1));
         let held = gate.enter();
         let running = {
@@ -526,6 +517,10 @@ fn a_header_is_decoded_only_once_the_gate_has_a_free_permit() {
                         )
                         .is_ok()
                     }
+                    "unpack" => {
+                        let scratch = tempfile::tempdir_in(&dir).unwrap();
+                        sevenz::unpack(&file, &decoding, scratch.path()).is_ok()
+                    }
                     _ => {
                         let dest = created(&dir.join("Track 00.bin"));
                         sevenz::write_loose(
@@ -555,6 +550,70 @@ fn a_header_is_decoded_only_once_the_gate_has_a_free_permit() {
 
         assert!(running.join().unwrap(), "{op}");
         assert_eq!(gate.headers_decoded(), 1, "{op}");
+    }
+}
+
+/// Every operation on a 7z, the scan's probe and both writes, stops waiting for the gate once its Job is cancelled:
+/// it fails as cancelled, unread, writing nothing and holding no permit, while every permit is still held elsewhere.
+#[test]
+fn a_wait_for_the_gate_ends_once_its_job_is_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("Game.7z");
+    let bytes = noise(0, 64);
+    write_7z(&source, &[("Game.bin", &bytes)], Method::Lzma2, true);
+    let rom = expected("Game.bin", &bytes);
+
+    for op in ["probe", "repack", "write_loose"] {
+        let meter = stage_select_engine::meter::Meter::default();
+        let job = meter.start(1, stage_select_engine::ONE_WORKER_EACH);
+        let gate = Gate::new(2);
+        let dest = dir.path().join(format!("{op}.out"));
+        let scratch = tempfile::tempdir_in(dir.path()).unwrap();
+        let read = job.tally(Some("in"));
+        let decoding = Decoding {
+            gate: &gate,
+            max_dictionary_mib: 128,
+            read: &read,
+        };
+
+        let why = std::thread::scope(|scope| {
+            let release = hold_every_permit(scope, &gate);
+            let running = scope.spawn(|| {
+                let file = File::open(&source).unwrap();
+                let out = created(&dest);
+                let to = job.tally(None);
+                match op {
+                    "probe" => {
+                        let e = sevenz::probe(&file, &ZipLimits::default(), &decoding).unwrap_err();
+                        assert!(stage_select_engine::meter::is_cancelled(&e), "{e}");
+                        e.to_string()
+                    }
+                    "repack" => sevenz::repack(
+                        &out,
+                        &[(&rom, "Game.bin")],
+                        &file,
+                        &decoding,
+                        scratch.path(),
+                        &to,
+                    )
+                    .unwrap_err(),
+                    _ => sevenz::write_loose(&out, &rom, "Game.bin", &file, &decoding, &to)
+                        .unwrap_err(),
+                }
+            });
+            until_waiting(&gate);
+            meter.cancel(1);
+            let finished = finishes(&running);
+            assert_eq!(gate.waiting(), 0, "{op} still waits for the gate");
+            drop(release);
+            assert!(finished, "{op} waited on once its job was cancelled");
+            running.join().unwrap()
+        });
+
+        assert_eq!(why, "you cancelled the job", "{op}");
+        assert_eq!(gate.headers_decoded(), 0, "{op}");
+        assert_eq!(std::fs::metadata(&dest).unwrap().len(), 0, "{op}");
+        assert_eq!(meter.so_far(1).unwrap().counted.read, 0, "{op}");
     }
 }
 
@@ -824,4 +883,150 @@ fn probing_a_7z_of_many_blocks_counts_its_whole_file_pass_and_blocks_as_one_file
         (0, 0),
         "no longer at work"
     );
+}
+
+/// Every member of an archive unpacked once is written loose from that one pass: each block decoded once and the
+/// archive hashed once, in the same read, however many members are written, solid or not; each loose file is exactly
+/// its member, and each write returns the archive's hash.
+#[test]
+fn every_member_unpacked_once_is_written_loose_from_one_decode_of_each_block_and_one_hash() {
+    let mut members = disc();
+    members.push(("Game (USA)/Disc 1/Empty.bin", Vec::new()));
+    for solid in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Game.7z");
+        write_7z(&source, &borrowed(&members), Method::Lzma2, solid);
+        let whole = std::fs::read(&source).unwrap();
+        let meter = stage_select_engine::meter::Meter::default();
+        let job = meter.start(1, stage_select_engine::ONE_WORKER_EACH);
+        let gate = Gate::new(1);
+        let decoding = Decoding {
+            gate: &gate,
+            max_dictionary_mib: 128,
+            read: &job.tally(Some("ingest")),
+        };
+        let scratch = dir.path().join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+
+        let unpacked = sevenz::unpack(&File::open(&source).unwrap(), &decoding, &scratch).unwrap();
+        // Written in another order than the archive's.
+        for (i, (member, bytes)) in members.iter().enumerate().rev() {
+            let rom = expected(member.rsplit('/').next().unwrap(), bytes);
+            let path = dir.path().join(format!("{i}.bin"));
+            let read = unpacked
+                .write_loose(&created(&path), &rom, member, &job.tally(Some("library")))
+                .unwrap();
+            assert_eq!(read, (sha256_hex(&whole), whole.len() as u64), "{member}");
+            verify_loose(&File::open(&path).unwrap(), &rom, &Default::default()).unwrap();
+            assert_eq!(&std::fs::read(&path).unwrap(), bytes, "{member}");
+        }
+
+        // One block for all of them when solid, else one each.
+        let blocks = if solid { 1 } else { members.len() };
+        assert_eq!(gate.blocks_decoded(), blocks, "solid: {solid}");
+        assert_eq!(meter.root("ingest").files_read, 1, "solid: {solid}");
+        // A solid archive is read once; a seek to each other block's packed stream refills the read's buffer.
+        if solid {
+            assert_eq!(meter.root("ingest").read, whole.len() as u64);
+        }
+        assert_eq!(meter.root("library").files_written, members.len() as u64);
+    }
+}
+
+/// A member unpacked is written loose only as the ROM it is: one of another size, or one the archive doesn't hold, is
+/// refused.
+#[test]
+fn a_member_unpacked_is_written_loose_only_as_the_rom_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let members = disc();
+    let source = dir.path().join("Game.7z");
+    write_7z(&source, &borrowed(&members), Method::Lzma2, true);
+    let gate = Gate::new(1);
+    let decoding = Decoding {
+        gate: &gate,
+        max_dictionary_mib: 128,
+        read: &Default::default(),
+    };
+    let scratch = tempfile::tempdir_in(dir.path()).unwrap();
+    let unpacked =
+        sevenz::unpack(&File::open(&source).unwrap(), &decoding, scratch.path()).unwrap();
+    let (member, bytes) = &members[1];
+    let shorter = expected("Track 01.bin", &bytes[1..]);
+
+    let refused = unpacked.write_loose(
+        &created(&dir.path().join("short.bin")),
+        &shorter,
+        member,
+        &Default::default(),
+    );
+    assert!(refused.is_err(), "{refused:?}");
+    let missing = unpacked.write_loose(
+        &created(&dir.path().join("missing.bin")),
+        &shorter,
+        "Game (USA)/Nowhere.bin",
+        &Default::default(),
+    );
+    assert_eq!(
+        missing,
+        Err("Game (USA)/Nowhere.bin: it is not in the archive".to_owned())
+    );
+}
+
+/// A name held twice is unpacked as its first entry in archive order, whatever its size, as a member written loose
+/// straight from the archive is: so the extra empty entries a scan accepts after the ROMs never shadow the ROMs it
+/// matched; and with the empty entries first, both paths take the empty entry and refuse it as the wrong size.
+#[test]
+fn a_name_held_twice_is_unpacked_as_its_first_entry_as_it_is_written_loose_straight_from_the_archive()
+ {
+    let one = noise(1, 70_000);
+    let two = noise(2, 5_000);
+    let names = ["Track 01.bin", "Track 02.bin"];
+    let members: Vec<(&str, &[u8])> = vec![(names[0], &one), (names[1], &two)];
+    for at in [EmptyAt::After, EmptyAt::Before] {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("Game.7z");
+        write_7z_with_empty(&source, &members, &names, at);
+        let gate = Gate::new(1);
+        let decoding = Decoding {
+            gate: &gate,
+            max_dictionary_mib: 128,
+            read: &Default::default(),
+        };
+        let scratch = tempfile::tempdir_in(dir.path()).unwrap();
+        let unpacked =
+            sevenz::unpack(&File::open(&source).unwrap(), &decoding, scratch.path()).unwrap();
+        for (name, bytes) in [(names[0], &one), (names[1], &two)] {
+            let rom = expected(name, bytes);
+            let straight = dir.path().join(format!("straight {name}"));
+            let from_scratch = dir.path().join(format!("unpacked {name}"));
+            let written = sevenz::write_loose(
+                &created(&straight),
+                &rom,
+                name,
+                &File::open(&source).unwrap(),
+                &decoding,
+                &Default::default(),
+            )
+            .map(drop);
+            let from_unpacked = unpacked
+                .write_loose(&created(&from_scratch), &rom, name, &Default::default())
+                .map(drop);
+            match at {
+                EmptyAt::After => {
+                    assert_eq!(written, Ok(()), "{name}");
+                    assert_eq!(from_unpacked, Ok(()), "{name}");
+                    assert_eq!(&std::fs::read(&straight).unwrap(), bytes, "{name}");
+                    assert_eq!(&std::fs::read(&from_scratch).unwrap(), bytes, "{name}");
+                }
+                EmptyAt::Before => {
+                    let refused = format!(
+                        "{name}: its payload is 0 bytes, not the DAT's {}",
+                        bytes.len()
+                    );
+                    assert_eq!(written, Err(refused.clone()), "{name}");
+                    assert_eq!(from_unpacked, Err(refused), "{name}");
+                }
+            }
+        }
+    }
 }

@@ -1120,6 +1120,8 @@ pub enum JobKind {
     Calibration,
     /// Approves and carries out plans deleting or restoring kept files of several places, one place at a time.
     KeptFiles,
+    /// Finishes the moves out of an Ingest Folder of an approved ingest plan that a stop of the Service cut off.
+    Ingest,
 }
 
 impl JobKind {
@@ -1135,6 +1137,7 @@ impl JobKind {
             JobKind::StatWalk => "stat_walk",
             JobKind::Calibration => "calibration",
             JobKind::KeptFiles => "kept_files",
+            JobKind::Ingest => "ingest",
         }
     }
 
@@ -1150,6 +1153,7 @@ impl JobKind {
             JobKind::StatWalk,
             JobKind::Calibration,
             JobKind::KeptFiles,
+            JobKind::Ingest,
         ]
         .into_iter()
         .find(|k| k.as_str() == s)
@@ -1201,9 +1205,12 @@ pub struct Job {
     /// How an Audit Job's Audit gets its checksums.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<AuditEvidence>,
-    /// The Ingest Folder an Ingest Scan Job scans, by its Root's name.
+    /// The Ingest Folder an Ingest Scan Job scans, or an Ingest Job moves items out of, by its Root's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingest_folder: Option<String>,
+    /// The approved ingest plan whose unfinished moves an Ingest Job finishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingest_plan: Option<i64>,
     /// What a Succeeded Ingest Scan Job left still settling, if it left anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settling: Option<ingest::IngestSettling>,

@@ -69,6 +69,7 @@ pub(crate) fn kind_label(kind: JobKind) -> &'static str {
         JobKind::StatWalk => "Check for changes",
         JobKind::Calibration => "Calibration",
         JobKind::KeptFiles => "Kept files",
+        JobKind::Ingest => "Ingest plan",
     }
 }
 
@@ -627,7 +628,7 @@ fn detail_fact(fact: Fact) -> impl IntoView {
 
 /// Queues a Job an unexpected stop of the Service cut off again, which also lets every other Job run.
 #[component]
-fn QueueAgain(job: i64) -> impl IntoView {
+pub(crate) fn QueueAgain(job: i64) -> impl IntoView {
     let live = use_live();
     let busy = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);

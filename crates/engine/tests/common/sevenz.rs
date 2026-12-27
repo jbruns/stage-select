@@ -36,21 +36,56 @@ pub fn write_7z(path: &Path, members: &[(&str, &[u8])], method: Method, solid: b
     let mut writer = ArchiveWriter::new(fs::File::create(path).unwrap()).unwrap();
     writer.set_content_methods(vec![EncoderConfiguration::new(method.encoder())]);
     if solid {
-        let entries = members
-            .iter()
-            .map(|(name, _)| ArchiveEntry::new_file(name))
-            .collect();
-        let readers = members
-            .iter()
-            .map(|(_, payload)| SourceReader::new(*payload))
-            .collect();
-        writer.push_archive_entries(entries, readers).unwrap();
+        push_solid(&mut writer, members);
     } else {
         for (name, payload) in members {
             writer
                 .push_archive_entry(ArchiveEntry::new_file(name), Some(*payload))
                 .unwrap();
         }
+    }
+    writer.finish().unwrap();
+}
+
+/// Pushes `members` to `writer` in one block.
+fn push_solid(writer: &mut ArchiveWriter<fs::File>, members: &[(&str, &[u8])]) {
+    let entries = members
+        .iter()
+        .map(|(name, _)| ArchiveEntry::new_file(name))
+        .collect();
+    let readers = members
+        .iter()
+        .map(|(_, payload)| SourceReader::new(*payload))
+        .collect();
+    writer.push_archive_entries(entries, readers).unwrap();
+}
+
+/// Where [`write_7z_with_empty`] writes its empty entries: before the block or after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyAt {
+    Before,
+    After,
+}
+
+/// Writes a 7z at `path` holding `members` in one LZMA2 block, and an empty entry with no stream, as 7-Zip writes an
+/// empty file, for each name of `empty`, at `at`.
+pub fn write_7z_with_empty(path: &Path, members: &[(&str, &[u8])], empty: &[&str], at: EmptyAt) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut writer = ArchiveWriter::new(fs::File::create(path).unwrap()).unwrap();
+    writer.set_content_methods(vec![EncoderConfiguration::new(EncoderMethod::LZMA2)]);
+    let push_empty = |writer: &mut ArchiveWriter<fs::File>| {
+        for name in empty {
+            writer
+                .push_archive_entry(ArchiveEntry::new_file(name), None::<&[u8]>)
+                .unwrap();
+        }
+    };
+    if at == EmptyAt::Before {
+        push_empty(&mut writer);
+    }
+    push_solid(&mut writer, members);
+    if at == EmptyAt::After {
+        push_empty(&mut writer);
     }
     writer.finish().unwrap();
 }
@@ -249,4 +284,49 @@ pub fn zstd_frame_with_window(log: u8) -> Vec<u8> {
     let mut frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x00, (log - 10) << 3];
     frame.extend([0x55; 32]);
     frame
+}
+
+/// Holds every permit of `gate`, each on a thread of its own in `scope`, as other Jobs' decodes and chdman runs hold
+/// them, until the sender returned drops. Returns once all are held.
+pub fn hold_every_permit<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    gate: &'scope stage_select_engine::sevenz::Gate,
+) -> std::sync::mpsc::Sender<()> {
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let released = std::sync::Arc::new(std::sync::Mutex::new(released));
+    let (entered, holding) = std::sync::mpsc::channel();
+    for _ in 0..gate.permits() {
+        let (released, entered) = (released.clone(), entered.clone());
+        scope.spawn(move || {
+            let _permit = gate.enter();
+            entered.send(()).unwrap();
+            // Every receive fails once the sender drops.
+            let _ = released.lock().unwrap().recv();
+        });
+    }
+    for _ in 0..gate.permits() {
+        holding.recv().unwrap();
+    }
+    release
+}
+
+/// Waits until something waits for a permit of `gate`, failing after 30 seconds.
+pub fn until_waiting(gate: &stage_select_engine::sevenz::Gate) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while gate.waiting() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "nothing waited for the gate"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Whether `running` finishes, waiting for it at most 30 seconds as a guard against a wait that never ends.
+pub fn finishes<T>(running: &std::thread::ScopedJoinHandle<'_, T>) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !running.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    running.is_finished()
 }

@@ -1206,3 +1206,180 @@ fn a_disk_whose_only_chd_is_in_another_games_folder_is_built_from_it() {
     assert_eq!((disk.kind, disk.disk), (ItemKind::Copy, true), "{disk:#?}");
     assert_eq!(disk.sources[0].path, "blaster/rival.chd");
 }
+
+/// A store whose DAT adds `machines` to the Blaster family, whose non-merged ZIPs the Source Set keeps, and whose
+/// Source Set holds, for each `(path, chd)` of `chds`, the CHD at `chd` copied to `path`.
+fn with_chds(machines: &str, chds: &[(&str, &Path)]) -> Env {
+    let xml = listxml(None).replace("</mame>", &format!("{machines}</mame>"));
+    let env = Env::with(xml);
+    env.stored(SetLayout::NonMerged);
+    for (path, chd) in chds {
+        let to = env.set().join(path);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(chd, to).unwrap();
+    }
+    env
+}
+
+/// Audits the Source Set in full, plans a Build of `titles` and asserts that the Audit and the plan agree on each
+/// Disk of theirs: the plan copies each Disk of a Game the Audit says is Complete, and of a Game it doesn't, it finds
+/// no source for a Disk the Audit says is missing. Returns the plan.
+fn audit_and_plan(env: &Env, titles: &[&str]) -> Plan {
+    let report = env
+        .store
+        .audit_source_set("mame", None, AuditEvidence::Full)
+        .unwrap()
+        .report;
+    let plan = env.plan(env.select(titles));
+    for title in titles {
+        let game = report.games.iter().find(|g| g.name == *title).unwrap();
+        let disks = (plan.content.items.iter()).filter(|i| i.disk && i.game == *title);
+        for disk in disks {
+            let name = disk.target.rsplit('/').next().unwrap();
+            let missing = game.missing_roms.iter().any(|m| m == name);
+            assert_eq!(
+                disk.kind,
+                if missing {
+                    ItemKind::NoSource
+                } else {
+                    ItemKind::Copy
+                },
+                "the audit says {title} is {:?}, missing {:?}: {disk:#?}",
+                game.status,
+                game.missing_roms
+            );
+        }
+    }
+    plan
+}
+
+/// The Racer family, whose two clones need one CHD under names of their own: its machines, with the parent's CHD and
+/// the clones' made in `dir`.
+fn racers(dir: &Path) -> (String, PathBuf, PathBuf) {
+    let (racer, racera) = (dir.join("racer.chd"), dir.join("racera.chd"));
+    let (parent, clone) = (make_chd_of(&racer, 21), make_chd_of(&racera, 22));
+    let machines = format!(
+        r#"  <machine name="racer"><description>Racer</description><disk name="racer" sha1="{parent}"/></machine>
+  <machine name="racera" cloneof="racer" romof="racer"><description>Racer (A)</description><disk name="racera" sha1="{clone}"/></machine>
+  <machine name="racerb" cloneof="racer" romof="racer"><description>Racer (B)</description><disk name="racerb" sha1="{clone}"/></machine>
+"#
+    );
+    (machines, racer, racera)
+}
+
+#[test]
+fn a_clones_disk_whose_chd_its_family_holds_under_a_siblings_name_is_copied_from_it() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (machines, racer, racera) = racers(scratch.path());
+    // The family's folder holds the clones' CHD only under the first's name.
+    let env = with_chds(
+        &machines,
+        &[("racer/racer.chd", &racer), ("racer/racera.chd", &racera)],
+    );
+
+    let plan = audit_and_plan(&env, &["racerb"]);
+
+    let disk = item(&plan, "racerb/racerb.chd");
+    assert_eq!((disk.kind, disk.disk), (ItemKind::Copy, true), "{disk:#?}");
+    assert_eq!(disk.sources[0].path, "racer/racera.chd");
+    env.build(&plan);
+    assert_eq!(files(&env.library()), ["racerb/racerb.chd"]);
+    assert_eq!(
+        std::fs::read(env.library().join("racerb/racerb.chd")).unwrap(),
+        std::fs::read(&racera).unwrap()
+    );
+    assert_eq!(
+        files(&env.set())
+            .iter()
+            .filter(|f| f.ends_with(".chd"))
+            .count(),
+        2
+    );
+    let folder = env.store.library_folder(env.folder.id).unwrap();
+    assert_eq!(folder.incomplete, None);
+    let check = env.check();
+    assert!(check.drift.is_empty(), "{:#?}", check.drift);
+}
+
+#[test]
+fn a_disks_chd_under_its_own_name_is_copied_before_one_under_a_siblings() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (machines, racer, racera) = racers(scratch.path());
+    // The family's folder holds the clones' CHD under both their names; the sibling's comes first by path.
+    let env = with_chds(
+        &machines,
+        &[
+            ("racer/racer.chd", &racer),
+            ("racer/racera.chd", &racera),
+            ("racer/racerb.chd", &racera),
+        ],
+    );
+
+    let plan = audit_and_plan(&env, &["racerb"]);
+
+    let disk = item(&plan, "racerb/racerb.chd");
+    assert_eq!((disk.kind, disk.disk), (ItemKind::Copy, true), "{disk:#?}");
+    assert_eq!(disk.sources[0].path, "racer/racerb.chd");
+}
+
+#[test]
+fn a_clone_listing_two_disks_of_one_sha1_copies_both_from_the_one_chd_its_family_holds() {
+    let scratch = tempfile::tempdir().unwrap();
+    let chd = scratch.path().join("shared.chd");
+    let sha1 = make_chd_of(&chd, 23);
+    // The clone lists a Disk of its own before the one it shares with its parent: both are the parent's one CHD.
+    let machines = format!(
+        r#"  <machine name="pilot"><description>Pilot</description><disk name="shared" sha1="{sha1}"/></machine>
+  <machine name="pilotj" cloneof="pilot" romof="pilot"><description>Pilot (Japan)</description><disk name="extra" sha1="{sha1}"/><disk name="shared" merge="shared" sha1="{sha1}"/></machine>
+"#
+    );
+    let env = with_chds(&machines, &[("pilot/shared.chd", &chd)]);
+
+    let plan = audit_and_plan(&env, &["pilotj"]);
+
+    for target in ["pilotj/extra.chd", "pilotj/shared.chd"] {
+        let disk = item(&plan, target);
+        assert_eq!((disk.kind, disk.disk), (ItemKind::Copy, true), "{disk:#?}");
+        assert_eq!(disk.sources[0].path, "pilot/shared.chd");
+    }
+    env.build(&plan);
+    assert_eq!(
+        files(&env.library()),
+        ["pilotj/extra.chd", "pilotj/shared.chd"]
+    );
+    for built in ["pilotj/extra.chd", "pilotj/shared.chd"] {
+        assert_eq!(
+            std::fs::read(env.library().join(built)).unwrap(),
+            std::fs::read(&chd).unwrap()
+        );
+    }
+    let folder = env.store.library_folder(env.folder.id).unwrap();
+    assert_eq!(folder.incomplete, None);
+    let check = env.check();
+    assert!(check.drift.is_empty(), "{:#?}", check.drift);
+}
+
+#[test]
+fn a_chd_of_a_disks_sha1_that_the_audit_counts_for_another_family_is_never_its_source() {
+    let scratch = tempfile::tempdir().unwrap();
+    let (racer, rival) = (
+        scratch.path().join("racer.chd"),
+        scratch.path().join("rv.chd"),
+    );
+    let (parent, sha1) = (make_chd_of(&racer, 21), make_chd_of(&rival, 22));
+    // An unrelated Game lists a Disk of the clone's SHA-1 under another name, and only its folder holds a CHD of it.
+    let machines = format!(
+        r#"  <machine name="racer"><description>Racer</description><disk name="racer" sha1="{parent}"/></machine>
+  <machine name="racerb" cloneof="racer" romof="racer"><description>Racer (B)</description><disk name="racerb" sha1="{sha1}"/></machine>
+  <machine name="rival"><description>Rival</description><disk name="rv" sha1="{sha1}"/></machine>
+"#
+    );
+    let env = with_chds(
+        &machines,
+        &[("racer/racer.chd", &racer), ("rival/rv.chd", &rival)],
+    );
+
+    let plan = audit_and_plan(&env, &["racerb"]);
+
+    assert_eq!(item(&plan, "racerb/racerb.chd").kind, ItemKind::NoSource);
+}

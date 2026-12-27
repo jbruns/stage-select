@@ -14,15 +14,16 @@ use stage_select_api::ingest::{IngestAction, IngestOutcome, IngestPlan, IngestPl
 use crate::api;
 use crate::app::Loading;
 use crate::events::use_live;
-use crate::ingest_model::{self, Outcome};
+use crate::ingest_model::{self, Outcome, Unfinished};
 use crate::model::{short_sha, when};
 use crate::parts::list::{Column, ListRow, Width, last_good_rows};
 use crate::parts::message::{Live, Message, MessageKind, Problem};
-use crate::parts::outcome::{Link, Made};
+use crate::parts::outcome::{Link, Made, job_href};
 use crate::parts::pending::ActionPending;
 use crate::parts::plan::{self, ApproveBar, Change, PlanReview, PlanRow};
 use crate::parts::plan_model::{Approval, PlanPart};
 use crate::parts::status::{IngestPlanKind, ItemOutcome, Status, StatusBadge, StatusIcon};
+use crate::screens::jobs::QueueAgain;
 
 /// One item of the plan under review, with how its move ended once you approved the plan.
 #[derive(Debug, Clone, PartialEq)]
@@ -256,12 +257,26 @@ pub fn IngestPlanReview(plan: i64, refresh: RwSignal<u64>) -> impl IntoView {
             // Once finished, what the plan made is one click away.
             let state = match (&p.approval, &p.finished_at) {
                 (None, _) => None,
-                (Some(a), None) => Some(view! {
-                    <Message kind=MessageKind::NOTICE live=Live::Off>
-                        {format!("You approved it {}. It's moving the items now.", when(&a.at))}
-                    </Message>
+                (Some(a), None) => {
+                    let unfinished = ingest_model::unfinished(&p).unwrap_or(Unfinished::Moving);
+                    let job = unfinished.job();
+                    let said = format!("You approved it {}. {} ", when(&a.at), unfinished.text());
+                    Some(view! {
+                        <Message kind=MessageKind::NOTICE live=Live::Off>
+                            <p>
+                                {said}
+                                {job.map(|job| view! { <A href=job_href(job)>{format!("Open job #{job}")}</A> })}
+                            </p>
+                            {match unfinished {
+                                Unfinished::Stopped(job) | Unfinished::Failed(job) => {
+                                    Some(view! { <QueueAgain job /> })
+                                }
+                                _ => None,
+                            }}
+                        </Message>
+                    }
+                    .into_any())
                 }
-                .into_any()),
                 (Some(_), Some(at)) => Some(view! {
                     <Made text=format!("Finished {}.", when(at)) link=ingest_model::plan_made_link(&p) />
                 }

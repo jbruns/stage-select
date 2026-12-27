@@ -490,6 +490,16 @@ fn io(e: io::Error) -> Error {
 
 type Outcome = Result<std::result::Result<Moved, String>>;
 
+/// How a move's failure begins when the Operator cancelled its Job while its 7z waited at the archive gate: it ended
+/// before it read or wrote anything, its staged file removed and its original left as it was.
+const STOPPED_AT_GATE: &str = "you cancelled the job before its 7z was read";
+
+/// Whether a move failed with `why` only because its Job was cancelled while its 7z waited at the archive gate, so
+/// that it changed nothing.
+pub(crate) fn stopped_at_gate(why: &str) -> bool {
+    why.starts_with(STOPPED_AT_GATE)
+}
+
 /// A kept file to record.
 struct KeptRow {
     generation: u64,
@@ -1598,19 +1608,14 @@ impl Store {
                 named
                     .and_then(|named| match (m.loose, named.as_slice()) {
                         (true, [(rom, member)]) => {
-                            sevenz::write_loose(&file, rom, member, &source, &decoding, to)
+                            self.sevenz_loose(m, (&file, to), rom, member, &source, &decoding)
                         }
                         (true, _) => Err(format!(
                             "a loose file holds one ROM, not {}; a game with more stays a ZIP",
                             named.len()
                         )),
                         (false, _) => {
-                            let scratch = Scratch::new(
-                                self.dir()
-                                    .join(crate::TMP)
-                                    .join(format!("{SEVENZ_SCRATCH}{}", m.id)),
-                            )
-                            .map_err(|e| format!("{}: {e}", m.name))?;
+                            let scratch = self.sevenz_scratch(m)?;
                             sevenz::repack(&file, &named, &source, &decoding, &scratch.0, to)
                         }
                     })
@@ -1656,6 +1661,11 @@ impl Store {
         };
         let source_sha = match written {
             Ok(sha) => sha,
+            // Only a 7z waits at the archive gate, and its wait is the one thing a cancel stops here: no copy of a Fill
+            // or an addition runs under `Interruptible`, so no read of it fails as cancelled.
+            Err(why) if sevenz && why == meter::Cancelled.to_string() => {
+                return fail(format!("{STOPPED_AT_GATE}; {} was left as it is", m.name));
+            }
             Err(why) => {
                 return fail(format!("{why}; {} was left as it is", m.name));
             }
@@ -1681,6 +1691,81 @@ impl Store {
         }
         self.fault_point(Fault::IngestStaged);
         self.publish(m, &file, dest, &staged_name, dest_name, sha)
+    }
+
+    /// Writes `rom`, member `member` of the 7z `source`, the original of `m`, loose into the staged file `file`.
+    /// Returns the SHA-256 and size of `source`, hashed as it was read.
+    ///
+    /// A 7z several Fill steps read, one move each (`leave`), is hashed once for them and each of its blocks decoded
+    /// once: the first move unpacks every member into the store's scratch in the same read that hashes it, and each
+    /// later move from the same original, while it is still the file planned, writes its member from there. So every
+    /// byte written was decoded in a pass whose hash is checked against the plan's, as when each move reads the
+    /// archive again; and each move still checks the original holds still before and after, and its copy against its
+    /// ROM. The last move, and the end of the repair, forget it.
+    fn sevenz_loose(
+        &self,
+        m: &MoveRow,
+        (file, to): (&std::fs::File, &Tally),
+        rom: &ExpectedRom,
+        member: &str,
+        source: &std::fs::File,
+        decoding: &sevenz::Decoding,
+    ) -> std::result::Result<(String, u64), String> {
+        let key = UnpackKey::of(m);
+        // Taken out, so that nothing waits on the lock while an archive decodes: a move of another original leaves it.
+        // Unpacked only within a repair, which forgets it as it ends: never by a move recovery resumes.
+        let (held, repairing) = {
+            let mut slot = self.unpacked.lock().unwrap_or_else(|e| e.into_inner());
+            let held = match slot.held.as_ref() {
+                Some(u) if u.key == key => slot.held.take(),
+                _ => None,
+            };
+            (held, slot.repairs > 0)
+        };
+        let held = match (held, m.leave && repairing) {
+            (Some(held), _) => Some(held),
+            (None, true) => {
+                let scratch = self.sevenz_scratch(m)?;
+                let unpacked = sevenz::unpack(source, decoding, &scratch.0)?;
+                Some(Unpacking {
+                    key,
+                    unpacked,
+                    _scratch: scratch,
+                })
+            }
+            (None, false) => None,
+        };
+        let Some(held) = held else {
+            return sevenz::write_loose(file, rom, member, source, decoding, to);
+        };
+        let written = held.unpacked.write_loose(file, rom, member, to);
+        if m.leave {
+            let mut slot = self.unpacked.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.repairs > 0 {
+                slot.held = Some(held);
+            }
+        }
+        written
+    }
+
+    /// Lets a 7z several Fill steps read be unpacked once for their moves until the guard returned is dropped: at the
+    /// end of a repair, however it ends, which forgets it and removes its scratch once no other repair runs.
+    pub(crate) fn unpack_while_repairing(&self) -> Repairing<'_> {
+        self.unpacked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .repairs += 1;
+        Repairing(self)
+    }
+
+    /// A new, empty scratch directory in the store's tmp for a 7z's members, named for move `m`.
+    fn sevenz_scratch(&self, m: &MoveRow) -> std::result::Result<Scratch, String> {
+        Scratch::new(
+            self.dir()
+                .join(crate::TMP)
+                .join(format!("{SEVENZ_SCRATCH}{}", m.id)),
+        )
+        .map_err(|e| format!("{}: {e}", m.name))
     }
 
     /// Copies the original `source` of `m` into the staged file `file`, reading each once: `source` as it is copied,
@@ -2596,8 +2681,60 @@ pub(super) fn remove_sevenz_scratch(tmp: &std::path::Path) -> std::io::Result<()
     Ok(())
 }
 
-/// A directory a 7z's members wait in for their turn in a repack: made empty, and removed with whatever is left in it
-/// once the repack is done, or failed.
+/// A 7z unpacked for the moves of one original that several Fill steps read ([`Store::sevenz_loose`]): its members in
+/// scratch, removed when it is dropped.
+pub(crate) struct Unpacking {
+    key: UnpackKey,
+    unpacked: sevenz::Unpacked,
+    _scratch: Scratch,
+}
+
+/// The original a 7z was unpacked from: whose moves may write from it, only while it is still the file planned.
+#[derive(Debug, PartialEq, Eq)]
+struct UnpackKey {
+    folder: i64,
+    item: Option<i64>,
+    name: String,
+    seen: Seen,
+    sha256: Option<String>,
+}
+
+impl UnpackKey {
+    fn of(m: &MoveRow) -> UnpackKey {
+        UnpackKey {
+            folder: m.folder,
+            item: m.item,
+            name: m.name.clone(),
+            seen: m.seen.clone(),
+            sha256: m.sha256.clone(),
+        }
+    }
+}
+
+/// The 7z unpacked once for the moves of the one original several Fill steps read, if any, and how many repairs
+/// running let one be ([`Store::unpack_while_repairing`]).
+#[derive(Default)]
+pub(crate) struct UnpackSlot {
+    held: Option<Unpacking>,
+    repairs: usize,
+}
+
+/// A repair running, which lets a 7z be unpacked for its moves until it is dropped
+/// ([`Store::unpack_while_repairing`]).
+pub(crate) struct Repairing<'a>(&'a Store);
+
+impl Drop for Repairing<'_> {
+    fn drop(&mut self) {
+        let mut slot = self.0.unpacked.lock().unwrap_or_else(|e| e.into_inner());
+        slot.repairs -= 1;
+        if slot.repairs == 0 {
+            slot.held = None;
+        }
+    }
+}
+
+/// A directory a 7z's members wait in for their turn in a repack, or for their moves: made empty, and removed with
+/// whatever is left in it once the repack is done, or failed, or the moves are.
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {

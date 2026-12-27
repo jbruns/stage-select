@@ -1123,7 +1123,9 @@ becomes `interrupted`. What happens next depends on how the service stopped, whi
   to hold against its limit. No other job starts either, whether it waited or a schedule queues it, and scheduled
   fetches wait. Open the job in Activity and choose **Queue again**, which lets the other jobs run too, or choose
   **Let jobs run** at the top of any page. Through the API, `POST /jobs/{id}/requeue` and `POST /held-jobs/release` do
-  the same. A build or a kept files job needs a new plan instead. Restarting the service lets no job run.
+  the same. A build or a kept files job needs a new plan instead. Restarting the service lets no job run. An ingest
+  plan the stop cut off while it moved its items gets an ingest plan job to queue again too, and holds the other jobs
+  the same way.
 
 An audit records each file's read as soon as the file is finished, so the fresh job resumes after the last finished
 file: it reuses the reads the interrupted job made, and for an incremental audit or quick inventory any earlier ones too, but
@@ -1205,6 +1207,13 @@ staging of a file and its reading of an original it then leaves as it was, and a
 changed anything for. What a cancelled job still does to finish or roll back what it began waits for its caps as
 before: a file a build already put in place, a repair's steps for a game it already changed, and an addition it
 started. A cancel never lets bytes past a cap, nor leaves the next jobs to wait for them.
+
+A 7z or a chdman run waiting its turn among the `archive_workers` stops waiting as soon as you cancel its job, so the
+job ends without waiting for another to finish. For a repair, the file it was for isn't written and the 7z stays where
+it was; the repair leaves the rest of that game alone too, unless it had already changed something for it, when it
+finishes the rest of that game as planned. For an
+additions job, the addition fails and the 7z stays where it was. Either job then ends as cancelled. For a build,
+chdman never runs: nothing is written for the disc, and it stays to be built.
 
 Every job that reads a root shares that root's readers, whatever the job: an audit, a build, an ingest, a repair or a
 check each takes one reader for each file it reads, and a copy takes one of the root it reads from.
@@ -1843,6 +1852,9 @@ A library folder of a MAME ListXML holds each selected game ready to play, as MA
   folder, `<parent>/`, and checked: the copy is read whole, every hunk expanded and checked, and must give back the
   SHA-1s its header records, and that SHA-1 must be the disk's. A CHD damaged since the latest
   audit fails its build item, and nothing of its game is put in place. A clone's disks go in the clone's own folder.
+  A disk can be copied from any CHD the latest audit counts for it, under whatever name: a clone's disk your source set
+  holds under a sibling's name, or two disks of one SHA-1 a game lists under two names, are copied from that one CHD,
+  and nothing in your source set is renamed or copied again.
 
 A game whose own ROMs are all there, but not every ROM of a dependency, such as a device's, isn't built: its plan item
 has no source and names the dependency, and the folder is incomplete as **missing dependency**. A disk your source set
@@ -2024,7 +2036,7 @@ limit takes effect without touching the file. Every zstd frame in a 7z is held t
 other dictionaries decoding beside it, and to 128 MiB whatever the limit, as it streams. A header larger than 8 MiB, or one that lists more than 4096 entries, is
 unsupported without being read further; a compressed header is decoded within the same dictionary limit. At most
 `archive_workers` (a host ceiling; see "Jobs") 7z archives are read at once, from their header to their last member, across every scan
-and plan; others wait their turn. Members are decoded in order and hashed as they stream, never kept, so a solid
+and plan; others wait their turn, until you cancel their job. Members are decoded in order and hashed as they stream, never kept, so a solid
 archive is decoded once per scan. An encrypted 7z, a damaged one, or one compressed another way (PPMd, BZip2, Deflate) is unreadable, with
 the reason. When a plan moves a 7z's members into a source set or an additions set, they are decoded again and
 written as a TorrentZip, or a loose file, and each is checked against its hashes before it is put in place; the 7z
@@ -2074,7 +2086,15 @@ The original is deleted only when the copy exactly matches a ROM of the DAT the 
 kept, never deleted except by a cleanup you approve. Before deleting, the original is set aside and read back again,
 and deleted only if it is still exactly what was copied. An original that changed meanwhile is left in the folder, or
 kept, and never deleted; the plan's outcome says which. Moves into kept files are always renames.
-A move cut off by a stop is finished when the service next starts, once the folder's root and marker check out.
+A move cut off by a stop is finished by an ingest plan job, never before the service serves. After a stop you asked
+for, the job is queued as the service starts and runs as other jobs do. After an unexpected stop it waits, as other
+jobs do: the plan says it's unfinished, and choosing **Queue again**, on the plan or on its job in Activity, finishes
+the move. The job finishes it once the folder's root and marker check out. If it can't, as while the folder's root
+isn't mounted, it fails and says why; once you've fixed that, choose **Queue again** the same way, or the service
+tries again when it next starts. If you cancel it, a move it began still finishes, and a move it hadn't begun is left
+as it is, even if a stop you asked for cuts the job off and the service queues another. An item the plan hadn't reached when the service stopped stays where it is, its outcome says so, and you
+plan it again. Until the plan finishes, no other plan of the folder can be approved and no repair fills a game from
+the folder.
 
 You can put a kept item back into the ingest folder by restoring it: pick it among the folder's kept files, review the
 plan and approve it. It goes back to where it was, by a rename that never replaces anything, and only while that name

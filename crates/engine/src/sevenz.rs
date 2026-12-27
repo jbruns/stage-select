@@ -24,7 +24,7 @@ use crate::build::{
     Hashing, NESTED_ENDINGS, Payload, Probe, Probed, ZipLimits, archive_magic, copy_sized,
     hash_all, sized, wrong_size,
 };
-use crate::meter::{Metered, Reading, Tally};
+use crate::meter::{Cancelled, JobMeter, Metered, Reading, Tally};
 use crate::pool::Pool;
 use crate::torrentzip::{Writer, compare_names};
 use header::Fault;
@@ -61,6 +61,9 @@ pub fn is_7z(file: &File) -> io::Result<bool> {
 /// never waits on the gate for a second permit, which a gate of one would never give. A permit is waited for only by
 /// a thread that holds no reader permit; one that holds a reader permit may only take a free one, with
 /// [`Gate::try_enter`]. So the waits go one way, gate then reader then hash worker ([`crate::meter`]).
+///
+/// A wait for a permit ends once its Job is cancelled, holding nothing: a 7z's as [`Decoding`] says, and chdman's as
+/// its caller says ([`crate::chd::Chdman::run`]).
 #[derive(Debug)]
 pub struct Gate {
     permits: Pool,
@@ -209,6 +212,16 @@ pub struct Decoding<'a> {
 impl Decoding<'_> {
     fn limit_kb(&self) -> usize {
         ((u64::from(self.max_dictionary_mib) + SLACK_MIB) * 1024) as usize
+    }
+
+    /// Waits for a permit of the gate, as [`Gate::enter`] does, until the Job the archive is read for is cancelled:
+    /// then the wait ends with [`Cancelled`], holding nothing. A permit free at once is taken even then, as a wait's
+    /// first look is. An archive read for no Job waits until it has one.
+    fn enter(&self) -> Result<Permit<'_>, Cancelled> {
+        let job = self.read.job();
+        self.gate
+            .enter_unless(|| job.is_some_and(JobMeter::cancelled))
+            .ok_or(Cancelled)
     }
 }
 
@@ -757,12 +770,13 @@ fn decode_block<R: Read + Seek>(
 
 /// Reads `file`, a 7z archive, from its start: judges its header, hashes it whole, then decodes each member within
 /// `decoding`'s bounds and hashes it, holding none of it. One permit of the gate is held throughout, from before the
-/// header is read. As [`crate::build::probe_within`] does for a ZIP, an archive holding another archive, by name or
-/// by its first bytes, or expanding past `limits`, is refused, and so is one whose header lists more than `limits`
-/// allow or whose dictionary passes the limit, unread. One that is encrypted, damaged or uses a method that is not
-/// read is read with the reason in its error.
+/// header is read; a cancel of its Job while it waits for one fails it with [`Cancelled`]
+/// ([`crate::meter::is_cancelled`]), unread. As [`crate::build::probe_within`] does for a ZIP, an archive holding
+/// another archive, by name or by its first bytes, or expanding past `limits`, is refused, and so is one whose header
+/// lists more than `limits` allow or whose dictionary passes the limit, unread. One that is encrypted, damaged or uses
+/// a method that is not read is read with the reason in its error.
 pub fn probe(file: &File, limits: &ZipLimits, decoding: &Decoding) -> io::Result<Probed> {
-    let _permit = decoding.gate.enter();
+    let _permit = decoding.enter().map_err(io::Error::other)?;
     let _active = at_work(decoding);
     let judged = match judge(file, limits.members, decoding) {
         Err(Judged::TooLarge(why) | Judged::Refused(why)) => return Ok(Probed::Refused(why)),
@@ -922,7 +936,8 @@ fn finish(source: Source) -> Result<(String, u64), String> {
         .map_err(|e| e.to_string())
 }
 
-/// The index of member `name` of `archive`.
+/// The index of member `name` of `archive`: its first entry in archive order, whatever its size. [`unpack`] keeps to
+/// the same rule, so that a member is the same entry whichever writes it.
 fn member_index(archive: &Archive, name: &str) -> Result<usize, String> {
     archive
         .files
@@ -935,7 +950,8 @@ fn member_index(archive: &Archive, name: &str) -> Result<usize, String> {
 /// member of `source`, a 7z archive, within `decoding`'s bounds. Returns the SHA-256 and size of `source`, hashed as
 /// it was read. Checksums are checked by [`crate::build::verify`] afterwards.
 ///
-/// One permit of the gate is held throughout, from before the header is read. Each block holding a requested member
+/// One permit of the gate is held throughout, from before the header is read; a cancel of its Job while it waits for
+/// one fails it, unread and with nothing written. Each block holding a requested member
 /// is decoded once, in the archive's order, while TorrentZip writes members in its own: a member decoded before its
 /// turn, or requested more than once, waits in `scratch`, an empty directory the caller made and removes, read no
 /// further than its declared size, and is removed once written.
@@ -947,7 +963,7 @@ pub fn repack(
     scratch: &Path,
     to: &Tally,
 ) -> Result<(String, u64), String> {
-    let _permit = decoding.gate.enter();
+    let _permit = decoding.enter().map_err(|e| e.to_string())?;
     let _active = at_work(decoding);
     let (judged, mut source) = open(source, decoding)?;
     let mut order: Vec<_> = roms.iter().collect();
@@ -964,11 +980,7 @@ pub fn repack(
         next: 0,
         staged: HashMap::new(),
         scratch,
-        spill: decoding
-            .read
-            .job()
-            .map(|job| job.tally(None))
-            .unwrap_or_default(),
+        spill: spill_tally(decoding),
     };
     turns.drain(&judged, &mut writer)?;
     let blocks: BTreeSet<usize> = wanted.iter().filter_map(|&i| judged.block_of(i)).collect();
@@ -1015,6 +1027,42 @@ pub fn repack(
 
 type ZipOut<'a> = Writer<BufWriter<Metered<'a, &'a File>>>;
 
+/// The tally a 7z's members in scratch are counted to, as they are written there and read back: their Job's alone, in
+/// no Root.
+fn spill_tally(decoding: &Decoding) -> Tally {
+    decoding
+        .read
+        .job()
+        .map(|job| job.tally(None))
+        .unwrap_or_default()
+}
+
+/// Writes member `i`, `entry`, decoded now from `member`, into a new file of `scratch` named for its index, read no
+/// further than its declared size, its bytes counted to `tally`. Returns the file's path.
+fn spill(
+    scratch: &Path,
+    i: usize,
+    entry: &ArchiveEntry,
+    member: &mut dyn Read,
+    tally: &Tally,
+) -> Result<PathBuf, String> {
+    let path = scratch.join(i.to_string());
+    let mut file = File::create_new(&path).map_err(|e| format!("{}: {e}", entry.name))?;
+    let copied = io::copy(
+        &mut member.take(entry.size.saturating_add(1)),
+        &mut Metered::new(&mut file, tally),
+    )
+    .map_err(|e| format!("{}: {e}", entry.name))?;
+    tally.file_written();
+    if copied != entry.size {
+        return Err(format!(
+            "{}: it expands to other than its archive says; it was not read further",
+            entry.name
+        ));
+    }
+    Ok(path)
+}
+
 /// Which of a repack's ROMs is written next, in TorrentZip's order, and the members waiting in scratch for theirs.
 struct Turns<'r> {
     order: &'r [&'r (&'r ExpectedRom, &'r str)],
@@ -1042,20 +1090,7 @@ impl Turns<'_> {
         if uses == 1 && self.wanted.get(self.next) == Some(&i) {
             self.write(entry.size, member, writer)?;
         } else {
-            let path = self.scratch.join(i.to_string());
-            let mut file = File::create_new(&path).map_err(|e| format!("{}: {e}", entry.name))?;
-            let copied = io::copy(
-                &mut member.take(entry.size.saturating_add(1)),
-                &mut Metered::new(&mut file, &self.spill),
-            )
-            .map_err(|e| format!("{}: {e}", entry.name))?;
-            self.spill.file_written();
-            if copied != entry.size {
-                return Err(format!(
-                    "{}: it expands to other than its archive says; it was not read further",
-                    entry.name
-                ));
-            }
+            let path = spill(self.scratch, i, entry, member, &self.spill)?;
             self.staged.insert(i, (path, uses));
         }
         self.drain(judged, writer)
@@ -1108,7 +1143,8 @@ impl Turns<'_> {
 /// Writes `rom` into `dest`, a new, empty file the caller created, as a loose file: its payload, read from member
 /// `member` of `source`, a 7z archive, within `decoding`'s bounds. Returns the SHA-256 and size of `source`, hashed
 /// as it was read. One permit of the gate is held throughout, from before the header is read, and the member's block
-/// is decoded once. A payload of the wrong size is refused; checksums are checked by
+/// is decoded once; a cancel of its Job while it waits for the permit fails it, unread and with nothing written. A
+/// payload of the wrong size is refused; checksums are checked by
 /// [`crate::build::verify_loose`] afterwards.
 pub fn write_loose(
     dest: &File,
@@ -1118,7 +1154,7 @@ pub fn write_loose(
     decoding: &Decoding,
     to: &Tally,
 ) -> Result<(String, u64), String> {
-    let _permit = decoding.gate.enter();
+    let _permit = decoding.enter().map_err(|e| e.to_string())?;
     let _active = at_work(decoding);
     let (judged, mut source) = open(source, decoding)?;
     let wanted = member_index(&judged.archive, member)?;
@@ -1144,6 +1180,18 @@ pub fn write_loose(
     let copied = copied.ok_or_else(|| format!("{member}: it was not decoded"))?;
     let (copied, size) =
         copied.map_err(|why| stopped(&source, decoding).map_or(why, Judged::why))?;
+    finish_loose(rom, (copied, size), out, to)?;
+    finish(source)
+}
+
+/// Ends a loose file written through `out`: refused unless the `copied` bytes are its ROM's `size`, else flushed,
+/// synced and counted to `to` as one file written.
+fn finish_loose(
+    rom: &ExpectedRom,
+    (copied, size): (u64, u64),
+    out: BufWriter<Metered<&File>>,
+    to: &Tally,
+) -> Result<(), String> {
     if copied != size {
         return Err(wrong_size(rom, copied, size));
     }
@@ -1153,7 +1201,107 @@ pub fn write_loose(
         .into_inner();
     file.sync_all().map_err(|e| e.to_string())?;
     to.file_written();
-    finish(source)
+    Ok(())
+}
+
+/// A 7z decoded whole, once: its members waiting in scratch to be written loose, one ROM each, and the archive's
+/// SHA-256 and size, hashed in the same read that decoded them.
+#[derive(Debug)]
+pub struct Unpacked {
+    sha256: String,
+    size: u64,
+    /// Each member's file in scratch, by name: the first entry of the name in archive order, as [`member_index`] finds
+    /// it, whatever its size.
+    members: HashMap<String, PathBuf>,
+    /// Where the members' bytes are counted, written and read back: for the Job alone, in no Root.
+    spill: Tally,
+}
+
+/// Decodes every block of `source`, a 7z archive, once within `decoding`'s bounds, in the same read that hashes it
+/// whole, writing each member into `scratch`, an empty directory the caller made and removes, read no further than its
+/// declared size: of a name held more than once, only the entry [`member_index`] finds. One permit of the gate is held
+/// throughout, from before the header is read. Each member is then written loose by [`Unpacked::write_loose`] without
+/// reading the archive again.
+pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpacked, String> {
+    let _permit = decoding.gate.enter();
+    let _active = at_work(decoding);
+    let (judged, mut source) = open(source, decoding)?;
+    let spill_to = spill_tally(decoding);
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    for (i, entry) in judged.archive.files.iter().enumerate() {
+        if !entry.is_directory {
+            first.entry(entry.name.as_str()).or_insert(i);
+        }
+    }
+    let taken = |i: usize, entry: &ArchiveEntry| first.get(entry.name.as_str()) == Some(&i);
+    let mut members = HashMap::new();
+    for (i, entry) in judged.archive.files.iter().enumerate() {
+        if !entry.is_directory && taken(i, entry) && judged.block_of(i).is_none() {
+            let path = spill(scratch, i, entry, &mut io::empty(), &spill_to)?;
+            members.insert(entry.name.clone(), path);
+        }
+    }
+    for b in 0..judged.archive.blocks.len() {
+        let mut failed = None;
+        decode_block(
+            &judged,
+            b,
+            &mut source,
+            decoding,
+            &mut |i, entry, member| {
+                if entry.is_directory || !taken(i, entry) {
+                    return Ok(true);
+                }
+                match spill(scratch, i, entry, member, &spill_to) {
+                    Ok(path) => {
+                        members.insert(entry.name.clone(), path);
+                        Ok(true)
+                    }
+                    Err(why) => {
+                        failed = Some(why);
+                        Ok(false)
+                    }
+                }
+            },
+        )
+        .map_err(Judged::why)?;
+        if let Some(why) = failed {
+            return Err(stopped(&source, decoding).map_or(why, Judged::why));
+        }
+    }
+    let (sha256, size) = finish(source)?;
+    Ok(Unpacked {
+        sha256,
+        size,
+        members,
+        spill: spill_to,
+    })
+}
+
+impl Unpacked {
+    /// Writes `rom` into `dest`, a new, empty file the caller created, as a loose file: its payload, member `member` of
+    /// the archive as it was unpacked. Returns the SHA-256 and size of the archive, hashed as it was unpacked. A
+    /// payload of the wrong size is refused; checksums are checked by [`crate::build::verify_loose`] afterwards.
+    pub fn write_loose(
+        &self,
+        dest: &File,
+        rom: &ExpectedRom,
+        member: &str,
+        to: &Tally,
+    ) -> Result<(String, u64), String> {
+        let path = self
+            .members
+            .get(member)
+            .ok_or_else(|| format!("{member}: it is not in the archive"))?;
+        let failed = |e: io::Error| format!("{}: {e}", rom.name);
+        let file = File::open(path).map_err(failed)?;
+        let len = file.metadata().map_err(failed)?.len();
+        let mut out = BufWriter::new(Metered::new(dest, to));
+        let (copied, size) = copy_sized(rom, len, Reading::new(file, &self.spill), &mut out)?;
+        self.spill.file_read();
+        finish_loose(rom, (copied, size), out, to)?;
+        Ok((self.sha256.clone(), self.size))
+    }
 }
 
 #[cfg(test)]

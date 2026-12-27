@@ -240,6 +240,10 @@ pub fn what(job: &Job) -> String {
         JobKind::StatWalk => format!("the check of {set} for changes"),
         JobKind::Calibration => "the calibration".to_string(),
         JobKind::KeptFiles => "deleting and restoring kept files".to_string(),
+        JobKind::Ingest => match job.ingest_plan {
+            Some(plan) => format!("moving the items of ingest plan #{plan}"),
+            None => "moving the items of the ingest plan".to_string(),
+        },
     }
 }
 
@@ -691,12 +695,12 @@ enum Offer {
     Asked(&'static str),
 }
 
-/// The cancel control for `job`, when `cancel` asks for one: a Build, a Repair or a Kept Files Job that hasn't ended,
-/// queued or running. `label` overrides the button's words.
+/// The cancel control for `job`, when `cancel` asks for one: a Build, a Repair, a Kept Files or an Ingest Job that
+/// hasn't ended, queued or running. `label` overrides the button's words.
 fn cancel_offer(job: &Job, cancel: bool, label: Option<&'static str>) -> Option<Offer> {
     let cancellable = matches!(
         job.kind,
-        JobKind::Build | JobKind::Repair | JobKind::KeptFiles
+        JobKind::Build | JobKind::Repair | JobKind::KeptFiles | JobKind::Ingest
     );
     if !cancel || !cancellable || job.state.is_final() {
         return None;
@@ -710,12 +714,16 @@ fn cancel_offer(job: &Job, cancel: bool, label: Option<&'static str>) -> Option<
             JobKind::KeptFiles => {
                 " You cancelled it: the file it is on finishes, and every file it hasn't reached stays kept."
             }
+            JobKind::Ingest => {
+                " You cancelled it: a move it began finishes, and every item it hasn't begun to move is left as it is."
+            }
             _ => " You cancelled it: the change it started finishes, and the rest are skipped.",
         })
     } else {
         Offer::Ask(label.unwrap_or(match job.kind {
             JobKind::Build => "Cancel the build",
             JobKind::KeptFiles => "Cancel the kept files job",
+            JobKind::Ingest => "Cancel moving the items",
             _ => "Cancel the repair",
         }))
     })

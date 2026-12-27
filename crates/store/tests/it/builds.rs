@@ -1302,6 +1302,23 @@ fn a_rom_its_game_does_not_need_is_built_when_found_and_left_out_without_a_gap_w
     assert!(env.store.incomplete(folder.id).unwrap().items.is_empty());
 }
 
+#[test]
+fn a_rom_of_a_dat_without_disks_takes_a_file_named_as_a_chd_in_path_order() {
+    let env = Env::new();
+    // Before the Misnamed `breakout.bin` in path order, and holding the same payload.
+    write_file(&env.set_dir().join("a-break.chd"), b"break");
+    env.audit();
+    let id = env.record(&selection(&env.sha256, vec![group("Breakout (USA)")]));
+
+    let plan = env.plan(&env.folder("atari2600"), id);
+
+    let item = (plan.content.items.iter())
+        .find(|i| i.game == "Breakout (USA)")
+        .unwrap();
+    let sources: Vec<&str> = item.sources.iter().map(|s| s.path.as_str()).collect();
+    assert_eq!(sources, ["a-break.chd", "Breakout (USA).txt"], "{item:#?}");
+}
+
 /// `games`, with their ROMs as `xml` gives each, added to a DAT's XML.
 fn with_games(xml: String, games: &str) -> String {
     xml.replace("</datafile>", &format!("{games}</datafile>"))
@@ -7736,6 +7753,7 @@ fn an_audit_from_before_the_upgrade_leaves_its_source_set_and_folder_stale_and_p
          PRAGMA user_version = 19;"
     ))
     .unwrap();
+    crate::drop_ingest_jobs(&db);
     drop(db);
     let env = Env {
         store: Store::open(&path).unwrap(),
@@ -8662,6 +8680,7 @@ fn a_built_file_recorded_before_its_identity_was_is_read_once_and_then_trusted_u
          PRAGMA user_version = 13;",
     )
     .unwrap();
+    crate::drop_ingest_jobs(&db);
     drop(db);
     let env = Env {
         store: Store::open(&path).unwrap(),

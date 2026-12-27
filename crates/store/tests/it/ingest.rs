@@ -15,6 +15,7 @@ use stage_select_api::{AuditEvidence, JobKind};
 use stage_select_store::{Error, Fault, Store, Workers};
 
 mod restore;
+mod unfinished;
 
 pub(super) const WORKERS: Workers = Workers {
     readers: 1,

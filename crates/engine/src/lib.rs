@@ -639,11 +639,7 @@ pub fn audit_with(dat_path: &Path, root: &Path, options: &Options) -> Result<Rep
     // A Source Set of a DAT that lists Disks keeps them as CHDs (ADR 0026), each read by its header.
     if dat.has_disks() {
         for file in &mut files {
-            file.disk = !file.is_zip
-                && file
-                    .path
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("chd"));
+            file.disk = !file.is_zip && named_chd(&file.path);
         }
     }
     let placed: Vec<Walked> = options.placed.iter().map(|p| walk_placed(p).0).collect();
@@ -1439,6 +1435,12 @@ fn one_game(dat: &Dat, roms: &[usize]) -> Option<usize> {
     let mut games = roms.iter().map(|r| dat.roms[*r].game);
     let first = games.next()?;
     games.all(|g| g == first).then_some(first)
+}
+
+/// Whether the file at `path` is named as a CHD: what an Audit of a DAT that lists Disks reads, unless it is a ZIP
+/// archive, as a Disk (ADR 0026).
+pub fn named_chd(path: impl AsRef<Path>) -> bool {
+    (path.as_ref().extension()).is_some_and(|e| e.eq_ignore_ascii_case("chd"))
 }
 
 /// The name of the Entry at `path`, `member` of it in a ZIP: its file name, less any folders.

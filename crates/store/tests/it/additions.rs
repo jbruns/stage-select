@@ -1571,6 +1571,66 @@ fn cancelling_an_additions_job_fails_only_its_members_and_a_later_approval_gets_
 }
 
 #[test]
+fn an_additions_job_you_cancel_while_its_7z_waits_at_the_archive_gate_ends_holding_nothing() {
+    let env = Env::new();
+    env.audit();
+    env.ingest("hack.7z", |p| {
+        crate::sevenz_fixtures::write_7z(
+            p,
+            &[("Hack.a26", b"hack")],
+            crate::sevenz_fixtures::Method::Lzma2,
+            true,
+        )
+    });
+    let plan = env.plan_ingest("hack.7z", new("Hack"));
+    env.store
+        .approve_ingest_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    let job = env.store.claim_job().unwrap().unwrap();
+    assert_eq!(job.kind, JobKind::Additions, "{job:?}");
+    let gate = env.store.archive_gate_seam();
+    let readers = env.store.meter().job(job.id).tally(Some("in"));
+
+    let ended = std::thread::scope(|scope| {
+        let release = crate::sevenz_fixtures::hold_every_permit(scope, gate);
+        let running = scope.spawn(|| env.store.run_additions_job(job.id).unwrap());
+        crate::sevenz_fixtures::until_waiting(gate);
+        assert!(
+            readers.readers().is_none_or(|r| r.taken() == 0),
+            "it holds a reader while it waits for the gate"
+        );
+        env.store.cancel_job(job.id).unwrap();
+        let finished = crate::sevenz_fixtures::finishes(&running);
+        assert_eq!(gate.waiting(), 0, "it still waits for the gate");
+        drop(release);
+        let ended = running.join().unwrap();
+        assert!(finished, "the cancel did not end its wait for the gate");
+        ended
+    });
+
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+    assert!(
+        ended.error.as_deref().unwrap().contains("cancelled"),
+        "{ended:?}"
+    );
+    assert!(
+        readers.readers().is_none_or(|r| r.taken() == 0),
+        "a reader outlived the job"
+    );
+    assert_eq!(env.only_addition().state, AdditionState::Failed);
+    assert!(env.ingest_dir().join("hack.7z").exists());
+    assert_eq!(
+        files(&env.additions()),
+        BTreeSet::from([".stage-select/marker".to_owned()])
+    );
+    let done = env.store.ingest_plan(plan.id).unwrap();
+    assert!(
+        done.finished_at.is_some() && done.outcomes.iter().all(|o| !o.moved),
+        "{done:#?}"
+    );
+}
+
+#[test]
 fn a_restore_rolled_back_keeps_what_it_put_back_listed_as_found_and_never_deletes_it() {
     let env = with_hack();
     let a = env.only_addition();

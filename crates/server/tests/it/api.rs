@@ -1613,6 +1613,78 @@ fn a_job_a_kill_cut_off_waits_for_you_to_queue_it_again() {
 }
 
 #[test]
+fn an_ingest_plans_moves_a_stop_cut_off_are_finished_by_a_job_once_the_service_serves() {
+    use stage_select_api::JobKind;
+    use stage_select_api::ingest::{IngestAction, IngestPlan, PlanIngest};
+    for cleanly in [false, true] {
+        let env = Env::new();
+        let inbox = env.tmp.path().join("drop");
+        env.register(&[RootSpec::new("drop", &inbox).of_kind(RootKind::Ingest)]);
+        let service = env.start();
+        Client::new(&service).settle_after("drop", 0);
+        drop(service);
+        // An approved discard, its move cut off once it renamed the item, as a kill or a stop leaves the store.
+        let plan = {
+            let store = stage_select_store::Store::open(&env.store()).unwrap();
+            store.register_ingest_folder("drop").unwrap();
+            write_file(&inbox.join("mystery.bin"), b"nobody knows");
+            for _ in 0..2 {
+                store.scan_ingest_folder("drop", "Operator").unwrap();
+            }
+            let item = store.ingest_items("drop").unwrap()[0].id;
+            let request = PlanIngest {
+                action: IngestAction::Discard,
+                items: vec![item],
+                additions: Default::default(),
+            };
+            let plan = store.plan_ingest("drop", &request).unwrap();
+            store.hook_faults(Some(std::sync::Arc::new(|fault| {
+                if fault == stage_select_store::Fault::IngestMoved {
+                    panic!("killed");
+                }
+            })));
+            let workers = stage_select_store::Workers {
+                readers: 1,
+                hashers: 1,
+            };
+            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                store.approve_ingest_plan(plan.id, &plan.digest, "Operator", workers)
+            }));
+            assert!(ran.is_err());
+            match cleanly {
+                true => store.record_clean_stop().unwrap(),
+                false => store.record_start().unwrap(),
+            }
+            plan.id
+        };
+
+        let service = env.start();
+        let client = Client::new(&service);
+        let unfinished: IngestPlan = client.json(&format!("/ingest-plans/{plan}"));
+        let job = *unfinished.job.expect("a job finishes its moves");
+        assert_eq!(job.kind, JobKind::Ingest, "cleanly={cleanly}");
+        if !cleanly {
+            // Served without finishing them: they wait for you, with every other Job.
+            assert_eq!(unfinished.finished_at, None);
+            assert!(job.queue_again);
+            let status: stage_select_api::ServiceStatus = client.json("/status");
+            assert!(status.jobs_held_since.is_some());
+            let mut response = client
+                .post(&format!("/jobs/{}/requeue", job.id))
+                .send_empty()
+                .unwrap();
+            assert_eq!(response.status(), 202);
+            let again: Job = response.body_mut().read_json().unwrap();
+            assert_eq!(client.follow(again.id).1.state, JobState::Succeeded);
+        } else {
+            assert_eq!(client.follow(job.id).1.state, JobState::Succeeded);
+        }
+        let finished: IngestPlan = client.json(&format!("/ingest-plans/{plan}"));
+        assert!(finished.finished_at.is_some(), "cleanly={cleanly}");
+    }
+}
+
+#[test]
 fn every_watching_client_hears_that_the_settings_changed_without_their_secrets() {
     let env = Env::new();
     let service = stage_select_server::spawn(env.settings()).unwrap();
