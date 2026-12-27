@@ -31,9 +31,11 @@ const K_C_TIME: u8 = 0x12;
 const K_A_TIME: u8 = 0x13;
 const K_M_TIME: u8 = 0x14;
 const K_WIN_ATTRIBUTES: u8 = 0x15;
+const K_START_POS: u8 = 0x18;
 
-/// The longest name an entry may have, in UTF-8 bytes: 4096, `PATH_MAX`, the most a Linux path holds. A longer one
-/// could be written nowhere and match no ROM.
+/// The longest name an entry may have, in UTF-8 bytes: 4096, Linux's `PATH_MAX`, which counts a path's terminating
+/// NUL, so that no path is so long. A longer name could be written nowhere, even before it is joined under a folder,
+/// and match no ROM. Not the 255 bytes of one component: a member's name holds its folders too.
 pub(super) const NAME_MAX: u64 = 4096;
 
 /// The most coders one block may chain: four, as BCJ2's, the largest a 7z writer chains.
@@ -106,6 +108,11 @@ impl<'h> Cursor<'h> {
             .ok_or_else(|| Fault::Damaged("its header ends early".into()))?;
         self.at += 1;
         Ok(b)
+    }
+
+    /// How many bytes are left to read.
+    fn left(&self) -> u64 {
+        (self.bytes.len() - self.at) as u64
     }
 
     fn take(&mut self, n: u64) -> Result<&'h [u8], Fault> {
@@ -394,7 +401,12 @@ fn names_within_a_path(c: &mut Cursor, files: usize) -> Result<(), Fault> {
                 if c.byte()? != 0 || size == 0 || (size - 1) % 2 != 0 {
                     return damaged("its names are not read");
                 }
-                longest_name(c.take(size - 1)?)?;
+                // Names declared past the header's end the crate still reads, until the header ends.
+                let read = (size - 1).min(c.left()) & !1;
+                longest_name(c.take(read)?)?;
+                if read < size - 1 {
+                    return damaged("its names run past its end");
+                }
             }
             K_C_TIME | K_A_TIME | K_M_TIME | K_WIN_ATTRIBUTES => {
                 let defined = all_or_bits(c, files)? as u64;
@@ -404,7 +416,7 @@ fn names_within_a_path(c: &mut Cursor, files: usize) -> Result<(), Fault> {
                 let each = if property == K_WIN_ATTRIBUTES { 4 } else { 8 };
                 c.take(defined * each)?;
             }
-            0x18 => return damaged("it has start positions"),
+            K_START_POS => return damaged("it has start positions"),
             _ => {
                 c.take(size)?;
             }
@@ -535,6 +547,16 @@ mod tests {
             &[K_EMPTY_STREAM, 0x01, 0xC0, K_EMPTY_FILE, 0x01, 0xC0],
             &[K_EMPTY_STREAM, 0x40, 0xC0, K_EMPTY_FILE, 0x00, 0xC0],
         ];
+        // Names whose declared size runs past the header's end: the crate reads them until the header ends.
+        let mut overstated = files_naming(&[], NAME_MAX as usize + 1);
+        let size_at = 4;
+        assert_eq!(overstated[size_at] & 0xC0, 0x80, "a two-byte number");
+        overstated[size_at] += 0x10;
+        overstated.truncate(overstated.len() - 2);
+        assert_eq!(
+            counts(&overstated, 2),
+            Err(Fault::NameTooLong(NAME_MAX + 1))
+        );
         for before in properties {
             let fits = files_naming(before, NAME_MAX as usize);
             assert_eq!(

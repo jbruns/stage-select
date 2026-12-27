@@ -2044,7 +2044,10 @@ that needs more than the largest dictionary you allow (`max_dictionary_mib`, und
 Largest 7z dictionary) is unsupported, with "this 7z needs a <N> MiB dictionary, more than
 max_dictionary_mib (<M>); unpack it yourself or raise the limit"; it is read again on the next scan, so raising the
 limit takes effect without touching the file. Every zstd frame in a 7z is held to the same limit, counted with the
-other dictionaries decoding beside it, and to 128 MiB whatever the limit, as it streams. A header larger than 8 MiB, or one that lists more than 4096 entries, is
+other dictionaries decoding beside it, and to 128 MiB whatever the limit, as it streams. A block decoded by several
+LZMA coders in a row also counts their decoder tables past the first 6 MiB against the limit, and one that needs more
+is unsupported with "this 7z needs <D> MiB of dictionary and <T> MiB more of decoder tables, <N> MiB in all, more than
+max_dictionary_mib (<M>); unpack it yourself or raise the limit". A header larger than 8 MiB, or one that lists more than 4096 entries, is
 unsupported without being read further; a compressed header is decoded within the same dictionary limit. At most
 `archive_workers` (a host ceiling; see "Jobs") 7z archives are read at once, from their header to their last member, across every scan
 and plan; others wait their turn, until you cancel their job. Members are decoded in order and hashed as they stream, never kept, so a solid

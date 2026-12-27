@@ -478,7 +478,7 @@ fn a_header_naming_an_entry_longer_than_a_path_is_refused_before_it_is_parsed() 
                 Probed::Refused(_) => None,
             };
             assert!(
-                why.is_some_and(|why| why.starts_with("it names an entry 12570000 bytes long")),
+                why.is_some_and(|why| why.starts_with("it names a member 12570000 bytes long")),
                 "{probed:?}"
             );
         });
@@ -489,8 +489,9 @@ fn a_header_naming_an_entry_longer_than_a_path_is_refused_before_it_is_parsed() 
 }
 
 /// While a 7z's header is read, before any block is decoded, it holds at most 32 MiB, the archive term's floor: the
-/// largest header read, raw and decoded and parsed, its names at their longest, decoded by LZMA2 or by LZMA with its
-/// widest literal tables, each declaring the default limit's dictionary. Its block's dictionary isn't allocated yet.
+/// largest header read, raw or decoded and parsed, its names at their longest, plain or decoded by LZMA2 or by LZMA with
+/// its widest literal tables, each declaring the default limit's dictionary. Its block's dictionary isn't allocated
+/// yet. Names spread over every entry are the costliest a header can hold: see docs/memory.md.
 #[test]
 fn the_largest_header_holds_under_the_floor_of_32_mib_while_it_is_read() {
     let _alone = alone();
@@ -499,6 +500,8 @@ fn the_largest_header_holds_under_the_floor_of_32_mib_while_it_is_read() {
     let mut names = longest_names();
     let member = names.remove(0);
     let plain = crafted_header(&LZMA2, &[0], &[(&member, 4096)], &stored, &names);
+    let plainly = dir.path().join("plain.7z");
+    assemble(&plainly, &stored, &plain);
     let by_lzma2 = dir.path().join("lzma2.7z");
     encoded_7z_declaring(&by_lzma2, &stored, &plain, LZMA2_128_MIB);
     let mut options = lzma_rust2::LzmaOptions::with_preset(0);
@@ -520,8 +523,8 @@ fn the_largest_header_holds_under_the_floor_of_32_mib_while_it_is_read() {
     drop(plain);
 
     let mut peaks = Vec::new();
-    for path in [&by_lzma2, &by_lzma] {
-        assert!(has_encoded_header(path));
+    for path in [&plainly, &by_lzma2, &by_lzma] {
+        assert_eq!(has_encoded_header(path), path != &plainly);
         let file = File::open(path).unwrap();
         at_the_default_limit(|decoding| {
             peaks.push(peak_while(|| {
@@ -534,7 +537,7 @@ fn the_largest_header_holds_under_the_floor_of_32_mib_while_it_is_read() {
         });
     }
 
-    // Measured: 28.3 MiB for each, most of it once the header is decoded, as the crate parses it.
+    // Measured: 28.3 MiB for each, as the crate parses the header beside the plain one it was given.
     assert!(
         peaks
             .iter()

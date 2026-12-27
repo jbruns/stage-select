@@ -266,12 +266,27 @@ fn literal_tables(id: &[u8], props: &[u8]) -> u64 {
     (0x300 * 2) << lc_lp.min(12)
 }
 
-fn tables_too_large((dictionaries, tables): (u64, u64), decoding: &Decoding) -> Judged {
+/// What a block holds that the dictionary limit counts: its dictionaries, and its literal tables past
+/// [`LITERAL_TABLES_MAX`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Counted {
+    dictionaries: u64,
+    extra_tables: u64,
+}
+
+impl Counted {
+    fn total(self) -> u64 {
+        self.dictionaries.saturating_add(self.extra_tables)
+    }
+}
+
+fn tables_too_large(counted: Counted, decoding: &Decoding) -> Judged {
     Judged::TooLarge(format!(
-        "this 7z needs {} MiB of dictionary and {} MiB of decoder tables, more than max_dictionary_mib ({}) \
-         allows; unpack it yourself or raise the limit",
-        dictionaries.div_ceil(MIB),
-        tables.div_ceil(MIB),
+        "this 7z needs {} MiB of dictionary and {} MiB more of decoder tables, {} MiB in all, more than \
+         max_dictionary_mib ({}); unpack it yourself or raise the limit",
+        counted.dictionaries.div_ceil(MIB),
+        counted.extra_tables.div_ceil(MIB),
+        counted.total().div_ceil(MIB),
         decoding.max_dictionary_mib
     ))
 }
@@ -400,7 +415,7 @@ fn judge(file: &File, members: usize, decoding: &Decoding) -> Result<Judgement, 
             "it lists {n} entries, more than the {members} a game's archive is read with"
         )),
         Fault::NameTooLong(n) => Judged::Unreadable(format!(
-            "it names an entry {n} bytes long, longer than the {} a path can hold",
+            "it names a member {n} bytes long, longer than the {} a path can hold",
             header::NAME_MAX
         )),
         Fault::Damaged(what) => damaged(what),
@@ -424,8 +439,8 @@ fn judge(file: &File, members: usize, decoding: &Decoding) -> Result<Judgement, 
     }
 
     let mut largest = 0u64;
-    // The block whose dictionaries and literal tables together pass the limit, if any: its dictionaries and tables.
-    let mut tables = (0u64, 0u64);
+    // The most a block whose literal tables take it past the limit holds, if any.
+    let mut over: Option<Counted> = None;
     let mut window = 0u64;
     let mut zstd = Vec::new();
     for (b, block) in archive.blocks.iter().enumerate() {
@@ -444,9 +459,12 @@ fn judge(file: &File, members: usize, decoding: &Decoding) -> Result<Judgement, 
             needs = needs.saturating_add(size);
         }
         largest = largest.max(needs);
-        if needs.saturating_add(block_tables.saturating_sub(LITERAL_TABLES_MAX)) > budget(decoding)
-        {
-            tables = tables.max((needs, block_tables));
+        let counted = Counted {
+            dictionaries: needs,
+            extra_tables: block_tables.saturating_sub(LITERAL_TABLES_MAX),
+        };
+        if counted.total() > budget(decoding) {
+            over = over.max(Some(counted));
         }
         // Every later frame of the block's zstd stream shares the limit with the same other dictionaries the first
         // frame was judged beside.
@@ -457,8 +475,8 @@ fn judge(file: &File, members: usize, decoding: &Decoding) -> Result<Judgement, 
     if largest > u64::from(decoding.max_dictionary_mib) * MIB {
         return Err(too_large(largest, decoding));
     }
-    if tables.1 > 0 {
-        return Err(tables_too_large(tables, decoding));
+    if let Some(counted) = over {
+        return Err(tables_too_large(counted, decoding));
     }
     if window > ZSTD_WINDOW_MAX {
         return Err(zstd_too_large(window));

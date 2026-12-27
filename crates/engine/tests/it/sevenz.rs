@@ -767,7 +767,7 @@ fn a_member_named_longer_than_a_path_makes_its_7z_unreadable() {
         } else {
             assert_eq!(
                 probe.error.as_deref(),
-                Some("it names an entry 4097 bytes long, longer than the 4096 a path can hold"),
+                Some("it names a member 4097 bytes long, longer than the 4096 a path can hold"),
             );
         }
     }
@@ -813,8 +813,8 @@ fn a_block_of_two_lzma_coders_is_read_within_its_dictionaries_and_literal_tables
     two_lzma_7z(&wide, &content, (8, 4), 4);
     assert_eq!(
         refusal(&wide, 8),
-        "this 7z needs 8 MiB of dictionary and 12 MiB of decoder tables, more than max_dictionary_mib (8) \
-         allows; unpack it yourself or raise the limit"
+        "this 7z needs 8 MiB of dictionary and 6 MiB more of decoder tables, 14 MiB in all, more than \
+         max_dictionary_mib (8); unpack it yourself or raise the limit"
     );
     assert!(matches!(probed(&wide, 13), Probed::Refused(_)));
     match probed(&wide, 14) {

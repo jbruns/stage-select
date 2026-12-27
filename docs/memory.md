@@ -423,8 +423,11 @@ disk, and nothing decoded is kept.
 - The header is bounded before the 7z crate parses it. A raw or decoded header over 8 MiB is refused unread, and Stage
   Select walks the header itself to read its counts of files, blocks, packed streams and substreams; any over 4096 is
   refused before the crate allocates an entry for each. The walk reads the files' properties as the crate does, by their
-  contents, and refuses an archive naming an entry over 4096 bytes in UTF-8 (#529), `PATH_MAX`, the most a Linux path
-  holds: such a name could be written nowhere and match no ROM, and the crate would hold it twice as it parsed it. A
+  contents, and refuses an archive naming an entry over 4096 bytes in UTF-8 (#529): Linux's `PATH_MAX`, which counts a
+  path's terminating NUL, so that no path is so long. Such a name could be written nowhere, even before it is joined
+  under a folder, and match no ROM, and the crate would hold it twice as it parsed it. The bound is a path's, not one
+  component's 255 bytes, as a member's name holds its folders too. Names whose declared size runs past the header's
+  end are checked as far as it, as the crate reads them. A
   compressed header is decoded under the same dictionary check. `sevenz_memory.rs` shows that a header listing millions
   of entries and one too large for a game's archive are both refused at a small, fixed peak.
 - zstd's window is checked on every frame, not only the first: the packed stream is followed frame by frame as it
@@ -489,10 +492,11 @@ test fails at 21 MiB):
 | repack        |             18.85 MiB |
 | `write_loose` |             18.51 MiB |
 
-Names are the most a header's bytes can cost: each UTF-16 byte of a name is up to 1.5 bytes decoded, where a
-coder's properties or a count copy at most byte for byte, and the crate keeps nothing else per entry that grows with
-the header. Under the 4096-byte bound on a name, the crate's buffer for the name it is decoding stays under 8 KiB, so
-names spread over 4096 entries, as above, are the worst: 12 MiB of them.
+Names are the most a header's bytes can cost: each UTF-16 byte of a name is up to 1.5 bytes decoded. A coder's
+properties are copied byte for byte, and every other table, of sizes, checksums, coders and bit vectors, is parsed into
+at most 4096 rows of a fixed size each, whatever the header's length: a few hundred KiB at most. Under the 4096-byte
+bound on a name, the crate's buffer for the name it is decoding stays under 8 KiB, so names spread over 4096 entries, as
+above, are the worst: 12 MiB of them.
 
 Before #529, an ingest scan's probe and a Repair's `unpack` copied every member's name beside the parsed header's,
 31.6 and 31.5 MiB beside the dictionary; each now takes the name from the header once the blocks are decoded. And a
@@ -500,9 +504,9 @@ header of one entry whose name was nearly all of its 8 MiB, of characters of thr
 crate parsed it: the header and the crate's copy, the name as UTF-16 and the name as 12 MiB of UTF-8. It is now
 refused, at a peak of the raw header alone (the test fails at 9 MiB).
 
-Before any block is decoded, reading that header holds at most 28.3 MiB, encoded by LZMA2 or by LZMA with lc 8 lp 4,
-each declaring the default dictionary (the same tests, which fail at 32 MiB): most of it as the crate parses the decoded
-header, its copy and its entries and names beside it, once the raw header and the decoder are gone. The block's
+Before any block is decoded, reading that header holds at most 28.3 MiB, plain or encoded by LZMA2 or by LZMA with lc 8
+lp 4, each declaring the default dictionary (the same tests, which fail at 32 MiB): most of it as the crate parses the
+decoded header, its copy and its entries and names beside it, once the raw header and the decoder are gone. The block's
 dictionary isn't allocated yet, and an LZMA or LZMA2 header decoder's window grows only to the header's 8 MiB. A
 zstd-encoded header's decoder allocates the window its frame declares, up to the limit, beside the raw and decoded
 header, so at most the dictionary + 16 MiB by libzstd's count, and its context and buffers, though it writes no more
