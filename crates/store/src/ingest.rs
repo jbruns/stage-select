@@ -24,11 +24,11 @@ use stage_select_api::ingest::{
 };
 use stage_select_api::support::SupportFileKind;
 use stage_select_api::{AuditEvidence, ImportOutcome, Job, JobKind, JobState, Workers};
-use stage_select_engine::FileStamp;
 use stage_select_engine::build::{Payload, Probe, Probed, ZipLimits, probe_within};
 use stage_select_engine::dat::Dat;
 use stage_select_engine::meter::Tally;
 use stage_select_engine::sevenz::{self, Decoding};
+use stage_select_engine::{FileStamp, Progress};
 
 use self::index::Index;
 use self::moves::{Destination, Move};
@@ -44,6 +44,7 @@ use super::support_files::SUPPORT_FILE_LIMIT;
 use super::{Error, Fault, Result, Store, now};
 use crate::dats::DatFile;
 use crate::roots::Root;
+use crate::service::LastStop;
 
 /// Endings of names a download is written under until it finishes.
 const PARTIAL: [&str; 4] = [".part", ".!qB", ".crdownload", ".tmp"];
@@ -156,6 +157,75 @@ pub(crate) fn ingest_busy(c: &Connection, folder: i64) -> Result<Option<String>>
         ),
         None => "an item of the ingest folder is still being moved; wait for it to finish".into(),
     }))
+}
+
+/// Why nothing else may move out of Ingest Folder `folder` now: an approved plan of it, other than `but`, has not
+/// finished moving its items, whether its approval is moving them or its moves wait for an Ingest Job, which a stop
+/// left them to. An addition plan's moves are its Additions Jobs', of other items, and stop nothing, as several
+/// additions may wait for one Additions Job. `None` when no plan stands in the way.
+pub(crate) fn plan_unfinished(
+    c: &Connection,
+    folder: i64,
+    but: Option<i64>,
+) -> Result<Option<String>> {
+    let plan: Option<(i64, Option<String>)> = c
+        .query_row(
+            "SELECT p.id, (SELECT j.state FROM jobs j WHERE j.ingest_plan_id = p.id AND j.queue_again = 1
+                           ORDER BY j.id DESC LIMIT 1)
+             FROM ingest_plans p
+             WHERE p.folder_id = ?1 AND p.approved_at IS NOT NULL AND p.finished_at IS NULL AND p.id IS NOT ?2
+               AND json_extract(p.content, '$.action') <> 'addition'
+             ORDER BY p.id LIMIT 1",
+            params![folder, but],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(plan.map(|(plan, waiting)| match waiting.as_deref() {
+        Some("failed") => format!(
+            "plan {plan} of the ingest folder is not finished: its job couldn't finish a move. Once you've fixed why, \
+             queue its job again in Activity to finish it"
+        ),
+        Some(_) => format!(
+            "plan {plan} of the ingest folder is not finished: the service stopped before it moved all its items. \
+             Queue its job again in Activity to finish it"
+        ),
+        None => format!(
+            "plan {plan} of the ingest folder is not finished: it hasn't moved all its items yet. Wait for it to \
+             finish"
+        ),
+    }))
+}
+
+/// Why a stop interrupted the moves an approval of an ingest plan was making, after an unexpected stop: no Job was
+/// making them, so a start records one to queue again.
+const PLAN_INTERRUPTED: &str = "the service stopped while it was moving the plan's items out of the ingest folder. \
+     Queue it again to finish the move it cut off";
+
+/// Queues an Ingest Job finishing the moves of approved ingest plan `plan`, as `last`'s next attempt when it is
+/// queued again, keeping a cancel you made of `last`, as a Repair Job queued again does. Returns its id.
+pub(crate) fn queue_ingest_job(tx: &Transaction, plan: i64, last: Option<i64>) -> Result<i64> {
+    tx.execute(
+        "INSERT INTO jobs (state, kind, actor, attempt, requeued_from, readers, hashers, created_at, ingest_folder_id,
+                           ingest_plan_id, cancel_requested_at)
+         SELECT 'queued', 'ingest', p.approved_by, coalesce((SELECT attempt + 1 FROM jobs WHERE id = ?2), 1), ?2, 1,
+                1, ?3, p.folder_id, p.id, (SELECT cancel_requested_at FROM jobs WHERE id = ?2)
+         FROM ingest_plans p WHERE p.id = ?1 AND p.approved_at IS NOT NULL",
+        params![plan, last, now()],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// The moves of ingest plan `plan` that haven't ended and that an Ingest Job makes, as `(id, state)` in the order
+/// they were recorded: those that add an Addition are its Additions Job's.
+fn unfinished_moves(c: &Connection, plan: i64) -> Result<Vec<(i64, String)>> {
+    let mut stmt = c.prepare(
+        "SELECT id, state FROM ingest_moves m WHERE plan_id = ?1 AND state NOT IN ('done', 'failed')
+         AND NOT EXISTS (SELECT 1 FROM additions a WHERE a.move_id = m.id)
+         ORDER BY id",
+    )?;
+    Ok(stmt
+        .query_map([plan], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 /// Why nothing else changes Ingest Folder `folder` now: a restore of its kept files is unfinished. `None` when none
@@ -1534,7 +1604,22 @@ fn ingest_plan_from_row(r: &Row) -> rusqlite::Result<IngestPlan> {
             Some(_) => json(r, 8)?,
             None => Vec::new(),
         },
+        job: None,
     })
+}
+
+/// `plan` with the latest Job that finishes its moves, if a stop cut any off.
+fn with_job(c: &Connection, mut plan: IngestPlan) -> Result<IngestPlan> {
+    let job: Option<i64> = c.query_row(
+        "SELECT max(id) FROM jobs WHERE ingest_plan_id = ?1",
+        [plan.id],
+        |r| r.get(0),
+    )?;
+    plan.job = match job {
+        Some(job) => Some(Box::new(crate::jobs::job_by_id(c, job)?)),
+        None => None,
+    };
+    Ok(plan)
 }
 
 const PLAN_QUERY: &str = "SELECT id, content, digest, created_at, approved_digest, approved_by, approved_at, \
@@ -1548,6 +1633,7 @@ fn plan_by_id(c: &Connection, id: i64) -> Result<IngestPlan> {
     )
     .optional()?
     .ok_or_else(|| Error::NotFound(format!("no ingest plan {id}")))
+    .and_then(|plan| with_job(c, plan))
 }
 
 fn digest(content: &IngestPlanContent) -> String {
@@ -2355,9 +2441,11 @@ impl Store {
             let mut stmt = c.prepare(&format!(
                 "{PLAN_QUERY} WHERE folder_id = ?1 ORDER BY id DESC LIMIT 50"
             ))?;
-            Ok(stmt
-                .query_map([row.id], ingest_plan_from_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?)
+            stmt.query_map([row.id], ingest_plan_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .map(|plan| with_job(c, plan))
+                .collect::<Result<Vec<_>>>()
         })
     }
 
@@ -2374,9 +2462,11 @@ impl Store {
                                      WHERE json_extract(i.value, '$.addition.system') = ?2)))
                  ORDER BY p.id DESC"
             ))?;
-            Ok(stmt
-                .query_map(params![set.id, set.record.dat], ingest_plan_from_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?)
+            stmt.query_map(params![set.id, set.record.dat], ingest_plan_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .into_iter()
+                .map(|plan| with_job(c, plan))
+                .collect::<Result<Vec<_>>>()
         })
     }
 
@@ -2450,6 +2540,9 @@ impl Store {
                 row.id,
             )?;
             if let Some(why) = kept_change_unfinished(tx, row.id)? {
+                return Err(Error::Conflict(why));
+            }
+            if let Some(why) = plan_unfinished(tx, row.id, Some(id))? {
                 return Err(Error::Conflict(why));
             }
             let advanced = tx.execute(
@@ -2589,6 +2682,7 @@ impl Store {
                     dat_revision,
                 },
             });
+            self.fault_point(Fault::IngestItemMoved);
         }
         self.write(|tx| {
             tx.execute(
@@ -2850,12 +2944,16 @@ impl Store {
         })
     }
 
-    /// Rolls forward every move out of an Ingest Folder a stop interrupted, each only once its folder is open, in a
-    /// writable Root, with this store's marker; then finishes each approved plan whose moves have all ended. Returns
-    /// each move left unfinished, with why.
+    /// Settles what a stop left of the moves out of each Ingest Folder, before the Service serves: removes the
+    /// scratch every 7z repack a kill interrupted left behind, settles each open folder's temporary files, and finishes
+    /// each approved plan whose moves have all ended. It makes none of the moves a stop left unfinished that a plan,
+    /// a repair or an Addition owns: a Job makes those, beside other Jobs, so that one that took the Service down
+    /// waits with the Jobs an unexpected stop holds ([`Store::recover_ingest_plans`] gives a plan's its Job). A move
+    /// none owns is rolled forward here, once its folder is open, in a writable Root, with this store's marker.
+    /// Returns each move left unfinished, with why.
     ///
-    /// It runs before any Job, so no move is being made: first it removes the scratch every 7z repack a kill
-    /// interrupted left behind, whether its move is then published, failed or tried again from the start.
+    /// It runs before any Job, so no move is being made, and the scratch it removes is in no move's use: a repack
+    /// begun again later writes its own, whether its move is then published, failed or tried again from the start.
     pub fn recover_ingest_moves(&self) -> Result<Vec<(i64, String)>> {
         let roots = &*self.roots();
         let mut left = Vec::new();
@@ -2880,44 +2978,23 @@ impl Store {
                 left.push((0, why));
             }
         }
-        let unfinished = self.read(|c| {
-            // A move that adds an Addition is its Additions Job's to drive.
+        let unowned = self.read(|c| {
             let mut stmt = c.prepare(
-                "SELECT id FROM ingest_moves m WHERE state NOT IN ('done', 'failed')
+                "SELECT id FROM ingest_moves m WHERE state NOT IN ('done', 'failed') AND plan_id IS NULL
                  AND NOT EXISTS (SELECT 1 FROM additions a WHERE a.move_id = m.id)
+                 AND NOT EXISTS (SELECT 1 FROM repair_steps s WHERE s.move_id = m.id)
                  ORDER BY id",
             )?;
             Ok(stmt
                 .query_map([], |r| r.get::<_, i64>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
-        for id in unfinished {
+        for id in unowned {
             if let Err(why) = self.drive_move(id)? {
                 left.push((id, why));
             }
         }
-        let plans = self.read(|c| {
-            let mut stmt = c.prepare(&format!(
-                "{PLAN_QUERY} WHERE approved_at IS NOT NULL AND finished_at IS NULL
-                 AND NOT EXISTS (SELECT 1 FROM ingest_moves m WHERE m.plan_id = ingest_plans.id
-                                 AND m.state NOT IN ('done', 'failed'))
-                 AND NOT EXISTS (SELECT 1 FROM ingest_moves m JOIN additions a ON a.move_id = m.id
-                                 WHERE m.plan_id = ingest_plans.id)"
-            ))?;
-            Ok(stmt
-                .query_map([], ingest_plan_from_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?)
-        })?;
-        for plan in plans {
-            self.write(|tx| {
-                let outcomes = outcomes_from_moves(tx, &plan)?;
-                tx.execute(
-                    "UPDATE ingest_plans SET finished_at = ?2, outcomes = ?3 WHERE id = ?1",
-                    params![plan.id, now(), to_json(&outcomes)],
-                )?;
-                Ok(())
-            })?;
-        }
+        self.finish_ended_plans(None)?;
         // An owed Audit that cannot be queued is reported, never a reason not to start.
         let owed = self
             .end_unimported_reaudits()
@@ -2930,6 +3007,189 @@ impl Store {
             )),
         }
         Ok(left)
+    }
+
+    /// Finishes each approved ingest plan, or only `only`, whose moves have all ended, recording what became of each
+    /// item. An Ingest Job of it that waits to be queued again no longer does: there is nothing left to finish.
+    fn finish_ended_plans(&self, only: Option<i64>) -> Result<()> {
+        let plans = self.read(|c| {
+            let mut stmt = c.prepare(&format!(
+                "{PLAN_QUERY} WHERE approved_at IS NOT NULL AND finished_at IS NULL AND (?1 IS NULL OR id = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM ingest_moves m WHERE m.plan_id = ingest_plans.id
+                                 AND m.state NOT IN ('done', 'failed'))
+                 AND NOT EXISTS (SELECT 1 FROM ingest_moves m JOIN additions a ON a.move_id = m.id
+                                 WHERE m.plan_id = ingest_plans.id)"
+            ))?;
+            Ok(stmt
+                .query_map([only], ingest_plan_from_row)?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for plan in plans {
+            self.write(|tx| {
+                let outcomes = outcomes_from_moves(tx, &plan)?;
+                tx.execute(
+                    "UPDATE ingest_plans SET finished_at = ?2, outcomes = ?3 WHERE id = ?1",
+                    params![plan.id, now(), to_json(&outcomes)],
+                )?;
+                tx.execute(
+                    "UPDATE jobs SET queue_again = 0, version = version + 1
+                     WHERE ingest_plan_id = ?1 AND queue_again = 1",
+                    [plan.id],
+                )?;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Run when the Service starts, after [`Store::recover_jobs`] and [`Store::recover_ingest_moves`]: gives each
+    /// approved ingest plan whose moves a stop left unfinished an Ingest Job to finish them, unless one is Queued or one
+    /// an unexpected stop cut off waits for you to queue it again. After an unexpected stop, a plan whose approval was
+    /// making the moves, which no Job had made, gets one Interrupted, to queue again, and every Job is held, as for a
+    /// Job the stop cut off. Otherwise its Job is queued, as when the last one failed, and stands for one that failed
+    /// and waited for you to queue it again. Returns the Jobs recorded.
+    pub fn recover_ingest_plans(&self) -> Result<Vec<Job>> {
+        let unexpected = self.last_stop()? == LastStop::Unexpected;
+        self.write(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT p.id, (SELECT max(j.id) FROM jobs j WHERE j.ingest_plan_id = p.id) FROM ingest_plans p
+                 WHERE p.approved_at IS NOT NULL AND p.finished_at IS NULL
+                   AND EXISTS (SELECT 1 FROM ingest_moves m WHERE m.plan_id = p.id
+                               AND m.state NOT IN ('done', 'failed')
+                               AND NOT EXISTS (SELECT 1 FROM additions a WHERE a.move_id = m.id))
+                   AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.ingest_plan_id = p.id
+                                   AND (j.state IN ('queued', 'running')
+                                        OR (j.queue_again = 1 AND j.state = 'interrupted')))
+                 ORDER BY p.id",
+            )?;
+            let unfinished = stmt
+                .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            unfinished
+                .into_iter()
+                .map(|(plan, last)| {
+                    let job = match (unexpected, last) {
+                        (true, None) => {
+                            let at = now();
+                            tx.execute(
+                                "INSERT INTO jobs (state, kind, actor, readers, hashers, created_at, finished_at,
+                                                   ingest_folder_id, ingest_plan_id, error, queue_again)
+                                 SELECT 'interrupted', 'ingest', p.approved_by, 1, 1, ?2, ?2, p.folder_id, p.id, ?3, 1
+                                 FROM ingest_plans p WHERE p.id = ?1",
+                                params![plan, at, crate::service::unexpected(PLAN_INTERRUPTED, None)],
+                            )?;
+                            tx.execute(
+                                "UPDATE service SET jobs_held_at = ?1 WHERE jobs_held_at IS NULL",
+                                [&at],
+                            )?;
+                            tx.last_insert_rowid()
+                        }
+                        _ => {
+                            // One that failed waits for you no longer: this one stands for it.
+                            tx.execute(
+                                "UPDATE jobs SET queue_again = 0, version = version + 1
+                                 WHERE ingest_plan_id = ?1 AND state = 'failed' AND queue_again = 1",
+                                [plan],
+                            )?;
+                            queue_ingest_job(tx, plan, last)?
+                        }
+                    };
+                    job_by_id(tx, job)
+                })
+                .collect()
+        })
+    }
+
+    /// Runs the Running Ingest Job `id`: makes each move of its plan a stop left unfinished, calling `progress` as
+    /// each ends, then finishes the plan once every move has ended. Once you cancel it, a move it hasn't begun fails,
+    /// leaving its item as it is, and one a stop cut off half-way is still finished: it can't be left half-made. A move
+    /// it can't finish fails the Job and is left, with why: the Job may then be queued again, by you once you've fixed
+    /// why, or by the Service when it next starts.
+    /// Returns the Job as it ends.
+    pub fn run_ingest_job(
+        &self,
+        id: i64,
+        progress: Option<&(dyn Fn(Progress) + Sync)>,
+    ) -> Result<Job> {
+        // What it reads and writes is counted for it, even where it isn't handed its meter.
+        let _metered = self.meter.job(id).on_this_thread();
+        let job = self.job(id)?;
+        let Some(plan) = job.ingest_plan else {
+            return Err(Error::Refused(format!("job {id} is not an ingest job")));
+        };
+        if job.state != JobState::Running {
+            return Err(Error::Refused(format!(
+                "job {id} is {}, not running",
+                job.state.as_str()
+            )));
+        }
+        let moves = self.read(|c| unfinished_moves(c, plan))?;
+        let total = moves.len();
+        let mut left = Vec::new();
+        for (done, (mv, state)) in moves.into_iter().enumerate() {
+            let cancelled = self.read(|c| {
+                Ok(c.query_row(
+                    "SELECT cancel_requested_at IS NOT NULL FROM jobs WHERE id = ?1",
+                    [id],
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })?;
+            if cancelled && state == "pending" {
+                self.write(|tx| {
+                    tx.execute(
+                        "UPDATE ingest_moves SET state = 'failed', error = ?2, finished_at = ?3
+                         WHERE id = ?1 AND state = 'pending'",
+                        params![
+                            mv,
+                            "you cancelled its job before it began; it was left as it is",
+                            now()
+                        ],
+                    )?;
+                    Ok(())
+                })?;
+            } else if let Err(why) = self.drive_move(mv)? {
+                // A move that failed for good is what became of its item, as in the approval: only one still
+                // unfinished is left.
+                let ended: bool = self.read(|c| {
+                    Ok(c.query_row(
+                        "SELECT state IN ('done', 'failed') FROM ingest_moves WHERE id = ?1",
+                        [mv],
+                        |r| r.get(0),
+                    )?)
+                })?;
+                if !ended {
+                    left.push(why);
+                }
+            }
+            if let Some(progress) = progress {
+                progress(Progress {
+                    files_done: done + 1,
+                    files_total: total,
+                });
+            }
+        }
+        self.finish_ended_plans(Some(plan))?;
+        let why = match left.as_slice() {
+            [] => None,
+            [why] => Some(format!(
+                "a move of the plan was left unfinished: {why}. Once that's fixed, queue it again to finish it, or the \
+                 service tries again when it next starts"
+            )),
+            [why, ..] => Some(format!(
+                "{} moves of the plan were left unfinished, the first because {why}. Once that's fixed, queue it \
+                 again to finish them, or the service tries again when it next starts",
+                left.len()
+            )),
+        };
+        let to = match why {
+            Some(_) => JobState::Failed,
+            None => JobState::Succeeded,
+        };
+        // Whether you may queue it again follows from its plan, as it ends: see `finish_running`.
+        self.write(|tx| finish_running(tx, &self.meter, id, to, why.as_deref()))?;
+        // An Audit owed by a DAT import the plan never made ends now that the plan has finished.
+        self.end_unimported_reaudits()?;
+        self.job(id)
     }
 }
 

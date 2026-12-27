@@ -111,7 +111,8 @@ impl Store {
         })
     }
 
-    /// Queues Job `id`, which an unexpected stop cut off, again, as `actor` asks, and lets Jobs run: a Job doing the
+    /// Queues Job `id`, which an unexpected stop cut off, or an Ingest Job that couldn't finish a move, again, as
+    /// `actor` asks, and lets Jobs run: a Job doing the
     /// same that already waits or runs stands for it. Returns Job `id` as it now is and the one that runs in its
     /// place. Refused when it isn't to be queued again, or what queues its like now refuses.
     pub fn queue_again(&self, id: i64, actor: &str, workers: Workers) -> Result<(Job, Job)> {
@@ -120,8 +121,8 @@ impl Store {
         let job = self.job(id)?;
         if !job.queue_again {
             return Err(Error::Conflict(format!(
-                "job {id} isn't one to queue again: an unexpected stop of the service didn't cut it off, or it was \
-                 queued again already"
+                "job {id} isn't one to queue again: an unexpected stop of the service didn't cut it off, it isn't an \
+                 ingest plan's job that couldn't finish a move, or it was queued again already"
             )));
         }
         let again = match self.queued_alike(id)? {
@@ -155,6 +156,7 @@ impl Store {
                    AND o.source_set_id IS j.source_set_id AND o.profile_version_id IS j.profile_version_id
                    AND o.library_folder_id IS j.library_folder_id AND o.ingest_folder_id IS j.ingest_folder_id
                    AND o.additions_set_id IS j.additions_set_id AND o.repair_plan_id IS j.repair_plan_id
+                   AND o.ingest_plan_id IS j.ingest_plan_id
                    AND (o.kind NOT IN ('audit', 'selection')
                         OR (o.dat_revision_id IS j.dat_revision_id AND o.evidence IS j.evidence))
                  ORDER BY o.id LIMIT 1",
@@ -198,6 +200,20 @@ impl Store {
                         return Err(Error::Conflict(format!("repair {plan} is finished")));
                     }
                     crate::repairs::queue_repair_job(tx, plan, Some(job.id))
+                });
+            }
+            JobKind::Ingest => {
+                let plan = job.ingest_plan.ok_or_else(missing)?;
+                return self.write(|tx| {
+                    let finished: bool = tx.query_row(
+                        "SELECT finished_at IS NOT NULL FROM ingest_plans WHERE id = ?1",
+                        [plan],
+                        |r| r.get(0),
+                    )?;
+                    if finished {
+                        return Err(Error::Conflict(format!("ingest plan {plan} is finished")));
+                    }
+                    crate::ingest::queue_ingest_job(tx, plan, Some(job.id))
                 });
             }
             JobKind::Additions => {

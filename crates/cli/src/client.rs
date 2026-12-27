@@ -276,6 +276,7 @@ fn show_progress(kind: JobKind, progress: JobProgress, shown: &mut Option<usize>
         let what = match kind {
             JobKind::Calibration => "measured: the host, then each root",
             JobKind::KeptFiles => "kept files deleted, restored or left",
+            JobKind::Ingest => "moves out of the ingest folder finished",
             _ => "files read",
         };
         eprintln!(
@@ -419,6 +420,7 @@ mod tests {
             selection: None,
             library_folder: None,
             ingest_folder: None,
+            ingest_plan: None,
             settling: None,
             repair: None,
             additions_set: None,

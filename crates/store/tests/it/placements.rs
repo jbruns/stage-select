@@ -2181,9 +2181,9 @@ fn a_fill_where_a_game_is_placed_keeps_its_original_when_the_folder_moves_before
     }
 }
 
-/// As the service does when it next starts: requeues the Jobs a stop interrupted, recovers the moves out of the
-/// Ingest Folder a stop left, and runs a Repair Job for each repair not finished. Returns what recovering the moves
-/// left unfinished or ended, with why, and each Repair Job as it ended.
+/// As the service does when it next starts: requeues the Jobs a stop interrupted, settles what a stop left in the
+/// Ingest Folder, and runs a Repair Job for each repair not finished, which finishes the moves out of it the repair
+/// began. Returns what settling the folder left unfinished or ended, with why, and each Repair Job as it ended.
 fn restart(env: &Env) -> (Vec<(i64, String)>, Vec<stage_select_api::Job>) {
     let mut jobs: Vec<i64> = env
         .store
@@ -2276,11 +2276,15 @@ fn an_original_that_cannot_be_returned_yet_leaves_its_fill_unfinished_until_it_i
         1,
         "the original is still set aside: {deleting:?}"
     );
-    let (left, _) = restart(&env);
+    // The start leaves the move to the repair's Job, which says why it couldn't finish it.
+    let (left, ended) = restart(&env);
+    assert!(left.is_empty(), "{left:?}");
     assert!(
-        left.iter()
-            .any(|(_, why)| why.contains("could not be returned to the ingest folder yet")),
-        "{left:?}"
+        ended.iter().any(|j| j
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("could not be returned to the ingest folder yet"))),
+        "{ended:?}"
     );
 
     // Once nothing is in the way, the next start returns it.
@@ -2310,6 +2314,131 @@ fn an_original_that_cannot_be_returned_yet_leaves_its_fill_unfinished_until_it_i
             .unwrap()
             .finished_at
             .is_some()
+    );
+}
+
+#[test]
+fn a_fills_move_an_unexpected_stop_cut_off_waits_for_you_to_queue_the_repair_again() {
+    let (env, a, b) = joust_half_placed();
+    let plan = env.plan(&[]);
+    repair_stopped(&env, &plan, |fault| {
+        if fault == Fault::IngestMoved {
+            panic!("killed once the file is in the library folder");
+        }
+    });
+    let under_way = |env: &Env| {
+        env.store
+            .ingest_items("in")
+            .unwrap()
+            .into_iter()
+            .filter_map(|i| i.last_move)
+            .any(|m| m.under_way)
+    };
+    assert!(under_way(&env));
+
+    // As a start after a kill: the move is left as it is, and the repair's Job waits for you.
+    env.store.record_start().unwrap();
+    let recovered = env.store.recover_jobs(WORKERS).unwrap();
+    assert!(env.store.recover_ingest_moves().unwrap().is_empty());
+    assert!(env.store.recover_repairs().unwrap().is_empty());
+    assert!(
+        under_way(&env),
+        "the start leaves the fill's move unfinished"
+    );
+    let [cut_off] = recovered.as_slice() else {
+        panic!("{recovered:#?}")
+    };
+    assert!(cut_off.job.queue_again && cut_off.requeued.is_none());
+    assert!(
+        env.store
+            .repair_plan(plan.id)
+            .unwrap()
+            .finished_at
+            .is_none()
+    );
+
+    let (_, again) = env
+        .store
+        .queue_again(cut_off.job.id, "Operator", WORKERS)
+        .unwrap();
+    assert_eq!(env.store.claim_job().unwrap().unwrap().id, again.id);
+    let ended = env.store.run_repair_job(again.id, None).unwrap();
+
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert!(!under_way(&env));
+    assert!(
+        env.store
+            .repair_plan(plan.id)
+            .unwrap()
+            .finished_at
+            .is_some()
+    );
+    assert_eq!(std::fs::read(env.library().join(b)).unwrap(), b"joust-b");
+    assert_eq!(
+        placed(&env),
+        [
+            (a.to_owned(), "Joust (USA)".to_owned()),
+            (b.to_owned(), "Joust (USA)".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn a_fill_from_an_ingest_folder_waits_while_a_plan_of_it_has_not_finished_its_moves() {
+    let (env, _, _) = joust_half_placed();
+    env.ingest("mystery.a26", b"homebrew");
+    // A discard of another item, cut off once it renamed it.
+    let item = env
+        .store
+        .ingest_items("in")
+        .unwrap()
+        .into_iter()
+        .find(|i| i.name == "mystery.a26")
+        .unwrap();
+    let discard = env
+        .store
+        .plan_ingest(
+            "in",
+            &stage_select_api::ingest::PlanIngest {
+                action: stage_select_api::ingest::IngestAction::Discard,
+                items: vec![item.id],
+                additions: Default::default(),
+            },
+        )
+        .unwrap();
+    env.store.hook_faults(Some(std::sync::Arc::new(|fault| {
+        if fault == Fault::IngestMoved {
+            panic!("killed");
+        }
+    })));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.store
+            .approve_ingest_plan(discard.id, &discard.digest, "Operator", WORKERS)
+    }));
+    env.store.hook_faults(None);
+    assert!(ran.is_err());
+
+    let plan = env.plan(&[]);
+    let done = env.repair(&plan);
+
+    let fill = done
+        .outcomes
+        .iter()
+        .find(|o| o.item == "game:Joust (USA)")
+        .unwrap();
+    assert!(
+        !fill.done
+            && fill
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains(&format!("plan {}", discard.id))),
+        "{:#?}",
+        done.outcomes
+    );
+    assert_eq!(
+        std::fs::read(env.tmp.path().join("in/side-b.a26")).unwrap(),
+        b"joust-b",
+        "the item is left in the ingest folder"
     );
 }
 
@@ -2428,16 +2557,12 @@ fn a_stop_once_a_fill_went_into_a_library_folder_since_moved_leaves_it_unfinishe
             }
         });
         let unfinished = |left: &[(i64, String)], ended: &[stage_select_api::Job]| {
-            assert!(
-                left.iter()
-                    .any(|(_, why)| why.contains("put the folder back at play/atari")),
-                "across={across}: {left:?}"
-            );
+            // The start leaves the move to the repair's Job.
+            assert!(left.is_empty(), "across={across}: {left:?}");
+            // The repair's Job finds the folder it fills moved before it resumes the move, and says so.
             assert!(
                 ended.iter().all(|j| j.state == JobState::Failed
-                    && j.error
-                        .as_deref()
-                        .is_some_and(|e| e.contains("put the folder back at play/atari"))),
+                    && j.error.as_deref().is_some_and(|e| e.contains("play/atari"))),
                 "across={across}: {ended:?}"
             );
             assert!(
@@ -2459,7 +2584,7 @@ fn a_stop_once_a_fill_went_into_a_library_folder_since_moved_leaves_it_unfinishe
                 assert!(matches!(held, Error::Conflict(_)), "{held:?}");
             }
             match env.store.unregister_ingest_folder("in").unwrap_err() {
-                Error::Conflict(why) => assert!(why.contains("put the folder back"), "{why}"),
+                Error::Conflict(why) => assert!(why.contains("out of it is not finished"), "{why}"),
                 other => panic!("{other:?}"),
             }
         };

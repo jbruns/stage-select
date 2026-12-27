@@ -16,8 +16,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use stage_select_api::JobKind;
 use stage_select_api::calibration::CalibrationStale;
+use stage_select_api::{JobKind, JobState};
 pub use stage_select_engine::calibrate::Limits as CalibrationLimits;
 use stage_select_store::fetch::{Endpoints, Fetcher};
 use stage_select_store::romm::ScanTiming;
@@ -147,6 +147,11 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
                 job.kind.as_str(),
                 job.error.as_deref().unwrap_or_default()
             ),
+            Some(again) if job.kind == JobKind::Ingest => eprintln!(
+                "stage-select: ingest job {} was interrupted by a stop; queued again as job {} to finish moving the \
+                 plan's items",
+                job.id, again.id
+            ),
             Some(again) => eprintln!(
                 "stage-select: job {} was interrupted by a stop; queued again as job {}",
                 job.id, again.id
@@ -225,6 +230,26 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
             ),
         }
     }
+    let ingests = store.recover_ingest_plans()?;
+    for job in &ingests {
+        let plan = job.ingest_plan.unwrap_or_default();
+        match job.state {
+            JobState::Interrupted => eprintln!(
+                "stage-select: ingest plan {plan} was moving its items when the service stopped unexpectedly; queue \
+                 job {} again in the workbench to finish moving them",
+                job.id
+            ),
+            _ => eprintln!(
+                "stage-select: ingest plan {plan} hasn't moved all its items; job {} was queued to finish moving them",
+                job.id
+            ),
+        }
+    }
+    if ingests.iter().any(|j| j.queue_again) {
+        eprintln!(
+            "stage-select: no job starts until you queue an interrupted one again or let jobs run, in the workbench"
+        );
+    }
     for job in store.recover_repairs()? {
         eprintln!(
             "stage-select: repair {} was not finished; job {} was queued to finish it",
@@ -286,6 +311,9 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
     if last_stop == LastStop::Unexpected {
         for interruption in &recovered {
             notifier.job_changed(&interruption.job);
+        }
+        for job in ingests.iter().filter(|j| j.queue_again) {
+            notifier.job_changed(job);
         }
     }
     let mut jobs = jobs::Jobs::new(notifier, romm_scan_timing.unwrap_or_default());

@@ -1125,7 +1125,9 @@ becomes `interrupted`. What happens next depends on how the service stopped, whi
   to hold against its limit. No other job starts either, whether it waited or a schedule queues it, and scheduled
   fetches wait. Open the job in Activity and choose **Queue again**, which lets the other jobs run too, or choose
   **Let jobs run** at the top of any page. Through the API, `POST /jobs/{id}/requeue` and `POST /held-jobs/release` do
-  the same. A build or a kept files job needs a new plan instead. Restarting the service lets no job run.
+  the same. A build or a kept files job needs a new plan instead. Restarting the service lets no job run. An ingest
+  plan the stop cut off while it moved its items gets an ingest plan job to queue again too, and holds the other jobs
+  the same way.
 
 An audit records each file's read as soon as the file is finished, so the fresh job resumes after the last finished
 file: it reuses the reads the interrupted job made, and for an incremental audit or quick inventory any earlier ones too, but
@@ -2075,7 +2077,15 @@ The original is deleted only when the copy exactly matches a ROM of the DAT the 
 kept, never deleted except by a cleanup you approve. Before deleting, the original is set aside and read back again,
 and deleted only if it is still exactly what was copied. An original that changed meanwhile is left in the folder, or
 kept, and never deleted; the plan's outcome says which. Moves into kept files are always renames.
-A move cut off by a stop is finished when the service next starts, once the folder's root and marker check out.
+A move cut off by a stop is finished by an ingest plan job, never before the service serves. After a stop you asked
+for, the job is queued as the service starts and runs as other jobs do. After an unexpected stop it waits, as other
+jobs do: the plan says it's unfinished, and choosing **Queue again**, on the plan or on its job in Activity, finishes
+the move. The job finishes it once the folder's root and marker check out. If it can't, as while the folder's root
+isn't mounted, it fails and says why; once you've fixed that, choose **Queue again** the same way, or the service
+tries again when it next starts. If you cancel it, a move it began still finishes, and a move it hadn't begun is left
+as it is, even if a stop you asked for cuts the job off and the service queues another. An item the plan hadn't reached when the service stopped stays where it is, its outcome says so, and you
+plan it again. Until the plan finishes, no other plan of the folder can be approved and no repair fills a game from
+the folder.
 
 You can put a kept item back into the ingest folder by restoring it: pick it among the folder's kept files, review the
 plan and approve it. It goes back to where it was, by a rename that never replaces anything, and only while that name
