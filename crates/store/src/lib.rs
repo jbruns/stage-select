@@ -188,6 +188,8 @@ pub struct Store {
     permissions: permissions::Checked,
     /// Where what is read for no Job is counted: nowhere, unless a test says ([`Store::meter_outside_jobs`]).
     outside_jobs: Mutex<stage_select_engine::meter::Tally>,
+    /// The 7z unpacked once for the moves of the one original several Fill steps of a repair read, if any.
+    unpacked: Mutex<ingest::moves::UnpackSlot>,
 }
 
 // The seams let a caller make an entry read as another user's, so no optimized build, which every shipped binary is,
@@ -819,6 +821,7 @@ impl Store {
             free_space: std::sync::atomic::AtomicU64::new(u64::MAX),
             romm_syncs_waiting: std::sync::Arc::default(),
             outside_jobs: Mutex::default(),
+            unpacked: Mutex::default(),
         };
         store.meter.share_limits(store.ceilings.readers.clone());
         let settings = store.settings()?;

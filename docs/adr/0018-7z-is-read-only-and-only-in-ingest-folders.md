@@ -68,3 +68,20 @@ taking a permit, and once no Audit waits at the gate the put-off pass goes. Unti
 `createdvd` until ADR 0035's second stage, a chdman run takes its permit as the amendment above says, and the memory
 rule's chdman term is `archive_workers` × what the largest such run holds, not 145 MiB.
 
+
+## Amendment (2026-12-26): one decode of a 7z for every Fill step that reads it (#531)
+
+"Never cached; applying a plan decodes again" made a Game filled loose from one solid 7z cost a whole-archive hash and
+a decode of its block from the start up to its member for each of its ROMs, one move each: N ROMs cost N hashes and
+(N+1)/2 times the unpacked size decoded, several times one pass from about five ROMs and tens of times for a disc of
+many tracks (measured on #531).
+
+- Applying a plan still decodes again: nothing decoded at the scan is reused. Within one repair, the first move from a
+  7z that later Fill steps also read decodes each of its blocks once, in the same read that hashes the archive whole,
+  and writes every member into the store's tmp. Each later move from the same original, while it is still the file
+  the plan was made for, writes its member from there. The first move's hash is checked against the plan's as each
+  move's was, so every byte written still comes from a pass whose hash matched the plan.
+- Nothing decoded is held in memory: the members wait on disk, as a repack's already did, and are removed by the
+  last move from the archive, at the end of the repair, or by recovery after a kill. The store's tmp then needs room
+  for the archive's unpacked size while its moves run.
+- A move recovery resumes, or any move outside a repair, decodes the archive as before.

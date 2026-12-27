@@ -937,7 +937,8 @@ fn finish(source: Source) -> Result<(String, u64), String> {
         .map_err(|e| e.to_string())
 }
 
-/// The index of member `name` of `archive`.
+/// The index of member `name` of `archive`: its first entry in archive order, whatever its size. [`unpack`] keeps to
+/// the same rule, so that a member is the same entry whichever writes it.
 fn member_index(archive: &Archive, name: &str) -> Result<usize, String> {
     archive
         .files
@@ -980,11 +981,7 @@ pub fn repack(
         next: 0,
         staged: HashMap::new(),
         scratch,
-        spill: decoding
-            .read
-            .job()
-            .map(|job| job.tally(None))
-            .unwrap_or_default(),
+        spill: spill_tally(decoding),
     };
     turns.drain(&judged, &mut writer)?;
     let blocks: BTreeSet<usize> = wanted.iter().filter_map(|&i| judged.block_of(i)).collect();
@@ -1031,6 +1028,42 @@ pub fn repack(
 
 type ZipOut<'a> = Writer<BufWriter<Metered<'a, &'a File>>>;
 
+/// The tally a 7z's members in scratch are counted to, as they are written there and read back: their Job's alone, in
+/// no Root.
+fn spill_tally(decoding: &Decoding) -> Tally {
+    decoding
+        .read
+        .job()
+        .map(|job| job.tally(None))
+        .unwrap_or_default()
+}
+
+/// Writes member `i`, `entry`, decoded now from `member`, into a new file of `scratch` named for its index, read no
+/// further than its declared size, its bytes counted to `tally`. Returns the file's path.
+fn spill(
+    scratch: &Path,
+    i: usize,
+    entry: &ArchiveEntry,
+    member: &mut dyn Read,
+    tally: &Tally,
+) -> Result<PathBuf, String> {
+    let path = scratch.join(i.to_string());
+    let mut file = File::create_new(&path).map_err(|e| format!("{}: {e}", entry.name))?;
+    let copied = io::copy(
+        &mut member.take(entry.size.saturating_add(1)),
+        &mut Metered::new(&mut file, tally),
+    )
+    .map_err(|e| format!("{}: {e}", entry.name))?;
+    tally.file_written();
+    if copied != entry.size {
+        return Err(format!(
+            "{}: it expands to other than its archive says; it was not read further",
+            entry.name
+        ));
+    }
+    Ok(path)
+}
+
 /// Which of a repack's ROMs is written next, in TorrentZip's order, and the members waiting in scratch for theirs.
 struct Turns<'r> {
     order: &'r [&'r (&'r ExpectedRom, &'r str)],
@@ -1058,20 +1091,7 @@ impl Turns<'_> {
         if uses == 1 && self.wanted.get(self.next) == Some(&i) {
             self.write(entry.size, member, writer)?;
         } else {
-            let path = self.scratch.join(i.to_string());
-            let mut file = File::create_new(&path).map_err(|e| format!("{}: {e}", entry.name))?;
-            let copied = io::copy(
-                &mut member.take(entry.size.saturating_add(1)),
-                &mut Metered::new(&mut file, &self.spill),
-            )
-            .map_err(|e| format!("{}: {e}", entry.name))?;
-            self.spill.file_written();
-            if copied != entry.size {
-                return Err(format!(
-                    "{}: it expands to other than its archive says; it was not read further",
-                    entry.name
-                ));
-            }
+            let path = spill(self.scratch, i, entry, member, &self.spill)?;
             self.staged.insert(i, (path, uses));
         }
         self.drain(judged, writer)
@@ -1161,6 +1181,18 @@ pub fn write_loose(
     let copied = copied.ok_or_else(|| format!("{member}: it was not decoded"))?;
     let (copied, size) =
         copied.map_err(|why| stopped(&source, decoding).map_or(why, Judged::why))?;
+    finish_loose(rom, (copied, size), out, to)?;
+    finish(source)
+}
+
+/// Ends a loose file written through `out`: refused unless the `copied` bytes are its ROM's `size`, else flushed,
+/// synced and counted to `to` as one file written.
+fn finish_loose(
+    rom: &ExpectedRom,
+    (copied, size): (u64, u64),
+    out: BufWriter<Metered<&File>>,
+    to: &Tally,
+) -> Result<(), String> {
     if copied != size {
         return Err(wrong_size(rom, copied, size));
     }
@@ -1170,7 +1202,107 @@ pub fn write_loose(
         .into_inner();
     file.sync_all().map_err(|e| e.to_string())?;
     to.file_written();
-    finish(source)
+    Ok(())
+}
+
+/// A 7z decoded whole, once: its members waiting in scratch to be written loose, one ROM each, and the archive's
+/// SHA-256 and size, hashed in the same read that decoded them.
+#[derive(Debug)]
+pub struct Unpacked {
+    sha256: String,
+    size: u64,
+    /// Each member's file in scratch, by name: the first entry of the name in archive order, as [`member_index`] finds
+    /// it, whatever its size.
+    members: HashMap<String, PathBuf>,
+    /// Where the members' bytes are counted, written and read back: for the Job alone, in no Root.
+    spill: Tally,
+}
+
+/// Decodes every block of `source`, a 7z archive, once within `decoding`'s bounds, in the same read that hashes it
+/// whole, writing each member into `scratch`, an empty directory the caller made and removes, read no further than its
+/// declared size: of a name held more than once, only the entry [`member_index`] finds. One permit of the gate is held
+/// throughout, from before the header is read. Each member is then written loose by [`Unpacked::write_loose`] without
+/// reading the archive again.
+pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpacked, String> {
+    let _permit = decoding.gate.enter();
+    let _active = at_work(decoding);
+    let (judged, mut source) = open(source, decoding)?;
+    let spill_to = spill_tally(decoding);
+    let mut first: HashMap<&str, usize> = HashMap::new();
+    for (i, entry) in judged.archive.files.iter().enumerate() {
+        if !entry.is_directory {
+            first.entry(entry.name.as_str()).or_insert(i);
+        }
+    }
+    let taken = |i: usize, entry: &ArchiveEntry| first.get(entry.name.as_str()) == Some(&i);
+    let mut members = HashMap::new();
+    for (i, entry) in judged.archive.files.iter().enumerate() {
+        if !entry.is_directory && taken(i, entry) && judged.block_of(i).is_none() {
+            let path = spill(scratch, i, entry, &mut io::empty(), &spill_to)?;
+            members.insert(entry.name.clone(), path);
+        }
+    }
+    for b in 0..judged.archive.blocks.len() {
+        let mut failed = None;
+        decode_block(
+            &judged,
+            b,
+            &mut source,
+            decoding,
+            &mut |i, entry, member| {
+                if entry.is_directory || !taken(i, entry) {
+                    return Ok(true);
+                }
+                match spill(scratch, i, entry, member, &spill_to) {
+                    Ok(path) => {
+                        members.insert(entry.name.clone(), path);
+                        Ok(true)
+                    }
+                    Err(why) => {
+                        failed = Some(why);
+                        Ok(false)
+                    }
+                }
+            },
+        )
+        .map_err(Judged::why)?;
+        if let Some(why) = failed {
+            return Err(stopped(&source, decoding).map_or(why, Judged::why));
+        }
+    }
+    let (sha256, size) = finish(source)?;
+    Ok(Unpacked {
+        sha256,
+        size,
+        members,
+        spill: spill_to,
+    })
+}
+
+impl Unpacked {
+    /// Writes `rom` into `dest`, a new, empty file the caller created, as a loose file: its payload, member `member` of
+    /// the archive as it was unpacked. Returns the SHA-256 and size of the archive, hashed as it was unpacked. A
+    /// payload of the wrong size is refused; checksums are checked by [`crate::build::verify_loose`] afterwards.
+    pub fn write_loose(
+        &self,
+        dest: &File,
+        rom: &ExpectedRom,
+        member: &str,
+        to: &Tally,
+    ) -> Result<(String, u64), String> {
+        let path = self
+            .members
+            .get(member)
+            .ok_or_else(|| format!("{member}: it is not in the archive"))?;
+        let failed = |e: io::Error| format!("{}: {e}", rom.name);
+        let file = File::open(path).map_err(failed)?;
+        let len = file.metadata().map_err(failed)?.len();
+        let mut out = BufWriter::new(Metered::new(dest, to));
+        let (copied, size) = copy_sized(rom, len, Reading::new(file, &self.spill), &mut out)?;
+        self.spill.file_read();
+        finish_loose(rom, (copied, size), out, to)?;
+        Ok((self.sha256.clone(), self.size))
+    }
 }
 
 #[cfg(test)]
