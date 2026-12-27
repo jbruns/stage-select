@@ -15,7 +15,7 @@ use crate::Result;
 
 /// The maker's revision: raised whenever what it makes, or refuses, changes, so that no verdict an earlier one
 /// recorded is read.
-const MAKER_REVISION: u32 = 1;
+const MAKER_REVISION: u32 = 2;
 
 /// The key of the verdict on the disc whose ROMs are `roms`: the maker's revision, and each ROM's name, size and
 /// checksums.

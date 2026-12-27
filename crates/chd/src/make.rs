@@ -79,7 +79,7 @@ impl Disc {
     /// The files it is read from, in order, by their names in the cue sheet: a DVD's one image has none.
     pub fn files(&self) -> Vec<&str> {
         match self {
-            Disc::Cd(sheet) => sheet.tracks.iter().map(|t| t.file.as_str()).collect(),
+            Disc::Cd(sheet) => sheet.files(),
             Disc::Dvd { .. } => Vec::new(),
         }
     }
@@ -225,7 +225,8 @@ struct Given {
     from: Option<u32>,
     pregap: u32,
     stored: bool,
-    /// Whether it has a PREGAP line, and the first way its indexes and pregap depart from Redump's order, which a
+    /// Whether it has a PREGAP line that changes chdman's reading (one of no length before any index doesn't), and
+    /// the first way its indexes and pregap depart from Redump's order, which a
     /// GD-ROM's layout has no oracle test for.
     pregap_line: bool,
     unusual: Option<&'static str>,
@@ -234,6 +235,11 @@ struct Given {
 }
 
 impl Sheet {
+    /// The file each of its tracks is read from, in order, by its name in the cue sheet.
+    pub fn files(&self) -> Vec<&str> {
+        self.tracks.iter().map(|t| t.file.as_str()).collect()
+    }
+
     /// The layout of the cue sheet `cue`, whose files' sizes `size_of` gives by name: what chdman's `createcd` would
     /// make of it, or why it isn't made. Only a layout the oracle tests cover is made; the reason given for any other
     /// says what it asks for.
@@ -470,13 +476,13 @@ impl Sheet {
                     let at = frames_of(&line.word(), line_text)?;
                     ended(&line)?;
                     let track = given.last_mut().expect("checked above");
-                    let first =
+                    let opens_track =
                         !track.pregap_line && track.index00.is_none() && track.index01.is_none();
                     // A pregap of none before any index sets what chdman's track starts with: nothing changes.
-                    if first && at == 0 {
+                    if opens_track && at == 0 {
                         continue;
                     }
-                    if !first {
+                    if !opens_track {
                         track.unusual = track
                             .unusual
                             .or(Some("a PREGAP after an INDEX or another PREGAP"));

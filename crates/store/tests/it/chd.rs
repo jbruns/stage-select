@@ -1750,12 +1750,17 @@ fn a_disc_whose_chd_cant_be_made_keeps_every_disc_of_its_release_torrentzip() {
     let env = Env::new();
     let (folder, selection) = env.folder(&SPLIT);
     let plan = env.plan(&folder, selection);
+    // As the folder lays out a release of several discs, in a folder named for its playlist, the CHD it would be.
     let mut targets: Vec<(&str, bool)> = plan
         .content
         .items
         .iter()
         .map(|i| (i.target.as_str(), i.chd))
         .collect();
+    assert!(
+        !targets.iter().any(|(t, _)| t.contains(".m3u")),
+        "no playlist lists only the disc left: {targets:?}"
+    );
     targets.sort();
     assert_eq!(
         targets,
@@ -1792,6 +1797,7 @@ fn a_disc_whose_chd_cant_be_made_keeps_every_disc_of_its_release_torrentzip() {
         built,
         ["Split (USA) (Disc 1).zip", "Split (USA) (Disc 2).zip"]
     );
+    assert!(!env.dir().join("Split (USA).m3u").exists());
     let check = env.check(&folder);
     assert!(check.drift.is_empty(), "{check:?}");
     let replan = env.plan(&folder, selection);

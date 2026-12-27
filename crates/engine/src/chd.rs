@@ -208,7 +208,7 @@ fn cue_tracks(cue: &[u8]) -> Result<Vec<String>, String> {
     Ok(files.into_iter().map(|(name, _)| name).collect())
 }
 
-/// The DAT's ROM for each track the cue sheet names, `names` as [`cue_tracks`] gives them, in its order: only when the
+/// The DAT's ROM for each track the cue sheet names, `names` as the maker or [`cue_tracks`] reads them, in its order: only when the
 /// sheet names each of the DAT's `.bin` files exactly once, and nothing else. A track named twice could stand in for
 /// one never named, which extraction would then never check.
 pub fn cue_matches<'a>(
@@ -300,11 +300,7 @@ fn maker_sheet(cue: &[u8], roms: &[ExpectedRom]) -> Result<stage_select_chd::mak
 
 /// The file each track of `sheet` is read from, in order.
 fn sheet_files(sheet: &stage_select_chd::make::Sheet) -> Vec<String> {
-    stage_select_chd::make::Disc::Cd(sheet.clone())
-        .files()
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+    sheet.files().into_iter().map(str::to_owned).collect()
 }
 
 /// The DAT's ROM for each track of the cue sheet `cue`, in order, as chdman reads the sheet: by the maker's reading
