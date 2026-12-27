@@ -7,12 +7,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rusqlite::Connection;
-use stage_select_api::report::{EvidenceLevel, Finding};
+use stage_select_api::report::{EvidenceLevel, Finding, RomRef};
 use stage_select_engine::dat::{Dat, DumpStatus, Rom};
-use stage_select_engine::entry_name;
 use stage_select_engine::matched::{
     Holding, Payload, holds_under, matched, name_held_under, roms_named, roms_under,
 };
+use stage_select_engine::{entry_name, named_chd};
 
 use crate::Result;
 use crate::audits::{
@@ -102,6 +102,18 @@ impl<'d> Wanted<'d> {
         }
     }
 
+    /// Each wanted Disk among `roms`, what a CHD's Entry Counts Towards, by its index.
+    fn disks_counted(&self, roms: &[RomRef]) -> Vec<usize> {
+        let dat = self.dat;
+        let mut found: Vec<usize> = (roms.iter())
+            .flat_map(|c| roms_named(dat, &c.game, &c.name))
+            .filter(|r| dat.roms[*r].disk && self.roms.contains(r))
+            .collect();
+        found.sort_unstable();
+        found.dedup();
+        found
+    }
+
     /// Whether an Entry that holds ROMs under `name` alone, or any, whose payload is `payload`, holds one of these.
     fn holds(&self, name: Option<&str>, payload: &Payload) -> bool {
         let keys = match payload {
@@ -169,6 +181,10 @@ pub(super) struct Candidates {
     what: Vec<What>,
     /// Each of `what` by its payload.
     by_payload: Holding<usize>,
+    /// For each wanted Disk, by its index, the candidates whose CHD the Audit counted it present by, under any name, in
+    /// the Audit's order: a source beside those found by the Disk's name and SHA-1, so that a Build finds every CHD the
+    /// Audit counts for a Disk (#539).
+    counted: HashMap<usize, Vec<usize>>,
     files: HashMap<Arc<str>, File>,
 }
 
@@ -187,6 +203,8 @@ impl Candidates {
         let mut kinds: HashMap<(Payload, Option<Box<str>>), usize> = HashMap::new();
         // The read of the last file an Entry listing no ROM was in.
         let mut last: Option<(String, StampedReads)> = None;
+        // Whether a `.chd` file is read as a Disk, asked of the DAT once: the answer walks every ROM of it.
+        let lists_disks = dat.has_disks();
         let mut entries = c.prepare(&format!(
             "SELECT {ENTRY_COLUMNS} FROM audit_entries WHERE audit_id = ?1 ORDER BY seq"
         ))?;
@@ -196,10 +214,20 @@ impl Candidates {
             if !matched(finding) {
                 continue;
             }
-            // Most are passed over by their names alone, unread.
+            // Most are passed over by their names alone, unread. A CHD that Counts Towards anything isn't: it may
+            // Count Towards a Disk under another name.
             let path = row.get_ref(0)?.as_str().map_err(corrupt)?;
             let member = row.get_ref(1)?.as_str_or_null().map_err(corrupt)?;
-            if finding == Finding::Matched && !wanted.names.contains(entry_name(path, member)) {
+            let counting_chd = || -> Result<bool> {
+                Ok(lists_disks
+                    && member.is_none()
+                    && named_chd(path)
+                    && row.get_ref(3)?.as_str().map_err(corrupt)? != "[]")
+            };
+            if finding == Finding::Matched
+                && !wanted.names.contains(entry_name(path, member))
+                && !counting_chd()?
+            {
                 continue;
             }
             let entry = entry_from_row(row)?;
@@ -217,7 +245,12 @@ impl Candidates {
                 continue;
             };
             let name = name_held_under(finding, &entry.path, entry.member.as_deref());
-            if !wanted.holds(name, &payload) {
+            // A CHD holds each wanted Disk the Audit counted it for, under any name (ADR 0025).
+            let disks: Vec<usize> = match payload {
+                Payload::Disk { .. } => wanted.disks_counted(&entry.roms),
+                _ => Vec::new(),
+            };
+            if disks.is_empty() && !wanted.holds(name, &payload) {
                 continue;
             }
             let name: Option<Box<str>> = name.map(Into::into);
@@ -250,6 +283,9 @@ impl Candidates {
             match held.read() {
                 true => out.what[what].read.push(n),
                 false => out.what[what].claimed.push(n),
+            }
+            for r in disks {
+                out.counted.entry(r).or_default().push(n);
             }
             out.files.entry(path).or_default().held.push(n);
             out.held.push(held);
@@ -289,14 +325,24 @@ impl Candidates {
         &self.held[n]
     }
 
-    /// The candidates whose payload the Audit read that hold `rom`.
-    pub fn holding<'s>(&'s self, rom: &'s Rom) -> impl Iterator<Item = usize> + 's {
-        (self.by_payload.of(rom)).flat_map(|&what| self.what[what].read.iter().copied())
+    /// The candidates whose payload the Audit read that hold ROM `r` of `dat`: by its name and payload, or, for a
+    /// Disk, a CHD the Audit counted it present by, under any name.
+    pub fn holding<'s>(&'s self, dat: &'s Dat, r: usize) -> impl Iterator<Item = usize> + 's {
+        let by_payload = self.by_payload.of(&dat.roms[r]);
+        let by_payload = by_payload.flat_map(|&what| self.what[what].read.iter().copied());
+        by_payload.chain(self.counted_for(r).filter(|&n| self.held[n].read()))
     }
 
-    /// Whether a candidate whose payload the Audit didn't read is claimed to hold `rom`.
-    pub fn claimed(&self, rom: &Rom) -> bool {
-        (self.by_payload.of(rom)).any(|&what| !self.what[what].claimed.is_empty())
+    /// Whether a candidate whose payload the Audit didn't read is claimed to hold ROM `r` of `dat`, as
+    /// [`Candidates::holding`] finds one.
+    pub fn claimed(&self, dat: &Dat, r: usize) -> bool {
+        (self.by_payload.of(&dat.roms[r])).any(|&what| !self.what[what].claimed.is_empty())
+            || self.counted_for(r).any(|n| !self.held[n].read())
+    }
+
+    /// The candidates whose CHD the Audit counted Disk `r` present by.
+    fn counted_for(&self, r: usize) -> impl Iterator<Item = usize> + '_ {
+        self.counted.get(&r).into_iter().flatten().copied()
     }
 
     /// Whether `held` holds `rom`.
@@ -340,6 +386,9 @@ impl Candidates {
                 let what = &mut self.what[self.held[n].what];
                 what.read.retain(|&held| held != n);
                 what.claimed.retain(|&held| held != n);
+                for held in self.counted.values_mut() {
+                    held.retain(|&held| held != n);
+                }
             }
         }
     }
