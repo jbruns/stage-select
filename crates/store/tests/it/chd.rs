@@ -2927,7 +2927,7 @@ fn refused_chds_lost_for_zips(
     games: &[&str],
     refused: &str,
     lost: &[&str],
-) -> LibraryFolder {
+) -> (LibraryFolder, i64) {
     let (folder, selection) = env.folder(games);
     assert_eq!(
         env.build(&env.plan(&folder, selection)).state,
@@ -2957,7 +2957,7 @@ fn refused_chds_lost_for_zips(
     for chd in lost {
         std::fs::remove_file(env.dir().join(chd)).unwrap();
     }
-    folder
+    (folder, with_atlas)
 }
 
 /// Once a kept CHD of a refused disc is lost, a check offers the TorrentZip at its fallback name as the selected
@@ -2965,17 +2965,22 @@ fn refused_chds_lost_for_zips(
 #[test]
 fn a_check_and_a_cleanup_take_a_lost_refused_chds_torrentzip_as_the_plan_does() {
     let env = Env::new();
-    let folder = refused_chds_lost_for_zips(&env, &[CD], CD, &["Orbit (USA).chd"]);
-    adopts_zips(&env, &folder, &[CD]);
+    let (folder, selection) = refused_chds_lost_for_zips(&env, &[CD], CD, &["Orbit (USA).chd"]);
+    adopts_zips(&env, &folder, selection, &[CD]);
 
     let env = Env::new();
-    let folder = refused_chds_lost_for_zips(&env, &SAGA, "Disc 2", &[SAGA_CHDS[1]]);
-    adopts_zips(&env, &folder, &SAGA);
+    let (folder, selection) = refused_chds_lost_for_zips(&env, &SAGA, "Disc 2", &[SAGA_CHDS[1]]);
+    adopts_zips(&env, &folder, selection, &SAGA);
 }
 
-/// A check of `folder` offers the TorrentZip of each of `games` as its selected game's, and a cleanup adopts them.
-fn adopts_zips(env: &Env, folder: &LibraryFolder, games: &[&str]) {
+/// The plan of `selection` into `folder` lays out each of `games` as TorrentZip; a check offers each TorrentZip there
+/// as its selected game's, and a cleanup adopts them, after which the plan has nothing to build for them.
+fn adopts_zips(env: &Env, folder: &LibraryFolder, selection: i64, games: &[&str]) {
     let zips: Vec<String> = games.iter().map(|g| format!("{g}.zip")).collect();
+    let plan = env.plan(folder, selection);
+    for (game, zip) in games.iter().zip(&zips) {
+        assert_eq!(target_of(&plan, game), (zip.clone(), false));
+    }
     let check = env.check(folder);
     for zip in &zips {
         let drift = check.drift.iter().find(|d| d.name == *zip);
@@ -2996,6 +3001,19 @@ fn adopts_zips(env: &Env, folder: &LibraryFolder, games: &[&str]) {
     assert!(cleanup.approvable(), "{:?}", cleanup.content);
     let job = env.build(&cleanup);
     assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    let again = env.plan(folder, selection);
+    for game in games {
+        let item = again
+            .content
+            .items
+            .iter()
+            .find(|i| i.game == *game)
+            .unwrap();
+        assert!(
+            item.kind == stage_select_api::build::ItemKind::Unchanged && !item.chd,
+            "{item:?}"
+        );
+    }
 }
 
 /// A disc placed as CHD, under single copy, stays a CHD where it is placed once the maker refuses its cue sheet, while
