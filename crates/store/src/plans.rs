@@ -241,6 +241,9 @@ struct Inputs {
     storage: Storage,
     /// What it says for its Source Set: the format a Placed Game goes back to its folder in.
     set_storage: Storage,
+    /// The games the storage policy stores as CHD that stay TorrentZip, as the maker refuses their cue sheets, with
+    /// why.
+    refused: HashMap<String, String>,
     /// The originals conversions recorded before they put their converted files in place: by name, the name each
     /// was converted to, and the original's identity.
     originals: HashSet<(String, String, Identity)>,
@@ -444,6 +447,7 @@ fn load(
         left_out,
         storage,
         set_storage,
+        refused: HashMap::new(),
         additions,
         sbi: None,
         unrecovered,
@@ -769,6 +773,7 @@ fn check_folder(
                     selected: &inputs.selected,
                     dat,
                     storage: inputs.storage,
+                    refused: &inputs.refused,
                     sbi: inputs.sbi.as_ref(),
                     cached: &inputs.cached,
                     acks: &inputs.acks,
@@ -1703,7 +1708,7 @@ fn compute(
     };
     let retained = retained(inputs, &items, check.as_ref());
     let places_nothing = place::places_nothing(roots, inputs, &items);
-    let mut notes = storage_notes(inputs.storage, dat, &items);
+    let mut notes = storage_notes(inputs.storage, dat, &inputs.refused, &items);
     notes.extend(placing);
     Planned {
         content: PlanContent {
@@ -1793,7 +1798,7 @@ fn plan_items(
     let arcade = dat.is_arcade();
     let laid = match arcade {
         true => BTreeMap::new(),
-        false => laid_out(inputs.storage, dat),
+        false => laid_out(inputs.storage, dat, &inputs.refused),
     };
     let mut contained: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut disks: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -3247,13 +3252,43 @@ fn conversions(
     }
 }
 
-/// How the storage policy stores each game of `dat`, as [`lay_out`] decides.
-pub(crate) fn laid_out(storage: Storage, dat: &Dat) -> BTreeMap<String, Laid> {
+/// How the storage policy stores each game of `dat`, as [`lay_out`] decides, but each of `refused`, a disc whose cue
+/// sheet the maker refuses, kept TorrentZip.
+pub(crate) fn laid_out(
+    storage: Storage,
+    dat: &Dat,
+    refused: &HashMap<String, String>,
+) -> BTreeMap<String, Laid> {
+    let mut laid = policy_laid_out(storage, dat);
+    crate::cue_verdicts::keep_refused(&mut laid, refused);
+    laid
+}
+
+/// How the storage policy stores each game of `dat`, as [`lay_out`] decides, whatever the maker says of its discs.
+pub(crate) fn policy_laid_out(storage: Storage, dat: &Dat) -> BTreeMap<String, Laid> {
     let mut roms: Vec<Vec<(&str, u64)>> = vec![Vec::new(); dat.games.len()];
     for rom in &dat.roms {
         roms[rom.game].push((&rom.name, rom.size));
     }
     lay_out(storage, dat.games.iter().map(String::as_str).zip(roms))
+}
+
+/// The games of `dat` the storage policy `storage` stores as CHD that stay TorrentZip, by the verdicts recorded, with
+/// why.
+pub(crate) fn refused_games(
+    c: &Connection,
+    storage: Storage,
+    dat: &Dat,
+) -> Result<HashMap<String, String>> {
+    if dat.is_arcade() || storage.format != StorageFormat::Chd {
+        return Ok(HashMap::new());
+    }
+    let known = crate::cue_verdicts::verdicts(c)?;
+    Ok(crate::cue_verdicts::refused(
+        &policy_laid_out(storage, dat),
+        &known,
+        |game| roms_of(dat, game),
+    ))
 }
 
 /// The ROMs the DAT lists for `game`, in DAT order.
@@ -3385,6 +3420,7 @@ impl LaidFile {
 pub(crate) fn laid_files<'a>(
     storage: Storage,
     dat: &Dat,
+    refused: &HashMap<String, String>,
     sbi: Option<&crate::sbi_packs::SbiPack>,
     titles: impl IntoIterator<Item = &'a str>,
 ) -> HashMap<String, LaidFile> {
@@ -3392,7 +3428,7 @@ pub(crate) fn laid_files<'a>(
     if dat.is_arcade() {
         return HashMap::new();
     }
-    let laid = laid_out(storage, dat);
+    let laid = laid_out(storage, dat, refused);
     let titles: BTreeSet<&str> = titles.into_iter().collect();
     let mut out = HashMap::new();
     for title in &titles {
@@ -3443,7 +3479,12 @@ pub(crate) fn laid_files<'a>(
 }
 
 /// Why games the storage policy would store loose or as CHD stay TorrentZip, with how many each reason covers.
-fn storage_notes(storage: Storage, dat: Option<&Dat>, items: &[PlanItem]) -> Vec<String> {
+fn storage_notes(
+    storage: Storage,
+    dat: Option<&Dat>,
+    refused: &HashMap<String, String>,
+    items: &[PlanItem],
+) -> Vec<String> {
     // An Arcade DAT's Games are self-contained ZIPs, whatever the storage policy says (ADR 0026).
     if dat.is_some_and(Dat::is_arcade) {
         return match storage.format {
@@ -3455,7 +3496,15 @@ fn storage_notes(storage: Storage, dat: Option<&Dat>, items: &[PlanItem]) -> Vec
             ],
         };
     }
-    let laid = dat.map(|d| laid_out(storage, d)).unwrap_or_default();
+    let laid = dat
+        .map(|d| laid_out(storage, d, refused))
+        .unwrap_or_default();
+    let mut kept: BTreeMap<&str, &str> = BTreeMap::new();
+    for item in items.iter().filter(|i| !i.chd && i.addition_of().is_none()) {
+        if let Some(why) = refused.get(&item.game) {
+            kept.insert(&item.game, why);
+        }
+    }
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     for item in items
         .iter()
@@ -3482,6 +3531,10 @@ fn storage_notes(storage: Storage, dat: Option<&Dat>, items: &[PlanItem]) -> Vec
             1 => format!("1 game is not stored {stored}: {why}"),
             n => format!("{n} games are not stored {stored}, each because {why}"),
         })
+        .chain(
+            kept.into_iter()
+                .map(|(game, why)| crate::cue_verdicts::note(game, why)),
+        )
         .collect()
 }
 
@@ -3726,6 +3779,81 @@ impl Store {
         })
     }
 
+    /// The selected games the storage policy stores as CHD that stay TorrentZip, as the maker refuses their cue
+    /// sheets, with why. A cue sheet with no verdict yet is read from where the Audit found it in the Source Set,
+    /// checked against the DAT, and judged by [`stage_select_engine::chd::cue_refusal`], what its Build asks; the verdict is recorded for
+    /// every later plan and check. One that can't be read now has none, and its game is laid out as the policy says:
+    /// its Build reads it again, and fails, saying why, if it can't.
+    fn judge_cues(&self, inputs: &Inputs, dat: &Dat) -> Result<HashMap<String, String>> {
+        if dat.is_arcade() || inputs.storage.format != StorageFormat::Chd {
+            return Ok(HashMap::new());
+        }
+        let laid = policy_laid_out(inputs.storage, dat);
+        let known = self.read(crate::cue_verdicts::verdicts)?;
+        let mut set_dir = None;
+        let mut found = Vec::new();
+        let titles =
+            (inputs.selection.groups.iter()).flat_map(|g| g.kept.iter().map(|w| w.title.as_str()));
+        for title in titles.collect::<BTreeSet<_>>() {
+            if laid
+                .get(title)
+                .is_none_or(|l| l.format != StorageFormat::Chd)
+            {
+                continue;
+            }
+            let roms = roms_of(dat, title);
+            let Some(cue) = crate::cue_verdicts::cue_of(&roms) else {
+                continue;
+            };
+            let key = crate::cue_verdicts::key(&roms);
+            if known.contains_key(&key) {
+                continue;
+            }
+            let Some(r) = dat.game_index(title).and_then(|g| {
+                (dat.roms.iter().enumerate())
+                    .position(|(_, rom)| rom.game == g && rom.name == cue.name)
+            }) else {
+                continue;
+            };
+            let Some(held) = inputs
+                .candidates
+                .holding(dat, r)
+                .next()
+                .map(|n| inputs.candidates.held(n))
+            else {
+                continue;
+            };
+            if stage_select_api::storage::split_placed(&held.path).is_some() {
+                continue;
+            }
+            let dir = match set_dir
+                .get_or_insert_with(|| self.set_folder_dir(inputs.folder.source_set_id))
+            {
+                Ok(Ok(dir)) => dir,
+                _ => continue,
+            };
+            let Ok(file) = open_in(dir, &held.path) else {
+                continue;
+            };
+            let Ok(bytes) = stage_select_engine::build::read_rom(
+                &file,
+                held.member.as_deref(),
+                cue,
+                stage_select_engine::chd::CUE_MAX,
+            ) else {
+                continue;
+            };
+            found.push((
+                key,
+                stage_select_engine::chd::cue_refusal(&bytes, &roms).err(),
+            ));
+        }
+        if !found.is_empty() {
+            self.write(|tx| crate::cue_verdicts::record(tx, &found))?;
+        }
+        self.read(|c| refused_games(c, inputs.storage, dat))
+    }
+
     /// Computes what building `selection` into the Library Folder would do, with your `choices`.
     pub(super) fn compute_plan(
         &self,
@@ -3784,6 +3912,9 @@ impl Store {
                     return Err(Error::Refused(why));
                 }
             }
+        }
+        if let Some(dat) = &dat {
+            inputs.refused = self.judge_cues(&inputs, dat)?;
         }
         let reread = self.reread_placed_sources(roots, &mut inputs, dat.as_ref(), meter)?;
         let mut planned = compute(roots, &inputs, dat.as_ref(), meter);
@@ -4192,6 +4323,18 @@ impl Store {
             job_by_id(tx, job)
         })
     }
+}
+
+/// Opens the file at `path`, relative to the folder `dir`, without following a link.
+fn open_in(dir: &FolderDir, path: &str) -> std::io::Result<std::fs::File> {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    let name = parts.pop().unwrap_or_default();
+    let mut held: Option<FolderDir> = None;
+    for part in parts {
+        let sub = held.as_ref().unwrap_or(dir).sub(part)?;
+        held = Some(sub);
+    }
+    held.as_ref().unwrap_or(dir).open_file(name)
 }
 
 #[cfg(test)]

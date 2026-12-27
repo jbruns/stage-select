@@ -343,10 +343,8 @@ fn stage_chd(
         verify_loose(dest, rom, &work.scratch).map_err(Failure::Item)?;
         if rom.name.to_ascii_lowercase().ends_with(".cue") {
             let read = chd::read_cue(dest).map_err(Failure::Item)?;
-            // Before the CHD is made of it: each track it names is then checked once extracted.
-            chd::cue_tracks(&read)
-                .and_then(|names| chd::cue_matches(&names, &item.roms).map(|_| ()))
-                .map_err(Failure::Item)?;
+            // Before the CHD is made of it, as its plan asked: each track it names is then checked once extracted.
+            chd::cue_refusal(&read, &item.roms).map_err(Failure::Item)?;
             cue = Some(read);
         }
     }
@@ -364,6 +362,21 @@ fn stage_chd(
     // within their Ceiling at the pace's share (ADR 0013): one waited for, and as many more as nobody is using, taken
     // as it is begun, after its inputs are written and checked, so that a pace changed meanwhile reaches it. One
     // already being made keeps its threads.
+    // A large CHD, whose index of hunks it has made grows past what any CD's or GD-ROM's does, first waits its turn
+    // among the large CHDs in the making across every Job, holding no hash-worker permit meanwhile, so that a turn
+    // waited for never keeps a permit from anyone else; a cancel ends the wait. It takes no permit of the archive gate.
+    let turns = work
+        .store
+        .large_chds()
+        .map_err(|e| Failure::Item(e.to_string()))?;
+    let large = if chd::hunks_of(kind, &item.roms) > work.store.large_chd_hunks() {
+        let Some(turn) = turns.enter_unless(cancelled) else {
+            return Err(Failure::Cancelled);
+        };
+        Some(turn)
+    } else {
+        None
+    };
     let pool = work
         .store
         .hash_workers()
@@ -378,7 +391,7 @@ fn stage_chd(
     let out = dir.join("out.chd");
     work.store.fault_point(Fault::ChdMaking(seq, threads.get()));
     let made = chd::make(&input, main, kind, &out, threads, &work.scratch, cancelled);
-    drop((lent, permit));
+    drop((lent, permit, large));
     made.map_err(stop)?;
     // The ROMs read are no longer needed once the CHD holds them: what it gives back is checked against the DAT.
     std::fs::remove_dir_all(&input)

@@ -74,6 +74,15 @@ pub const MAX_ARCHIVE_WORKERS: u64 = 64;
 pub const MAX_MIB_PER_S: u64 = 1 << 20;
 /// How many 7z archives decode at once unless the Operator says otherwise.
 pub const DEFAULT_ARCHIVE_WORKERS: u64 = 2;
+/// The most large CHDs that may be in the making at once.
+pub const MAX_LARGE_CHDS: u64 = 16;
+/// How many large CHDs are in the making at once, across every Job, unless the Operator says otherwise.
+pub const DEFAULT_LARGE_CHDS: u64 = 1;
+/// A CHD of more hunks than this is a large one (`docs/memory.md`): only a DVD of more than 1 GiB, whose index of
+/// hunks outgrows every other cost of making it. A CD, a GD-ROM or a smaller DVD never waits for a turn.
+pub const LARGE_CHD_HUNKS: u64 = 262_144;
+/// The most making one large CHD holds, in MiB: a dual-layer DVD's (`docs/memory.md`).
+pub const LARGE_CHD_MIB: u64 = 229;
 
 /// Where a Ceiling's value comes from: the first of these that has one (ADR 0022).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -85,7 +94,7 @@ pub enum CeilingSource {
     Calibration,
     /// The CPUs the Service can use.
     Cpus,
-    /// A fixed default: archive workers, which aren't measured.
+    /// A fixed default: archive workers and large CHDs, which aren't measured.
     Default,
 }
 
@@ -117,6 +126,8 @@ pub struct HostCeilings {
     pub readers: Ceiling,
     /// 7z archives decoded at once.
     pub archive_workers: Ceiling,
+    /// Large CHDs in the making at once, across every Job.
+    pub large_chds: Ceiling,
 }
 
 /// The Ceilings of one Root, shared by every Job reading or writing it.
@@ -146,6 +157,8 @@ pub struct HostOverrides {
     pub readers: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_workers: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large_chds: Option<u64>,
 }
 
 /// The Operator's own Ceilings for one Root, kept with the Root.
@@ -193,6 +206,8 @@ pub struct HostCeilingsUpdate {
     pub readers: CeilingInput,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_workers: CeilingInput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub large_chds: CeilingInput,
 }
 
 /// A change to one Root's Ceilings.

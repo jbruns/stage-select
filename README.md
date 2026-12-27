@@ -699,7 +699,7 @@ a backup of the store keeps it too.
 | Setting | What it does | Default |
 | --- | --- | --- |
 | Job pace | the share of each ceiling jobs use: gentle, default or unthrottled; see "Jobs" | default |
-| Ceilings | under "Adjust ceilings", your own value for each ceiling of the host and of each root, each a whole number of at least 1: jobs at once, hash workers and readers at most 1,024, archive workers (7z) at most 64, and read and write rates at most 1,048,576 MiB/s; see "Jobs" | none: calibration, then the CPU count; 2 archive workers |
+| Ceilings | under "Adjust ceilings", your own value for each ceiling of the host and of each root, each a whole number of at least 1: jobs at once, hash workers and readers at most 1,024, archive workers (7z) at most 64, large CHDs at once at most 16, and read and write rates at most 1,048,576 MiB/s; see "Jobs" | none: calibration, then the CPU count; 2 archive workers; 1 large CHD at once |
 | 7z archives | the largest dictionary a 7z in an ingest folder may need, from 1 to 4,096 MiB, shown with the memory it may cost; see "Ingest folders" and "Memory" | 128 MiB |
 | Retention | full audits and full selections each source set keeps, from 1 to 10,000 | 20 each |
 | Path templates | the paths registration proposes for a source set and a library folder; see "Path templates" | `{provider}/{dat}`, `{platform}` |
@@ -1135,8 +1135,9 @@ recorded; a resumed quick inventory takes them again.
 Ceilings are the most work the service does at once, shared by every job running at the same time, not given to each:
 
 - **The host's:** `concurrent`, the most jobs that run at once; `hashers`, one pool of hash workers every job's
-  checksums share; `readers`, the payload readers of each root that has none of its own; and `archive_workers`, the
-  most 7z archives decoded at once (see "Memory").
+  checksums share; `readers`, the payload readers of each root that has none of its own; `archive_workers`, the
+  most 7z archives decoded at once; and `large_chds`, the most large CHDs, of DVD images over 1 GiB, made at once
+  across every build (see "Memory").
 - **Each root's:** `readers`, the payload readers, which also decompress ZIP members, shared by every job reading that
   root; `read_mib_per_s` and `write_mib_per_s`, the most it reads and writes each second, in MiB. Roots on one
   storage pool, such as folders of one disk or one ZFS pool, add up: their ceilings together are what the pool sees.
@@ -1148,7 +1149,7 @@ Each ceiling's value comes from the first of these that has one:
 2. **The calibration:** the host's knee for `hashers`, each root's knee for its `readers`, and the throughput at that
    knee for its `read_mib_per_s`; see "Calibration".
 3. **The CPU count** the service can use, for `concurrent`, `hashers` and `readers`. `archive_workers` defaults to 2,
-   and the byte rates have no limit until something sets them.
+   `large_chds` to 1, and the byte rates have no limit until something sets them.
 
 "Adjust ceilings" lists each one with what the pace makes of it, the ceiling, where it comes from, and what the
 calibration measured and whether that is stale. "Use measured values" clears yours where the calibration measured
@@ -1208,12 +1209,12 @@ changed anything for. What a cancelled job still does to finish or roll back wha
 before: a file a build already put in place, a repair's steps for a game it already changed, and an addition it
 started. A cancel never lets bytes past a cap, nor leaves the next jobs to wait for them.
 
-A 7z or a chdman run waiting its turn among the `archive_workers` stops waiting as soon as you cancel its job, so the
-job ends without waiting for another to finish. For a repair, the file it was for isn't written and the 7z stays where
+A 7z waiting its turn among the `archive_workers`, or a large CHD among the `large_chds`, stops waiting as soon as you
+cancel its job, so the job ends without waiting for another to finish. For a repair, the file it was for isn't written and the 7z stays where
 it was; the repair leaves the rest of that game alone too, unless it had already changed something for it, when it
 finishes the rest of that game as planned. For an
-additions job, the addition fails and the 7z stays where it was. Either job then ends as cancelled. For a build,
-chdman never runs: nothing is written for the disc, and it stays to be built.
+additions job, the addition fails and the 7z stays where it was. Either job then ends as cancelled. For a build, the
+CHD is never begun: nothing is written for the disc, and it stays to be built.
 
 Every job that reads a root shares that root's readers, whatever the job: an audit, a build, an ingest, a repair or a
 check each takes one reader for each file it reads, and a copy takes one of the root it reads from.
@@ -1569,12 +1570,14 @@ its CHD's size while it runs: it writes the tracks, makes the CHD, reads it back
 into place. It removes that work when the item ends or you cancel; a cancel stops the CHD being made before its next
 hunk. A build makes a CD's CHD only from a cue sheet whose layout has been checked against chdman's, so that the CHD
 is the one chdman would make: tracks of `MODE1/2352`, `MODE1_RAW`, `MODE2/2352`, `MODE2_RAW`, `CDI/2352` and `AUDIO`,
-each in a `BINARY` file of its own, with their `INDEX`, `PREGAP` and `POSTGAP` lines, CD-Extra sessions, and a GD-ROM's
-single- and high-density areas as Redump writes them. A disc whose cue sheet uses anything else (cooked sectors such
+each in a `BINARY` file of its own, with their `INDEX`, `PREGAP` and `POSTGAP` lines in any order, CD-Extra sessions, and a GD-ROM's
+single- and high-density areas as Redump writes them. Like chdman, it passes over a line whose command isn't in upper
+case. A disc whose cue sheet uses anything else (cooked sectors such
 as `MODE1/2048` or `MODE2/2336`, subchannel data, a `MOTOROLA` or `WAVE` file, several tracks in one file, or a GD-ROM
-with `PREGAP` or `POSTGAP` lines, with one track in its single-density area, or with a pregap other than Redump's
-before each track but the first of each area: two seconds, or three before a last data track) fails its build item, saying what its cue sheet uses and that its CHD can't yet be
-shown to be chdman's. The discs of one game are put in place together: every disc is made and checked first, and if one
+with `PREGAP` or `POSTGAP` lines, with its indexes out of order, with one track in its single-density area, or with a pregap other than Redump's
+before each track but the first of each area: two seconds, or three before a last data track) stays TorrentZip, with
+every other disc of its game, and the plan says what its cue sheet uses and that its CHD can't be made. A plan reads
+each such cue sheet once, from your source set, and remembers what it found. The discs of one game are put in place together: every disc is made and checked first, and if one
 fails, or you cancel before the last is checked, none is, and the game stays as it was. Once any file is set aside or
 put in place for them, the rest follow, even if you cancel or the service stops. If one disc can't be put in place, its
 checked file and anything set aside are held, the folder takes no new build, and the build says why; it finishes the
@@ -2392,7 +2395,7 @@ What these versions promise you:
 | `GET /api/v1/profiles/{name}/versions/{version}`   | one version                                                  |
 | `GET /api/v1/storage-policy`                       | the storage policy: `{"source_sets", "play_libraries"}`, each `{"format", "delete_originals", "layout", "systems"}`, `format` being `torrent_zip`, `loose`, `loose_folder` or `chd`, `layout` `es_de` or `flat`, `set_layout` `non_merged` (the default, left out), `split` or `merged`, and `systems` each system's own `{"format"?, "delete_originals"?, "layout"?, "sbi"?, "set_layout"?}`; only a disc system's play libraries take `layout` and `sbi`, and only a MAME system's source sets `set_layout` |
 | `PUT /api/v1/storage-policy`                       | replace it; changes no file, and the next plans propose the conversions |
-| `GET /api/v1/settings`                             | your operations settings: `jobs` (`pace`; `host`, its `concurrent`, `hashers`, `readers` and `archive_workers`; and `roots`, each `{"root", "readers", "read_mib_per_s", "write_mib_per_s", "observed_write_mib_per_s"}`; each ceiling `{"ceiling", "in_force", "source", "yours", "measured"}`, its `source` one of `yours`, `calibration`, `cpus` or `default`, and `in_force` what the pace allows now), `archive` (`max_dictionary_mib`), `retention`, `path_templates`, `source_sets`, `fetch`, `chd`, `ingest_folders` (every ingest root's `{"settle_secs", "scan_every_minutes"}`), `notify` (`url_set`, `secret_set`, `events`, `workbench_url`), `romm` (`enabled`, `base_url`, `token_set`, `root`) and `permissions` (see "Permission policy"); never the webhook's URL or secret or the RomM token |
+| `GET /api/v1/settings`                             | your operations settings: `jobs` (`pace`; `host`, its `concurrent`, `hashers`, `readers`, `archive_workers` and `large_chds`; and `roots`, each `{"root", "readers", "read_mib_per_s", "write_mib_per_s", "observed_write_mib_per_s"}`; each ceiling `{"ceiling", "in_force", "source", "yours", "measured"}`, its `source` one of `yours`, `calibration`, `cpus` or `default`, and `in_force` what the pace allows now), `archive` (`max_dictionary_mib`), `retention`, `path_templates`, `source_sets`, `fetch`, `chd`, `ingest_folders` (every ingest root's `{"settle_secs", "scan_every_minutes"}`), `notify` (`url_set`, `secret_set`, `events`, `workbench_url`), `romm` (`enabled`, `base_url`, `token_set`, `root`) and `permissions` (see "Permission policy"); never the webhook's URL or secret or the RomM token |
 | `PATCH /api/v1/settings`                           | replace each section the body gives, as above without `jobs` but with `pace` and `ceilings`, `{"host": {…}, "roots": {"NAME": {…}}}`, every ceiling of yours at once: one left out or `null` is cleared; `notify` takes `url` and `secret`, and `romm` its `token`, each as `"keep"`, `"clear"` or `{"set": "…"}`; applies at once and returns the settings; `400` when a value is refused, and nothing changes |
 | `POST /api/v1/romm/test`                           | test the RomM connection without saving it: `{"base_url"?, "token"?}`, each by default the saved one; returns `{"version", "version_tested", "user" ({"username", "admin"}, with `me.read`), "missing_scopes", "failure"}`; `400` for a new address with the saved token |
 | `GET /api/v1/romm/platforms`                       | each library folder's RomM platform: `{"folder_id", "root", "path", "platform"}`, `platform` being `{"mapping": "mapped", "fs_slug"}` or a `mapping` of `no_root`, `outside_root`, `nested`, `is_root` or `unresolved` (the folder or the RomM root can't be found on disk) |
@@ -2675,14 +2678,20 @@ however large the CHD.
 
 Making a CHD, as a build does, holds about 2.5 MiB for each hash worker compressing it, and at most 115 bytes for
 each hunk of the disc: about 5 MiB for an 80-minute CD, but up to 126 MiB for a single-layer DVD's 4.7 GB and 229 MiB
-for a dual-layer one's 8.5 GB. A build makes one CHD at a time. Size the service's memory limit at about:
+for a dual-layer one's 8.5 GB. A build makes one CHD at a time. A CHD of over 262,144 hunks, a DVD image over 1 GiB,
+is a large one: across every build, at most `large_chds` of them are made at once, 1 unless you set more, and the rest
+wait their turn without holding a hash worker. Each one you add may hold up to 229 MiB more, and compresses on the
+same hash workers, so it adds no threads but competes with audits and other builds for them. A CD, a GD-ROM or a DVD
+image of 1 GiB or less never waits. Size the service's memory limit at about:
 
 > 2 × the peak you measure without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB) +
-> `hashers` in force × 2.5 MiB + for each build that may run at once, 115 bytes × the hunks of its largest disc
+> `hashers` in force × 2.5 MiB + for each build that may run at once, 1.5 MiB + 115 bytes × the hunks of its largest
+> disc up to 262,144 (at most about 30 MiB) + `large_chds` × 229 MiB
 
 With the defaults, 2 workers and 128 MiB, 7z adds about 304 MiB. If you unpack many 7z archives, or ones made with
 large dictionaries, raise both settings and the memory limit with them. A change to `archive_workers` takes effect at
-the next archive read, under the pace like the other ceilings; a change to `max_dictionary_mib` takes effect on the
+the next archive read, and one to `large_chds` at the next large CHD begun, a waiting one included, under the pace
+like the other ceilings; a change to `max_dictionary_mib` takes effect on the
 next scan.
 
 ### Health

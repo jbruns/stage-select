@@ -8,8 +8,8 @@ use stage_select_api::paths::PathTemplate;
 use stage_select_api::romm::{RommCheck, RommPlatform, RommUpdate, TESTED_RELEASES};
 use stage_select_api::settings::{
     ArchiveLimits, Ceiling, CeilingSource, CeilingsUpdate, FetchSettings, IngestCadence, JobsView,
-    NotifyEvent, NotifyUpdate, Pace, PathTemplates, Retention, RootCeilingsUpdate, SecretUpdate,
-    SettingsUpdate, SettingsView, SourceSetChecks,
+    LARGE_CHD_HUNKS, LARGE_CHD_MIB, NotifyEvent, NotifyUpdate, Pace, PathTemplates, Retention,
+    RootCeilingsUpdate, SecretUpdate, SettingsUpdate, SettingsView, SourceSetChecks,
 };
 
 use crate::parts::status::Tone;
@@ -22,7 +22,7 @@ pub struct CadenceDraft {
     pub scan_every_minutes: String,
 }
 
-/// One Ceiling the workbench shows: four of the Host's, and three of each Root's.
+/// One Ceiling the workbench shows: five of the Host's, and three of each Root's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum CeilingField {
     Concurrent,
@@ -30,17 +30,20 @@ pub enum CeilingField {
     /// The readers of each Root that sets none of its own.
     HostReaders,
     ArchiveWorkers,
+    /// Large CHDs in the making at once, across every Job.
+    LargeChds,
     Readers,
     ReadMibPerS,
     WriteMibPerS,
 }
 
 impl CeilingField {
-    pub const HOST: [CeilingField; 4] = [
+    pub const HOST: [CeilingField; 5] = [
         CeilingField::Concurrent,
         CeilingField::Hashers,
         CeilingField::HostReaders,
         CeilingField::ArchiveWorkers,
+        CeilingField::LargeChds,
     ];
     pub const ROOT: [CeilingField; 3] = [
         CeilingField::Readers,
@@ -55,6 +58,7 @@ impl CeilingField {
             CeilingField::Hashers => "Hash workers",
             CeilingField::HostReaders => "Readers on each root without its own",
             CeilingField::ArchiveWorkers => "Archive workers",
+            CeilingField::LargeChds => "Large CHDs at once",
             CeilingField::Readers => "Readers",
             CeilingField::ReadMibPerS => "Reads, MiB/s",
             CeilingField::WriteMibPerS => "Writes, MiB/s",
@@ -86,6 +90,7 @@ pub fn ceiling<'a>(jobs: &'a JobsView, (root, field): &CeilingKey) -> Option<&'a
             CeilingField::Hashers => Some(&jobs.host.hashers),
             CeilingField::HostReaders => Some(&jobs.host.readers),
             CeilingField::ArchiveWorkers => Some(&jobs.host.archive_workers),
+            CeilingField::LargeChds => Some(&jobs.host.large_chds),
             _ => None,
         },
         Some(root) => {
@@ -353,6 +358,7 @@ impl Draft {
                         CeilingField::Hashers => update.host.hashers = value,
                         CeilingField::HostReaders => update.host.readers = value,
                         CeilingField::ArchiveWorkers => update.host.archive_workers = value,
+                        CeilingField::LargeChds => update.host.large_chds = value,
                         _ => {}
                     }
                 }
@@ -514,6 +520,38 @@ pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
     let noun = if workers == 1 { "worker" } else { "workers" };
     Some(format!(
         "Up to about {amount} of memory: {workers} archive {noun} × ({mib} MiB + {HEADER_MIB} MiB for its header) for a 7z."
+    ))
+}
+
+/// What the large CHDs in the making at once may cost, with the number you typed or else the one in `jobs`: the memory
+/// each holds at most, and that they compress on the hash workers. None while the number isn't a whole one.
+pub fn large_chd_note(jobs: &JobsView, draft: &Draft) -> Option<String> {
+    let chds: u64 = match draft
+        .ceilings
+        .get(&(None, CeilingField::LargeChds))
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+    {
+        Some(typed) => typed.parse().ok()?,
+        None => jobs.host.large_chds.ceiling?,
+    };
+    let each = format!(
+        "Each large CHD in the making holds up to {LARGE_CHD_MIB} MiB of memory, as a dual-layer DVD's does, and less for a smaller disc"
+    );
+    let memory = if chds == 1 {
+        format!("{each}.")
+    } else {
+        let total = chds.saturating_mul(LARGE_CHD_MIB);
+        let amount = if total >= 1024 {
+            format!("{:.1} GiB", total as f64 / 1024.0)
+        } else {
+            format!("{total} MiB")
+        };
+        format!("{each}: {chds} at once, up to about {amount}.")
+    };
+    Some(format!(
+        "{memory} Memory needs rise with each one you add. CPU needs rise too: each compresses on the hash workers, so more at once add no threads beyond them but compete with audits and other builds for them. A DVD image of {} GiB or less, and any CD or GD-ROM, never waits for a turn.",
+        LARGE_CHD_HUNKS * 4096 / (1 << 30)
     ))
 }
 
@@ -793,6 +831,7 @@ mod tests {
                     },
                     readers: none(),
                     archive_workers: of(2, CeilingSource::Default),
+                    large_chds: of(1, CeilingSource::Default),
                 },
                 roots: vec![RootCeilings {
                     root: "sets".into(),
@@ -917,6 +956,50 @@ mod tests {
         assert_eq!(
             draft.update(&saved, &own()),
             Err("sets: Readers: enter a whole number.".into())
+        );
+    }
+
+    #[test]
+    fn the_large_chds_at_once_show_what_they_may_cost_with_the_number_you_typed() {
+        let saved = saved();
+        let mut draft = Draft::of(&saved, &own());
+        assert_eq!(
+            large_chd_note(&saved.jobs, &draft).as_deref(),
+            Some(
+                "Each large CHD in the making holds up to 229 MiB of memory, as a dual-layer DVD's does, and less for a smaller disc. Memory needs rise with each one you add. CPU needs rise too: each compresses on the hash workers, so more at once add no threads beyond them but compete with audits and other builds for them. A DVD image of 1 GiB or less, and any CD or GD-ROM, never waits for a turn."
+            )
+        );
+        draft
+            .ceilings
+            .insert((None, CeilingField::LargeChds), "3".into());
+        let note = large_chd_note(&saved.jobs, &draft).unwrap();
+        assert!(
+            note.starts_with("Each large CHD in the making holds up to 229 MiB of memory, as a dual-layer DVD's does, and less for a smaller disc: 3 at once, up to about 687 MiB. "),
+            "{note}"
+        );
+        draft
+            .ceilings
+            .insert((None, CeilingField::LargeChds), "5".into());
+        let note = large_chd_note(&saved.jobs, &draft).unwrap();
+        assert!(note.contains("5 at once, up to about 1.1 GiB."), "{note}");
+        draft
+            .ceilings
+            .insert((None, CeilingField::LargeChds), "some".into());
+        assert_eq!(large_chd_note(&saved.jobs, &draft), None);
+        draft
+            .ceilings
+            .insert((None, CeilingField::LargeChds), "2".into());
+        assert_eq!(
+            draft
+                .update(&saved, &own())
+                .unwrap()
+                .ceilings
+                .map(|c| c.host),
+            Some(HostCeilingsUpdate {
+                hashers: Some(12.into()),
+                large_chds: Some(2.into()),
+                ..Default::default()
+            })
         );
     }
 

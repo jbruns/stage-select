@@ -17,8 +17,9 @@ use rusqlite::Connection;
 use stage_select_api::calibration::Calibration;
 use stage_select_api::settings::{
     Ceiling, CeilingInput, CeilingOverrides, CeilingSource, CeilingsUpdate,
-    DEFAULT_ARCHIVE_WORKERS, HostCeilings, HostOverrides, JobsView, MAX_ARCHIVE_WORKERS,
-    MAX_MIB_PER_S, MAX_WORKERS, Pace, RootCeilings, RootOverrides,
+    DEFAULT_ARCHIVE_WORKERS, DEFAULT_LARGE_CHDS, HostCeilings, HostOverrides, JobsView,
+    MAX_ARCHIVE_WORKERS, MAX_LARGE_CHDS, MAX_MIB_PER_S, MAX_WORKERS, Pace, RootCeilings,
+    RootOverrides,
 };
 use stage_select_engine::Pools;
 use stage_select_engine::cap::Caps;
@@ -86,6 +87,12 @@ pub fn resolve(roots: &Roots, sources: &Sources) -> JobsView {
             yours.archive_workers,
             None,
             Some((DEFAULT_ARCHIVE_WORKERS, CeilingSource::Default)),
+            workers,
+        ),
+        large_chds: ceiling(
+            yours.large_chds,
+            None,
+            Some((DEFAULT_LARGE_CHDS, CeilingSource::Default)),
             workers,
         ),
     };
@@ -158,6 +165,11 @@ pub(crate) fn checked(roots: &Roots, update: &CeilingsUpdate) -> Result<CeilingO
             "the 7z archive workers",
             MAX_ARCHIVE_WORKERS,
         )?,
+        large_chds: value(
+            &host.large_chds,
+            "the large CHDs made at once",
+            MAX_LARGE_CHDS,
+        )?,
     };
     let mut overrides = BTreeMap::new();
     for (name, update) in &update.roots {
@@ -207,6 +219,8 @@ fn value(given: &CeilingInput, what: &str, max: u64) -> Result<Option<u64>> {
 pub(crate) struct Live {
     hashers: Arc<Pool>,
     archives: Arc<Gate>,
+    /// The turns of large CHDs in the making, across every Job.
+    large_chds: Arc<Pool>,
     /// One pool for each Root, made as a Job first reads it.
     pub(crate) readers: Arc<RootPools>,
     concurrent: AtomicUsize,
@@ -221,6 +235,7 @@ impl Default for Live {
         Live {
             hashers: Arc::new(Pool::new(1)),
             archives: Arc::new(Gate::new(1)),
+            large_chds: Arc::new(Pool::new(1)),
             readers: Arc::default(),
             concurrent: AtomicUsize::new(1),
             view: RwLock::default(),
@@ -236,6 +251,7 @@ impl Live {
         self.hashers.set_limit(in_force(&view.host.hashers));
         self.archives
             .set_permits(in_force(&view.host.archive_workers));
+        self.large_chds.set_limit(in_force(&view.host.large_chds));
         self.concurrent
             .store(in_force(&view.host.concurrent), Ordering::SeqCst);
         {
@@ -442,6 +458,11 @@ impl Store {
         Ok(self.live_ceilings()?.hashers.clone())
     }
 
+    /// The turns of large CHDs in the making, across every Job: as many as the large CHDs Ceiling allows at the pace.
+    pub(crate) fn large_chds(&self) -> Result<Arc<Pool>> {
+        Ok(self.live_ceilings()?.large_chds.clone())
+    }
+
     /// Each Root's byte-rate caps in force now, in bytes a second, by name: none for a Root under `unthrottled`, or
     /// without a byte-rate Ceiling.
     pub fn byte_caps(&self) -> BTreeMap<String, stage_select_api::ByteCaps> {
@@ -639,12 +660,14 @@ mod tests {
             hashers: Some(5),
             readers: None,
             archive_workers: Some(4),
+            large_chds: Some(2),
         };
         let set = roots([root("sets", [Some(6), Some(100), Some(40)])]);
         let view = resolved(&set, &yours, &measured, Pace::Unthrottled);
         assert_eq!(of(&view.host.hashers), (Some(5), Some(S::Yours)));
         assert_eq!(view.host.hashers.measured, Some(3));
         assert_eq!(of(&view.host.archive_workers), (Some(4), Some(S::Yours)));
+        assert_eq!(of(&view.host.large_chds), (Some(2), Some(S::Yours)));
         let sets = &view.roots[0];
         assert_eq!(of(&sets.readers), (Some(6), Some(S::Yours)));
         assert_eq!(sets.readers.measured, Some(2));
@@ -676,6 +699,7 @@ mod tests {
             hashers: Some(8),
             readers: None,
             archive_workers: Some(8),
+            large_chds: Some(8),
         };
         let set = roots([root("sets", [Some(8), Some(400), Some(3)])]);
         let unmeasured = Calibration::default();
@@ -692,9 +716,10 @@ mod tests {
                     host.concurrent.in_force,
                     host.hashers.in_force,
                     host.archive_workers.in_force,
+                    host.large_chds.in_force,
                     sets.readers.in_force
                 ],
-                [Some(workers); 4],
+                [Some(workers); 5],
                 "{pace:?}"
             );
             assert_eq!(sets.read_mib_per_s.in_force, read, "{pace:?}");
@@ -776,6 +801,17 @@ mod tests {
         }
         let why = refused(
             &store,
+            host(HostCeilingsUpdate {
+                large_chds: Some(serde_json::json!(17)),
+                ..HostCeilingsUpdate::default()
+            }),
+        );
+        assert_eq!(
+            why,
+            "Set the large CHDs made at once to a whole number from 1 to 16, or leave it empty to use the default."
+        );
+        let why = refused(
+            &store,
             root(RootCeilingsUpdate {
                 read_mib_per_s: Some(serde_json::json!(0)),
                 ..RootCeilingsUpdate::default()
@@ -806,6 +842,7 @@ mod tests {
             host: HostCeilingsUpdate {
                 hashers: Some(6.into()),
                 archive_workers: Some(8.into()),
+                large_chds: Some(4.into()),
                 concurrent: Some(serde_json::Value::Null),
                 ..HostCeilingsUpdate::default()
             },
@@ -823,6 +860,8 @@ mod tests {
         let p = pools.pools();
         assert_eq!((p.readers.limit(), p.hashers.limit()), (5, 3));
         assert_eq!(store.archive_gate().permits(), 4);
+        let large = store.large_chds().unwrap();
+        assert_eq!(large.limit(), 2);
         let view = store.settings_view().unwrap().jobs;
         assert_eq!(view.roots[0].write_mib_per_s.in_force, Some(40));
         assert_eq!(
@@ -839,6 +878,7 @@ mod tests {
         store.update_settings(&gentle, "Operator").unwrap();
         assert_eq!((p.readers.limit(), p.hashers.limit()), (2, 1));
         assert_eq!(store.archive_gate().permits(), 2);
+        assert_eq!(large.limit(), 1);
 
         // Setting the Host's Ceilings again replaces them: those left out fall back. A root left out keeps its own.
         let only = CeilingsUpdate {
@@ -852,6 +892,8 @@ mod tests {
         let yours = store.settings().unwrap().ceilings;
         assert_eq!(yours.hashers, Some(12));
         assert_eq!(yours.archive_workers, None);
+        assert_eq!(yours.large_chds, None);
+        assert_eq!(large.limit(), 1, "the default 1");
         assert_eq!(store.roots().root("sets").unwrap().readers, Some(10));
         assert_eq!(p.hashers.limit(), 3);
         assert_eq!(

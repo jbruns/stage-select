@@ -1940,7 +1940,7 @@ fn a_ceiling_you_set_applies_at_once_and_one_out_of_range_is_refused() {
     }
 
     let (status, body) = client.change_settings(serde_json::json!({"ceilings": {
-        "host": {"concurrent": 3, "archive_workers": 6},
+        "host": {"concurrent": 3, "archive_workers": 6, "large_chds": 4},
         "roots": {"sets": {"readers": 6, "write_mib_per_s": 120}}
     }}));
     assert_eq!(status, 200, "{body}");
@@ -1950,6 +1950,14 @@ fn a_ceiling_you_set_applies_at_once_and_one_out_of_range_is_refused() {
     assert_eq!(
         (host.archive_workers.ceiling, host.archive_workers.in_force),
         (Some(6), Some(3))
+    );
+    assert_eq!(
+        (
+            host.large_chds.ceiling,
+            host.large_chds.in_force,
+            host.large_chds.source
+        ),
+        (Some(4), Some(2), Some(CeilingSource::Yours))
     );
     let sets = settings
         .jobs

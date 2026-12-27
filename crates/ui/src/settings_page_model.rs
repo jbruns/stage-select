@@ -1261,6 +1261,7 @@ mod tests {
                     "hashers": { "ceiling": 8 },
                     "readers": { "ceiling": 2 },
                     "archive_workers": { "ceiling": 2 },
+                    "large_chds": { "ceiling": 1 },
                 },
                 "roots": [
                     { "root": "play", "readers": { "ceiling": 2, "yours": 3 }, "read_mib_per_s": {}, "write_mib_per_s": { "yours": 100 } },

@@ -33,6 +33,10 @@ const DVD: &str = "Atlas (USA)";
 const ODD: &str = "Ragged (USA)";
 /// A CD whose cue sheet names its first track twice and its second never.
 const ECHO: &str = "Echo (USA)";
+/// A CD whose track carries subchannel data, which no CHD is made of.
+const SUBCODE: &str = "Subcode (USA)";
+/// A CD whose cue sheet quotes its FILE commands: chdman reads them, but the readers a build checks tracks by don't.
+const QUOTED: &str = "Quoted (USA)";
 /// A game released on two CDs.
 const SAGA: [&str; 2] = ["Saga (USA) (Disc 1)", "Saga (USA) (Disc 2)"];
 
@@ -80,12 +84,35 @@ fn echo() -> Vec<RomSpec> {
     ]
 }
 
+/// The CD `game`, of one data track, whose cue sheet `respell` changes.
+fn respelt(game: &str, seed: u64, respell: fn(String) -> String) -> Vec<RomSpec> {
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let cue = respell(format!(
+        "FILE \"{game} (Track 1).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n"
+    ));
+    vec![
+        rom(leak(format!("{game}.cue")), leak(cue).as_bytes()),
+        rom(
+            leak(format!("{game} (Track 1).bin")),
+            &noise(seed, 2352 * 50),
+        ),
+    ]
+}
+
 fn games() -> Vec<(&'static str, Vec<RomSpec>)> {
     vec![
         (CD, cd()),
         (DVD, vec![rom("Atlas (USA).iso", &noise(3, 2048 * 400))]),
         (ODD, disc(ODD, 1, 2352 * 4 + 1, 4)),
         (ECHO, echo()),
+        (
+            SUBCODE,
+            respelt(SUBCODE, 8, |c| c.replace("MODE1/2352", "MODE1/2352 RW")),
+        ),
+        (
+            QUOTED,
+            respelt(QUOTED, 9, |c| c.replace("FILE ", "\"FILE\" ")),
+        ),
         (SAGA[0], saga(1)),
         (SAGA[1], saga(2)),
     ]
@@ -767,6 +794,151 @@ fn a_chd_waits_for_a_hash_worker_and_is_made_on_those_no_other_job_is_using() {
     assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
     assert_eq!(*threads.lock().unwrap(), [1, 3]);
     assert_eq!(pool.most_at_once(), HASHERS as usize);
+}
+
+/// The hunks above which these tests make a CHD a large one: Atlas's DVD, of 200 hunks, is one; Orbit's CD, of 63, isn't.
+const LARGE_HUNKS: u64 = 100;
+
+/// Sets the large CHDs made at once to `n`, unthrottled, so that all of them are in force.
+fn large_chds(env: &Env, n: u32) {
+    use stage_select_api::settings::{CeilingsUpdate, HostCeilingsUpdate, Pace, SettingsUpdate};
+    let update = SettingsUpdate {
+        pace: Some(Pace::Unthrottled),
+        ceilings: Some(CeilingsUpdate {
+            host: HostCeilingsUpdate {
+                large_chds: Some(n.into()),
+                ..HostCeilingsUpdate::default()
+            },
+            ..CeilingsUpdate::default()
+        }),
+        ..SettingsUpdate::default()
+    };
+    env.store.update_settings(&update, "Operator").unwrap();
+}
+
+/// Approves and claims `plan`'s Build, counting the CHDs it begins to make.
+fn approved_counting_chds(
+    env: &Env,
+    plan: &Plan,
+) -> (
+    stage_select_api::Job,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    let begun = Arc::new(AtomicUsize::new(0));
+    let counted = begun.clone();
+    env.store.hook_faults(Some(Arc::new(move |fault| {
+        if let stage_select_store::Fault::ChdMaking(..) = fault {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    })));
+    (job, begun)
+}
+
+/// Waits until something waits for a turn of `pool`.
+fn until_waiting(pool: &stage_select_engine::pool::Pool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while pool.waiting() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "nothing waited for a turn"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_cd_or_a_dvd_under_the_threshold_never_waits_for_a_large_chds_turn() {
+    let env = Env::new();
+    let large = env.store.large_chds_seam();
+    assert_eq!(large.limit(), 1, "the default: one at once");
+    let (folder, selection) = env.folder(&[CD, DVD]);
+    let ended = env.build(&env.plan(&folder, selection));
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert_eq!(large.most_at_once(), 0, "a small disc took a turn");
+
+    // With the one turn held, a CD under the threshold is made all the same.
+    let env = Env::new();
+    env.store.large_chd_hunks_seam(LARGE_HUNKS);
+    let large = env.store.large_chds_seam();
+    let held = large.enter();
+    let (folder, selection) = env.folder(&[CD]);
+    let ended = env.build(&env.plan(&folder, selection));
+    drop(held);
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert!(env.dir().join("Orbit (USA).chd").is_file());
+    assert_eq!(large.most_at_once(), 1, "only the turn the test held");
+}
+
+#[test]
+fn a_large_chd_waits_its_turn_holding_no_hash_worker_until_the_setting_is_raised() {
+    use std::sync::atomic::Ordering;
+    let env = Env::new();
+    env.store.large_chd_hunks_seam(LARGE_HUNKS);
+    large_chds(&env, 1);
+    let large = env.store.large_chds_seam();
+    let hashers = env.store.hash_workers_seam();
+    let (folder, selection) = env.folder(&[DVD]);
+    let plan = env.plan(&folder, selection);
+    let (job, begun) = approved_counting_chds(&env, &plan);
+    // As another Job's large CHD in the making.
+    let held = large.enter();
+    let ended = std::thread::scope(|scope| {
+        let running = scope.spawn(|| env.store.run_build_job(job.id, None));
+        until_waiting(&large);
+        assert_eq!(hashers.taken(), 0, "a hash worker was held while it waited");
+        assert_eq!(begun.load(Ordering::SeqCst), 0, "a CHD was begun");
+        // A second turn: the waiting CHD takes it, as another hash worker Ceiling raised would be taken.
+        large_chds(&env, 2);
+        running.join().unwrap().unwrap()
+    });
+    env.store.hook_faults(None);
+    drop(held);
+
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert_eq!(begun.load(Ordering::SeqCst), 1);
+    assert!(env.dir().join("Atlas (USA).chd").is_file());
+    assert_eq!(large.most_at_once(), 2);
+    assert_eq!((large.taken(), large.waiting()), (0, 0));
+}
+
+#[test]
+fn a_large_chd_waiting_its_turn_stops_once_its_build_is_cancelled() {
+    use std::sync::atomic::Ordering;
+    let env = Env::new();
+    env.store.large_chd_hunks_seam(LARGE_HUNKS);
+    let large = env.store.large_chds_seam();
+    let (folder, selection) = env.folder(&[DVD]);
+    let plan = env.plan(&folder, selection);
+    let (job, begun) = approved_counting_chds(&env, &plan);
+    let held = large.enter();
+    let ended = std::thread::scope(|scope| {
+        let running = scope.spawn(|| env.store.run_build_job(job.id, None));
+        until_waiting(&large);
+        env.store.cancel_job(job.id).unwrap();
+        running.join().unwrap().unwrap()
+    });
+    env.store.hook_faults(None);
+
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+    assert_eq!(begun.load(Ordering::SeqCst), 0, "a CHD was begun");
+    assert_eq!(
+        (large.taken(), large.waiting()),
+        (1, 0),
+        "only the turn the test held"
+    );
+    drop(held);
+    assert!(!env.dir().join("Atlas (USA).chd").exists());
+    assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
+    let build = env.store.library_folder(folder.id).unwrap();
+    let detail = env.store.build(build.unfinished.unwrap().build).unwrap();
+    assert_eq!(detail.items[0].state, ItemState::Pending, "{detail:?}");
 }
 
 #[test]
@@ -1456,30 +1628,84 @@ fn only_item(env: &Env, job: &stage_select_api::Job) -> stage_select_api::build:
 }
 
 #[test]
-fn a_cue_sheet_that_names_a_track_twice_is_refused_before_its_chd_is_made() {
+fn a_disc_whose_cue_sheet_its_chd_cant_be_made_from_stays_torrentzip_in_its_plan_saying_why() {
     let env = Env::new();
     let made = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let seen = made.clone();
-    let (folder, selection) = env.folder(&[ECHO]);
-    let ended = env.build_hooked(&env.plan(&folder, selection), move |fault| {
+    let (folder, selection) = env.folder(&[CD, ECHO, SUBCODE, QUOTED]);
+    let plan = env.plan(&folder, selection);
+
+    let items: Vec<_> = (plan.content.items.iter())
+        .map(|i| (i.game.as_str(), i.target.as_str(), i.chd))
+        .collect();
+    assert!(items.contains(&(CD, "Orbit (USA).chd", true)), "{items:?}");
+    for game in [ECHO, SUBCODE, QUOTED] {
+        assert!(
+            items.contains(&(game, &format!("{game}.zip"), false)),
+            "{game}: {items:?}"
+        );
+    }
+    let notes = &plan.content.notes;
+    let note = |game: &str, why: &str| {
+        notes.iter().any(|n| {
+            n.starts_with(&format!(
+                "{game} stays TorrentZip, as its CHD can't be made"
+            )) && n.contains(why)
+        })
+    };
+    // The readers a build checks a CD's tracks by: a track named twice, and a quoted FILE they can't follow.
+    assert!(
+        note(ECHO, "leaves out Echo (USA) (Track 2).bin"),
+        "{notes:?}"
+    );
+    assert!(note(QUOTED, "TRACK before any FILE"), "{notes:?}");
+    // The maker's own refusal.
+    assert!(note(SUBCODE, "subchannel"), "{notes:?}");
+
+    let ended = env.build_hooked(&plan, move |fault| {
         if let stage_select_store::Fault::ChdMaking(..) = fault {
             seen.store(true, std::sync::atomic::Ordering::SeqCst);
         }
     });
-
     assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
     assert!(
-        !made.load(std::sync::atomic::Ordering::SeqCst),
-        "its CHD was made"
+        made.load(std::sync::atomic::Ordering::SeqCst),
+        "Orbit's CHD was made"
     );
-    let item = only_item(&env, &ended);
-    assert_eq!(item.state, ItemState::Failed, "{item:?}");
-    let error = item.error.unwrap();
+    let items = env.items(&ended);
     assert!(
-        error.contains("leaves out Echo (USA) (Track 2).bin"),
-        "{error}"
+        items.iter().all(|i| i.state == ItemState::Applied),
+        "{items:#?}"
     );
-    assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
+    for game in [ECHO, SUBCODE, QUOTED] {
+        assert!(env.dir().join(format!("{game}.zip")).is_file(), "{game}");
+    }
+
+    // A check of the folder, and a plan again, take each for what the policy now lays it out as.
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    for game in [ECHO, SUBCODE, QUOTED] {
+        assert_eq!(
+            outcome(&check, &format!("{game}.zip")),
+            (FileOutcome::Unchanged, false),
+            "{game}"
+        );
+    }
+    let again = env.plan(&folder, selection);
+    assert!(
+        again
+            .content
+            .items
+            .iter()
+            .all(|i| i.kind == stage_select_api::build::ItemKind::Unchanged),
+        "{:#?}",
+        again.content.items
+    );
+    assert!(
+        again.content.removals.is_empty(),
+        "{:?}",
+        again.content.removals
+    );
 }
 
 /// A source set keeps each file exactly as the DAT lists it, so the storage policy never lets one hold a CHD.
@@ -1556,6 +1782,35 @@ fn under_single_copy_a_game_stored_as_chd_is_copied_not_placed() {
         "{:?}",
         plan.content.notes
     );
+}
+
+/// Under single copy too, a disc whose cue sheet its CHD can't be made from stays TorrentZip, saying why.
+#[test]
+fn under_single_copy_a_disc_whose_chd_cant_be_made_stays_torrentzip() {
+    let env = Env::new();
+    crate::let_change(&env.store, SET);
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.single_copy = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    let (folder, selection) = env.folder(&[SUBCODE]);
+
+    let plan = env.store.plan_build(folder.id, selection).unwrap();
+    let item = &plan.content.items[0];
+    assert!(
+        !item.chd && item.target == format!("{SUBCODE}.zip"),
+        "{item:?}"
+    );
+    assert!(
+        plan.content
+            .notes
+            .iter()
+            .any(|n| n.starts_with(SUBCODE) && n.contains("subchannel")),
+        "{:?}",
+        plan.content.notes
+    );
+    let ended = env.build(&plan);
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert!(env.dir().join(format!("{SUBCODE}.zip")).is_file());
 }
 
 /// Turns single copy on for `env`, with its source set's folder writable and the system's games stored in play

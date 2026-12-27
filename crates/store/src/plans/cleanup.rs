@@ -339,6 +339,9 @@ impl Store {
         if inputs.storage.sbi {
             inputs.sbi = self.latest_sbi_pack(&inputs.folder.system)?;
         }
+        if let Some(dat) = &dat {
+            inputs.refused = self.read(|c| super::refused_games(c, inputs.storage, dat))?;
+        }
         let changes = !choices.restore.is_empty()
             || !choices.repack.is_empty()
             || choices.entries.values().any(|a| {
@@ -373,7 +376,7 @@ impl Store {
             ));
         }
         let index = dat.as_ref().map(GameIndex::new);
-        let loose = loose_names(inputs.storage, dat.as_ref());
+        let loose = loose_names(inputs.storage, dat.as_ref(), &inputs.refused);
         let selected = storage_targets(&inputs.selected, &loose);
         let laid = dat
             .as_ref()
@@ -381,6 +384,7 @@ impl Store {
                 laid_files(
                     inputs.storage,
                     dat,
+                    &inputs.refused,
                     inputs.sbi.as_ref(),
                     inputs.selected.values().map(String::as_str),
                 )

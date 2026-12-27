@@ -248,6 +248,44 @@ pub fn cue_matches<'a>(
         .collect())
 }
 
+/// How many hunks the CHD of the disc whose ROMs are `roms` holds, about: a DVD's image in 4,096-byte hunks, or a CD's
+/// tracks in hunks of eight frames, each track padded to a multiple of four frames. A GD-ROM's padding up to its
+/// high-density area isn't counted.
+pub fn hunks_of(kind: ChdKind, roms: &[ExpectedRom]) -> u64 {
+    let is = |r: &&ExpectedRom, ext: &str| r.name.to_ascii_lowercase().ends_with(ext);
+    match kind {
+        ChdKind::Dvd => roms
+            .iter()
+            .filter(|r| is(r, ".iso"))
+            .map(|r| r.size.div_ceil(4096))
+            .sum(),
+        ChdKind::Cd => roms
+            .iter()
+            .filter(|r| !is(r, ".cue"))
+            .map(|r| (r.size / 2352).next_multiple_of(4))
+            .sum::<u64>()
+            .div_ceil(8),
+    }
+}
+
+/// Why a CD whose ROMs are `roms` can't be made a CHD from its cue sheet `cue`, if it can't: what the maker refuses
+/// (ADR 0035), or a sheet the readers a build matches and checks its tracks by can't follow. A plan and a build both
+/// ask this of the same bytes, so a plan never lays out a CHD its build would refuse. The DAT's sizes stand in for the
+/// files', which a build checks against them before it makes the CHD.
+pub fn cue_refusal(cue: &[u8], roms: &[ExpectedRom]) -> Result<(), String> {
+    cue_matches(&cue_tracks(cue)?, roms)?;
+    cue_layout(cue)?;
+    stage_select_chd::make::Sheet::parse(cue, &mut |name| {
+        roms.iter()
+            .find(|r| r.name == name)
+            .map(|r| r.size)
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, "the DAT lists no such ROM")
+            })
+    })?;
+    Ok(())
+}
+
 /// How a cue sheet lays out one track: what a CD's CHD keeps of it, and gives back when it is extracted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrackLayout {
@@ -945,6 +983,50 @@ mod tests {
 
     fn sized(name: &str, size: u64) -> ExpectedRom {
         ExpectedRom { size, ..rom(name) }
+    }
+
+    #[test]
+    fn a_discs_hunks_are_its_dvd_image_in_4096_byte_hunks_or_its_cd_tracks_in_eight_frames_padded_to_four()
+     {
+        let dvd = [sized("Atlas.iso", 8_547_991_552)];
+        assert_eq!(hunks_of(ChdKind::Dvd, &dvd), 2_086_912, "a dual-layer DVD");
+        assert_eq!(hunks_of(ChdKind::Dvd, &[sized("Small.iso", 4097)]), 2);
+        let cd = [
+            sized("Orbit.cue", 200),
+            sized("Orbit (Track 1).bin", 2352 * 301),
+            sized("Orbit (Track 2).bin", 2352 * 200),
+        ];
+        assert_eq!(hunks_of(ChdKind::Cd, &cd), (304 + 200_u64).div_ceil(8));
+        let eighty_minutes = [sized("Long.bin", 2352 * 360_000)];
+        assert_eq!(hunks_of(ChdKind::Cd, &eighty_minutes), 45_000);
+    }
+
+    #[test]
+    fn a_disc_is_refused_as_the_maker_and_every_cue_reader_would_refuse_it() {
+        let roms = [
+            sized("a.cue", 200),
+            sized("a (Track 1).bin", 300 * 2352),
+            sized("a (Track 2).bin", 375 * 2352),
+        ];
+        let cue = "FILE \"a (Track 1).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n\
+                   FILE \"a (Track 2).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n";
+        assert_eq!(cue_refusal(cue.as_bytes(), &roms), Ok(()));
+        // The maker's refusal: subchannel data.
+        let sub = cue.replace("MODE1/2352", "MODE1/2352 RW");
+        assert!(
+            cue_refusal(sub.as_bytes(), &roms)
+                .unwrap_err()
+                .contains("subchannel")
+        );
+        // A track the DAT doesn't list, which the maker can't size.
+        let other = cue.replace("a (Track 2).bin", "b.bin");
+        assert!(cue_refusal(other.as_bytes(), &roms).is_err());
+        // A spelling the maker reads but the readers a build checks its tracks by don't: a quoted FILE.
+        let quoted = cue.replace("FILE ", "\"FILE\" ");
+        assert!(cue_refusal(quoted.as_bytes(), &roms).is_err());
+        // A command in lower case the readers follow and the maker, as chdman, passes over.
+        let lower = cue.replacen("FILE", "file", 2).replacen("file", "FILE", 1);
+        assert!(cue_refusal(lower.as_bytes(), &roms).is_err());
     }
 
     #[test]
