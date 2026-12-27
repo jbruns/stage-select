@@ -552,8 +552,9 @@ fn a_header_is_decoded_only_once_the_gate_has_a_free_permit() {
     }
 }
 
-/// Every operation on a 7z, the scan's probe and both writes, stops waiting for the gate once its Job is cancelled:
-/// it fails as cancelled, unread, writing nothing and holding no permit, while every permit is still held elsewhere.
+/// Every operation on a 7z, the scan's probe, both writes and the unpacking a Repair filling loose from it does, stops
+/// waiting for the gate once its Job is cancelled: it fails as cancelled, unread, writing nothing and holding no permit,
+/// while every permit is still held elsewhere.
 #[test]
 fn a_wait_for_the_gate_ends_once_its_job_is_cancelled() {
     let dir = tempfile::tempdir().unwrap();
@@ -562,7 +563,7 @@ fn a_wait_for_the_gate_ends_once_its_job_is_cancelled() {
     write_7z(&source, &[("Game.bin", &bytes)], Method::Lzma2, true);
     let rom = expected("Game.bin", &bytes);
 
-    for op in ["probe", "repack", "write_loose"] {
+    for op in ["probe", "repack", "write_loose", "unpack"] {
         let meter = stage_select_engine::meter::Meter::default();
         let job = meter.start(1, stage_select_engine::ONE_WORKER_EACH);
         let gate = Gate::new(2);
@@ -596,6 +597,7 @@ fn a_wait_for_the_gate_ends_once_its_job_is_cancelled() {
                         &to,
                     )
                     .unwrap_err(),
+                    "unpack" => sevenz::unpack(&file, &decoding, scratch.path()).unwrap_err(),
                     _ => sevenz::write_loose(&out, &rom, "Game.bin", &file, &decoding, &to)
                         .unwrap_err(),
                 }
@@ -612,6 +614,8 @@ fn a_wait_for_the_gate_ends_once_its_job_is_cancelled() {
         assert_eq!(why, "you cancelled the job", "{op}");
         assert_eq!(gate.headers_decoded(), 0, "{op}");
         assert_eq!(std::fs::metadata(&dest).unwrap().len(), 0, "{op}");
+        let staged = std::fs::read_dir(scratch.path()).unwrap().count();
+        assert_eq!(staged, 0, "{op} staged a member");
         assert_eq!(meter.so_far(1).unwrap().counted.read, 0, "{op}");
     }
 }

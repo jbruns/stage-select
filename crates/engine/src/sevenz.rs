@@ -63,8 +63,8 @@ pub fn is_7z(file: &File) -> io::Result<bool> {
 /// a thread that holds no reader permit; one that holds a reader permit may only take a free one, with
 /// [`Gate::try_enter`]. So the waits go one way, gate then reader then hash worker ([`crate::meter`]).
 ///
-/// A wait for a permit ends once its Job is cancelled, holding nothing: a 7z's as [`Decoding`] says, and chdman's as
-/// its caller says ([`crate::chd::Chdman::run`]).
+/// A wait for a permit ends once its Job is cancelled, holding nothing, as [`Decoding`] says: every read of a 7z waits
+/// so. Nothing else takes a permit since chdman left (ADR 0013).
 #[derive(Debug)]
 pub struct Gate {
     permits: Pool,
@@ -1239,10 +1239,10 @@ pub struct Unpacked {
 /// Decodes every block of `source`, a 7z archive, once within `decoding`'s bounds, in the same read that hashes it
 /// whole, writing each member into `scratch`, an empty directory the caller made and removes, read no further than its
 /// declared size: of a name held more than once, only the entry [`member_index`] finds. One permit of the gate is held
-/// throughout, from before the header is read. Each member is then written loose by [`Unpacked::write_loose`] without
-/// reading the archive again.
+/// throughout, from before the header is read; a cancel of its Job while it waits for one fails it, unread and with
+/// nothing written. Each member is then written loose by [`Unpacked::write_loose`] without reading the archive again.
 pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpacked, String> {
-    let _permit = decoding.gate.enter();
+    let _permit = decoding.enter().map_err(|e| e.to_string())?;
     let _active = at_work(decoding);
     let (mut judged, mut source) = open(source, decoding)?;
     let spill_to = spill_tally(decoding);
