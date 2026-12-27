@@ -1,8 +1,11 @@
 # syntax=docker/dockerfile:1
 # The Service image: one static binary, the workbench's bundle with the licence texts its About page shows, and the
-# pinned clone lists that Selection reads, on distroless cc, run as the nonroot user. It holds no chdman: Stage Select
-# makes and reads CHDs itself (ADR 0013), and tools/chdman/Dockerfile builds chdman for CI's tests alone. It needs no
-# writable path but the store volume, so it runs with a read-only root filesystem.
+# pinned clone lists that Selection reads, on distroless static, run as the nonroot user. The binary is built against
+# musl with SQLite, zstd, zlib and ring compiled in, so the image holds no C library; CI's smoke test fails if the
+# binary names a shared library or the image holds one. HTTPS verifies certificates against the Mozilla roots compiled
+# into the binary (webpki-roots), so the base's CA bundle is not read. It holds no chdman: Stage Select makes and reads
+# CHDs itself (ADR 0013), and tools/chdman/Dockerfile builds chdman for CI's tests alone. It needs no writable path but
+# the store volume, so it runs with a read-only root filesystem.
 
 FROM rust:1.99.1-alpine@sha256:b1d5dd5a22a09404d3e798c0cf051b689077360374eb505fa5bb93c479693d87 AS toolchain
 ARG TARGETARCH
@@ -102,7 +105,7 @@ COPY third_party/curated-list third_party/curated-list
 COPY tools/curated-list tools/curated-list
 RUN tools/curated-list/fetch /opt/curated-list
 
-FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 COPY --from=server /stage-select /stage-select
 COPY --from=front /ui /ui
 COPY --from=server --chown=65532:65532 /store /store

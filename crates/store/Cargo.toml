@@ -20,6 +20,8 @@ thiserror.workspace = true
 unicode-normalization.workspace = true
 # Fetching from DAT Providers (ADR 0012): blocking HTTP over rustls, so the static image needs no OpenSSL.
 ureq = { version = "3.5.0", default-features = false, features = ["rustls"] }
+# ureq's own rustls, named only to read why a handshake refused a server's certificate.
+rustls = { version = "0.23.46", default-features = false }
 zip.workspace = true
 
 [features]
