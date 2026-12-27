@@ -2918,6 +2918,86 @@ fn a_check_lays_out_refused_discs_as_the_current_builds_plan_did() {
     );
 }
 
+/// Builds `games` as CHDs, then has the maker refuse the cue sheets whose names hold `refused`, and builds them again
+/// with Atlas added, so the current build's plan records the refusals of CHDs it keeps. Then deletes the CHDs of
+/// `lost`, and copies into the folder the TorrentZips another folder builds of `games`, at their fallback names: a
+/// check and a cleanup must take those as the plan does.
+fn refused_chds_lost_for_zips(
+    env: &Env,
+    games: &[&str],
+    refused: &str,
+    lost: &[&str],
+) -> LibraryFolder {
+    let (folder, selection) = env.folder(games);
+    assert_eq!(
+        env.build(&env.plan(&folder, selection)).state,
+        JobState::Succeeded
+    );
+    env.store.forget_cue_verdicts_seam();
+    env.store
+        .cue_refusal_override_seam(Some((refused, REFUSED)));
+    let with_atlas = env.select(&[games, &[DVD]].concat());
+    let plan = env.plan(&folder, with_atlas);
+    assert!(
+        plan.content.notes.iter().any(|n| n.contains("stays CHD")),
+        "{:?}",
+        plan.content.notes
+    );
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    let other = second_folder(env);
+    assert_eq!(
+        env.build(&env.plan(&other, env.select(games))).state,
+        JobState::Succeeded
+    );
+    let chds = env.tmp.path().join("roots/play/chds");
+    for game in games {
+        let zip = format!("{game}.zip");
+        std::fs::copy(chds.join(&zip), env.dir().join(&zip)).unwrap();
+    }
+    for chd in lost {
+        std::fs::remove_file(env.dir().join(chd)).unwrap();
+    }
+    folder
+}
+
+/// Once a kept CHD of a refused disc is lost, a check offers the TorrentZip at its fallback name as the selected
+/// game's, as the plan builds it, and a cleanup adopts it: for one disc, and for a release whose other disc follows.
+#[test]
+fn a_check_and_a_cleanup_take_a_lost_refused_chds_torrentzip_as_the_plan_does() {
+    let env = Env::new();
+    let folder = refused_chds_lost_for_zips(&env, &[CD], CD, &["Orbit (USA).chd"]);
+    adopts_zips(&env, &folder, &[CD]);
+
+    let env = Env::new();
+    let folder = refused_chds_lost_for_zips(&env, &SAGA, "Disc 2", &[SAGA_CHDS[1]]);
+    adopts_zips(&env, &folder, &SAGA);
+}
+
+/// A check of `folder` offers the TorrentZip of each of `games` as its selected game's, and a cleanup adopts them.
+fn adopts_zips(env: &Env, folder: &LibraryFolder, games: &[&str]) {
+    let zips: Vec<String> = games.iter().map(|g| format!("{g}.zip")).collect();
+    let check = env.check(folder);
+    for zip in &zips {
+        let drift = check.drift.iter().find(|d| d.name == *zip);
+        assert!(
+            drift.is_some_and(|d| d.kind == stage_select_api::build::DriftKind::Selected),
+            "{zip}: {:?}",
+            check.drift
+        );
+    }
+    let request = stage_select_api::build::PlanCleanup {
+        entries: zips
+            .iter()
+            .map(|z| (z.clone(), stage_select_api::build::CleanupAction::Adopt))
+            .collect(),
+        ..Default::default()
+    };
+    let cleanup = env.store.plan_cleanup(folder.id, &request).unwrap();
+    assert!(cleanup.approvable(), "{:?}", cleanup.content);
+    let job = env.build(&cleanup);
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+}
+
 /// A disc placed as CHD, under single copy, stays a CHD where it is placed once the maker refuses its cue sheet, while
 /// another folder storing CHDs builds it as TorrentZip from it: the same whichever folder plans first, and again.
 #[test]

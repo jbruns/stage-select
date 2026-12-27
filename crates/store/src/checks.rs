@@ -357,6 +357,18 @@ fn chd_header(
     Ok(header)
 }
 
+/// Whether the CHD `built` records at `target` is there in `dir` as built, as a check of it finds it unchanged or
+/// refreshed: the same stamp, or the header SHA-1 recorded; what a plan takes as in place ([`super::plans::still_refused`]).
+pub(crate) fn chd_as_built(dir: &FolderDir, target: &str, built: &Built) -> bool {
+    let Ok(Some(st)) = dir.stat(target) else {
+        return false;
+    };
+    FolderDir::kind(&st) == FileType::RegularFile
+        && (built.unchanged(&Seen::of(&st))
+            || chd_header(dir, target, &st)
+                .is_ok_and(|h| built.chd_sha1.as_deref() == Some(h.sha1.as_str())))
+}
+
 /// Whether `file`, opened from `name` in `dir`, and the entry at `name` are both still the file `seen`.
 fn still(dir: &FolderDir, name: &str, file: &File, seen: &Stat) -> std::result::Result<(), String> {
     let after = rustix::fs::fstat(file).map_err(|e| e.to_string())?;
@@ -1402,9 +1414,9 @@ impl Store {
             false => None,
         };
         let refused = match &dat {
-            Some(dat) => {
-                self.read(|c| super::plans::refused_here(c, inputs.folder.id, inputs.storage, dat))?
-            }
+            Some(dat) => self.read(|c| {
+                super::plans::refused_here(c, inputs.folder.id, inputs.storage, dat, Some(&dir))
+            })?,
             None => HashMap::new(),
         };
         let problem = marker_problem(

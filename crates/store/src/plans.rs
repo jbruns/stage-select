@@ -3294,13 +3294,14 @@ fn chd_target<'a>(policy: &'a BTreeMap<String, Laid>, game: &str) -> Option<&'a 
 /// policy gives its game, as a CHD with the header SHA-1 its extraction matched, built for that game from the DAT's
 /// ROMs. Each stays a CHD (#520): a refusal stops a CHD being made, never converts one there is. A release stays CHD
 /// only while every disc of it the maker refuses is in place, as its discs are stored alike: once one has no CHD, the
-/// release goes TorrentZip, as it would with none. Whether each is still the file built is for the plan to see
-/// ([`still_refused`]); a folder check reads it.
+/// release goes TorrentZip, as it would with none. Its file must also be as built by `as_built`, given its target and
+/// record: a plan sees that from its own check ([`still_refused`]), so asks nothing more here.
 pub(crate) fn take_in_place(
     refused: &mut HashMap<String, String>,
     built: &BTreeMap<String, Built>,
     storage: Storage,
     dat: &Dat,
+    as_built: &dyn Fn(&str, &Built) -> bool,
 ) -> HashMap<String, String> {
     if refused.is_empty() {
         return HashMap::new();
@@ -3308,12 +3309,13 @@ pub(crate) fn take_in_place(
     let policy = policy_laid_out(storage, dat);
     let recorded = |game: &str| {
         chd_target(&policy, game)
-            .and_then(|target| built.get(target))
-            .is_some_and(|b| {
+            .and_then(|target| built.get_key_value(target))
+            .is_some_and(|(target, b)| {
                 b.chd
                     && b.chd_sha1.is_some()
                     && b.game == game
                     && same_roms(&b.roms, &roms_of(dat, game))
+                    && as_built(target, b)
             })
     };
     let in_place = in_place_whole(
@@ -3345,16 +3347,27 @@ fn in_place_whole(judged: impl Iterator<Item = (String, String, bool)>) -> HashM
 }
 
 /// The games of the folder's DAT the storage policy stores as CHD that stay TorrentZip, as its latest plan found
-/// ([`folder_refused`]), with why: but for those whose CHD is in place as recorded ([`take_in_place`]), as a folder
-/// check and a cleanup lay them out.
+/// ([`folder_refused`]), with why: but for those whose CHD is in place ([`take_in_place`]), as a folder check and a
+/// cleanup lay them out. In place is what a plan takes it to be: at its target in `dir`, the folder, and as built
+/// ([`super::checks::chd_as_built`]); none is while the folder can't be opened.
 pub(crate) fn refused_here(
     c: &Connection,
     folder: i64,
     storage: Storage,
     dat: &Dat,
+    dir: Option<&FolderDir>,
 ) -> Result<HashMap<String, String>> {
     let mut refused = folder_refused(c, folder, storage, dat)?;
-    take_in_place(&mut refused, &read_built(c, folder)?, storage, dat);
+    let as_built = |target: &str, b: &Built| {
+        dir.is_some_and(|dir| super::checks::chd_as_built(dir, target, b))
+    };
+    take_in_place(
+        &mut refused,
+        &read_built(c, folder)?,
+        storage,
+        dat,
+        &as_built,
+    );
     Ok(refused)
 }
 
@@ -4225,8 +4238,13 @@ impl Store {
         if let Some(dat) = &dat {
             (inputs.refused, unread) = self.judge_cues(&inputs, dat)?;
             refused = inputs.refused.clone();
-            inputs.in_place =
-                take_in_place(&mut inputs.refused, &inputs.built, inputs.storage, dat);
+            inputs.in_place = take_in_place(
+                &mut inputs.refused,
+                &inputs.built,
+                inputs.storage,
+                dat,
+                &|_, _| true,
+            );
         }
         let reread = self.reread_placed_sources(roots, &mut inputs, dat.as_ref(), meter)?;
         let mut planned = compute(roots, &inputs, dat.as_ref(), meter);

@@ -344,8 +344,10 @@ impl Store {
         if let Some(dat) = &dat {
             refused =
                 self.read(|c| super::folder_refused(c, inputs.folder.id, inputs.storage, dat))?;
-            inputs.refused =
-                self.read(|c| super::refused_here(c, inputs.folder.id, inputs.storage, dat))?;
+            let dir = open_folder(roots, &inputs.folder.root, &inputs.folder.path).ok();
+            inputs.refused = self.read(|c| {
+                super::refused_here(c, inputs.folder.id, inputs.storage, dat, dir.as_ref())
+            })?;
         }
         let changes = !choices.restore.is_empty()
             || !choices.repack.is_empty()
