@@ -339,7 +339,11 @@ impl Store {
         if inputs.storage.sbi {
             inputs.sbi = self.latest_sbi_pack(&inputs.folder.system)?;
         }
+        // The refusals of the folder's current Build, carried to this plan, whose Build becomes the current one.
+        let mut refused = HashMap::new();
         if let Some(dat) = &dat {
+            refused =
+                self.read(|c| super::folder_refused(c, inputs.folder.id, inputs.storage, dat))?;
             inputs.refused =
                 self.read(|c| super::refused_here(c, inputs.folder.id, inputs.storage, dat))?;
         }
@@ -813,6 +817,7 @@ impl Store {
             check,
             retained: HashSet::new(),
             scan,
+            refused,
         })
     }
 

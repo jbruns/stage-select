@@ -713,7 +713,7 @@ fn same_as_made(
     let extra = found.iter().find(|m| !made.contains(m));
     let checksum = |m: &stage_select_chd::cd::Meta| match m.checksummed {
         true => "",
-        false => ", unchecksummed",
+        false => ", which its SHA-1 doesn't cover",
     };
     match (extra, missing) {
         (None, None) => Ok(()),
@@ -776,7 +776,7 @@ pub fn verify(
 /// maker writes of the DAT's files, a CD's from its cue sheet `cue` or a DVD's image, in everything the maker determines
 /// of it: its logical size, its metadata, and its data, each track the DAT's bytes and every other byte zero. Its
 /// compression and hunk size may be other, which change neither. A CD whose cue sheet the maker refuses has no CHD a
-/// build makes, so none is adopted for it. A build makes its CHD from the DAT's files, so it is the maker's by
+/// build makes, so none is adopted for it. A Build makes its CHD from the DAT's files, so it is the maker's by
 /// construction; a CHD you made is not.
 pub fn verify_adopted(
     file: &File,

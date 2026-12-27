@@ -2899,6 +2899,25 @@ fn a_refused_disc_another_folder_selects_has_no_say_in_this_folders_layout() {
     }
 }
 
+/// A folder check lays out a disc the maker refuses as the plan of the folder's current build did: a later plan of
+/// another selection, not built, changes nothing it expects.
+#[test]
+fn a_check_lays_out_refused_discs_as_the_current_builds_plan_did() {
+    let env = Env::new();
+    let (folder, selection) = env.folder(&[SUBCODE, CD]);
+    let plan = env.plan(&folder, selection);
+    assert_eq!(target_of(&plan, SUBCODE), (format!("{SUBCODE}.zip"), false));
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    let unbuilt = env.plan(&folder, env.select(&[CD]));
+    assert!(unbuilt.content.items.iter().all(|i| i.game != SUBCODE));
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    assert_eq!(
+        outcome(&check, &format!("{SUBCODE}.zip")),
+        (FileOutcome::Unchanged, false)
+    );
+}
+
 /// A disc placed as CHD, under single copy, stays a CHD where it is placed once the maker refuses its cue sheet, while
 /// another folder storing CHDs builds it as TorrentZip from it: the same whichever folder plans first, and again.
 #[test]

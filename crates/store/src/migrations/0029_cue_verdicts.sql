@@ -8,19 +8,20 @@ CREATE TABLE cue_verdicts (
     refused TEXT
 );
 
--- The SHA-256 of the cue sheet a plan last read from a file holding it, `holder` (its Source Set, path and member),
--- while the file was as `stamp` says: so a later plan reads it again only once the file changes.
+-- The SHA-256 of the cue sheet a plan last read from a file holding it, `holder` (its Source Set, path and member, and
+-- the DAT's entry it was checked against), while the file was as `stamp` says: so a later plan reads it again only
+-- once the file, or the entry, changes.
 CREATE TABLE cue_reads (
     holder TEXT PRIMARY KEY,
     stamp TEXT NOT NULL,
     sha256 TEXT NOT NULL
 );
 
--- The discs the Library Folder's latest plan selected whose cue sheet the maker refuses, with why: what its folder
--- checks and cleanups lay out TorrentZip, as that plan did. Only the folder's own selection has a say in it.
-CREATE TABLE folder_cue_refusals (
-    folder_id INTEGER NOT NULL REFERENCES library_folders (id),
+-- The discs a plan selected whose cue sheet the maker refuses, with why: what checks and cleanups of its folder lay out
+-- TorrentZip once its Build is the folder's current one, as the plan did. Only the plan's own Selection has a say.
+CREATE TABLE plan_cue_refusals (
+    plan_id INTEGER NOT NULL REFERENCES plans (id),
     game TEXT NOT NULL,
     refused TEXT NOT NULL,
-    PRIMARY KEY (folder_id, game)
+    PRIMARY KEY (plan_id, game)
 );

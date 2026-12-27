@@ -3,8 +3,8 @@
 //! sheet's bytes, on the names and sizes of the disc's files, and on the maker itself: so it is recorded by a key of
 //! those, the bytes by the SHA-256 of what was read, never by the checksums a DAT happens to list. A plan judges the
 //! cue sheet of each disc its Library Folder selects, and no other: what it records only saves reading or judging a
-//! sheet again, never changes an answer. Each folder's latest plan records which of its discs are refused, for its
-//! folder checks and cleanups to lay out alike.
+//! sheet again, never changes an answer. Each plan records which of its discs are refused, for checks and cleanups of
+//! its folder to lay out alike once its Build is the folder's current one.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -18,14 +18,6 @@ use crate::Result;
 /// The maker's revision: raised whenever what it makes, or refuses, changes, or how a verdict is keyed, so that no
 /// verdict an earlier one recorded is read.
 const MAKER_REVISION: u32 = 3;
-
-/// The SHA-256 of `bytes`, in hex.
-pub(crate) fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 
 /// The key of the verdict on the cue sheet whose bytes hash to `cue_sha256`, of the disc whose ROMs are `roms`: the
 /// maker's revision, that SHA-256, and the name and size of each of the disc's other files, which the sheet names.
@@ -79,35 +71,33 @@ pub(crate) fn record_reads(c: &Connection, found: &[(String, String, String)]) -
     Ok(())
 }
 
-/// Records `refused`, the discs Library Folder `folder`'s plan selected that the maker refuses, with why, in place of
-/// what its last plan recorded.
-pub(crate) fn record_folder(
+/// Records `refused`, the discs plan `plan` selected that the maker refuses, with why.
+pub(crate) fn record_plan(
     c: &Connection,
-    folder: i64,
+    plan: i64,
     refused: &HashMap<String, String>,
 ) -> Result<()> {
-    c.execute(
-        "DELETE FROM folder_cue_refusals WHERE folder_id = ?1",
-        [folder],
-    )?;
-    let mut stmt = c.prepare(
-        "INSERT INTO folder_cue_refusals (folder_id, game, refused) VALUES (?1, ?2, ?3)",
-    )?;
+    let mut stmt =
+        c.prepare("INSERT INTO plan_cue_refusals (plan_id, game, refused) VALUES (?1, ?2, ?3)")?;
     for (game, why) in refused {
-        stmt.execute(params![folder, game, why])?;
+        stmt.execute(params![plan, game, why])?;
     }
     Ok(())
 }
 
-/// The discs Library Folder `folder`'s latest plan selected that the maker refuses, with why: those `laid` stores as
-/// CHD.
+/// The discs the plan of Library Folder `folder`'s current Build selected that the maker refuses, with why: those
+/// `laid` stores as CHD. None while it has no current Build.
 pub(crate) fn of_folder(
     c: &Connection,
     folder: i64,
     laid: &BTreeMap<String, Laid>,
 ) -> Result<HashMap<String, String>> {
-    let mut stmt =
-        c.prepare("SELECT game, refused FROM folder_cue_refusals WHERE folder_id = ?1")?;
+    let mut stmt = c.prepare(
+        "SELECT r.game, r.refused FROM library_folders f
+         JOIN builds b ON b.id = f.current_build_id
+         JOIN plan_cue_refusals r ON r.plan_id = b.plan_id
+         WHERE f.id = ?1",
+    )?;
     let rows = stmt.query_map([folder], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
     let mut refused = HashMap::new();
     for row in rows {
