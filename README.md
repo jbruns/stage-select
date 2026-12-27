@@ -2652,12 +2652,12 @@ its dictionary, up to `max_dictionary_mib`, and up to 24 MiB for its header. Tha
 placed or made, in an audit, an ingest scan, a build, a return or a cleanup, is a reader's work, and holds a few MiB
 however large the CHD.
 
-Making a CHD, as a build does, holds about 2.5 MiB for each hash worker compressing it, and about 100 bytes for each
-hunk of the disc: under 5 MiB for any CD, but about 110 MiB for a single-layer DVD's 4.7 GB and 200 MiB for a
-dual-layer one's 8.5 GB. A build makes one CHD at a time. Size the service's memory limit at about:
+Making a CHD, as a build does, holds about 2.5 MiB for each hash worker compressing it, and at most 115 bytes for
+each hunk of the disc: about 5 MiB for an 80-minute CD, but up to 126 MiB for a single-layer DVD's 4.7 GB and 229 MiB
+for a dual-layer one's 8.5 GB. A build makes one CHD at a time. Size the service's memory limit at about:
 
 > 2 × the peak you measure without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB) +
-> `hashers` in force × 2.5 MiB + for each build that may run at once, 100 bytes × the hunks of its largest disc
+> `hashers` in force × 2.5 MiB + for each build that may run at once, 115 bytes × the hunks of its largest disc
 
 With the defaults, 2 workers and 128 MiB, 7z adds about 304 MiB. If you unpack many 7z archives, or ones made with
 large dictionaries, raise both settings and the memory limit with them. A change to `archive_workers` takes effect at

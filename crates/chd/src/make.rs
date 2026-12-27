@@ -138,45 +138,74 @@ pub struct Sheet {
     tracks: Vec<Track>,
 }
 
-/// A cue sheet's lines as chdman reads them: words split at whitespace, quotes grouping words and dropped.
-fn words(line: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let (mut single, mut double, mut any) = (false, false, false);
-    for c in line.chars() {
-        match c {
-            '"' if !single => {
-                double = !double;
-                any = true;
+/// The longest line chdman's `parse_cue` reads whole, its line feed included: it reads with `fgets` into 511 bytes,
+/// and reads the rest of a longer line as a line of its own.
+const LONGEST_LINE: usize = 510;
+
+/// The spaces chdman splits a line's words at: C's `isspace`, in the C locale.
+fn is_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+/// A line of a cue sheet as chdman reads it, its line feed kept, read word by word as chdman's `tokenize` reads it.
+/// Every decision the parser takes is taken on what this gives, so it is the line chdman sees.
+struct Line<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Line<'a> {
+    fn new(bytes: &'a [u8]) -> Line<'a> {
+        Line { bytes, at: 0 }
+    }
+
+    /// The next word: the spaces before it passed over, then every byte up to a space outside quotes. A double quote
+    /// outside single quotes, or a single quote outside double quotes, opens or closes a quote and is dropped; a quote
+    /// never closed takes the rest of the line, its line feed too.
+    fn word(&mut self) -> String {
+        self.at += self.rest_from(self.at);
+        let (mut single, mut double) = (false, false);
+        let mut word = Vec::new();
+        while let Some(&b) = self.bytes.get(self.at) {
+            match b {
+                b'"' if !single => double = !double,
+                b'\'' if !double => single = !single,
+                b if is_space(b) && !single && !double => break,
+                b => word.push(b),
             }
-            '\'' if !double => {
-                single = !single;
-                any = true;
-            }
-            c if c.is_whitespace() && !single && !double => {
-                if any || !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-                any = false;
-            }
-            c => word.push(c),
+            self.at += 1;
         }
+        // Only ASCII bytes are dropped from UTF-8 text, and only at ASCII bytes is it cut.
+        String::from_utf8(word).expect("a word of UTF-8 text is UTF-8")
     }
-    if any || !word.is_empty() {
-        words.push(word);
+
+    /// The spaces at `at`, in bytes.
+    fn rest_from(&self, at: usize) -> usize {
+        self.bytes[at.min(self.bytes.len())..]
+            .iter()
+            .take_while(|b| is_space(**b))
+            .count()
     }
-    words
+
+    /// The line past the next spaces, as chdman reads a remark's words: from the line itself, not its words.
+    fn rest(&self) -> &'a [u8] {
+        &self.bytes[(self.at + self.rest_from(self.at)).min(self.bytes.len())..]
+    }
+}
+
+/// A track's or index's number, as chdman's `strtoul` reads it, or none if it might read it otherwise: digits alone.
+fn number(word: &str, most: u32) -> Option<u32> {
+    (!word.is_empty() && word.len() <= 3 && word.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| word.parse().ok())
+        .flatten()
+        .filter(|n| *n <= most)
 }
 
 /// A position or length in a cue sheet, `mm:ss:ff`, in frames.
 fn frames_of(at: &str, line: &str) -> Result<u32, String> {
     let parts: Vec<u32> = at
         .split(':')
-        .map(|p| {
-            p.parse::<u32>()
-                .ok()
-                .filter(|_| !p.is_empty() && p.len() <= 3)
-        })
+        .map(|p| number(p, 999))
         .collect::<Option<_>>()
         .filter(|p: &Vec<u32>| p.len() == 3 && p[1] < 60 && p[2] < 75)
         .ok_or_else(|| format!("its cue sheet has a position it can't read: {line}"))?;
@@ -203,54 +232,90 @@ impl Sheet {
         cue: &[u8],
         size_of: &mut dyn FnMut(&str) -> io::Result<u64>,
     ) -> Result<Sheet, String> {
-        let text = std::str::from_utf8(cue).map_err(|_| "its cue sheet is not UTF-8 text")?;
-        let gd = is_gd_rom(text);
+        std::str::from_utf8(cue).map_err(|_| "its cue sheet is not UTF-8 text")?;
+        if cue.contains(&0) {
+            return Err(
+                "its cue sheet holds a NUL byte, where chdman stops reading its line".into(),
+            );
+        }
+        let lines: Vec<&[u8]> = cue.split_inclusive(|b| *b == b'\n').collect();
+        if lines.iter().any(|l| l.len() > LONGEST_LINE) {
+            return Err(format!(
+                "its cue sheet has a line longer than the {LONGEST_LINE} bytes chdman reads as one line"
+            ));
+        }
+        let gd = is_gd_rom(&lines);
         let mut given: Vec<Given> = Vec::new();
         let mut file: Option<(String, usize)> = None;
         let mut files: Vec<String> = Vec::new();
         let mut high_density = false;
-        for line in text.lines() {
-            let words = words(line);
-            let Some(command) = words.first() else {
+        let mut lead_out = false;
+        for raw in &lines {
+            let mut line = Line::new(raw);
+            let command = line.word();
+            if command.is_empty() {
                 continue;
-            };
+            }
+            let text = std::str::from_utf8(raw).expect("checked above");
+            let line_text = text.trim_end_matches(['\r', '\n']);
             let current = |given: &mut Vec<Given>| -> Result<(), String> {
                 match given.is_empty() {
                     true => Err(format!("its cue sheet has {command} before any TRACK")),
                     false => Ok(()),
                 }
             };
+            // chdman reads the words it needs of a line and passes over any after them: words it never reads might
+            // mean something it doesn't make.
+            let ended = |line: &Line| -> Result<(), String> {
+                match line.rest().is_empty() {
+                    true => Ok(()),
+                    false => Err(format!(
+                        "its cue sheet has more than chdman reads on a {command} line: {line_text}"
+                    )),
+                }
+            };
             // chdman reads its commands, file types and track types in upper case alone, and passes over any other
             // line: one of those in another case would be laid out as chdman never would.
             let known = ["REM", "FILE", "TRACK", "INDEX", "PREGAP", "POSTGAP"];
             if !known.contains(&command.as_str())
-                && known.iter().any(|k| k.eq_ignore_ascii_case(command))
+                && known.iter().any(|k| k.eq_ignore_ascii_case(&command))
             {
                 return Err(format!(
-                    "its cue sheet writes {command} in lower case, which chdman doesn't read: {line}"
+                    "its cue sheet writes {command} in lower case, which chdman doesn't read: {line_text}"
                 ));
             }
             match command.as_str() {
-                "REM" => match rem(line) {
-                    Some(rest) if gd && rest.starts_with("SINGLE-DENSITY AREA") => {
-                        high_density = false
+                // chdman reads a remark from the line itself, past `REM` and the spaces after it.
+                "REM" => {
+                    let rest = line.rest();
+                    if rest.starts_with(b"SESSION") {
+                        let (keyword, session) = (line.word(), line.word());
+                        if keyword != "SESSION" || number(&session, 99).is_none_or(|n| n == 0) {
+                            return Err(format!(
+                                "its cue sheet has a REM SESSION line it can't read: {line_text}"
+                            ));
+                        }
+                    } else if rest.starts_with(b"LEAD-OUT") {
+                        if given.is_empty() {
+                            return Err("its cue sheet has a REM LEAD-OUT before any TRACK".into());
+                        }
+                        lead_out = true;
+                    } else if gd && rest.starts_with(SINGLE_DENSITY) {
+                        high_density = false;
+                    } else if gd && rest.starts_with(HIGH_DENSITY) {
+                        high_density = true;
                     }
-                    Some(rest) if gd && rest.starts_with("HIGH-DENSITY AREA") => {
-                        high_density = true
-                    }
-                    Some(rest) if rest.starts_with("LEAD-OUT") && given.is_empty() => {
-                        return Err("its cue sheet has a REM LEAD-OUT before any TRACK".into());
-                    }
-                    // A session's lead-in, lead-out and pregap move no frame of a sheet of one file a track: they
-                    // shape only the frames chdman reads of a single file holding several tracks.
-                    _ => {}
-                },
+                    // A session's lead-in and pregap, and its lead-out in a sheet of several files, move no frame
+                    // chdman makes: they are kept in no CHD.
+                }
                 "FILE" => {
-                    let (Some(name), Some(kind)) = (words.get(1), words.get(2)) else {
+                    let (name, kind) = (line.word(), line.word());
+                    if kind.is_empty() {
                         return Err(format!(
-                            "its cue sheet has a FILE line naming no file or no type: {line}"
+                            "its cue sheet has a FILE line naming no file or no type: {line_text}"
                         ));
-                    };
+                    }
+                    ended(&line)?;
                     if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".."
                     {
                         return Err(format!(
@@ -277,7 +342,7 @@ impl Sheet {
                             ));
                         }
                     }
-                    if files.contains(name) {
+                    if files.contains(&name) {
                         return Err(format!(
                             "its cue sheet names {name} more than once, and a CHD is made of one file a track"
                         ));
@@ -286,7 +351,7 @@ impl Sheet {
                         return Err(format!("its cue sheet's file {previous} holds no track"));
                     }
                     files.push(name.clone());
-                    file = Some((name.clone(), 0));
+                    file = Some((name, 0));
                 }
                 "TRACK" => {
                     let Some((name, tracks)) = file.as_mut() else {
@@ -298,10 +363,9 @@ impl Sheet {
                             "its cue sheet reads several tracks from {name}, and a CHD is made of one file a track"
                         ));
                     }
-                    let number: u32 =
-                        words.get(1).and_then(|n| n.parse().ok()).ok_or_else(|| {
-                            format!("its cue sheet has a TRACK it can't read: {line}")
-                        })?;
+                    let number = number(&line.word(), 99).ok_or_else(|| {
+                        format!("its cue sheet has a TRACK it can't read: {line_text}")
+                    })?;
                     if number as usize != given.len() + 1 {
                         return Err(format!(
                             "its cue sheet numbers a track {number} where track {} is due: a CHD is made of tracks \
@@ -309,7 +373,7 @@ impl Sheet {
                             given.len() + 1
                         ));
                     }
-                    let mode = words.get(2).cloned().unwrap_or_default();
+                    let mode = line.word();
                     let kind = match mode.as_str() {
                         "MODE1/2352" | "MODE1_RAW" => Kind::Mode1Raw,
                         "MODE2/2352" | "MODE2_RAW" | "CDI/2352" => Kind::Mode2Raw,
@@ -323,14 +387,20 @@ impl Sheet {
                         }
                         _ => {
                             return Err(format!(
-                                "its cue sheet's track {number} is of a type it doesn't know: {line}"
+                                "its cue sheet's track {number} is of a type it doesn't know: {line_text}"
                             ));
                         }
                     };
-                    if let Some(sub) = words.get(3) {
+                    let sub = line.word();
+                    if sub == "RW" || sub == "RW_RAW" {
                         return Err(format!(
                             "its cue sheet's track {number} carries subchannel data ({sub}), which isn't made into a \
                              CHD"
+                        ));
+                    }
+                    if !sub.is_empty() {
+                        return Err(format!(
+                            "its cue sheet has more than chdman reads on a TRACK line: {line_text}"
                         ));
                     }
                     given.push(Given {
@@ -347,14 +417,11 @@ impl Sheet {
                 "INDEX" => {
                     current(&mut given)?;
                     let track = given.last_mut().expect("checked above");
-                    let n: u32 = words
-                        .get(1)
-                        .and_then(|n| n.parse().ok())
-                        .filter(|n| *n <= 99)
-                        .ok_or_else(|| {
-                            format!("its cue sheet has an INDEX it can't read: {line}")
-                        })?;
-                    let at = frames_of(words.get(2).map_or("", String::as_str), line)?;
+                    let n = number(&line.word(), 99).ok_or_else(|| {
+                        format!("its cue sheet has an INDEX it can't read: {line_text}")
+                    })?;
+                    let at = frames_of(&line.word(), line_text)?;
+                    ended(&line)?;
                     match n {
                         0 if track.pregap.is_some() => {
                             return Err(format!(
@@ -388,7 +455,8 @@ impl Sheet {
                 }
                 "PREGAP" => {
                     current(&mut given)?;
-                    let at = frames_of(words.get(1).map_or("", String::as_str), line)?;
+                    let at = frames_of(&line.word(), line_text)?;
+                    ended(&line)?;
                     let track = given.last_mut().expect("checked above");
                     if track.pregap.is_some() || track.index00.is_some() || track.index01.is_some()
                     {
@@ -401,7 +469,8 @@ impl Sheet {
                 }
                 "POSTGAP" => {
                     current(&mut given)?;
-                    let at = frames_of(words.get(1).map_or("", String::as_str), line)?;
+                    let at = frames_of(&line.word(), line_text)?;
+                    ended(&line)?;
                     let track = given.last_mut().expect("checked above");
                     if track.postgap.is_some() {
                         return Err(format!(
@@ -411,12 +480,23 @@ impl Sheet {
                     }
                     track.postgap = Some(at);
                 }
-                // CATALOG, FLAGS, ISRC, PERFORMER, TITLE and the like: chdman keeps none of them in a CHD.
+                // chdman sets the flags of the track before the first, which isn't there.
+                "FLAGS" => current(&mut given)?,
+                // CATALOG, ISRC, PERFORMER, TITLE and the like: chdman keeps none of them, nor a track's FLAGS, in a
+                // CHD.
                 _ => {}
             }
         }
         if let Some((name, 0)) = &file {
             return Err(format!("its cue sheet's file {name} holds no track"));
+        }
+        // chdman reads a lead-out in a sheet of one file as where its track ends, if the disc has several sessions.
+        if lead_out && files.len() == 1 {
+            return Err(
+                "its cue sheet has a REM LEAD-OUT in a sheet of one file, where chdman may end the track early: a \
+                 layout Stage Select can't yet show it makes as chdman does"
+                    .into(),
+            );
         }
         if given.is_empty() {
             return Err("its cue sheet lists no track".into());
@@ -525,21 +605,20 @@ impl Sheet {
     }
 }
 
-/// What follows `REM` and the whitespace after it on `line`, as chdman reads a remark; none for any other line.
-fn rem(line: &str) -> Option<&str> {
-    let rest = line.trim_start().strip_prefix("REM")?;
-    rest.starts_with(char::is_whitespace)
-        .then(|| rest.trim_start())
+/// Whether the cue sheet of `lines` is a GD-ROM's, as chdman's `is_gdicue` tells: a remark names each density area.
+fn is_gd_rom(lines: &[&[u8]]) -> bool {
+    let area = |name: &[u8]| {
+        lines.iter().any(|raw| {
+            let mut line = Line::new(raw);
+            line.word() == "REM" && line.rest().starts_with(name)
+        })
+    };
+    area(SINGLE_DENSITY) && area(HIGH_DENSITY)
 }
 
-/// Whether the cue sheet `text` is a GD-ROM's, as chdman's `is_gdicue` tells: it names both density areas.
-fn is_gd_rom(text: &str) -> bool {
-    let area = |name: &str| {
-        text.lines()
-            .any(|line| rem(line).is_some_and(|r| r.starts_with(name)))
-    };
-    area("SINGLE-DENSITY AREA") && area("HIGH-DENSITY AREA")
-}
+/// The remarks that open a GD-ROM's density areas, as chdman reads them: the start of what follows `REM`.
+const SINGLE_DENSITY: &[u8] = b"SINGLE-DENSITY AREA";
+const HIGH_DENSITY: &[u8] = b"HIGH-DENSITY AREA";
 
 /// A GD-ROM's layout, as chdman's `parse_cue` makes it of Redump's sheet: each track's pregap moves to the end of the
 /// track before, and the last single-density track is padded up to the high-density area, at sector 45,000.
@@ -1116,11 +1195,112 @@ mod tests {
     }
 
     #[test]
-    fn quoted_words_are_one_and_quotes_go() {
+    fn a_line_is_read_word_by_word_as_chdman_tokenizes_it() {
+        let mut line = Line::new(b"  \"FILE\"\t'a \"b\" c.bin'\x0bBINARY\r\n");
+        assert_eq!(line.word(), "FILE");
+        assert_eq!(line.word(), "a \"b\" c.bin");
+        assert_eq!(line.word(), "BINARY");
+        assert_eq!(line.word(), "");
+        // A quote never closed takes the rest of the line into the word, its line feed too.
         assert_eq!(
-            words("FILE \"a b (Track 1).bin\" BINARY\r"),
-            ["FILE", "a b (Track 1).bin", "BINARY"]
+            Line::new(b"\"REM HIGH-DENSITY AREA\n").word(),
+            "REM HIGH-DENSITY AREA\n"
         );
-        assert_eq!(words("  INDEX 01 00:00:00"), ["INDEX", "01", "00:00:00"]);
+        // chdman's spaces are C's: a no-break space is none.
+        assert_eq!(
+            Line::new("REM\u{a0}SESSION".as_bytes()).word(),
+            "REM\u{a0}SESSION"
+        );
+        // A remark's words are read from the line after its first word, quoted or not.
+        let mut line = Line::new(b"\"REM\" \t SINGLE-DENSITY AREA\n");
+        assert_eq!(line.word(), "REM");
+        assert!(line.rest().starts_with(b"SINGLE-DENSITY AREA"));
+    }
+
+    #[test]
+    fn a_gd_rom_is_told_by_its_remarks_as_chdman_reads_them() {
+        let files = [
+            ("t1.bin", 300 * S),
+            ("t2.bin", 225 * S),
+            ("t3.bin", 500 * S),
+        ];
+        let sheet = |single: &str, high: &str| {
+            parse(
+                &format!(
+                    "{single}\nFILE t1.bin BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n\
+                     FILE t2.bin BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n\
+                     {high}\nFILE t3.bin BINARY\n  TRACK 03 MODE1/2352\n    INDEX 01 00:00:00\n"
+                ),
+                &files,
+            )
+            .unwrap()
+        };
+        let gd = |single: &str, high: &str| sheet(single, high).gd;
+        assert!(gd("REM SINGLE-DENSITY AREA", "REM HIGH-DENSITY AREA"));
+        assert!(gd(
+            "\"REM\" SINGLE-DENSITY AREA",
+            "'REM'\tHIGH-DENSITY AREA"
+        ));
+        assert!(gd(
+            "\x0cREM \x0b SINGLE-DENSITY AREA",
+            "REM HIGH-DENSITY AREAS"
+        ));
+        assert!(!gd("REM \"SINGLE-DENSITY AREA\"", "REM HIGH-DENSITY AREA"));
+        assert!(!gd("REM SINGLE-DENSITY AREA", "REM HIGH-DENSITY\tAREA"));
+        assert!(!gd("REM SINGLE-DENSITY AREA", "\"REM HIGH-DENSITY AREA"));
+        assert!(!gd("REM SINGLE-DENSITY AREA", "REM\u{a0}HIGH-DENSITY AREA"));
+        assert!(!gd("REM SINGLE-DENSITY AREA", "REMARK HIGH-DENSITY AREA"));
+    }
+
+    #[test]
+    fn a_lead_out_in_a_sheet_of_one_file_is_refused() {
+        // chdman cuts the one track of a sheet of several sessions short at its lead-out.
+        let files = [("a.bin", 20 * S)];
+        for cue in [
+            "REM SESSION 02\nFILE a.bin BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\nREM LEAD-OUT 00:00:16\n",
+            "FILE a.bin BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n\"REM\" LEAD-OUT 00:00:16\n",
+        ] {
+            let refused = parse(cue, &files).unwrap_err();
+            assert!(refused.contains("REM LEAD-OUT"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_line_chdman_reads_otherwise_is_refused() {
+        let files = [("a.bin", 10 * S)];
+        let refused = |cue: &str| parse(cue, &files).unwrap_err();
+        let one = |index: &str| format!("FILE a.bin BINARY\nTRACK 01 AUDIO\n{index}\n");
+        // chdman reads a line of 510 bytes at most, and splits a longer one.
+        let long = format!("REM {}\n{}", "x".repeat(506), one("INDEX 01 00:00:00"));
+        assert!(refused(&long).contains("longer"), "{long}");
+        assert!(parse(&long.replacen('x', "", 1), &files).is_ok());
+        assert!(refused(&format!("REM \0\n{}", one("INDEX 01 00:00:00"))).contains("NUL"));
+        // Numbers it reads otherwise, or not at all.
+        assert!(refused(&one("INDEX 01 +0:00:00")).contains("can't read"));
+        assert!(refused(&one("INDEX +1 00:00:00")).contains("can't read"));
+        assert!(refused(&one("INDEX 01 150")).contains("can't read"));
+        assert!(
+            refused("FILE a.bin BINARY\nTRACK +1 AUDIO\nINDEX 01 00:00:00\n")
+                .contains("can't read")
+        );
+        // Words it passes over.
+        assert!(refused(&one("INDEX 01 00:00:00 00:00:01")).contains("more than"));
+        assert!(
+            refused("FILE a.bin BINARY x\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n")
+                .contains("more than")
+        );
+        assert!(
+            refused("FILE a.bin BINARY\nTRACK 01 AUDIO\nPREGAP 00:02:00 x\nINDEX 01 00:00:00\n")
+                .contains("more than")
+        );
+        assert!(
+            refused(&format!("FLAGS DCP\n{}", one("INDEX 01 00:00:00")))
+                .contains("FLAGS before any TRACK")
+        );
+        // Session remarks it reads otherwise.
+        assert!(refused(&format!("REM SESSION\n{}", one("INDEX 01 00:00:00"))).contains("SESSION"));
+        assert!(
+            refused(&format!("REM SESSIONS 2\n{}", one("INDEX 01 00:00:00"))).contains("SESSION")
+        );
     }
 }

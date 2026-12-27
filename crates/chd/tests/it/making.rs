@@ -6,7 +6,8 @@
 //! Each case exercises a part of the layout the maker ports from chdman: an audio track's pregap held in its file, a
 //! PREGAP and a POSTGAP line, an INDEX 01 past the start of its file with no INDEX 00, a later index, a CD-Extra's
 //! sessions, Mode 2 sectors under each name a cue sheet gives them, a GD-ROM's pregaps moved back and its
-//! single-density area padded, and a DVD whose last hunk is half full. Track lengths are odd, never a multiple of the
+//! single-density area padded, and a DVD whose last hunk is half full. Respelt cue sheets pin the words chdman reads:
+//! quotes, spaces and line ends it reads alike, and remarks it takes for a GD-ROM's, or doesn't, by how they are spelt. Track lengths are odd, never a multiple of the
 //! four frames chdman pads each track to.
 
 use std::fs::File;
@@ -24,24 +25,55 @@ use crate::{assert_verifies, chdman, chdman_verifies, header, run};
 /// A synthetic disc: its name, and its tracks, or a DVD's sectors.
 enum Case {
     Cd(&'static str, Vec<Track>),
+    /// A disc whose cue sheet is respelt: the same tokens to chdman, or tokens chdman reads otherwise.
+    Spelt(&'static str, Vec<Track>, fn(&str) -> String),
     Dvd(&'static str, usize),
+}
+
+/// Redump's GD-ROM of three tracks: a single-density area of data and audio, and a high-density area of data.
+fn gd3() -> Vec<Track> {
+    use Data::*;
+    vec![
+        Track {
+            ahead: "REM SINGLE-DENSITY AREA\n",
+            ..track("MODE1/2352", Mode1, 300)
+        },
+        track("AUDIO", Audio, 225).pregap(150),
+        Track {
+            ahead: "REM HIGH-DENSITY AREA\n",
+            ..track("MODE1/2352", Mode1, 1003)
+        },
+    ]
+}
+
+/// The commonest CD: a data track, then songs whose files hold their pregaps.
+fn songs() -> Vec<Track> {
+    use Data::*;
+    vec![
+        track("MODE1/2352", Mode1, 301),
+        track("AUDIO", Audio, 205).pregap(150),
+        track("AUDIO", Audio, 135).pregap(150),
+        track("AUDIO", Audio, 163).pregap(150),
+    ]
 }
 
 fn cases() -> Vec<Case> {
     use Data::*;
     vec![
         // Redump's commonest: a data track, then songs whose files hold their pregaps.
-        Case::Cd(
-            "cd",
-            vec![
-                track("MODE1/2352", Mode1, 301),
-                track("AUDIO", Audio, 205).pregap(150),
-                track("AUDIO", Audio, 135).pregap(150),
-                track("AUDIO", Audio, 163).pregap(150),
-            ],
-        ),
+        Case::Cd("cd", songs()),
+        // The same, its words spelt as chdman reads them alike: quoted and single-quoted commands and types, tabs,
+        // vertical tabs and form feeds between words, and lines ending in a carriage return.
+        Case::Spelt("spelt", songs(), |cue| {
+            cue.replace("FILE ", "\"FILE\"\t")
+                .replace("  TRACK", "\x0c'TRACK'")
+                .replace(" AUDIO", " \"AUDIO\"")
+                .replace("INDEX 01", "\"INDEX\"\x0b01")
+                .replace('\n', "\r\n")
+        }),
         // The gaps a cue sheet can give: a POSTGAP, a PREGAP line, a short pregap with a POSTGAP, an INDEX 01 past
-        // the start of a file with no INDEX 00, a later index, and Mode 2 data after audio, with its pregap held.
+        // the start of a file with no INDEX 00, a later index, a track's FLAGS, which a CHD doesn't keep, and Mode 2
+        // data after audio, with its pregap held.
         Case::Cd(
             "gaps",
             vec![
@@ -59,6 +91,7 @@ fn cases() -> Vec<Case> {
                 },
                 Track {
                     before: 37,
+                    after_track: "    FLAGS DCP PRE\n",
                     after_index: "    INDEX 02 00:01:00\n",
                     ..track("AUDIO", Audio, 99)
                 },
@@ -93,20 +126,24 @@ fn cases() -> Vec<Case> {
             ],
         ),
         // Redump's GD-ROM: a single-density area of data and audio, and a high-density area of data.
-        Case::Cd(
-            "gd3",
-            vec![
-                Track {
-                    ahead: "REM SINGLE-DENSITY AREA\n",
-                    ..track("MODE1/2352", Mode1, 300)
-                },
-                track("AUDIO", Audio, 225).pregap(150),
-                Track {
-                    ahead: "REM HIGH-DENSITY AREA\n",
-                    ..track("MODE1/2352", Mode1, 1003)
-                },
-            ],
-        ),
+        Case::Cd("gd3", gd3()),
+        // chdman reads a remark's words from the line itself after its first word, whatever quotes that word: these
+        // name both density areas, so they are a GD-ROM's.
+        Case::Spelt("gdquoted", gd3(), |cue| {
+            cue.replace("REM SINGLE-DENSITY", "\"REM\" SINGLE-DENSITY")
+                .replace("REM HIGH-DENSITY", "\x0b'REM'\t \x0cHIGH-DENSITY")
+        }),
+        // And these don't, so they are a CD's: a quoted area, an area with a tab inside it, and a quote never closed,
+        // which takes the rest of the line into the first word.
+        Case::Spelt("gdunquoted", gd3(), |cue| {
+            cue.replace("REM SINGLE-DENSITY AREA", "REM \"SINGLE-DENSITY AREA\"")
+        }),
+        Case::Spelt("gdtab", gd3(), |cue| {
+            cue.replace("HIGH-DENSITY AREA", "HIGH-DENSITY\tAREA")
+        }),
+        Case::Spelt("gdopen", gd3(), |cue| {
+            cue.replace("REM HIGH-DENSITY AREA", "\"REM HIGH-DENSITY AREA")
+        }),
         // A GD-ROM whose high-density area is data, audio, and data with a three-second pregap.
         Case::Cd(
             "gd5",
@@ -132,8 +169,11 @@ fn cases() -> Vec<Case> {
 /// Writes `case` into `dir`, returning the name of its cue sheet or image, and its tracks' or image's files in order.
 fn write(case: &Case, dir: &Path) -> (String, Vec<PathBuf>) {
     match case {
-        Case::Cd(name, tracks) => {
-            disc::cd(dir, name, tracks, name.len() as u64);
+        Case::Cd(name, tracks) | Case::Spelt(name, tracks, _) => {
+            let cue = disc::cd(dir, name, tracks, name.len() as u64);
+            if let Case::Spelt(_, _, respell) = case {
+                std::fs::write(dir.join(format!("{name}.cue")), respell(&cue)).unwrap();
+            }
             let files = (1..=tracks.len())
                 .map(|n| dir.join(format!("{name} (Track {n}).bin")))
                 .collect();

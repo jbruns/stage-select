@@ -439,7 +439,7 @@ window. The other memory 7z needs is small and fixed: members stream through the
 adds what "Making a CHD" below measures. The Operator sizes the limit at about:
 
 > 2 × the largest peak without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB)
-> + the hash workers in force × 2.5 MiB + for each Build that may run at once, 1.5 MiB + 100 bytes × the hunks of
+> + the hash workers in force × 2.5 MiB + for each Build that may run at once, 1.5 MiB + 115 bytes × the hunks of
 > the largest disc it makes a CHD of
 
 On 0.18.0, while an Audit still verified Disks with chdman, that was about 2 × 475 + 2 × 480, near 1.9G, for the
@@ -465,28 +465,41 @@ time, so at most as many CHDs are made at once as Builds run at once.
 
 What making one CHD holds, measured with a counting allocator, a release build on macOS, from synthetic discs (the
 `making` tests of the chd crate's `memory` test binary, which fail above the bounds in the last column). CI runs those
-tests as a debug build on Linux: they count the same allocations, which the optimizer doesn't change, and their bounds
-sit about a fifth above what was measured.
+tests as a debug build on Linux: they count the same allocations, which the optimizer doesn't change. Their bounds sit
+about a fifth above what was measured, but for the DVD's, which is the rule's own: 1.5 MiB, 2.5 MiB a thread and 115
+bytes a hunk, and 115 bytes for each hunk more from the smaller DVD to the larger.
 
 | Disc                                             | Threads | Peak         | Test fails above                  |
 |--------------------------------------------------|--------:|-------------:|-----------------------------------|
 | CD: data and two songs, 3,141 frames, 394 hunks  | 1       | 3.74 MiB     | 5 MiB                             |
 | The same CD                                      | 4       | 11.25 MiB    | 3 MiB more a thread               |
 | GD-ROM: 3 tracks, padded to 45,000 frames        | 1       | 3.81 MiB     | 5 MiB                             |
-| DVD, 16,384 hunks of 4 KiB (64 MiB)              | 1       | 2.78 MiB     | 4 MiB                             |
-| DVD, 65,536 hunks (256 MiB)                      | 1       | 6.87 MiB     | 128 bytes more a hunk             |
+| DVD, 16,384 hunks of 4 KiB (64 MiB)              | 1       | 2.78 MiB     | not a test                        |
+| DVD, 57,345 hunks, its index growing at the end  | 1       | 6.87 MiB     | 4 MiB + 115 bytes a hunk          |
+| DVD, 114,689 hunks, its index growing at the end | 1       | 13.06 MiB    | that, and 115 bytes more a hunk   |
 | DVD, 262,144 hunks (1 GiB)                       | 1       | 25.5 MiB     | not a test                        |
+| DVD, 917,505 hunks, its index growing at the end | 1       | 99.68 MiB    | not a test                        |
 | DVD, 2,085,856 hunks, a dual-layer DVD's size    | 1       | 198.7 MiB    | not a test                        |
 
 Each thread compresses with its own codecs and holds two hunks in flight: 2.5 MiB a thread for a CD or a GD-ROM, whose
 codecs keep more state, and about 1 MiB for a DVD, measured once on four threads and not pinned by a test: the
 rule counts every thread at the CD's 2.5 MiB. The rest grows with the disc: chd-rs's writer keeps its map in
-memory until it writes it at the end, 12 bytes a hunk, and an index of every distinct hunk it has stored so that a
-repeat is stored once, about 88 bytes more. That is about 100 bytes a hunk, for any CD (a full 80-minute CD is
-about 45,000 hunks, 4.3 MiB) but up to about 110 MiB for a single-layer DVD and 199 MiB for a dual-layer one. A disc
-of repeated hunks holds less: the GD-ROM's padding is one hunk stored once.
+memory until it writes it at the end, 12 bytes a hunk in a vector that doubles as it fills, and an index of every
+distinct hunk it has stored so that a repeat is stored once. That index is a hash table of 29 bytes a slot, which
+doubles once it is seven eighths full, and holds its old table beside the new one while it moves its entries over:
+at that moment, the most it ever holds, the two tables and the map come to 113 bytes a distinct hunk (three tables'
+29 bytes, and the map's 12, for each of 8/7 slots a hunk). The table above shows it: each DVD whose last hunk is the
+first past a growth, at 57,345, 114,689 and 917,505 hunks, measures 0.7 MB + 113.1 bytes a hunk, and 917,505 hunks,
+a 3.76 GB image, comes to 99.7 MiB. Between growths it holds less: the dual-layer DVD's index last grew at hunk
+1,835,009, and the 2,085,856 hunks peak there. chd-rs's writer takes no hunk count to size the index by ahead, which
+would avoid the growth.
 
-So making a CHD costs about 1.5 MiB + 2.5 MiB × its threads + 100 bytes × its hunks, and making CHDs costs at most the
-hash workers in force × 2.5 MiB, plus 1.5 MiB + 100 bytes a hunk for each Build making one, as the rule above has it.
+So the rule counts 115 bytes for every hunk, distinct or not, an upper bound with the growth in it: about 5 MiB for
+a full 80-minute CD (45,000 hunks), 126 MiB for a single-layer DVD and 229 MiB for a dual-layer one. A disc of
+repeated hunks holds less: the GD-ROM's padding is one hunk stored once.
+
+So making a CHD costs at most 1.5 MiB + 2.5 MiB × its threads + 115 bytes × its hunks, and making CHDs costs at most
+the hash workers in force × 2.5 MiB, plus 1.5 MiB + 115 bytes a hunk for each Build making one, as the rule above has
+it.
 Only that last term grows with the disc, and only a DVD makes it large: the map and the index are chd-rs's, and
 shrinking them would take a change to its writer.

@@ -137,7 +137,7 @@ fn verifying_a_chd_of_large_hunks_holds_about_two_of_them() {
 }
 
 /// Making a disc's CHD (ADR 0013) holds a few MiB for each thread it compresses on and, for chd-rs's writer, its map
-/// and its index of the hunks it has stored, about 100 bytes a hunk: what `docs/memory.md` records.
+/// and its index of the hunks it has stored, at most 115 bytes a hunk: what `docs/memory.md` records.
 mod making {
     use super::*;
     use stage_select_chd::make::{Disc, Sheet, make};
@@ -263,17 +263,35 @@ mod making {
         assert!(one < 5 * MIB, "{one} bytes on one thread");
     }
 
+    /// What `docs/memory.md` states making a CHD holds at most: 1.5 MiB, 2.5 MiB for each thread, and this for each
+    /// hunk, whose index of distinct hunks, as it grows, briefly holds its old table beside the new one.
+    const RULE_PER_HUNK: usize = 115;
+    const RULE_BASE: usize = 3 * MIB / 2;
+    const RULE_PER_THREAD: usize = 5 * MIB / 2;
+
     #[test]
-    fn making_a_dvd_holds_a_few_mib_and_under_128_bytes_more_for_each_hunk() {
+    fn making_a_dvd_holds_at_most_115_bytes_a_hunk_as_its_index_grows() {
         let _alone = alone();
         let dir = tempfile::tempdir().unwrap();
+        // chd-rs's index of distinct hunks is a hash table that doubles once it is seven eighths full, so making a
+        // disc's last hunk the first past 57,344 and 114,688 measures it while its old and new tables are both held:
+        // the most it holds for its hunks.
+        let (small, large) = (57_345, 114_689);
+        let at_small = peak_of_dvd(dir.path(), small);
+        let at_large = peak_of_dvd(dir.path(), large);
+        eprintln!("DVD: {at_small} bytes for {small} hunks, {at_large} for {large}");
 
-        let small = peak_of_dvd(dir.path(), 16_384);
-        let large = peak_of_dvd(dir.path(), 65_536);
-        eprintln!("DVD: {small} bytes for 16,384 hunks, {large} for 65,536");
-
-        assert!(small < 4 * MIB, "{small} bytes for 16,384 hunks");
-        let each = large.saturating_sub(small) / (65_536 - 16_384);
-        assert!(each < 128, "{each} bytes for each hunk more");
+        for (hunks, peak) in [(small, at_small), (large, at_large)] {
+            let rule = RULE_BASE + RULE_PER_THREAD + RULE_PER_HUNK * hunks as usize;
+            assert!(
+                peak <= rule,
+                "{peak} bytes for {hunks} hunks, past the rule's {rule}"
+            );
+        }
+        let each = (at_large - at_small) / (large - small) as usize;
+        assert!(
+            each <= RULE_PER_HUNK,
+            "{each} bytes for each hunk more, past the rule's {RULE_PER_HUNK}"
+        );
     }
 }
