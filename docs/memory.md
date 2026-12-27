@@ -464,7 +464,9 @@ use at most the hash workers in force, never one thread a core unless that is th
 time, so at most as many CHDs are made at once as Builds run at once.
 
 What making one CHD holds, measured with a counting allocator, a release build on macOS, from synthetic discs (the
-`making` tests of the chd crate's `memory` test binary, which fail above the bounds in the last column):
+`making` tests of the chd crate's `memory` test binary, which fail above the bounds in the last column). CI runs those
+tests as a debug build on Linux: they count the same allocations, which the optimizer doesn't change, and their bounds
+sit about a fifth above what was measured.
 
 | Disc                                             | Threads | Peak         | Test fails above                  |
 |--------------------------------------------------|--------:|-------------:|-----------------------------------|
@@ -477,7 +479,8 @@ What making one CHD holds, measured with a counting allocator, a release build o
 | DVD, 2,085,856 hunks, a dual-layer DVD's size    | 1       | 198.7 MiB    | not a test                        |
 
 Each thread compresses with its own codecs and holds two hunks in flight: 2.5 MiB a thread for a CD or a GD-ROM, whose
-codecs keep more state, and about 1 MiB for a DVD. The rest grows with the disc: chd-rs's writer keeps its map in
+codecs keep more state, and about 1 MiB for a DVD, measured once on four threads and not pinned by a test: the
+rule counts every thread at the CD's 2.5 MiB. The rest grows with the disc: chd-rs's writer keeps its map in
 memory until it writes it at the end, 12 bytes a hunk, and an index of every distinct hunk it has stored so that a
 repeat is stored once, about 88 bytes more. That is about 100 bytes a hunk, for any CD (a full 80-minute CD is
 about 45,000 hunks, 4.3 MiB) but up to about 110 MiB for a single-layer DVD and 199 MiB for a dual-layer one. A disc

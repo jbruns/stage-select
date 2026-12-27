@@ -80,14 +80,15 @@ fn cases() -> Vec<Case> {
                 },
             ],
         ),
-        // Mode 2 under each name: a PlayStation's, a CD-i's, and the names chdman's own cue sheets use.
+        // Mode 2 under each name: a PlayStation's, a CD-i's, and the names chdman's own cue sheets use; and a Mode 1
+        // track after it whose file holds its pregap.
         Case::Cd(
             "mode2",
             vec![
                 track("MODE2/2352", Mode2, 503),
                 track("CDI/2352", Mode2, 101).pregap(150),
                 track("MODE2_RAW", Mode2, 99),
-                track("MODE1_RAW", Mode1, 97),
+                track("MODE1_RAW", Mode1, 97).pregap(150),
                 track("AUDIO", Audio, 103).pregap(150),
             ],
         ),

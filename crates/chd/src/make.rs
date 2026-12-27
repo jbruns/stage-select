@@ -31,8 +31,8 @@ pub const DVD_SECTOR_BYTES: u64 = 2048;
 /// The bytes of each hunk of a DVD, as chdman makes one: two sectors.
 pub const DVD_HUNK_BYTES: u32 = 4096;
 
-/// The bytes of a cue sheet's subcode for a frame: none, as a CHD made here keeps none.
-const NO_SUBCODE: u32 = 96;
+/// The bytes of a frame's subcode, which a CHD made here holds as zeros: no cue sheet with subchannel data is made.
+const SUBCODE_BYTES: u32 = 96;
 
 /// The disc a CHD is made of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,15 +358,13 @@ impl Sheet {
                     match n {
                         0 if track.pregap.is_some() => {
                             return Err(format!(
-                                "its cue sheet's track {} has both a PREGAP and an INDEX 00, which chdman lays out in \
-                                 a way no test has confirmed",
+                                "its cue sheet's track {} has both a PREGAP and an INDEX 00, a layout Stage Select can't yet show it makes as chdman does",
                                 track.number
                             ));
                         }
                         0 if track.index00.is_some() || track.index01.is_some() => {
                             return Err(format!(
-                                "its cue sheet's track {} has an INDEX 00 after another INDEX, which chdman lays \
-                                 out in a way no test has confirmed",
+                                "its cue sheet's track {} has an INDEX 00 after another INDEX, a layout Stage Select can't yet show it makes as chdman does",
                                 track.number
                             ));
                         }
@@ -395,8 +393,7 @@ impl Sheet {
                     if track.pregap.is_some() || track.index00.is_some() || track.index01.is_some()
                     {
                         return Err(format!(
-                            "its cue sheet's track {} has a PREGAP after an INDEX or another PREGAP, which chdman \
-                             lays out in a way no test has confirmed",
+                            "its cue sheet's track {} has a PREGAP after an INDEX or another PREGAP, a layout Stage Select can't yet show it makes as chdman does",
                             track.number
                         ));
                     }
@@ -567,14 +564,13 @@ fn gd_rom(given: &[Given], tracks: &mut [Track]) -> Result<(), String> {
         .find(|g| g.pregap.is_some() || g.postgap.is_some())
     {
         return Err(format!(
-            "its cue sheet's GD-ROM track {} has a PREGAP or POSTGAP line, which chdman lays out in a way no test has \
-             confirmed",
+            "its cue sheet's GD-ROM track {} has a PREGAP or POSTGAP line, a layout Stage Select can't yet show it makes as chdman does",
             g.number
         ));
     }
     if tracks[0].pregap > 0 {
         return Err(
-            "its cue sheet's GD-ROM track 1 has a pregap, which chdman lays out in a way no test has confirmed".into(),
+            "its cue sheet's GD-ROM track 1 has a pregap, a layout Stage Select can't yet show it makes as chdman does".into(),
         );
     }
     for k in 1..tracks.len() {
@@ -639,7 +635,7 @@ impl Failure {
     /// Why, as a clause about the CHD.
     pub fn why(&self) -> String {
         match self {
-            Failure::Io(e) => format!("its CHD couldn't be made: {e}"),
+            Failure::Io(e) => format!("its CHD couldn't be written: {e}"),
             Failure::Writer(e) => format!("its CHD couldn't be made: {e}"),
             Failure::Cancelled => "its CHD was stopped before it was made".into(),
         }
@@ -742,7 +738,7 @@ impl Frames<'_> {
                 pair.swap(0, 1);
             }
         }
-        debug_assert_eq!(frame.len() as u32, SECTOR_BYTES + NO_SUBCODE);
+        debug_assert_eq!(frame.len() as u32, SECTOR_BYTES + SUBCODE_BYTES);
         Ok(())
     }
 }
@@ -779,6 +775,12 @@ impl<W: Write + Seek> Seek for Appender<W> {
 /// The bytes of [`Appender`]'s buffer.
 const OUT_BUFFER: usize = 1 << 16;
 
+/// What `f` gives, or a failure of the writer if it panics.
+fn unwinding<T>(f: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err(Failure::Writer("its codec failed unexpectedly".into())))
+}
+
 /// What [`make`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Made {
@@ -789,8 +791,8 @@ pub struct Made {
 
 /// Makes the CHD of `disc` into `out`, from start to end, reading its bytes through `input`: its metadata first, then
 /// every hunk in order, compressed on `threads` threads with chdman's codecs for its kind, then its map, SHA-1s and
-/// header. This thread reads each hunk's bytes, asking `cancelled` before each, and `read` is told each hunk's logical
-/// bytes once read. Each thread holds its codecs and one hunk at a time, and there are twice as many hunks in hand as
+/// header. This thread reads each hunk's bytes, asking `cancelled` before each, and `read` is told each hunk's bytes
+/// once read, a whole hunk even where the last holds less of the disc. Each thread holds its codecs and one hunk at a time, and there are twice as many hunks in hand as
 /// threads at most. On a failure what `out` holds is no CHD: its header is written last.
 pub fn make<W: Write + Seek + Send>(
     disc: &Disc,
@@ -867,16 +869,14 @@ pub fn make<W: Write + Seek + Send>(
                         .recv();
                     let Ok((n, hunk)) = next else { break };
                     {
-                        let compressed = compressor.compress(&hunk).map_err(writer);
+                        // A codec that panics fails the CHD rather than leave the threads after it waiting for
+                        // their turn: each hunk's turn passes however its thread fared.
+                        let compressed = unwinding(|| compressor.compress(&hunk).map_err(writer));
                         let mut state = turn.wait_for(n);
                         if state.failed.is_none() {
                             let written = compressed.and_then(|c| {
-                                state
-                                    .chd
-                                    .as_mut()
-                                    .expect("held until the end")
-                                    .write_compressed_hunk(c)
-                                    .map_err(writer)
+                                let chd = state.chd.as_mut().expect("held until the end");
+                                unwinding(|| chd.write_compressed_hunk(c).map_err(writer))
                             });
                             if let Err(e) = written {
                                 state.failed = Some(e);
@@ -1089,9 +1089,7 @@ mod tests {
         );
         assert!(
             refused("FILE a.bin BINARY\nTRACK 01 AUDIO\nPREGAP 00:02:00\nINDEX 00 00:00:00\nINDEX 01 00:00:02\n")
-                .contains("PREGAP")
-                || refused("FILE a.bin BINARY\nTRACK 01 AUDIO\nPREGAP 00:02:00\nINDEX 00 00:00:00\nINDEX 01 00:00:02\n")
-                    .contains("INDEX 00 after")
+                .contains("both a PREGAP and an INDEX 00")
         );
         assert!(
             refused("FILE ../a.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n")

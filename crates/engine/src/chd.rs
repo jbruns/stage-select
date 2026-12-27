@@ -611,6 +611,9 @@ pub fn make(
         Err(stage_select_chd::make::Failure::Io(ref e)) if crate::meter::is_cancelled(e) => {
             return Err(Stop::Cancelled);
         }
+        // A capped write stopped by a cancel reaches chd-rs's writer, which keeps only its kind: a failure once the
+        // Job is cancelled is the cancel.
+        Err(_) if cancelled() => return Err(Stop::Cancelled),
         Err(failure) => return Err(Stop::Failed(failure.why())),
     }
     written

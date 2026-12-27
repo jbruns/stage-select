@@ -1,7 +1,8 @@
 //! CHD writers for the tests of Stage Select's own CHD reader, which chdman, the oracle, checks: a version 4 CHD, which
 //! chdman no longer makes, and a version 5 CHD whose compressed map holds millions of hunks that refer back, which it
-//! would take chdman minutes to make. Each holds only what these tests need; chdman makes every other kind, from the
-//! synthetic hard disk, CD and laserdisc images here.
+//! would take chdman minutes to make. Each holds only what these tests need; in the reader's oracle tests chdman makes
+//! every other kind, from the synthetic hard disk, CD and laserdisc images here. Beside them, [`raw_chd`] writes a raw
+//! CHD with chd-rs's writer for the tests of Disks, which need no chdman, and [`chdman`] finds the oracle.
 
 use std::path::{Path, PathBuf};
 
