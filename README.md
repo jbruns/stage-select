@@ -1577,8 +1577,8 @@ as `MODE1/2048` or `MODE2/2336`, subchannel data, a `MOTOROLA` or `WAVE` file, s
 with a `POSTGAP` line, with a `PREGAP` line other than `PREGAP 00:00:00` before its indexes, with its indexes out of order, with one track in its single-density area, or with a pregap other than Redump's
 before each track but the first of each area: two seconds, or three before a last data track) stays TorrentZip, with
 every other disc of its game, and the plan says what its cue sheet uses. A plan reads
-each such cue sheet once, from your source set, or from the copy the store keeps of a disc placed there as CHD, and
-remembers what it found. A CHD already in place that a build made, still the file it checked and matching the DAT,
+each such cue sheet once, from your source set, or, for a disc of it placed in a play library as CHD, from the copy
+of the cue sheet the store keeps, and remembers what it found. A CHD already in place that a build made, still the file it checked and matching the DAT,
 stays CHD even when its cue sheet is one a build can't make again, such as a CHD made by chdman itself: the plan says
 the disc stays CHD and couldn't be made again as one. If that CHD changes or is lost, the disc is built again as
 TorrentZip, with every other disc of its game; a changed CHD is left where it is, as any file a build didn't make. The discs of one game are put in place together: every disc is made and checked first, and if one

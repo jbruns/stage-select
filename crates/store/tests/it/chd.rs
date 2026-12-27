@@ -1917,6 +1917,13 @@ fn a_refused_disc_whose_chd_changed_or_is_gone_is_built_again_as_torrentzip() {
         assert!(env.dir().join("Orbit (USA).zip").is_file());
         // A changed CHD is no longer the file built, so the build leaves it where it is, as with any file it didn't make.
         assert_eq!(chd.exists(), !gone);
+        let check = env.check(&folder);
+        assert!(check.drift.is_empty(), "gone {gone}: {:?}", check.drift);
+        assert_eq!(
+            outcome(&check, "Orbit (USA).zip"),
+            (FileOutcome::Unchanged, false),
+            "gone {gone}"
+        );
         let again = env.plan(&folder, selection);
         assert!(
             again

@@ -32,8 +32,8 @@ ends and emulators widely prefer CHD and `.m3u` playlists.
   - A CD, a `.cue` and its `.bin` tracks, becomes a CHD with `createcd`; an `.iso` with `createdvd`. A disc that
     can't come back byte for byte, such as a track of partial sectors, stays TorrentZip with its release.
     A refusal stops new CHDs being made of that cue sheet; it never converts a CHD already in place and good (a
-    recorded CHD at its target, matching the DAT, still as built). If that CHD drifts or is lost, the Game is rebuilt
-    as TorrentZip with its release (#520).
+    recorded CHD at its target, matching the DAT, still as built). If that CHD shows Drift or is lost, the Game is built
+    again as TorrentZip with its release (#520).
   - The CHD Storage Policy format is only a per-system Play Library override for disc systems, never a global
     default.
 - Every Game of one release is stored in one format: a Multi-disc Game's discs, and every track of a disc, are

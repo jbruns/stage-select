@@ -186,6 +186,7 @@ pub struct Store {
     large_chd_hunks: std::sync::atomic::AtomicU64,
     /// A refusal tests record for each cue sheet a plan judges whose name holds the first part, in place of the
     /// maker's verdict: standing in for a disc chdman made a CHD of whose cue sheet the maker refuses.
+    #[cfg(feature = "test-seams")]
     cue_refusal_override: std::sync::Mutex<Option<(String, String)>>,
     /// How many of this store's syncs of the RomM Additions collection wait their turn, for tests.
     romm_syncs_waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -795,6 +796,7 @@ impl Store {
             meter: stage_select_engine::meter::Meter::default(),
             copy_across: std::sync::atomic::AtomicBool::new(false),
             free_space: std::sync::atomic::AtomicU64::new(u64::MAX),
+            #[cfg(feature = "test-seams")]
             cue_refusal_override: std::sync::Mutex::new(None),
             large_chd_hunks: std::sync::atomic::AtomicU64::new(
                 stage_select_api::settings::LARGE_CHD_HUNKS,
@@ -952,6 +954,13 @@ impl Store {
     }
 
     /// The refusal tests set for a cue sheet named `name`, if any ([`Self::cue_refusal_override_seam`]).
+    #[cfg(not(feature = "test-seams"))]
+    pub(crate) fn cue_refusal_override(&self, _name: &str) -> Option<String> {
+        None
+    }
+
+    /// The refusal tests set for a cue sheet named `name`, if any ([`Self::cue_refusal_override_seam`]).
+    #[cfg(feature = "test-seams")]
     pub(crate) fn cue_refusal_override(&self, name: &str) -> Option<String> {
         let refuse = self.cue_refusal_override.lock().expect("never poisoned");
         refuse
