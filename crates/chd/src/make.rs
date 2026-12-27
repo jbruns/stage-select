@@ -536,10 +536,9 @@ impl Sheet {
                 ));
             }
             // chdman types a pregap its file holds as the track's, and one it doesn't as MODE1.
-            let (pregap, pregap_kind, pregap_stored) = match g.stored {
-                true => (g.pregap, g.kind, true),
-                false => (g.pregap, Kind::Mode1, false),
-            };
+            // chdman keeps a pregap's own kind only once it stores the pregap; otherwise it says MODE1.
+            let pregap_kind = if g.stored { g.kind } else { Kind::Mode1 };
+            let (pregap, pregap_stored) = (g.pregap, g.stored);
             tracks.push(Track {
                 kind: g.kind,
                 file: g.file.clone(),

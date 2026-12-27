@@ -183,7 +183,7 @@ pub struct Store {
     free_space: std::sync::atomic::AtomicU64,
     /// The hunks above which a CHD is a large one, waiting its turn among the large CHDs in the making: the API's
     /// threshold, unless a test sets a smaller one.
-    large_hunks: std::sync::atomic::AtomicU64,
+    large_chd_hunks: std::sync::atomic::AtomicU64,
     /// How many of this store's syncs of the RomM Additions collection wait their turn, for tests.
     romm_syncs_waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// What the latest check of each folder found of its permissions, since the service started.
@@ -792,7 +792,7 @@ impl Store {
             meter: stage_select_engine::meter::Meter::default(),
             copy_across: std::sync::atomic::AtomicBool::new(false),
             free_space: std::sync::atomic::AtomicU64::new(u64::MAX),
-            large_hunks: std::sync::atomic::AtomicU64::new(
+            large_chd_hunks: std::sync::atomic::AtomicU64::new(
                 stage_select_api::settings::LARGE_CHD_HUNKS,
             ),
             romm_syncs_waiting: std::sync::Arc::default(),
@@ -915,13 +915,14 @@ impl Store {
     #[cfg(feature = "test-seams")]
     #[doc(hidden)]
     pub fn large_chd_hunks_seam(&self, hunks: u64) {
-        self.large_hunks
+        self.large_chd_hunks
             .store(hunks, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The hunks above which a CHD is a large one.
     pub(crate) fn large_chd_hunks(&self) -> u64 {
-        self.large_hunks.load(std::sync::atomic::Ordering::SeqCst)
+        self.large_chd_hunks
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Where what the store reads for no Job is counted: see [`Store::meter_outside_jobs`].

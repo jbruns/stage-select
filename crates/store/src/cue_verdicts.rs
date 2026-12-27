@@ -15,13 +15,13 @@ use crate::Result;
 
 /// The maker's revision: raised whenever what it makes, or refuses, changes, so that no verdict an earlier one
 /// recorded is read.
-const MAKER: u32 = 1;
+const MAKER_REVISION: u32 = 1;
 
 /// The key of the verdict on the disc whose ROMs are `roms`: the maker's revision, and each ROM's name, size and
 /// checksums.
 pub(crate) fn key(roms: &[ExpectedRom]) -> String {
     let mut hash = Sha256::new();
-    hash.update(format!("maker {MAKER}\n"));
+    hash.update(format!("maker {MAKER_REVISION}\n"));
     for r in roms {
         let sum = |s: &Option<String>| s.clone().unwrap_or_default();
         hash.update(format!(
@@ -93,5 +93,5 @@ pub(crate) fn keep_refused(laid: &mut BTreeMap<String, Laid>, refused: &HashMap<
 
 /// What a plan says of the selected game `game`, kept TorrentZip because the maker refuses its cue sheet, `why`.
 pub(crate) fn note(game: &str, why: &str) -> String {
-    format!("{game} stays TorrentZip, as its CHD can't be made: {why}")
+    format!("{game} stays TorrentZip, not CHD: {why}")
 }

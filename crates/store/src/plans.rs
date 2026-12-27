@@ -3780,17 +3780,19 @@ impl Store {
     }
 
     /// The selected games the storage policy stores as CHD that stay TorrentZip, as the maker refuses their cue
-    /// sheets, with why. A cue sheet with no verdict yet is read from where the Audit found it in the Source Set,
-    /// checked against the DAT, and judged by [`stage_select_engine::chd::cue_refusal`], what its Build asks; the verdict is recorded for
-    /// every later plan and check. One that can't be read now has none, and its game is laid out as the policy says:
-    /// its Build reads it again, and fails, saying why, if it can't.
+    /// sheets, with why. A cue sheet with no verdict yet is read from a file the Audit found holding it, in the Source
+    /// Set's folder or placed in a Library Folder, checked against the DAT, and judged by
+    /// [`stage_select_engine::chd::cue_refusal`], what its Build asks; the verdict is recorded for every later plan and
+    /// check. One that no file holds leaves its game unbuildable anyway; one that none can be read from now has no
+    /// verdict, and its game is laid out as the policy says: its Build reads it again, and fails, saying why, if it
+    /// can't.
     fn judge_cues(&self, inputs: &Inputs, dat: &Dat) -> Result<HashMap<String, String>> {
         if dat.is_arcade() || inputs.storage.format != StorageFormat::Chd {
             return Ok(HashMap::new());
         }
         let laid = policy_laid_out(inputs.storage, dat);
         let known = self.read(crate::cue_verdicts::verdicts)?;
-        let mut set_dir = None;
+        let mut dirs = HashMap::new();
         let mut found = Vec::new();
         let titles =
             (inputs.selection.groups.iter()).flat_map(|g| g.kept.iter().map(|w| w.title.as_str()));
@@ -3809,49 +3811,68 @@ impl Store {
             if known.contains_key(&key) {
                 continue;
             }
-            let Some(r) = dat.game_index(title).and_then(|g| {
-                (dat.roms.iter().enumerate())
-                    .position(|(_, rom)| rom.game == g && rom.name == cue.name)
-            }) else {
-                continue;
-            };
-            let Some(held) = inputs
-                .candidates
-                .holding(dat, r)
-                .next()
-                .map(|n| inputs.candidates.held(n))
-            else {
-                continue;
-            };
-            if stage_select_api::storage::split_placed(&held.path).is_some() {
-                continue;
+            if let Some(bytes) = self.read_cue(inputs, dat, title, cue, &mut dirs)? {
+                let verdict = stage_select_engine::chd::cue_refusal(&bytes, &roms).err();
+                found.push((key, verdict));
             }
-            let dir = match set_dir
-                .get_or_insert_with(|| self.set_folder_dir(inputs.folder.source_set_id))
-            {
-                Ok(Ok(dir)) => dir,
-                _ => continue,
-            };
-            let Ok(file) = open_in(dir, &held.path) else {
-                continue;
-            };
-            let Ok(bytes) = stage_select_engine::build::read_rom(
-                &file,
-                held.member.as_deref(),
-                cue,
-                stage_select_engine::chd::CUE_MAX,
-            ) else {
-                continue;
-            };
-            found.push((
-                key,
-                stage_select_engine::chd::cue_refusal(&bytes, &roms).err(),
-            ));
         }
         if !found.is_empty() {
             self.write(|tx| crate::cue_verdicts::record(tx, &found))?;
         }
         self.read(|c| refused_games(c, inputs.storage, dat))
+    }
+
+    /// The bytes of `cue`, the cue sheet of the game `title`, from the first file the Audit found holding it that
+    /// reads as the DAT has it: in the Source Set's folder, or placed in a Library Folder, each opened once in `dirs`
+    /// (`None` for the Source Set's). None when no file gives it.
+    fn read_cue(
+        &self,
+        inputs: &Inputs,
+        dat: &Dat,
+        title: &str,
+        cue: &ExpectedRom,
+        dirs: &mut HashMap<Option<i64>, std::result::Result<FolderDir, String>>,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(r) = dat
+            .game_index(title)
+            .and_then(|g| (dat.roms.iter()).position(|rom| rom.game == g && rom.name == cue.name))
+        else {
+            return Ok(None);
+        };
+        for n in inputs.candidates.holding(dat, r) {
+            let held = inputs.candidates.held(n);
+            let (folder, path) = match stage_select_api::storage::split_placed(&held.path) {
+                Some((folder, rel)) => (Some(folder), rel),
+                None => (None, &held.path[..]),
+            };
+            let dir = match dirs.entry(folder) {
+                std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
+                std::collections::hash_map::Entry::Vacant(empty) => empty.insert(match folder {
+                    None => self.set_folder_dir(inputs.folder.source_set_id)?,
+                    Some(f) => {
+                        let row = self.read(|c| folder_by_id(c, f))?;
+                        open_folder(&self.roots(), &row.root, &row.path)
+                    }
+                }),
+            };
+            let Ok(dir) = dir else {
+                continue;
+            };
+            let read = open_in(dir, path)
+                .map_err(|e| e.to_string())
+                .and_then(|file| {
+                    stage_select_engine::build::read_rom(
+                        &file,
+                        held.member.as_deref(),
+                        cue,
+                        stage_select_engine::chd::CUE_MAX,
+                    )
+                });
+            if let Ok(bytes) = read {
+                return Ok(Some(bytes));
+            }
+        }
+        Ok(None)
     }
 
     /// Computes what building `selection` into the Library Folder would do, with your `choices`.

@@ -799,7 +799,7 @@ fn a_chd_waits_for_a_hash_worker_and_is_made_on_those_no_other_job_is_using() {
 /// The hunks above which these tests make a CHD a large one: Atlas's DVD, of 200 hunks, is one; Orbit's CD, of 63, isn't.
 const LARGE_HUNKS: u64 = 100;
 
-/// Sets the large CHDs made at once to `n`, unthrottled, so that all of them are in force.
+/// Sets the large CHDs at once to `n`, unthrottled, so that all of them are in force.
 fn large_chds(env: &Env, n: u32) {
     use stage_select_api::settings::{CeilingsUpdate, HostCeilingsUpdate, Pace, SettingsUpdate};
     let update = SettingsUpdate {
@@ -1648,9 +1648,7 @@ fn a_disc_whose_cue_sheet_its_chd_cant_be_made_from_stays_torrentzip_in_its_plan
     let notes = &plan.content.notes;
     let note = |game: &str, why: &str| {
         notes.iter().any(|n| {
-            n.starts_with(&format!(
-                "{game} stays TorrentZip, as its CHD can't be made"
-            )) && n.contains(why)
+            n.starts_with(&format!("{game} stays TorrentZip, not CHD: ")) && n.contains(why)
         })
     };
     // The readers a build checks a CD's tracks by: a track named twice, and a quoted FILE they can't follow.
@@ -2190,6 +2188,53 @@ fn another_folder_builds_a_chd_from_a_disc_placed_in_the_folder_holding_it() {
     );
     // The placed disc is as it was.
     assert_eq!(env.store.placed_files(SET).unwrap().len(), 3);
+}
+
+/// A disc whose only copy is placed in a library folder is judged from there: one whose CHD can't be made stays
+/// TorrentZip in another folder storing CHDs, saying why, and its build succeeds.
+#[test]
+fn a_placed_disc_whose_chd_cant_be_made_stays_torrentzip_in_another_folder() {
+    let mut env = Env::new();
+    placing(&mut env);
+    let (holding, selection) = env.folder(&[SUBCODE]);
+    let job = env.build(&env.plan(&holding, selection));
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert!(!env.store.placed_files(SET).unwrap().is_empty());
+
+    let other = env
+        .store
+        .add_library_folder(&AddLibraryFolder {
+            root: "play".into(),
+            path: Some("chds".into()),
+            template: None,
+            source_set: SET.into(),
+            profile: PROFILE.into(),
+        })
+        .unwrap();
+    env.store.set_holding_folder(SET, Some(holding.id)).unwrap();
+    env.set_format(Some(StorageFormat::Chd), false);
+    let plan = env.plan(&other, selection);
+    let item = &plan.content.items[0];
+    assert!(
+        !item.chd && item.target == format!("{SUBCODE}.zip"),
+        "{item:?}"
+    );
+    assert!(
+        plan.content
+            .notes
+            .iter()
+            .any(|n| n.starts_with(SUBCODE) && n.contains("subchannel")),
+        "{:?}",
+        plan.content.notes
+    );
+    let job = env.build(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert!(
+        env.tmp
+            .path()
+            .join(format!("roots/play/chds/{SUBCODE}.zip"))
+            .is_file()
+    );
 }
 
 /// Flips the last byte of `path` in place, then sets its modification time back: the same size and stamp, other bytes.

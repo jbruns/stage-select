@@ -165,11 +165,7 @@ pub(crate) fn checked(roots: &Roots, update: &CeilingsUpdate) -> Result<CeilingO
             "the 7z archive workers",
             MAX_ARCHIVE_WORKERS,
         )?,
-        large_chds: value(
-            &host.large_chds,
-            "the large CHDs made at once",
-            MAX_LARGE_CHDS,
-        )?,
+        large_chds: value(&host.large_chds, "the large CHDs at once", MAX_LARGE_CHDS)?,
     };
     let mut overrides = BTreeMap::new();
     for (name, update) in &update.roots {
@@ -808,7 +804,7 @@ mod tests {
         );
         assert_eq!(
             why,
-            "Set the large CHDs made at once to a whole number from 1 to 16, or leave it empty to use the default."
+            "Set the large CHDs at once to a whole number from 1 to 16, or leave it empty to use the default."
         );
         let why = refused(
             &store,

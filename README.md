@@ -1572,11 +1572,11 @@ hunk. A build makes a CD's CHD only from a cue sheet whose layout has been check
 is the one chdman would make: tracks of `MODE1/2352`, `MODE1_RAW`, `MODE2/2352`, `MODE2_RAW`, `CDI/2352` and `AUDIO`,
 each in a `BINARY` file of its own, with their `INDEX`, `PREGAP` and `POSTGAP` lines in any order, CD-Extra sessions, and a GD-ROM's
 single- and high-density areas as Redump writes them. Like chdman, it passes over a line whose command isn't in upper
-case. A disc whose cue sheet uses anything else (cooked sectors such
+case, so a sheet whose `FILE` or `TRACK` lines are in lower case can't be made and stays TorrentZip. A disc whose cue sheet uses anything else (cooked sectors such
 as `MODE1/2048` or `MODE2/2336`, subchannel data, a `MOTOROLA` or `WAVE` file, several tracks in one file, or a GD-ROM
 with `PREGAP` or `POSTGAP` lines, with its indexes out of order, with one track in its single-density area, or with a pregap other than Redump's
 before each track but the first of each area: two seconds, or three before a last data track) stays TorrentZip, with
-every other disc of its game, and the plan says what its cue sheet uses and that its CHD can't be made. A plan reads
+every other disc of its game, and the plan says what its cue sheet uses. A plan reads
 each such cue sheet once, from your source set, and remembers what it found. The discs of one game are put in place together: every disc is made and checked first, and if one
 fails, or you cancel before the last is checked, none is, and the game stays as it was. Once any file is set aside or
 put in place for them, the rest follow, even if you cancel or the service stops. If one disc can't be put in place, its
