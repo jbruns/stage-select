@@ -310,10 +310,31 @@ pub fn encoded_7z_with(
     props: &[u8],
     compressed: &[u8],
 ) {
+    let header = encoded_header(
+        packed.len() as u64,
+        (plain.len() as u64, crc32fast::hash(plain)),
+        method,
+        props,
+        compressed.len() as u64,
+    );
+    let mut all = packed.to_vec();
+    all.extend(compressed);
+    assemble(path, &all, &header);
+}
+
+/// An encoded next header: its one stream `compressed` bytes long, after packed streams `packed` bytes long, encoded
+/// by `method` with `props`, declaring a plain header of `plain`'s size and checksum.
+pub fn encoded_header(
+    packed: u64,
+    plain: (u64, u32),
+    method: &[u8],
+    props: &[u8],
+    compressed: u64,
+) -> Vec<u8> {
     let mut header = vec![0x17, 0x06];
-    number(&mut header, packed.len() as u64);
+    number(&mut header, packed);
     header.extend([0x01, 0x09]);
-    number(&mut header, compressed.len() as u64);
+    number(&mut header, compressed);
     // One folder of one coder, with the plain header's size and checksum.
     header.extend([0x00, 0x07, 0x0B, 0x01, 0x00, 0x01]);
     header.push(method.len() as u8 | 0x20);
@@ -321,13 +342,11 @@ pub fn encoded_7z_with(
     number(&mut header, props.len() as u64);
     header.extend(props);
     header.push(0x0C);
-    number(&mut header, plain.len() as u64);
+    number(&mut header, plain.0);
     header.extend([0x0A, 0x01]);
-    header.extend(crc32fast::hash(plain).to_le_bytes());
+    header.extend(plain.1.to_le_bytes());
     header.extend([0x00, 0x00]);
-    let mut all = packed.to_vec();
-    all.extend(compressed);
-    assemble(path, &all, &header);
+    header
 }
 
 /// Whether the 7z at `path` has an encoded next header.

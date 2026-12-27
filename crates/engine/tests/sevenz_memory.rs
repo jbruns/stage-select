@@ -200,17 +200,31 @@ fn peak_while_unpacked(path: &Path, first: usize) -> usize {
 /// As [`peak_while_unpacked`], at a dictionary limit of `mib` MiB.
 fn peak_while_unpacked_within(mib: u32, path: &Path, first: usize) -> usize {
     let file = File::open(path).unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let (_scratch, scratch) = long_scratch();
     let mut peak = 0;
     at_the_limit(mib, |decoding| {
         peak = peak_while(|| {
-            sevenz::unpack(&file, decoding, scratch.path()).unwrap();
+            sevenz::unpack(&file, decoding, &scratch).unwrap();
         });
         assert_eq!(decoding.gate.blocks_decoded(), 1);
     });
-    let written = std::fs::metadata(scratch.path().join("0")).unwrap().len();
+    let written = std::fs::metadata(scratch.join("0")).unwrap().len();
     assert_eq!(written, first as u64, "the member is decoded whole");
     peak
+}
+
+/// A scratch directory whose path is as long as this platform lets a file in it be opened by (macOS's 1,024 bytes,
+/// less room for a member's index), so that what a read holds can't depend on a short one: the directory, and the
+/// temporary one it lies in, which removes it.
+fn long_scratch() -> (tempfile::TempDir, std::path::PathBuf) {
+    let temp = tempfile::tempdir().unwrap();
+    let mut scratch = temp.path().to_path_buf();
+    while scratch.as_os_str().len() < 900 {
+        let left = 1000 - scratch.as_os_str().len();
+        scratch.push("s".repeat(left.min(200)));
+    }
+    std::fs::create_dir_all(&scratch).unwrap();
+    (temp, scratch)
 }
 
 /// A raw LZMA stream of `len` zeros with `lc` and `lp`, compressed with a 1 MiB dictionary, and its 7z properties
@@ -378,8 +392,8 @@ fn longest_names() -> Vec<String> {
 }
 
 /// The most a 7z holds at once beside its dictionary, whatever reads it: its header as large and its entries as many as
-/// are read, all in one block, their names at their longest decoded, and LZMA's widest literal tables. Each name is
-/// held once.
+/// are read, all in one block, their names at their longest decoded, and LZMA's widest literal tables, staged in a
+/// scratch directory with a long path. Each name is held once, and no path is held for each member.
 #[test]
 fn the_largest_header_and_widest_lzma_hold_under_24_mib_beside_the_dictionary() {
     let _alone = alone();
@@ -421,24 +435,16 @@ fn the_largest_header_and_widest_lzma_hold_under_24_mib_beside_the_dictionary() 
         });
         peaks.push(("write_loose", written));
         let zip = dir.path().join("Game.zip");
-        let scratch = tempfile::tempdir().unwrap();
+        let (_scratch, scratch) = long_scratch();
         let repacked = peak_while(|| {
             let dest = File::create_new(&zip).unwrap();
             let roms = [(&rom, last)];
-            sevenz::repack(
-                &dest,
-                &roms,
-                &file,
-                decoding,
-                scratch.path(),
-                &Default::default(),
-            )
-            .unwrap();
+            sevenz::repack(&dest, &roms, &file, decoding, &scratch, &Default::default()).unwrap();
         });
         peaks.push(("repack", repacked));
     });
 
-    // Measured: 19.28 MiB beside the dictionary for unpack, 19.63 for probe, 18.85 for repack and 18.51 for
+    // Measured: 18.73 MiB beside the dictionary for unpack, 19.63 for probe, 18.85 for repack and 18.50 for
     // write_loose: 12 MiB of names, 6 MiB of LZMA's literal tables, the entries, their checksums and the buffers.
     for (read, peak) in &peaks {
         assert!(*peak >= DICTIONARY, "{read}: the window fills: {peak}");
@@ -544,4 +550,47 @@ fn the_largest_header_holds_under_the_floor_of_32_mib_while_it_is_read() {
             .all(|peak| *peak < 8 * MIB + BESIDE_THE_DICTIONARY),
         "bytes held: {peaks:?}"
     );
+}
+
+/// An encoded header whose decode runs past the size it declares is refused at the byte past it, never holding more
+/// than that size for it: here the largest raw header, a stored LZMA2 stream within its 8 MiB dictionary that emits one
+/// byte more than the 8 MiB declared, the largest read. Read to its end, the extra byte would double the decoded
+/// header beside the raw one and the full window.
+#[test]
+fn an_encoded_header_decoding_past_its_declared_size_is_refused_within_the_floor() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let declared = 8 * MIB;
+    let compressed = lzma2_stored(&vec![0; declared + 1]);
+    // LZMA2's property 22 declares an 8 MiB dictionary.
+    let mut raw = encoded_header(
+        0,
+        (declared as u64, 0),
+        &LZMA2,
+        &[22],
+        compressed.len() as u64,
+    );
+    raw.resize(declared, 0);
+    let path = dir.path().join("Game.7z");
+    assemble(&path, &compressed, &raw);
+    drop((compressed, raw));
+    let file = File::open(&path).unwrap();
+
+    let mut peak = 0;
+    at_the_default_limit(|decoding| {
+        peak = peak_while(|| {
+            let probed = sevenz::probe(&file, &ZipLimits::default(), decoding).unwrap();
+            let why = match &probed {
+                Probed::Read(read) => read.error.as_deref(),
+                Probed::Refused(_) => None,
+            };
+            assert!(
+                why.is_some_and(|why| why.contains("its header decodes to other than its size")),
+                "{probed:?}"
+            );
+        });
+    });
+
+    // Measured: 24.07 MiB, the raw header, the window and the declared size.
+    assert!(peak < 8 * MIB + BESIDE_THE_DICTIONARY, "{peak} bytes held");
 }

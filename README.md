@@ -2052,7 +2052,8 @@ unsupported without being read further; a compressed header is decoded within th
 `archive_workers` (a host ceiling; see "Jobs") 7z archives are read at once, from their header to their last member, across every scan
 and plan; others wait their turn, until you cancel their job. Members are decoded in order and hashed as they stream, never kept, so a solid
 archive is decoded once per scan. An encrypted 7z, a damaged one, or one compressed another way (PPMd, BZip2, Deflate) is unreadable, with
-the reason, and so is one naming a member longer than 4,096 bytes, more than a path can hold. When a plan moves a 7z's members into a source set or an additions set, they are decoded again and
+the reason, and so is one naming a member whose path in it, its folders and name together, is longer than 4,096 bytes, more
+than a path can hold. When a plan moves a 7z's members into a source set or an additions set, they are decoded again and
 written as a TorrentZip, or a loose file, and each is checked against its hashes before it is put in place; the 7z
 itself is kept, as a ZIP is. Each solid block is decoded once: a member needed later in the new ZIP waits in the
 store's `tmp` folder, which needs room for at most the members being moved, and is removed when the move ends, or,

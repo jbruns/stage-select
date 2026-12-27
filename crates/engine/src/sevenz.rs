@@ -280,13 +280,21 @@ impl Counted {
     }
 }
 
+/// Refuses a block for what [`Counted`] finds: its dictionaries and its extra tables each to a tenth of a MiB, rounded
+/// up, and as the total their sum, so that the figures shown add up, and the total shown is never under the limit.
 fn tables_too_large(counted: Counted, decoding: &Decoding) -> Judged {
+    let tenths = |bytes: u64| bytes.saturating_mul(10).div_ceil(MIB);
+    let (dictionaries, tables) = (tenths(counted.dictionaries), tenths(counted.extra_tables));
+    let mib = |tenths: u64| match tenths % 10 {
+        0 => format!("{}", tenths / 10),
+        tenth => format!("{}.{tenth}", tenths / 10),
+    };
     Judged::TooLarge(format!(
         "this 7z needs {} MiB of dictionary and {} MiB more of decoder tables, {} MiB in all, more than \
          max_dictionary_mib ({}); unpack it yourself or raise the limit",
-        counted.dictionaries.div_ceil(MIB),
-        counted.extra_tables.div_ceil(MIB),
-        counted.total().div_ceil(MIB),
+        mib(dictionaries),
+        mib(tables),
+        mib(dictionaries.saturating_add(tables)),
         decoding.max_dictionary_mib
     ))
 }
@@ -584,7 +592,9 @@ fn decode_header(
     };
     let mut source =
         Guarded::new(reader, &zstd, budget(decoding), ZSTD_WINDOW_MAX).map_err(damaged)?;
-    let mut plain = Vec::with_capacity(unpack as usize);
+    // The decoded header, allocated once at its declared size: a decode running past it is refused at the byte past,
+    // never growing it.
+    let mut plain = vec![0; unpack as usize];
     let read = {
         let packed = (&mut source).take(*packed);
         let decoder: io::Result<Box<dyn Read + '_>> = match coder.id {
@@ -601,13 +611,13 @@ fn decode_header(
             }
             _ => Ok(Box::new(packed)),
         };
-        decoder.and_then(|d| d.take(unpack + 1).read_to_end(&mut plain))
+        decoder.and_then(|mut d| Ok((fill(&mut d, &mut plain)?, fill(&mut d, &mut [0])?)))
     };
     if let Some(judged) = stopped(&source, decoding) {
         return Err(judged);
     }
-    read.map_err(|e| damaged(format!("its header cannot be decoded: {e}")))?;
-    if plain.len() as u64 != unpack {
+    let (got, past) = read.map_err(|e| damaged(format!("its header cannot be decoded: {e}")))?;
+    if got != plain.len() || past != 0 {
         return Err(damaged("its header decodes to other than its size"));
     }
     if folder.crc.is_some_and(|crc| crc != crc32fast::hash(&plain)) {
@@ -617,6 +627,20 @@ fn decode_header(
         return Err(damaged("its encoded header decodes to no header"));
     }
     Ok(plain)
+}
+
+/// Reads from `from` until `into` is full or `from` ends. Returns how many bytes were read.
+fn fill(from: &mut dyn Read, into: &mut [u8]) -> io::Result<usize> {
+    let mut got = 0;
+    while got < into.len() {
+        match from.read(&mut into[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(got)
 }
 
 /// The window log a zstd decoder of a header is held to, as a backstop to following its frames: the least power of
@@ -1102,16 +1126,22 @@ fn spill_tally(decoding: &Decoding) -> Tally {
         .unwrap_or_default()
 }
 
-/// Writes member `i`, `entry`, decoded now from `member`, into a new file of `scratch` named for its index, read no
-/// further than its declared size, its bytes counted to `tally`. Returns the file's path.
+/// The file of `scratch` member `i` is staged in, named for its index. Built when it is used, so that what a read holds
+/// for its staged members doesn't grow with the length of the scratch directory's path.
+fn staged(scratch: &Path, i: usize) -> PathBuf {
+    scratch.join(i.to_string())
+}
+
+/// Writes member `i`, `entry`, decoded now from `member`, into its new file of `scratch`, [`staged`], read no further
+/// than its declared size, its bytes counted to `tally`.
 fn spill(
     scratch: &Path,
     i: usize,
     entry: &ArchiveEntry,
     member: &mut dyn Read,
     tally: &Tally,
-) -> Result<PathBuf, String> {
-    let path = scratch.join(i.to_string());
+) -> Result<(), String> {
+    let path = staged(scratch, i);
     let mut file = File::create_new(&path).map_err(|e| format!("{}: {e}", entry.name))?;
     let copied = io::copy(
         &mut member.take(entry.size.saturating_add(1)),
@@ -1125,7 +1155,7 @@ fn spill(
             entry.name
         ));
     }
-    Ok(path)
+    Ok(())
 }
 
 /// Which of a repack's ROMs is written next, in TorrentZip's order, and the members waiting in scratch for theirs.
@@ -1134,8 +1164,8 @@ struct Turns<'r> {
     /// The member index each ROM of `order` is read from.
     wanted: &'r [usize],
     next: usize,
-    /// Members decoded before their turn: each one's scratch file, and how many ROMs are still to be read from it.
-    staged: HashMap<usize, (PathBuf, usize)>,
+    /// Members decoded before their turn, each in its file of `scratch`: how many ROMs are still to be read from each.
+    staged: HashMap<usize, usize>,
     scratch: &'r Path,
     /// Where the bytes staged in `scratch`, and read back from it, are counted: for the Job alone, in no Root.
     spill: Tally,
@@ -1155,8 +1185,8 @@ impl Turns<'_> {
         if uses == 1 && self.wanted.get(self.next) == Some(&i) {
             self.write(entry.size, member, writer)?;
         } else {
-            let path = spill(self.scratch, i, entry, member, &self.spill)?;
-            self.staged.insert(i, (path, uses));
+            spill(self.scratch, i, entry, member, &self.spill)?;
+            self.staged.insert(i, uses);
         }
         self.drain(judged, writer)
     }
@@ -1185,17 +1215,18 @@ impl Turns<'_> {
                 self.write(0, &mut io::empty(), writer)?;
                 continue;
             }
-            let Some((path, uses)) = self.staged.get_mut(&i) else {
+            let Some(uses) = self.staged.get_mut(&i) else {
                 return Ok(());
             };
             let name = &self.order[self.next].0.name;
-            let file = File::open(&*path).map_err(|e| format!("{name}: {e}"))?;
+            let path = staged(self.scratch, i);
+            let file = File::open(&path).map_err(|e| format!("{name}: {e}"))?;
             let len = file.metadata().map_err(|e| format!("{name}: {e}"))?.len();
             let spill = self.spill.clone();
             let mut file = Reading::new(file, &spill);
             *uses -= 1;
             if *uses == 0 {
-                let (path, _) = self.staged.remove(&i).unwrap();
+                self.staged.remove(&i);
                 std::fs::remove_file(&path).map_err(|e| format!("{name}: {e}"))?;
             }
             self.write(len, &mut file, writer)?;
@@ -1275,9 +1306,11 @@ fn finish_loose(
 pub struct Unpacked {
     sha256: String,
     size: u64,
-    /// Each member's file in scratch, by name: the first entry of the name in archive order, as [`member_index`] finds
-    /// it, whatever its size.
-    members: HashMap<String, PathBuf>,
+    /// The directory the members wait in, each in its file [`staged`].
+    scratch: PathBuf,
+    /// Each member's index, by name: the first entry of the name in archive order, as [`member_index`] finds it,
+    /// whatever its size.
+    members: HashMap<String, usize>,
     /// Where the members' bytes are counted, written and read back: for the Job alone, in no Root.
     spill: Tally,
 }
@@ -1299,12 +1332,13 @@ pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpa
         }
     }
     let taken = |i: usize, entry: &ArchiveEntry| first.get(entry.name.as_str()) == Some(&i);
-    // Each member's file by index while the blocks decode, so that no name is held twice beside the dictionary: a
-    // header's names may come to 12 MiB.
+    // Each member's index while the blocks decode, so that no name is held twice beside the dictionary, a header's
+    // names may come to 12 MiB, and no path is held for each.
     let mut spilled = Vec::new();
     for (i, entry) in judged.archive.files.iter().enumerate() {
         if !entry.is_directory && taken(i, entry) && judged.block_of(i).is_none() {
-            spilled.push((i, spill(scratch, i, entry, &mut io::empty(), &spill_to)?));
+            spill(scratch, i, entry, &mut io::empty(), &spill_to)?;
+            spilled.push(i);
         }
     }
     for b in 0..judged.archive.blocks.len() {
@@ -1319,8 +1353,8 @@ pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpa
                     return Ok(true);
                 }
                 match spill(scratch, i, entry, member, &spill_to) {
-                    Ok(path) => {
-                        spilled.push((i, path));
+                    Ok(()) => {
+                        spilled.push(i);
                         Ok(true)
                     }
                     Err(why) => {
@@ -1340,11 +1374,12 @@ pub fn unpack(source: &File, decoding: &Decoding, scratch: &Path) -> Result<Unpa
     let files = &mut judged.archive.files;
     let members = spilled
         .into_iter()
-        .map(|(i, path)| (std::mem::take(&mut files[i].name), path))
+        .map(|i| (std::mem::take(&mut files[i].name), i))
         .collect();
     Ok(Unpacked {
         sha256,
         size,
+        scratch: scratch.to_path_buf(),
         members,
         spill: spill_to,
     })
@@ -1361,12 +1396,12 @@ impl Unpacked {
         member: &str,
         to: &Tally,
     ) -> Result<(String, u64), String> {
-        let path = self
+        let &i = self
             .members
             .get(member)
             .ok_or_else(|| format!("{member}: it is not in the archive"))?;
         let failed = |e: io::Error| format!("{}: {e}", rom.name);
-        let file = File::open(path).map_err(failed)?;
+        let file = File::open(staged(&self.scratch, i)).map_err(failed)?;
         let len = file.metadata().map_err(failed)?.len();
         let mut out = BufWriter::new(Metered::new(dest, to));
         let (copied, size) = copy_sized(rom, len, Reading::new(file, &self.spill), &mut out)?;

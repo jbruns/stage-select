@@ -823,6 +823,32 @@ fn a_block_of_two_lzma_coders_is_read_within_its_dictionaries_and_literal_tables
     }
 }
 
+/// A refusal of a block's dictionaries and literal tables gives each to a tenth of a MiB, rounded up, and their sum as
+/// the total, so that the figures add up whatever fractions they hold.
+#[test]
+fn a_refusal_of_dictionaries_and_literal_tables_gives_figures_that_add_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Game.7z");
+    // LZMA properties (pb × 5 + lp) × 9 + lc: lc 8 and lp 4, 6 MiB of literal tables, declaring 8 MiB; and lc 8 and lp
+    // 0, 384 KiB of them, declaring 6.75 MiB: 15.125 MiB in all. Refused before anything is decoded.
+    let lzma = |lc_lp: u8, dictionary: u32| [&[lc_lp][..], &dictionary.to_le_bytes()].concat();
+    chained_7z(
+        &path,
+        &[
+            (LZMA, &lzma(4 * 9 + 8, 8 << 20), 10),
+            (LZMA, &lzma(8, 27 << 18), 10),
+        ],
+        "Game.bin",
+        &[0; 10],
+    );
+
+    assert_eq!(
+        refusal(&path, 15),
+        "this 7z needs 14.8 MiB of dictionary and 0.4 MiB more of decoder tables, 15.2 MiB in all, more than \
+         max_dictionary_mib (15); unpack it yourself or raise the limit"
+    );
+}
+
 /// A zstd frame shares its block's budget with the block's other dictionaries: a later frame whose window fits the
 /// limit alone, but not beside an LZMA2 dictionary decoding its output, is refused as it streams.
 #[test]
