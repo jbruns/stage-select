@@ -748,32 +748,79 @@ fn no_code_path_writes_7z() {
     );
 }
 
-/// A block decodes through at most one LZMA or LZMA2 coder: each holds its literal tables beside its dictionary, up to
-/// 6 MiB for LZMA, so a chain of them would hold more than the dictionary limit counts. 7-Zip never writes one.
+/// A member's name may be as long as a path: 4096 bytes, the most a Linux path holds. One longer can't be written
+/// anywhere or match a ROM, so its archive is unreadable, and is judged so before its names are parsed.
 #[test]
-fn a_block_chaining_two_lzma_coders_is_not_decoded() {
+fn a_member_named_longer_than_a_path_makes_its_7z_unreadable() {
     let dir = tempfile::tempdir().unwrap();
-    let content = b"a game chained through LZMA2 twice";
-    let inner = lzma2_stored(content);
-    let outer = lzma2_stored(&inner);
-    let path = dir.path().join("Game.7z");
+    for (chars, fits) in [(4092, true), (4093, false)] {
+        // Two bytes a character once decoded, for the name's length: the longest is 2046 of them and ".bin".
+        let name = format!("{}.bin", "é".repeat(chars / 2) + &"a".repeat(chars % 2));
+        let path = dir.path().join(format!("{chars}.7z"));
+        write_7z(&path, &[(&name, b"pong")], Method::Lzma2, false);
+
+        let probe = read(&path);
+
+        if fits {
+            assert_eq!(probe.error, None, "{} bytes", name.len());
+            assert_eq!(probe.payloads[0].name.as_deref(), Some(name.as_str()));
+        } else {
+            assert_eq!(
+                probe.error.as_deref(),
+                Some("it names an entry 4097 bytes long, longer than the 4096 a path can hold"),
+            );
+        }
+    }
+}
+
+const LZMA: &[u8] = &[3, 1, 1];
+
+/// Writes a 7z at `path` holding `content` as `Game.bin` in one block of two serial LZMA coders, each of `lc` and `lp`
+/// and declaring `mib` MiB, as 7-Zip writes with `-m0=LZMA -m1=LZMA`.
+fn two_lzma_7z(path: &Path, content: &[u8], (lc, lp): (u32, u32), mib: u32) {
+    let (outer_props, outer) = lzma_stream(content, lc, lp, mib << 20);
+    let (inner_props, inner) = lzma_stream(&outer, lc, lp, mib << 20);
     chained_7z(
-        &path,
+        path,
         &[
-            (&[0x21], &[0], content.len() as u64),
-            (&[0x21], &[0], inner.len() as u64),
+            (LZMA, &outer_props, content.len() as u64),
+            (LZMA, &inner_props, outer.len() as u64),
         ],
         "Game.bin",
-        &outer,
+        &inner,
     );
+}
+
+/// A block of serial LZMA coders, which 7-Zip writes, is read: each coder's dictionary counts against the limit, and so
+/// do its literal tables beyond the 6 MiB one coder may hold, so that a chain of them holds no more than one decode at
+/// the limit does.
+#[test]
+fn a_block_of_two_lzma_coders_is_read_within_its_dictionaries_and_literal_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = noise(7, 15_000);
+    let path = dir.path().join("Game.7z");
+    two_lzma_7z(&path, &content, (3, 0), 1);
 
     let probe = read(&path);
 
+    assert_eq!(probe.error, None);
     assert_eq!(
-        probe.error.as_deref(),
-        Some("it chains LZMA or LZMA2 coders, which is not read")
+        probe.payloads[0].sha256,
+        expected("Game.bin", &content).sha256.unwrap()
     );
-    assert!(probe.payloads.is_empty());
+    // Two 4 MiB dictionaries fit 8 MiB, but not beside two coders' 6 MiB literal tables: 6 MiB past the one coder's.
+    let wide = dir.path().join("Wide.7z");
+    two_lzma_7z(&wide, &content, (8, 4), 4);
+    assert_eq!(
+        refusal(&wide, 8),
+        "this 7z needs 8 MiB of dictionary and 12 MiB of decoder tables, more than max_dictionary_mib (8) \
+         allows; unpack it yourself or raise the limit"
+    );
+    assert!(matches!(probed(&wide, 13), Probed::Refused(_)));
+    match probed(&wide, 14) {
+        Probed::Read(probe) => assert_eq!(probe.error, None),
+        Probed::Refused(why) => panic!("refused: {why}"),
+    }
 }
 
 /// A zstd frame shares its block's budget with the block's other dictionaries: a later frame whose window fits the

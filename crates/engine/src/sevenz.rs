@@ -64,7 +64,7 @@ pub fn is_7z(file: &File) -> io::Result<bool> {
 /// [`Gate::try_enter`]. So the waits go one way, gate then reader then hash worker ([`crate::meter`]).
 ///
 /// A wait for a permit ends once its Job is cancelled, holding nothing, as [`Decoding`] says: every read of a 7z waits
-/// so. Nothing else takes a permit since chdman left (ADR 0013).
+/// so, and nothing but a 7z read takes a permit.
 #[derive(Debug)]
 pub struct Gate {
     permits: Pool,
@@ -251,6 +251,31 @@ fn too_large(bytes: u64, decoding: &Decoding) -> Judged {
     ))
 }
 
+/// The literal tables one decode may hold beside the dictionaries the limit counts: one LZMA coder's widest, at lc 8
+/// and lp 4, which the archive term counts (docs/memory.md).
+const LITERAL_TABLES_MAX: u64 = 6 * MIB;
+
+/// The literal tables the coder `id` with `props` holds beside its dictionary: 1.5 KiB for each of LZMA's 2^(lc + lp)
+/// literal coders, and as much for LZMA2's, whose lc + lp is at most 4. Nothing for any other coder.
+fn literal_tables(id: &[u8], props: &[u8]) -> u64 {
+    let lc_lp = match id {
+        EncoderMethod::ID_LZMA => props.first().map_or(0, |&p| u32::from(p % 9 + p / 9 % 5)),
+        EncoderMethod::ID_LZMA2 => 4,
+        _ => return 0,
+    };
+    (0x300 * 2) << lc_lp.min(12)
+}
+
+fn tables_too_large((dictionaries, tables): (u64, u64), decoding: &Decoding) -> Judged {
+    Judged::TooLarge(format!(
+        "this 7z needs {} MiB of dictionary and {} MiB of decoder tables, more than max_dictionary_mib ({}) \
+         allows; unpack it yourself or raise the limit",
+        dictionaries.div_ceil(MIB),
+        tables.div_ceil(MIB),
+        decoding.max_dictionary_mib
+    ))
+}
+
 fn encrypted() -> Judged {
     Judged::Unreadable("it is encrypted, and an encrypted 7z is not read".into())
 }
@@ -374,6 +399,10 @@ fn judge(file: &File, members: usize, decoding: &Decoding) -> Result<Judgement, 
         Fault::TooMany(n) => Judged::Refused(format!(
             "it lists {n} entries, more than the {members} a game's archive is read with"
         )),
+        Fault::NameTooLong(n) => Judged::Unreadable(format!(
+            "it names an entry {n} bytes long, longer than the {} a path can hold",
+            header::NAME_MAX
+        )),
         Fault::Damaged(what) => damaged(what),
     })?;
     let mut plain = Plain::new(offset, plain);
@@ -395,27 +424,18 @@ fn judge(file: &File, members: usize, decoding: &Decoding) -> Result<Judgement, 
     }
 
     let mut largest = 0u64;
+    // The block whose dictionaries and literal tables together pass the limit, if any: its dictionaries and tables.
+    let mut tables = (0u64, 0u64);
     let mut window = 0u64;
     let mut zstd = Vec::new();
     for (b, block) in archive.blocks.iter().enumerate() {
-        // Each LZMA or LZMA2 coder holds its literal tables beside its dictionary, up to 6 MiB for LZMA, which the
-        // limit doesn't count: one a block keeps them to that (docs/memory.md). 7-Zip writes no more.
-        let lz = |c: &&sevenz_rust2::Coder| {
-            matches!(
-                c.encoder_method_id(),
-                EncoderMethod::ID_LZMA | EncoderMethod::ID_LZMA2
-            )
-        };
-        if block.coders.iter().filter(lz).count() > 1 {
-            return Err(Judged::Unreadable(
-                "it chains LZMA or LZMA2 coders, which is not read".into(),
-            ));
-        }
         let mut needs = 0u64;
         let mut others = 0u64;
+        let mut block_tables = 0u64;
         for coder in &block.coders {
             let id = coder.encoder_method_id();
             let size = dictionary(&archive, file, b, id, coder.properties())?;
+            block_tables = block_tables.saturating_add(literal_tables(id, coder.properties()));
             if id == EncoderMethod::ID_ZSTD {
                 window = window.max(size);
             } else {
@@ -424,6 +444,10 @@ fn judge(file: &File, members: usize, decoding: &Decoding) -> Result<Judgement, 
             needs = needs.saturating_add(size);
         }
         largest = largest.max(needs);
+        if needs.saturating_add(block_tables.saturating_sub(LITERAL_TABLES_MAX)) > budget(decoding)
+        {
+            tables = tables.max((needs, block_tables));
+        }
         // Every later frame of the block's zstd stream shares the limit with the same other dictionaries the first
         // frame was judged beside.
         if let Some((start, end)) = zstd_stream(&archive, b)? {
@@ -432,6 +456,9 @@ fn judge(file: &File, members: usize, decoding: &Decoding) -> Result<Judgement, 
     }
     if largest > u64::from(decoding.max_dictionary_mib) * MIB {
         return Err(too_large(largest, decoding));
+    }
+    if tables.1 > 0 {
+        return Err(tables_too_large(tables, decoding));
     }
     if window > ZSTD_WINDOW_MAX {
         return Err(zstd_too_large(window));
@@ -492,6 +519,7 @@ fn decode_header(
     let streams = header::streams(&mut c, 1).map_err(|fault| match fault {
         Fault::TooMany(_) => damaged("its encoded header lists more than one stream"),
         Fault::Damaged(what) => damaged(what),
+        Fault::NameTooLong(_) => damaged("its encoded header lists names"),
     })?;
     let ([folder], [packed]) = (streams.folders.as_slice(), streams.pack_sizes.as_slice()) else {
         return Err(damaged("its encoded header lists other than one stream"));

@@ -219,6 +219,20 @@ pub fn chained_7z(path: &Path, coders: &[(&[u8], &[u8], u64)], name: &str, packe
     assemble(path, packed, &header);
 }
 
+/// A raw LZMA stream of `bytes` with `lc` and `lp`, compressed with a 1 MiB dictionary and no end marker, as a 7z
+/// holds one, and its 7z properties declaring a dictionary of `dictionary` bytes, which a stream compressed with a
+/// smaller one decodes within.
+pub fn lzma_stream(bytes: &[u8], lc: u32, lp: u32, dictionary: u32) -> (Vec<u8>, Vec<u8>) {
+    let mut options = lzma_rust2::LzmaOptions::with_preset(0);
+    options.dict_size = 1 << 20;
+    (options.lc, options.lp) = (lc, lp);
+    let mut writer = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+    std::io::Write::write_all(&mut writer, bytes).unwrap();
+    let mut props = vec![writer.props()];
+    props.extend(dictionary.to_le_bytes());
+    (props, writer.finish().unwrap())
+}
+
 /// An LZMA2 stream of `bytes` stored uncompressed, in chunks.
 pub fn lzma2_stored(bytes: &[u8]) -> Vec<u8> {
     let mut stream = Vec::new();

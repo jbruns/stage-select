@@ -178,10 +178,15 @@ fn peak_while(run: impl FnOnce()) -> usize {
 
 /// The default dictionary limit, inside a gate of its own.
 fn at_the_default_limit(run: impl FnOnce(&Decoding)) {
+    at_the_limit(DEFAULT_MAX_DICTIONARY_MIB, run);
+}
+
+/// A dictionary limit of `mib` MiB, inside a gate of its own.
+fn at_the_limit(mib: u32, run: impl FnOnce(&Decoding)) {
     let gate = Gate::new(1);
     run(&Decoding {
         gate: &gate,
-        max_dictionary_mib: DEFAULT_MAX_DICTIONARY_MIB,
+        max_dictionary_mib: mib,
         read: &Default::default(),
     });
 }
@@ -189,10 +194,15 @@ fn at_the_default_limit(run: impl FnOnce(&Decoding)) {
 /// The most bytes held at once while `path` is decoded whole into scratch, as a Repair filling a Game loose from it
 /// decodes it, at the default dictionary limit; its first member `first` bytes long.
 fn peak_while_unpacked(path: &Path, first: usize) -> usize {
+    peak_while_unpacked_within(DEFAULT_MAX_DICTIONARY_MIB, path, first)
+}
+
+/// As [`peak_while_unpacked`], at a dictionary limit of `mib` MiB.
+fn peak_while_unpacked_within(mib: u32, path: &Path, first: usize) -> usize {
     let file = File::open(path).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let mut peak = 0;
-    at_the_default_limit(|decoding| {
+    at_the_limit(mib, |decoding| {
         peak = peak_while(|| {
             sevenz::unpack(&file, decoding, scratch.path()).unwrap();
         });
@@ -307,6 +317,55 @@ fn a_7z_decode_holds_its_dictionary_and_a_little_more() {
     );
 }
 
+/// A block of two serial LZMA coders, as 7-Zip writes with `-m0=LZMA -m1=LZMA`, each with the widest literal tables and
+/// as large a dictionary as the limit lets both have beside them, and both windows filled: it holds what one decode at
+/// the limit holds, the limit and one coder's 6 MiB of literal tables. At a limit of 16 MiB, so that its noise, which
+/// both windows need to fill, is quick to compress twice.
+#[test]
+fn a_chain_of_two_lzma_coders_holds_what_one_decode_at_the_limit_does() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    // 5 MiB each: 10 MiB of dictionary, and the second coder's 6 MiB of literal tables, make the limit.
+    let (limit, each) = (16, 5 * MIB);
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    let content: Vec<u8> = (0..each + MIB)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 32) as u8
+        })
+        .collect();
+    let (outer_props, outer) = lzma_stream(&content, 8, 4, each as u32);
+    let (inner_props, inner) = lzma_stream(&outer, 8, 4, each as u32);
+    assert!(
+        outer.len() > each,
+        "the inner coder's window fills: {}",
+        outer.len()
+    );
+    let path = dir.path().join("Game.7z");
+    chained_7z(
+        &path,
+        &[
+            (&LZMA, &outer_props, content.len() as u64),
+            (&LZMA, &inner_props, outer.len() as u64),
+        ],
+        "Game.bin",
+        &inner,
+    );
+    let len = content.len();
+    drop((content, outer, inner));
+
+    let peak = peak_while_unpacked_within(limit, &path, len);
+
+    // Measured: 22.14 MiB, 0.14 MiB past both windows and both coders' tables.
+    assert!(
+        peak >= 2 * each + 12 * MIB,
+        "both windows and tables fill: {peak}"
+    );
+    assert!(peak < (limit as usize + 7) * MIB, "{peak} bytes held");
+}
+
 /// The most entries a header is read with.
 const ENTRIES: usize = 4096;
 
@@ -392,6 +451,41 @@ fn the_largest_header_and_widest_lzma_hold_under_24_mib_beside_the_dictionary() 
         beside.iter().all(|(_, beside)| *beside < 21 * MIB),
         "bytes held beside the dictionary: {beside:?}"
     );
+}
+
+/// A header of one entry whose name is nearly the whole header, of characters three bytes each once decoded, is refused
+/// before the crate parses it: parsed, it would hold the header twice, the name as UTF-16 and the name again as 12 MiB
+/// of UTF-8, over the floor.
+#[test]
+fn a_header_naming_an_entry_longer_than_a_path_is_refused_before_it_is_parsed() {
+    let _alone = alone();
+    let dir = tempfile::tempdir().unwrap();
+    let stored = lzma2_stored(&[0; 4096]);
+    let name = "\u{800}".repeat(4_190_000);
+    let plain = crafted_header(&LZMA2, &[0], &[(&name, 4096)], &stored, &[]);
+    assert!(plain.len() <= 8 * MIB, "{}", plain.len());
+    let path = dir.path().join("Game.7z");
+    assemble(&path, &stored, &plain);
+    drop((name, plain));
+    let file = File::open(&path).unwrap();
+
+    let mut peak = 0;
+    at_the_default_limit(|decoding| {
+        peak = peak_while(|| {
+            let probed = sevenz::probe(&file, &ZipLimits::default(), decoding).unwrap();
+            let why = match &probed {
+                Probed::Read(read) => read.error.as_deref(),
+                Probed::Refused(_) => None,
+            };
+            assert!(
+                why.is_some_and(|why| why.starts_with("it names an entry 12570000 bytes long")),
+                "{probed:?}"
+            );
+        });
+    });
+
+    // The raw header alone.
+    assert!(peak < 9 * MIB, "{peak} bytes held");
 }
 
 /// While a 7z's header is read, before any block is decoded, it holds at most 32 MiB, the archive term's floor: the

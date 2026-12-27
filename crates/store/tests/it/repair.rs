@@ -6861,8 +6861,8 @@ fn a_plan_moving_every_member_of_a_solid_7z_hashes_it_once_and_decodes_its_block
 }
 
 /// A Repair filling a Game loose from a solid 7z, which several Fills read and the first unpacks whole, waits at the
-/// archive gate only until you cancel it, as every other 7z read does: the Fill is skipped, having changed nothing,
-/// the Game's other Fills with it, and the Job ends cancelled holding no permit.
+/// archive gate only until the Operator cancels it, as every other 7z read does: the Fill is skipped, having changed
+/// nothing, the Game's other Fills with it, and the Job ends cancelled holding no permit.
 #[test]
 fn a_repair_unpacking_a_solid_7z_you_cancel_while_it_waits_at_the_archive_gate_ends_at_once() {
     let (env, _, plan) = quest_from_a_solid_7z();
