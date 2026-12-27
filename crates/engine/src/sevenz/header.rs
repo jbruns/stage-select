@@ -5,7 +5,8 @@
 //! walk reads the header in the same grammar, byte for byte, as far as the files' count, allocating nothing per
 //! entry, and stops at the first count past the limit, so that the crate only ever parses a header whose counts are
 //! within it. It also reads the streams of an encoded header, so that the header is decoded here, within the
-//! dictionary limit, rather than by the crate.
+//! dictionary limit, rather than by the crate. And it reads the files' properties as the crate does, refusing a name
+//! longer than a path: the crate holds the longest name twice while it parses it, as UTF-16 and as UTF-8.
 
 pub(super) const K_HEADER: u8 = 0x01;
 const K_END: u8 = 0x00;
@@ -22,6 +23,20 @@ const K_FOLDER: u8 = 0x0B;
 const K_CODERS_UNPACK_SIZE: u8 = 0x0C;
 const K_NUM_UNPACK_STREAM: u8 = 0x0D;
 pub(super) const K_ENCODED_HEADER: u8 = 0x17;
+const K_EMPTY_STREAM: u8 = 0x0E;
+const K_EMPTY_FILE: u8 = 0x0F;
+const K_ANTI: u8 = 0x10;
+const K_NAME: u8 = 0x11;
+const K_C_TIME: u8 = 0x12;
+const K_A_TIME: u8 = 0x13;
+const K_M_TIME: u8 = 0x14;
+const K_WIN_ATTRIBUTES: u8 = 0x15;
+const K_START_POS: u8 = 0x18;
+
+/// The longest name an entry may have, in UTF-8 bytes: 4096, Linux's `PATH_MAX`, which counts a path's terminating
+/// NUL, so that no path is so long. A longer name could be written nowhere, even before it is joined under a folder,
+/// and match no ROM. Not the 255 bytes of one component: a member's name holds its folders too.
+pub(super) const NAME_MAX: u64 = 4096;
 
 /// The most coders one block may chain: four, as BCJ2's, the largest a 7z writer chains.
 const CODERS_MAX: u64 = 4;
@@ -35,6 +50,8 @@ pub(super) enum Fault {
     Damaged(String),
     /// It lists more entries of some kind than an archive is read with.
     TooMany(u64),
+    /// It names an entry this many UTF-8 bytes long, more than [`NAME_MAX`].
+    NameTooLong(u64),
 }
 
 fn damaged<T>(what: &str) -> Result<T, Fault> {
@@ -91,6 +108,11 @@ impl<'h> Cursor<'h> {
             .ok_or_else(|| Fault::Damaged("its header ends early".into()))?;
         self.at += 1;
         Ok(b)
+    }
+
+    /// How many bytes are left to read.
+    fn left(&self) -> u64 {
+        (self.bytes.len() - self.at) as u64
     }
 
     fn take(&mut self, n: u64) -> Result<&'h [u8], Fault> {
@@ -334,11 +356,92 @@ pub(super) fn counts(header: &[u8], limit: usize) -> Result<Counts, Fault> {
         nid = c.byte()?;
     }
     let files = if nid == K_FILES_INFO {
-        counted(c.number()?, limit)?
+        let files = counted(c.number()?, limit)?;
+        // Whatever else the walk can't read, the crate refuses as it parses it.
+        if let Err(Fault::NameTooLong(n)) = names_within_a_path(&mut c, files) {
+            return Err(Fault::NameTooLong(n));
+        }
+        files
     } else {
         0
     };
     Ok(Counts { files, folders })
+}
+
+/// Walks the properties of `files` files as the crate reads them, byte for byte, refusing a name longer than
+/// [`NAME_MAX`] once decoded. Stops at the first property the crate refuses.
+fn names_within_a_path(c: &mut Cursor, files: usize) -> Result<(), Fault> {
+    let bits = |c: &mut Cursor, n: usize| -> Result<usize, Fault> {
+        let bytes = c.take(n.div_ceil(8) as u64)?;
+        let set: u32 = bytes.iter().map(|b| b.count_ones()).sum();
+        // The bits past the n'th of the last byte are read but not set.
+        let past = (8 - n % 8) % 8;
+        let unset = bytes
+            .last()
+            .map_or(0, |b| (b & ((1u16 << past) - 1) as u8).count_ones());
+        Ok((set - unset) as usize)
+    };
+    let all_or_bits = |c: &mut Cursor, n: usize| -> Result<usize, Fault> {
+        if c.byte()? != 0 { Ok(n) } else { bits(c, n) }
+    };
+    let mut streamless = None;
+    loop {
+        let property = c.byte()?;
+        if property == K_END {
+            return Ok(());
+        }
+        let size = c.number()?;
+        match property {
+            K_EMPTY_STREAM => streamless = Some(bits(c, files)?),
+            K_EMPTY_FILE | K_ANTI => {
+                let n = streamless.ok_or_else(|| Fault::Damaged("no empty streams".into()))?;
+                bits(c, n)?;
+            }
+            K_NAME => {
+                if c.byte()? != 0 || size == 0 || (size - 1) % 2 != 0 {
+                    return damaged("its names are not read");
+                }
+                // Names declared past the header's end the crate still reads, until the header ends.
+                let read = (size - 1).min(c.left()) & !1;
+                longest_name(c.take(read)?)?;
+                if read < size - 1 {
+                    return damaged("its names run past its end");
+                }
+            }
+            K_C_TIME | K_A_TIME | K_M_TIME | K_WIN_ATTRIBUTES => {
+                let defined = all_or_bits(c, files)? as u64;
+                if c.byte()? != 0 {
+                    return damaged("its times are external");
+                }
+                let each = if property == K_WIN_ATTRIBUTES { 4 } else { 8 };
+                c.take(defined * each)?;
+            }
+            K_START_POS => return damaged("it has start positions"),
+            _ => {
+                c.take(size)?;
+            }
+        }
+    }
+}
+
+/// Refuses `names`, NUL-terminated UTF-16LE names as the crate reads them, if one is longer than [`NAME_MAX`] in UTF-8.
+/// Allocates nothing.
+fn longest_name(names: &[u8]) -> Result<(), Fault> {
+    let units = names
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&u| u16::from_le_bytes(u));
+    let mut len = 0u64;
+    // A lone surrogate, which the crate refuses, counts as three bytes, as its replacement would.
+    for c in char::decode_utf16(units).chain([Ok('\0')]) {
+        match c {
+            Ok('\0') if len > NAME_MAX => return Err(Fault::NameTooLong(len)),
+            Ok('\0') => len = 0,
+            c => len += c.map_or(3, |c| c.len_utf8() as u64),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -380,5 +483,96 @@ mod tests {
                 folders: 0
             })
         );
+    }
+
+    /// A files info of two files: the properties `before`, then their names, the first `long` bytes of `a`.
+    fn files_naming(before: &[u8], long: usize) -> Vec<u8> {
+        let mut names: Vec<u8> = "a"
+            .repeat(long)
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        names.extend([0, 0, b'b', 0, 0, 0]);
+        let mut header = vec![K_HEADER, K_FILES_INFO, 0x02];
+        header.extend(before);
+        header.push(K_NAME);
+        // A number of two bytes: 0x80 and the high bits in the first, the low byte next.
+        let size = names.len() + 1;
+        header.extend([0x80 | (size >> 8) as u8, size as u8, 0x00]);
+        header.extend(names);
+        header.extend([K_END, K_END]);
+        header
+    }
+
+    /// The names are read where the crate reads them, past the properties before them read as the crate reads them,
+    /// by their contents and not the size they declare: a name longer than a path is found behind times, attributes
+    /// and bit vectors, and behind a property whose declared size is wrong.
+    #[test]
+    fn a_name_longer_than_a_path_is_refused_wherever_the_crate_reads_it() {
+        let properties: [&[u8]; 4] = [
+            &[],
+            // Both files' modification times, then the first one's attributes alone.
+            &[
+                K_M_TIME,
+                0x12,
+                0x01,
+                0x00,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7,
+                8,
+                K_WIN_ATTRIBUTES,
+                0x07,
+                0x00,
+                0x80,
+                0x00,
+                1,
+                2,
+                3,
+                4,
+            ],
+            // Neither file has a stream; both are files. The sizes are as written, then wrong.
+            &[K_EMPTY_STREAM, 0x01, 0xC0, K_EMPTY_FILE, 0x01, 0xC0],
+            &[K_EMPTY_STREAM, 0x40, 0xC0, K_EMPTY_FILE, 0x00, 0xC0],
+        ];
+        // Names whose declared size runs past the header's end: the crate reads them until the header ends.
+        let mut overstated = files_naming(&[], NAME_MAX as usize + 1);
+        let size_at = 4;
+        assert_eq!(overstated[size_at] & 0xC0, 0x80, "a two-byte number");
+        overstated[size_at] += 0x10;
+        overstated.truncate(overstated.len() - 2);
+        assert_eq!(
+            counts(&overstated, 2),
+            Err(Fault::NameTooLong(NAME_MAX + 1))
+        );
+        for before in properties {
+            let fits = files_naming(before, NAME_MAX as usize);
+            assert_eq!(
+                counts(&fits, 2),
+                Ok(Counts {
+                    files: 2,
+                    folders: 0
+                }),
+                "{before:?}"
+            );
+            let long = files_naming(before, NAME_MAX as usize + 1);
+            assert_eq!(
+                counts(&long, 2),
+                Err(Fault::NameTooLong(NAME_MAX + 1)),
+                "{before:?}"
+            );
+        }
     }
 }

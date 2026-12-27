@@ -6860,6 +6860,58 @@ fn a_plan_moving_every_member_of_a_solid_7z_hashes_it_once_and_decodes_its_block
     );
 }
 
+/// A Repair filling a Game loose from a solid 7z, which several Fills read and the first unpacks whole, waits at the
+/// archive gate only until the Operator cancels it, as every other 7z read does: the Fill is skipped, having changed
+/// nothing, the Game's other Fills with it, and the Job ends cancelled holding no permit.
+#[test]
+fn a_repair_unpacking_a_solid_7z_you_cancel_while_it_waits_at_the_archive_gate_ends_at_once() {
+    let (env, _, plan) = quest_from_a_solid_7z();
+    let mut before = env.listing();
+    // The marker, written as the repair starts, is all it may add.
+    before.insert(0, ".stage-select/marker".to_owned());
+    let approved = env
+        .store
+        .approve_repair(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    let job = approved.job.unwrap();
+    let gate = env.store.archive_gate_seam();
+    let blocks = gate.blocks_decoded();
+
+    let ended = std::thread::scope(|scope| {
+        let release = sevenz_fixtures::hold_every_permit(scope, gate);
+        let running = scope.spawn(|| env.run_repair_job(&approved));
+        sevenz_fixtures::until_waiting(gate);
+        env.store.cancel_job(job).unwrap();
+        let finished = sevenz_fixtures::finishes(&running);
+        assert_eq!(gate.waiting(), 0, "it still waits for the gate");
+        drop(release);
+        let ended = running.join().unwrap();
+        assert!(finished, "the cancel did not end its wait for the gate");
+        ended
+    });
+
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+    assert!(
+        ended.error.as_deref().unwrap().contains("cancelled"),
+        "{ended:?}"
+    );
+    assert_eq!(gate.blocks_decoded(), blocks, "a block was decoded");
+    assert_eq!(env.listing(), before, "the cancel changed the game");
+    assert_eq!(env.ingest_listing(), ["Quest (USA).7z"]);
+    assert!(
+        sevenz_scratch(&env).is_empty(),
+        "{:?}",
+        sevenz_scratch(&env)
+    );
+    let done = env.store.repair_plan(plan.id).unwrap();
+    for outcome in &done.outcomes {
+        assert!(
+            !outcome.done && outcome.error.as_deref().unwrap().contains("cancelled"),
+            "{outcome:?}"
+        );
+    }
+}
+
 /// The archive is hashed once for the plan only while it holds still: one written to after the first track is moved
 /// from it is never moved from again, though its bytes are the same and its tracks are unpacked already.
 #[test]

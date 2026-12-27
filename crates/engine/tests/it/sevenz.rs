@@ -552,8 +552,9 @@ fn a_header_is_decoded_only_once_the_gate_has_a_free_permit() {
     }
 }
 
-/// Every operation on a 7z, the scan's probe and both writes, stops waiting for the gate once its Job is cancelled:
-/// it fails as cancelled, unread, writing nothing and holding no permit, while every permit is still held elsewhere.
+/// Every operation on a 7z, the scan's probe, both writes and the unpacking a Repair filling loose from it does, stops
+/// waiting for the gate once its Job is cancelled: it fails as cancelled, unread, writing nothing and holding no permit,
+/// while every permit is still held elsewhere.
 #[test]
 fn a_wait_for_the_gate_ends_once_its_job_is_cancelled() {
     let dir = tempfile::tempdir().unwrap();
@@ -562,7 +563,7 @@ fn a_wait_for_the_gate_ends_once_its_job_is_cancelled() {
     write_7z(&source, &[("Game.bin", &bytes)], Method::Lzma2, true);
     let rom = expected("Game.bin", &bytes);
 
-    for op in ["probe", "repack", "write_loose"] {
+    for op in ["probe", "repack", "write_loose", "unpack"] {
         let meter = stage_select_engine::meter::Meter::default();
         let job = meter.start(1, stage_select_engine::ONE_WORKER_EACH);
         let gate = Gate::new(2);
@@ -596,6 +597,7 @@ fn a_wait_for_the_gate_ends_once_its_job_is_cancelled() {
                         &to,
                     )
                     .unwrap_err(),
+                    "unpack" => sevenz::unpack(&file, &decoding, scratch.path()).unwrap_err(),
                     _ => sevenz::write_loose(&out, &rom, "Game.bin", &file, &decoding, &to)
                         .unwrap_err(),
                 }
@@ -612,6 +614,8 @@ fn a_wait_for_the_gate_ends_once_its_job_is_cancelled() {
         assert_eq!(why, "you cancelled the job", "{op}");
         assert_eq!(gate.headers_decoded(), 0, "{op}");
         assert_eq!(std::fs::metadata(&dest).unwrap().len(), 0, "{op}");
+        let staged = std::fs::read_dir(scratch.path()).unwrap().count();
+        assert_eq!(staged, 0, "{op} staged a member");
         assert_eq!(meter.so_far(1).unwrap().counted.read, 0, "{op}");
     }
 }
@@ -741,6 +745,107 @@ fn no_code_path_writes_7z() {
     assert!(
         line.contains("default-features = false") && !line.contains("compress"),
         "{line}"
+    );
+}
+
+/// A member's name may be as long as a path: 4096 bytes, the most a Linux path holds. One longer can't be written
+/// anywhere or match a ROM, so its archive is unreadable, and is judged so before its names are parsed.
+#[test]
+fn a_member_named_longer_than_a_path_makes_its_7z_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    for (chars, fits) in [(4092, true), (4093, false)] {
+        // Two bytes a character once decoded, for the name's length: the longest is 2046 of them and ".bin".
+        let name = format!("{}.bin", "é".repeat(chars / 2) + &"a".repeat(chars % 2));
+        let path = dir.path().join(format!("{chars}.7z"));
+        write_7z(&path, &[(&name, b"pong")], Method::Lzma2, false);
+
+        let probe = read(&path);
+
+        if fits {
+            assert_eq!(probe.error, None, "{} bytes", name.len());
+            assert_eq!(probe.payloads[0].name.as_deref(), Some(name.as_str()));
+        } else {
+            assert_eq!(
+                probe.error.as_deref(),
+                Some("it names a member 4097 bytes long, longer than the 4096 a path can hold"),
+            );
+        }
+    }
+}
+
+const LZMA: &[u8] = &[3, 1, 1];
+
+/// Writes a 7z at `path` holding `content` as `Game.bin` in one block of two serial LZMA coders, each of `lc` and `lp`
+/// and declaring `mib` MiB, as 7-Zip writes with `-m0=LZMA -m1=LZMA`.
+fn two_lzma_7z(path: &Path, content: &[u8], (lc, lp): (u32, u32), mib: u32) {
+    let (outer_props, outer) = lzma_stream(content, lc, lp, mib << 20);
+    let (inner_props, inner) = lzma_stream(&outer, lc, lp, mib << 20);
+    chained_7z(
+        path,
+        &[
+            (LZMA, &outer_props, content.len() as u64),
+            (LZMA, &inner_props, outer.len() as u64),
+        ],
+        "Game.bin",
+        &inner,
+    );
+}
+
+/// A block of serial LZMA coders, which 7-Zip writes, is read: each coder's dictionary counts against the limit, and so
+/// do its literal tables beyond the 6 MiB one coder may hold, so that a chain of them holds no more than one decode at
+/// the limit does.
+#[test]
+fn a_block_of_two_lzma_coders_is_read_within_its_dictionaries_and_literal_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = noise(7, 15_000);
+    let path = dir.path().join("Game.7z");
+    two_lzma_7z(&path, &content, (3, 0), 1);
+
+    let probe = read(&path);
+
+    assert_eq!(probe.error, None);
+    assert_eq!(
+        probe.payloads[0].sha256,
+        expected("Game.bin", &content).sha256.unwrap()
+    );
+    // Two 4 MiB dictionaries fit 8 MiB, but not beside two coders' 6 MiB literal tables: 6 MiB past the one coder's.
+    let wide = dir.path().join("Wide.7z");
+    two_lzma_7z(&wide, &content, (8, 4), 4);
+    assert_eq!(
+        refusal(&wide, 8),
+        "this 7z needs 8 MiB of dictionary and 6 MiB more of decoder tables, 14 MiB in all, more than \
+         max_dictionary_mib (8); unpack it yourself or raise the limit"
+    );
+    assert!(matches!(probed(&wide, 13), Probed::Refused(_)));
+    match probed(&wide, 14) {
+        Probed::Read(probe) => assert_eq!(probe.error, None),
+        Probed::Refused(why) => panic!("refused: {why}"),
+    }
+}
+
+/// A refusal of a block's dictionaries and literal tables gives each to a tenth of a MiB, rounded up, and their sum as
+/// the total, so that the figures add up whatever fractions they hold.
+#[test]
+fn a_refusal_of_dictionaries_and_literal_tables_gives_figures_that_add_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Game.7z");
+    // LZMA properties (pb × 5 + lp) × 9 + lc: lc 8 and lp 4, 6 MiB of literal tables, declaring 8 MiB; and lc 8 and lp
+    // 0, 384 KiB of them, declaring 6.75 MiB: 15.125 MiB in all. Refused before anything is decoded.
+    let lzma = |lc_lp: u8, dictionary: u32| [&[lc_lp][..], &dictionary.to_le_bytes()].concat();
+    chained_7z(
+        &path,
+        &[
+            (LZMA, &lzma(4 * 9 + 8, 8 << 20), 10),
+            (LZMA, &lzma(8, 27 << 18), 10),
+        ],
+        "Game.bin",
+        &[0; 10],
+    );
+
+    assert_eq!(
+        refusal(&path, 15),
+        "this 7z needs 14.8 MiB of dictionary and 0.4 MiB more of decoder tables, 15.2 MiB in all, more than \
+         max_dictionary_mib (15); unpack it yourself or raise the limit"
     );
 }
 
