@@ -135,3 +135,145 @@ fn verifying_a_chd_of_large_hunks_holds_about_two_of_them() {
     // One hunk kept, expanded, and one hunk's stored bytes read, with the map's window and its codec.
     assert!(peak < 3 << 20, "{peak} bytes held for hunks of 1 MiB");
 }
+
+/// Making a disc's CHD (ADR 0013) holds a few MiB for each thread it compresses on and, for chd-rs's writer, its map
+/// and its index of the hunks it has stored, about 100 bytes a hunk: what `docs/memory.md` records.
+mod making {
+    use super::*;
+    use stage_select_chd::make::{Disc, Sheet, make};
+    use stage_select_test_fixtures::disc::{self, Data, Track, track};
+    use std::num::NonZeroUsize;
+    use std::os::unix::fs::FileExt;
+
+    const MIB: usize = 1 << 20;
+
+    /// The most bytes held at once, above those held before, while `disc` is made on `threads` threads, its bytes read
+    /// with `input`.
+    fn peak_while_made(
+        disc: &Disc,
+        input: &mut stage_select_chd::make::Input<'_>,
+        out: &Path,
+        threads: usize,
+    ) -> usize {
+        let before = HELD.load(Ordering::SeqCst);
+        PEAK.store(before, Ordering::SeqCst);
+        make(
+            disc,
+            input,
+            File::create(out).unwrap(),
+            NonZeroUsize::new(threads).unwrap(),
+            &|| false,
+            &mut |_| {},
+        )
+        .unwrap();
+        PEAK.load(Ordering::SeqCst) - before
+    }
+
+    /// The most bytes held at once while the CD whose cue sheet is `cue`, in `dir`, is made on `threads` threads.
+    fn peak_of_cd(dir: &Path, cue: &str, threads: usize) -> usize {
+        let disc = Disc::Cd(
+            Sheet::parse(cue.as_bytes(), &mut |name| {
+                std::fs::metadata(dir.join(name)).map(|m| m.len())
+            })
+            .unwrap(),
+        );
+        let files: Vec<File> = disc
+            .files()
+            .iter()
+            .map(|f| File::open(dir.join(f)).unwrap())
+            .collect();
+        peak_while_made(
+            &disc,
+            &mut |i, at, buf| files[i].read_exact_at(buf, at),
+            &dir.join("out.chd"),
+            threads,
+        )
+    }
+
+    /// The most bytes held at once while a DVD of `hunks` hunks is made on one thread: each hunk different, so that
+    /// each is stored and indexed, but quick to compress, zeros but for its number.
+    fn peak_of_dvd(dir: &Path, hunks: u64) -> usize {
+        let disc = Disc::dvd(hunks * 4096).unwrap();
+        peak_while_made(
+            &disc,
+            &mut |_, at, buf| {
+                buf.fill(0);
+                buf[..8].copy_from_slice(&(at / 4096).to_le_bytes());
+                Ok(())
+            },
+            &dir.join("out.chd"),
+            1,
+        )
+    }
+
+    #[test]
+    fn making_a_cd_holds_a_few_mib_and_under_3_mib_for_each_thread() {
+        use Data::*;
+        let _alone = alone();
+        let dir = tempfile::tempdir().unwrap();
+        let cue = disc::cd(
+            dir.path(),
+            "cd",
+            &[
+                track("MODE1/2352", Mode1, 1201),
+                track("AUDIO", Audio, 905).pregap(150),
+                track("AUDIO", Audio, 735).pregap(150),
+            ],
+            7,
+        );
+
+        let one = peak_of_cd(dir.path(), &cue, 1);
+        let four = peak_of_cd(dir.path(), &cue, 4);
+        eprintln!("CD: {one} bytes on one thread, {four} on four");
+
+        assert!(one < 5 * MIB, "{one} bytes on one thread");
+        let each = four.saturating_sub(one) / 3;
+        assert!(
+            each < 3 * MIB,
+            "{each} bytes for each thread past the first"
+        );
+    }
+
+    #[test]
+    fn making_a_gd_rom_holds_what_a_cd_does_though_its_single_density_area_is_padded() {
+        use Data::*;
+        let _alone = alone();
+        let dir = tempfile::tempdir().unwrap();
+        let cue = disc::cd(
+            dir.path(),
+            "gd",
+            &[
+                Track {
+                    ahead: "REM SINGLE-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 300)
+                },
+                track("AUDIO", Audio, 225).pregap(150),
+                Track {
+                    ahead: "REM HIGH-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 1003)
+                },
+            ],
+            5,
+        );
+
+        let one = peak_of_cd(dir.path(), &cue, 1);
+        eprintln!("GD-ROM: {one} bytes on one thread");
+
+        // Padded to 45,000 frames, the single-density area is over 5,000 hunks, all but a few of them the same.
+        assert!(one < 5 * MIB, "{one} bytes on one thread");
+    }
+
+    #[test]
+    fn making_a_dvd_holds_a_few_mib_and_under_128_bytes_more_for_each_hunk() {
+        let _alone = alone();
+        let dir = tempfile::tempdir().unwrap();
+
+        let small = peak_of_dvd(dir.path(), 16_384);
+        let large = peak_of_dvd(dir.path(), 65_536);
+        eprintln!("DVD: {small} bytes for 16,384 hunks, {large} for 65,536");
+
+        assert!(small < 4 * MIB, "{small} bytes for 16,384 hunks");
+        let each = large.saturating_sub(small) / (65_536 - 16_384);
+        assert!(each < 128, "{each} bytes for each hunk more");
+    }
+}

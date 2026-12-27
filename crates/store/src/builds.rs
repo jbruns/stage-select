@@ -30,7 +30,7 @@ use stage_select_api::{Job, JobKind, JobState};
 use stage_select_engine::build::{
     self, Probe, Source, copy, repack, repack_sources, verify, verify_loose, write_loose,
 };
-use stage_select_engine::chd::{self, Chdman};
+use stage_select_engine::chd;
 use stage_select_engine::meter::{Interruptible, JobMeter, Meter, Metered, Tally, copy_chunked};
 use stage_select_engine::{Progress, hex};
 
@@ -68,8 +68,8 @@ struct Work<'a> {
 enum Failure {
     Item(String),
     Folder(String),
-    /// You cancelled the Build while the item was staged, as while chdman was making its CHD: chdman was stopped, or
-    /// the reads and writes waiting on a byte-rate cap, and nothing was put in place.
+    /// You cancelled the Build while the item was staged, as while its CHD was being made: that stopped, or the reads
+    /// and writes waiting on a byte-rate cap, and nothing was put in place.
     Cancelled,
 }
 
@@ -92,8 +92,7 @@ struct Staged {
     verified: Option<Seen>,
 }
 
-/// What a Build needs to make a CHD: chdman, or why it can't be run, the store's scratch directory, and whether you
-/// cancelled the Build.
+/// What a Build needs to make or read a CHD: the store's scratch directory, and whether you cancelled the Build.
 struct ChdWork<'a> {
     store: &'a Store,
     /// Where the bytes written into the Library Folder's Root are counted, and those read back to verify them.
@@ -102,12 +101,9 @@ struct ChdWork<'a> {
     from: Tally,
     /// Where the bytes read from the Additions Root are counted.
     additions: Tally,
-    /// Where the bytes written in and read from the store, its scratch directory and its SBI packs, and chdman's, are
-    /// counted: for the Job alone.
+    /// Where the bytes written in and read from the store, its scratch directory and its SBI packs, are counted: for
+    /// the Job alone.
     scratch: Tally,
-    chdman: std::result::Result<Chdman, String>,
-    /// How long each run of chdman may take, by the size of the disc.
-    limits: chd::Limits,
     tmp: PathBuf,
     build: i64,
     cancelled: &'a dyn Fn() -> bool,
@@ -246,8 +242,8 @@ fn extract_placed_chd(
 }
 
 /// Writes `item`'s CHD to `file`, new in the staging directory at `staged`: each ROM of the disc is written loose
-/// into a scratch directory from the source the plan found, by descriptor, and checked against the DAT; chdman
-/// builds the CHD from them, then Stage Select reads it back, and every track it gives back must match the DAT's. Only then
+/// into a scratch directory from the source the plan found, by descriptor, and checked against the DAT; Stage Select
+/// makes the CHD from them (ADR 0035), then reads it back, and every track it gives back must match the DAT's. Only then
 /// is the CHD copied into `file`, with its header's SHA-1, of its data and metadata, to check it by from then on. A CHD whose
 /// extraction does not match is never staged; the item fails, and says why.
 fn stage_chd(
@@ -265,12 +261,6 @@ fn stage_chd(
         .map(|r| (r.name.as_str(), r.size))
         .collect();
     let kind = chd_of(&item.game, &sized).map_err(|why| Failure::Item(why.into()))?;
-    let chdman = Chdman {
-        deadline: work
-            .limits
-            .for_bytes(item.roms.iter().map(|r| r.size).sum()),
-        ..work.chdman.clone().map_err(Failure::Item)?
-    };
     let cancelled = work.cancelled;
     let stop = |s: chd::Stop| match s {
         chd::Stop::Cancelled => Failure::Cancelled,
@@ -353,7 +343,7 @@ fn stage_chd(
         verify_loose(dest, rom, &work.scratch).map_err(Failure::Item)?;
         if rom.name.to_ascii_lowercase().ends_with(".cue") {
             let read = chd::read_cue(dest).map_err(Failure::Item)?;
-            // Before chdman reads it: each track it names is then checked once extracted.
+            // Before the CHD is made of it: each track it names is then checked once extracted.
             chd::cue_tracks(&read)
                 .and_then(|names| chd::cue_matches(&names, &item.roms).map(|_| ()))
                 .map_err(Failure::Item)?;
@@ -370,13 +360,26 @@ fn stage_chd(
         })
         .map(|r| r.name.as_str())
         .ok_or_else(|| Failure::Item("a disc is built from its .cue or .iso".into()))?;
-    // The pace's share of the hash workers as chdman starts, after its inputs are written and checked, however long
-    // that took.
-    let chdman = Chdman {
-        threads: work.store.chdman_threads_now(),
-        ..chdman
+    // The CHD is compressed on permits of the hash workers every Job shares, so that it and every Job's hashing stay
+    // within their Ceiling at the pace's share (ADR 0013): one waited for, and as many more as nobody is using, taken
+    // as it is begun, after its inputs are written and checked, so that a pace changed meanwhile reaches it. One
+    // already being made keeps its threads.
+    let pool = work
+        .store
+        .hash_workers()
+        .map_err(|e| Failure::Item(e.to_string()))?;
+    let Some(permit) = pool.enter_unless(cancelled) else {
+        return Err(Failure::Cancelled);
     };
-    let out = chdman.create(&dir, kind, main, cancelled).map_err(stop)?;
+    let lent: Vec<_> = std::iter::from_fn(|| pool.try_lend())
+        .take(pool.limit().saturating_sub(1))
+        .collect();
+    let threads = std::num::NonZeroUsize::MIN.saturating_add(lent.len());
+    let out = dir.join("out.chd");
+    work.store.fault_point(Fault::ChdMaking(seq, threads.get()));
+    let made = chd::make(&input, main, kind, &out, threads, &work.scratch, cancelled);
+    drop((lent, permit));
+    made.map_err(stop)?;
     // The ROMs read are no longer needed once the CHD holds them: what it gives back is checked against the DAT.
     std::fs::remove_dir_all(&input)
         .map_err(|e| Failure::Item(format!("{}: {e}", input.display())))?;
@@ -2823,8 +2826,8 @@ impl Store {
             }
         };
         let cancel_asked = || self.cancel_requested(job).unwrap_or(false);
-        let limits = self.settings()?.chd_limits();
-        let threads = self.chdman_threads()?;
+        // The Ceilings worked out, so that each CHD made takes the pace's share of them as it starts.
+        self.live_ceilings()?;
         let meter = self.meter.job(job);
         let placed_chds: HashMap<String, crate::placements::PlacedChd> = self
             .read(|c| crate::placements::placed_chds_of(c, folder_row.source_set_id))?
@@ -2832,17 +2835,6 @@ impl Store {
             .map(|p| (stage_select_api::storage::placed_path(p.folder, &p.path), p))
             .collect();
         let chd_work = ChdWork {
-            // Only a CHD a Build makes runs chdman: one it reads, placed or a Disk, or extracts, is read by Stage Select
-            // itself (ADR 0035).
-            chdman: match work.iter().any(|w| w.item.chd && !w.item.disk) {
-                true => self
-                    .chdman_with(threads, meter.tally(None))
-                    .map(|chdman| Chdman {
-                        deadline: limits.base,
-                        ..chdman
-                    }),
-                false => Err("no item is a CHD to make".into()),
-            },
             store: self,
             to: meter.tally(Some(&folder_row.root)),
             from: match &set {
@@ -2859,7 +2851,6 @@ impl Store {
             scratch: meter.tally(None),
             set: folder_row.source_set_id,
             placed_chds: placed_chds.clone(),
-            limits,
             tmp: self.dir().join(crate::TMP),
             build: id,
             cancelled: &cancel_asked,
@@ -3990,7 +3981,7 @@ impl Store {
     /// needs recovery, and plans for its folder are blocked.
     /// What it reads back from the Library Folder's Root is counted to `job`, the Build's Job, if it is still running.
     fn recover_build(&self, build: i64, job: Option<&JobMeter>) -> Result<Option<String>> {
-        // A CHD's work space, left by a Build that stopped while chdman ran, holds nothing it needs.
+        // A CHD's work space, left by a Build that stopped while it made the CHD, holds nothing it needs.
         remove_chd_dirs(&self.dir().join(crate::TMP), build);
         let (unfinished, folder, store) = self.read(|c| {
             let (folder, plan, generation, finalizing): (i64, i64, i64, bool) = c.query_row(

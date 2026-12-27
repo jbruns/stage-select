@@ -1,6 +1,6 @@
 [package]
 name = "stage-select-chd"
-description = "Stage Select's CHD reader: verifies a CHD's hunks and SHA-1s in a few MiB, with chd-rs's codecs"
+description = "Stage Select's CHD reader and maker: verifies a CHD's hunks and SHA-1s in a few MiB, and makes a disc's CHD, with chd-rs's codecs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,10 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# chd-rs (BSD-3-Clause), for its codecs alone: the header, the map, the CRCs and the SHA-1s are this crate's (ADR 0035).
-# Pinned exactly, its defaults off, so that nothing but pure Rust comes in through it; `tests/no_sys.rs` fails if a
-# `-sys` crate does. `cd_full` rebuilds a CD frame's sync, ECC and subcode, which the SHA-1s cover.
-chd = { version = "=0.4.0", default-features = false, features = ["std", "cd_full", "codec_api"] }
+# chd-rs (BSD-3-Clause), for its codecs to read and its writer to make a CHD: the reader's header, map, CRCs and SHA-1s,
+# and the layout of what a CHD made holds, are this crate's (ADR 0035). Pinned exactly, its defaults off, so that
+# nothing but pure Rust comes in through it; `tests/it/no_sys.rs` fails if a `-sys` crate does. `cd_full` rebuilds a CD
+# frame's sync, ECC and subcode, which the SHA-1s cover; `encode` brings the writer and its encoders.
+chd = { version = "=0.4.0", default-features = false, features = ["std", "cd_full", "codec_api", "encode"] }
 crc32fast.workspace = true
 sha1.workspace = true
 

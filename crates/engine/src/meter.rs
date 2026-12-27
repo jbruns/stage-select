@@ -658,16 +658,6 @@ impl Tally {
         Ok(n)
     }
 
-    /// Counts `n` bytes another process read, such as chdman, which no cap holds back.
-    pub fn read_outside(&self, n: usize) {
-        self.counted(Way::Read, n as u64);
-    }
-
-    /// Counts `n` bytes another process wrote, such as chdman, which no cap holds back.
-    pub fn wrote_outside(&self, n: usize) {
-        self.counted(Way::Write, n as u64);
-    }
-
     /// Counts `n` bytes going `way`, without charging them.
     fn counted(&self, way: Way, n: u64) {
         if let Way::Read = way {
@@ -776,7 +766,7 @@ struct Left {
     roots: BTreeMap<String, Counted>,
 }
 
-/// One Job's counts, and how many of its payload readers, hash workers and chdman runs are at work now. Cloning it
+/// One Job's counts, and how many of its payload readers and hash workers are at work now. Cloning it
 /// shares them.
 #[derive(Debug, Clone)]
 pub struct JobMeter(Arc<JobShared>);
@@ -790,7 +780,6 @@ struct JobShared {
     flows: Mutex<BTreeMap<Option<String>, Arc<Flow>>>,
     readers: AtWork,
     hashers: AtWork,
-    chdman: AtWork,
     /// Set once the Job is asked to stop: its reads, writes and copies under [`Interruptible`] stop then.
     cancelled: AtomicBool,
     /// The pools its readers and hash workers share with other Jobs, once it reads through them.
@@ -951,7 +940,6 @@ impl Meter {
                     flows: Mutex::default(),
                     readers: AtWork::default(),
                     hashers: AtWork::default(),
-                    chdman: AtWork::default(),
                     cancelled: AtomicBool::new(false),
                     pools: std::sync::OnceLock::new(),
                     root_limits: self.root_limits.get().cloned(),
@@ -1119,7 +1107,6 @@ impl Meter {
                     roots: its,
                     readers: j.0.readers.now(),
                     hashers: j.0.hashers.now(),
-                    chdman: j.0.chdman.now() > 0,
                     ceilings: j.0.ceilings,
                     allowance: j.0.allowance(),
                 }
@@ -1185,11 +1172,6 @@ impl JobMeter {
         self.0.hashers.start()
     }
 
-    /// Counts a chdman run, which isn't byte-capped, until the guard drops.
-    pub fn running_chdman(&self) -> Active<'_> {
-        self.0.chdman.start()
-    }
-
     /// Makes this the Job the current thread runs, for code too far from the Job to be handed its meter, until the
     /// guard drops.
     pub fn on_this_thread(&self) -> OnThread {
@@ -1232,7 +1214,6 @@ pub struct JobSample {
     pub roots: Vec<(String, Counted)>,
     pub readers: usize,
     pub hashers: usize,
-    pub chdman: bool,
     pub ceilings: Workers,
     /// What the pools it shares allow it now, once it reads through them.
     pub allowance: Option<Workers>,
@@ -1812,10 +1793,8 @@ pub(crate) mod tests {
         let a = job.reading();
         let _b = job.reading();
         let _h = job.hashing();
-        let _c = job.running_chdman();
         let s = meter.sample();
         assert_eq!((s.jobs[0].readers, s.jobs[0].hashers), (2, 1));
-        assert!(s.jobs[0].chdman);
         drop(a);
         assert_eq!(meter.sample().jobs[0].readers, 1);
     }
@@ -2722,16 +2701,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn what_another_process_moves_and_what_an_uncapped_tally_reads_are_counted_but_not_charged() {
+    fn what_an_uncapped_tally_reads_is_counted_but_not_charged() {
         let (meter, caps) = capped(Some(MIB), Some(MIB));
         let job = meter.start(1, workers());
-        let tally = job.tally(Some("roms"));
-        tally.read_outside(100 << 20);
-        tally.wrote_outside(100 << 20);
         job.tally(Some("roms")).uncapped().read(100 << 20).unwrap();
         job.tally(None).read(100 << 20).unwrap();
         assert!(caps.read.untouched() && caps.write.untouched());
-        assert_eq!(meter.root("roms").read, 200 << 20);
+        assert_eq!(meter.root("roms").read, 100 << 20);
     }
 
     /// The most bytes `log` holds within any `window` nanoseconds from `from` on.

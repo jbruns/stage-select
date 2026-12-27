@@ -671,13 +671,6 @@ fn control(entry: Entry, cx: Cx) -> AnyView {
             </Row>
         }
         .into_any(),
-        Entry::ChdTimeLimits => view! {
-            <Row entry cx>
-                <NumberInput cx id get=|d| d.chd_seconds.clone() set=|d, v| d.chd_seconds = v label="Each chdman run's time limit, in seconds" unit="seconds, plus" />
-                <NumberInput cx id="set-chd-per-gib".to_string() get=|d| d.chd_seconds_per_gib.clone() set=|d, v| d.chd_seconds_per_gib = v label="Time added for each GiB, in seconds" unit="a GiB" />
-            </Row>
-        }
-        .into_any(),
         Entry::CheckEvery => view! {
             <Row entry cx>
                 <NumberInput cx id get=|d| d.check_every_minutes.clone() set=|d, v| d.check_every_minutes = v label="Check for changed files every, in minutes" unit="minutes" />

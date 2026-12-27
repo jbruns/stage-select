@@ -168,8 +168,6 @@ pub struct Store {
     max_dictionary_mib: std::sync::atomic::AtomicU32,
     /// Every registered Root, replaced whole as one changes.
     roots: std::sync::RwLock<std::sync::Arc<roots::Roots>>,
-    /// The chdman the Service was told to run, if any; else `STAGE_SELECT_CHDMAN`, else `chdman` on the `PATH`.
-    chdman: std::sync::RwLock<Option<PathBuf>>,
     /// Held across each settings update's commit and publication, so they happen in the same order.
     settings_update: std::sync::Mutex<()>,
     /// Reads a Game's regions from its name, for Coverage; set by [`Store::set_regions`].
@@ -301,7 +299,7 @@ fn counting_pages<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>
 }
 
 /// How many bytes of files this thread has read: every byte any store read on it, through whatever meter, if any,
-/// counted it, and every byte chdman read for it. So that a read counted to no meter still shows. Only with the
+/// counted it. So that a read counted to no meter still shows. Only with the
 /// `test-seams` feature.
 #[cfg(feature = "test-seams")]
 #[doc(hidden)]
@@ -616,6 +614,9 @@ pub enum Fault {
     /// Before a Build reads a file of its Source Set to write the ROMs it holds for the disc of the item with this
     /// sequence number, which it makes a CHD of.
     ChdSourceRead(i64),
+    /// After a Build writes and checks the ROMs of the disc of the item with this sequence number, before it makes its
+    /// CHD of them on this many threads.
+    ChdMaking(i64, usize),
     /// A CHD that was checked has been copied into staging, before the copy is hashed again.
     ChdCopied(i64),
     /// After an Additions Set's folder is made and recorded under its temporary name, before its marker is written.
@@ -706,40 +707,6 @@ fn configure(conn: &mut Connection) -> Result<()> {
 }
 
 impl Store {
-    /// Runs `program` as chdman from now on, or, when `None`, the program `STAGE_SELECT_CHDMAN` names, else `chdman`
-    /// on the `PATH`.
-    pub fn use_chdman(&self, program: Option<PathBuf>) {
-        *self.chdman.write().unwrap_or_else(|e| e.into_inner()) = program;
-    }
-
-    /// The chdman to run, found as [`Store::use_chdman`] says.
-    pub(crate) fn chdman(&self) -> std::result::Result<PathBuf, String> {
-        stage_select_engine::chd::locate(
-            self.chdman
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_deref(),
-        )
-    }
-
-    /// chdman to run, as [`Store::chdman`] finds it, compressing with `threads`, counting what it reads and writes to
-    /// `tally`, each run within a permit of the archive gate 7z decoding shares (ADR 0018), and within the default
-    /// deadline until one is set for its disc. Every chdman the store runs is made here.
-    pub(crate) fn chdman_with(
-        &self,
-        threads: Option<usize>,
-        tally: stage_select_engine::meter::Tally,
-    ) -> std::result::Result<stage_select_engine::chd::Chdman, String> {
-        self.chdman()
-            .map(|program| stage_select_engine::chd::Chdman {
-                program,
-                threads,
-                deadline: Default::default(),
-                tally,
-                gate: self.archive_gate().clone(),
-            })
-    }
-
     /// The bounds a 7z decodes within: the store's one gate, sized by the pace's share of the archive workers Ceiling,
     /// and the dictionary limit in the settings; its bytes read are counted to `read`.
     pub(crate) fn decoding<'a>(
@@ -810,7 +777,6 @@ impl Store {
                 stage_select_api::settings::DEFAULT_MAX_DICTIONARY_MIB,
             ),
             roots: std::sync::RwLock::default(),
-            chdman: std::sync::RwLock::default(),
             settings_update: std::sync::Mutex::default(),
             permissions: permissions::Checked::default(),
             regions: std::sync::OnceLock::new(),
@@ -909,12 +875,20 @@ impl Store {
             job.map_or_else(Default::default, |job| self.meter.job(job).tally(None));
     }
 
-    /// The archive gate every 7z decodes and every chdman runs through, to hold its permits as a decode would. Only
+    /// The archive gate every 7z decodes through, to hold its permits as a decode would. Only
     /// with the `test-seams` feature.
     #[cfg(feature = "test-seams")]
     #[doc(hidden)]
     pub fn archive_gate_seam(&self) -> &stage_select_engine::sevenz::Gate {
         self.archive_gate()
+    }
+
+    /// The hash workers every Job shares, to hold their permits as another Job's hashing would. Only with the
+    /// `test-seams` feature.
+    #[cfg(feature = "test-seams")]
+    #[doc(hidden)]
+    pub fn hash_workers_seam(&self) -> std::sync::Arc<stage_select_engine::pool::Pool> {
+        self.hash_workers().expect("the ceilings are worked out")
     }
 
     /// Where what the store reads for no Job is counted: see [`Store::meter_outside_jobs`].

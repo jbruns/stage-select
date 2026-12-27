@@ -44,18 +44,19 @@ jobs:
       # The pinned clone lists and curated list the Selection tests read.
       - run: tools/clone-lists/fetch
       - run: tools/curated-list/fetch
-      # The image's own chdman, from its pinned MAME release, for the CHD tests; they fail in CI without it.
+      # chdman from its pinned MAME release, the oracle the CHD tests check Stage Select's CHDs and reader against; they
+      # fail in CI without it. It never ships in the image.
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
-          target: chdman
+          context: tools/chdman
+          file: tools/chdman/Dockerfile
           outputs: type=local,dest=${{ runner.temp }}/chdman
           cache-from: |
             type=gha,scope=chdman
             type=gha
           cache-to: type=gha,mode=max,scope=chdman
-      - run: echo "STAGE_SELECT_CHDMAN=$RUNNER_TEMP/chdman/chdman" >> "$GITHUB_ENV"
+      - run: echo "CHDMAN=$RUNNER_TEMP/chdman/chdman" >> "$GITHUB_ENV"
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       # The workbench as the browser runs it; the image build compiles it the same way.
@@ -108,7 +109,7 @@ jobs:
           curl -fsS -o /dev/null -H 'Accept-Encoding: br' localhost:8080/pkg/stage-select.wasm
           curl -fsS localhost:8080/source-sets | grep -q '/boot.js'
           # The About page's licence texts are served as plain text.
-          for licence in stage-select retool retool-clonelists-metadata mame curated-mame-arcade-romset; do
+          for licence in stage-select retool retool-clonelists-metadata chd-rs curated-mame-arcade-romset; do
             curl -fsS -D - -o "$RUNNER_TEMP/$licence.txt" "localhost:8080/licences/$licence.txt" \
               | grep -qi '^content-type: text/plain'
             # The curated list's Unlicense gives it to the public domain, so it says copyright in lowercase.
@@ -138,15 +139,21 @@ jobs:
             and (.pins.stage_select_version | length > 0) and (.pins | has("retool_commit") | not)' \
             "$RUNNER_TEMP/selection.json"
           docker run --rm stage-select:ci --version | grep -q "$commit"
-      # CHD builds run the image's chdman, the pinned MAME release's, from the path the image names.
-      - name: chdman smoke test
+      # Stage Select makes and reads CHDs itself: the image holds no chdman, names none, and ships no MAME licence.
+      - name: no chdman smoke test
         run: |
-          version="$(grep -m1 '^ARG MAME_VERSION=' Dockerfile | cut -d= -f2)"
-          # chdman with no command prints its banner and exits nonzero.
-          { docker run --rm --read-only --entrypoint /usr/local/bin/chdman stage-select:ci || true; } \
-            | grep -q "manager 0\.${version#mame0} "
-          docker image inspect stage-select:ci --format '{{range .Config.Env}}{{println .}}{{end}}' \
-            | grep -qx 'STAGE_SELECT_CHDMAN=/usr/local/bin/chdman'
+          id="$(docker create stage-select:ci)"
+          docker export "$id" | tar -t > "$RUNNER_TEMP/image-files.txt"
+          docker rm "$id"
+          if grep -Ei '(^|/)chdman$|(^|/)mame\.txt$' "$RUNNER_TEMP/image-files.txt"; then
+            echo "the image holds chdman" >&2
+            exit 1
+          fi
+          if docker image inspect stage-select:ci --format '{{range .Config.Env}}{{println .}}{{end}}' \
+            | grep -i chdman; then
+            echo "the image names a chdman" >&2
+            exit 1
+          fi
       - if: always()
         run: docker logs service
 

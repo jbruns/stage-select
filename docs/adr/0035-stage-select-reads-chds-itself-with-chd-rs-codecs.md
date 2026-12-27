@@ -86,3 +86,9 @@ container (#514).
 - Version 4 Disks an Audit called Unmatched become Matched when their SHA-1 is the DAT's.
 - Stage Select now owns a file-format reader. A CHD feature it does not read (a delta, a future version or codec) is
   refused as Unreadable or not a Disk, never guessed at.
+
+## Amendment (2026-12-26): the second stage landed (#520)
+
+A Build makes CD, GD-ROM and DVD CHDs with chd-rs's writer, and chdman left the image: ADR 0013's amendment of
+2026-12-26 records how. The prototype's three checks are CI's, on every layout the writer makes, and what no check
+covers is refused rather than written.

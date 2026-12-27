@@ -1,0 +1,1128 @@
+//! Making a CD's, a GD-ROM's or a DVD's CHD (ADR 0035's second stage): the hunks, the map and the SHA-1s come from
+//! chd-rs's writer; the layout, what each hunk holds and the track metadata, is this crate's, ported from MAME 0.289's
+//! `cdrom_file::parse_cue`, `chdman`'s `createcd` and `chd_cd_compressor::read_data`, and `cdrom_file::write_metadata`.
+//!
+//! A CHD made here has the header SHA-1 chdman 0.289 gives the same input, `chdman verify` passes it, and `chdman
+//! extractcd` or `extractdvd` gives back the original tracks byte for byte: the oracle tests check each layout this
+//! module makes. A cue sheet that asks for a layout those tests don't cover is refused before anything is written
+//! ([`Sheet::parse`]), never guessed at: a file other than `BINARY`, several tracks in one file, a track whose sectors
+//! aren't 2,352 bytes, subchannel data, and the gaps chdman lays out in ways no test has confirmed.
+//!
+//! What a CHD in the making holds is bounded by its threads, each with its own codecs and one hunk in hand, and grows
+//! with its hunk count only through chd-rs's writer: its map entry for each hunk, and an index of the distinct hunks
+//! stored so far, which `docs/memory.md` measures.
+
+use std::io::{self, Seek, SeekFrom, Write};
+use std::num::NonZeroUsize;
+use std::sync::mpsc;
+use std::sync::{Condvar, Mutex, PoisonError};
+
+use chd::metadata::MetadataTag;
+use chd::write::{ChdWriteOptions, ChdWriter};
+
+use crate::cd::{FRAME_BYTES, GD_HIGH_DENSITY, SECTOR_BYTES, TRACK_PADDING};
+
+/// A CD's frames in each hunk, as chdman makes one.
+pub const CD_FRAMES_PER_HUNK: u32 = 8;
+
+/// The bytes of a DVD's sector, which an image must hold whole.
+pub const DVD_SECTOR_BYTES: u64 = 2048;
+
+/// The bytes of each hunk of a DVD, as chdman makes one: two sectors.
+pub const DVD_HUNK_BYTES: u32 = 4096;
+
+/// The bytes of a cue sheet's subcode for a frame: none, as a CHD made here keeps none.
+const NO_SUBCODE: u32 = 96;
+
+/// The disc a CHD is made of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Disc {
+    /// A CD or a GD-ROM, as its cue sheet lays it out.
+    Cd(Sheet),
+    /// A DVD, from its image of this many bytes.
+    Dvd { bytes: u64 },
+}
+
+impl Disc {
+    /// A DVD of an image of `bytes`, which must be whole 2,048-byte sectors, as chdman's `createdvd` refuses any other.
+    pub fn dvd(bytes: u64) -> Result<Disc, String> {
+        if bytes == 0 || !bytes.is_multiple_of(DVD_SECTOR_BYTES) {
+            return Err(format!(
+                "its image of {bytes} bytes isn't whole {DVD_SECTOR_BYTES}-byte sectors, which a DVD's CHD holds"
+            ));
+        }
+        Ok(Disc::Dvd { bytes })
+    }
+
+    /// The bytes its hunks expand to, its CHD's logical size: a CD's frames of data and subcode, each track padded to
+    /// a multiple of four, or a DVD's image.
+    pub fn logical_bytes(&self) -> u64 {
+        match self {
+            Disc::Cd(sheet) => sheet.frames() * u64::from(FRAME_BYTES),
+            Disc::Dvd { bytes } => *bytes,
+        }
+    }
+
+    /// The bytes of each of its hunks.
+    pub fn hunk_bytes(&self) -> u32 {
+        match self {
+            Disc::Cd(_) => CD_FRAMES_PER_HUNK * FRAME_BYTES,
+            Disc::Dvd { .. } => DVD_HUNK_BYTES,
+        }
+    }
+
+    /// The hunks its CHD holds.
+    pub fn hunks(&self) -> u64 {
+        self.logical_bytes().div_ceil(u64::from(self.hunk_bytes()))
+    }
+
+    /// The files it is read from, in order, by their names in the cue sheet: a DVD's one image has none.
+    pub fn files(&self) -> Vec<&str> {
+        match self {
+            Disc::Cd(sheet) => sheet.tracks.iter().map(|t| t.file.as_str()).collect(),
+            Disc::Dvd { .. } => Vec::new(),
+        }
+    }
+}
+
+/// A CD track's type, as chdman's `cdrom_file` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// `MODE1`: chdman's type for no pregap, as its tracks start zeroed.
+    Mode1,
+    Mode1Raw,
+    Mode2Raw,
+    Audio,
+}
+
+impl Kind {
+    /// Its name in the track metadata.
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Mode1 => "MODE1",
+            Kind::Mode1Raw => "MODE1_RAW",
+            Kind::Mode2Raw => "MODE2_RAW",
+            Kind::Audio => "AUDIO",
+        }
+    }
+}
+
+/// One track of a cue sheet, as chdman's `parse_cue` and `createcd` leave it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Track {
+    kind: Kind,
+    /// The file it is read from, by its name in the cue sheet.
+    file: String,
+    /// Its frames in the CHD before the padding to a multiple of four, and that padding.
+    frames: u32,
+    extra: u32,
+    /// Its pregap, in frames, the type of the pregap, and whether its file holds the pregap (an `INDEX 00`).
+    pregap: u32,
+    pregap_kind: Kind,
+    pregap_stored: bool,
+    postgap: u32,
+    /// Where its frames start in its file, in bytes: past the pregap a GD-ROM's track gives the track before.
+    offset: u64,
+    /// For a GD-ROM: zero frames padding the single-density area up to the high-density area, and frames at its end
+    /// taken from the next track's file, its pregap.
+    pad: u32,
+    split: u32,
+}
+
+/// What a cue sheet lays out, as chdman's `createcd` would make it: tracks of one file each, `BINARY`, of raw
+/// 2,352-byte sectors or audio, with their gaps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sheet {
+    /// Whether it is a GD-ROM's, as Redump lays one out: a single-density area and a high-density one.
+    pub gd: bool,
+    tracks: Vec<Track>,
+}
+
+/// A cue sheet's lines as chdman reads them: words split at whitespace, quotes grouping words and dropped.
+fn words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let (mut single, mut double, mut any) = (false, false, false);
+    for c in line.chars() {
+        match c {
+            '"' if !single => {
+                double = !double;
+                any = true;
+            }
+            '\'' if !double => {
+                single = !single;
+                any = true;
+            }
+            c if c.is_whitespace() && !single && !double => {
+                if any || !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                any = false;
+            }
+            c => word.push(c),
+        }
+    }
+    if any || !word.is_empty() {
+        words.push(word);
+    }
+    words
+}
+
+/// A position or length in a cue sheet, `mm:ss:ff`, in frames.
+fn frames_of(at: &str, line: &str) -> Result<u32, String> {
+    let parts: Vec<u32> = at
+        .split(':')
+        .map(|p| {
+            p.parse::<u32>()
+                .ok()
+                .filter(|_| !p.is_empty() && p.len() <= 3)
+        })
+        .collect::<Option<_>>()
+        .filter(|p: &Vec<u32>| p.len() == 3 && p[1] < 60 && p[2] < 75)
+        .ok_or_else(|| format!("its cue sheet has a position it can't read: {line}"))?;
+    Ok((parts[0] * 60 + parts[1]) * 75 + parts[2])
+}
+
+/// One track as the cue sheet gives it, before its file's size is known.
+struct Given {
+    number: u32,
+    kind: Kind,
+    file: String,
+    index00: Option<u32>,
+    index01: Option<u32>,
+    pregap: Option<u32>,
+    postgap: Option<u32>,
+    high_density: bool,
+}
+
+impl Sheet {
+    /// The layout of the cue sheet `cue`, whose files' sizes `size_of` gives by name: what chdman's `createcd` would
+    /// make of it, or why it isn't made. Only a layout the oracle tests cover is made; the reason given for any other
+    /// says what it asks for.
+    pub fn parse(
+        cue: &[u8],
+        size_of: &mut dyn FnMut(&str) -> io::Result<u64>,
+    ) -> Result<Sheet, String> {
+        let text = std::str::from_utf8(cue).map_err(|_| "its cue sheet is not UTF-8 text")?;
+        let gd = is_gd_rom(text);
+        let mut given: Vec<Given> = Vec::new();
+        let mut file: Option<(String, usize)> = None;
+        let mut files: Vec<String> = Vec::new();
+        let mut high_density = false;
+        for line in text.lines() {
+            let words = words(line);
+            let Some(command) = words.first() else {
+                continue;
+            };
+            let current = |given: &mut Vec<Given>| -> Result<(), String> {
+                match given.is_empty() {
+                    true => Err(format!("its cue sheet has {command} before any TRACK")),
+                    false => Ok(()),
+                }
+            };
+            // chdman reads its commands, file types and track types in upper case alone, and passes over any other
+            // line: one of those in another case would be laid out as chdman never would.
+            let known = ["REM", "FILE", "TRACK", "INDEX", "PREGAP", "POSTGAP"];
+            if !known.contains(&command.as_str())
+                && known.iter().any(|k| k.eq_ignore_ascii_case(command))
+            {
+                return Err(format!(
+                    "its cue sheet writes {command} in lower case, which chdman doesn't read: {line}"
+                ));
+            }
+            match command.as_str() {
+                "REM" => match rem(line) {
+                    Some(rest) if gd && rest.starts_with("SINGLE-DENSITY AREA") => {
+                        high_density = false
+                    }
+                    Some(rest) if gd && rest.starts_with("HIGH-DENSITY AREA") => {
+                        high_density = true
+                    }
+                    Some(rest) if rest.starts_with("LEAD-OUT") && given.is_empty() => {
+                        return Err("its cue sheet has a REM LEAD-OUT before any TRACK".into());
+                    }
+                    // A session's lead-in, lead-out and pregap move no frame of a sheet of one file a track: they
+                    // shape only the frames chdman reads of a single file holding several tracks.
+                    _ => {}
+                },
+                "FILE" => {
+                    let (Some(name), Some(kind)) = (words.get(1), words.get(2)) else {
+                        return Err(format!(
+                            "its cue sheet has a FILE line naming no file or no type: {line}"
+                        ));
+                    };
+                    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".."
+                    {
+                        return Err(format!(
+                            "its cue sheet names {name:?}, which is not a file beside it"
+                        ));
+                    }
+                    match kind.as_str() {
+                        "BINARY" => {}
+                        "MOTOROLA" => {
+                            return Err(format!(
+                                "its cue sheet reads {name} as MOTOROLA, big-endian samples, and a CHD is made only \
+                                 of BINARY files: one made of big-endian samples isn't proven to give them back"
+                            ));
+                        }
+                        "WAVE" => {
+                            return Err(format!(
+                                "its cue sheet reads {name} as a WAVE file, and a CHD is made only of BINARY files: \
+                                 one never gives back a WAVE file's header, so its tracks couldn't match the DAT's"
+                            ));
+                        }
+                        other => {
+                            return Err(format!(
+                                "its cue sheet reads {name} as {other}, and a CHD is made only of BINARY files"
+                            ));
+                        }
+                    }
+                    if files.contains(name) {
+                        return Err(format!(
+                            "its cue sheet names {name} more than once, and a CHD is made of one file a track"
+                        ));
+                    }
+                    if let Some((previous, 0)) = &file {
+                        return Err(format!("its cue sheet's file {previous} holds no track"));
+                    }
+                    files.push(name.clone());
+                    file = Some((name.clone(), 0));
+                }
+                "TRACK" => {
+                    let Some((name, tracks)) = file.as_mut() else {
+                        return Err("its cue sheet has a TRACK before any FILE".into());
+                    };
+                    *tracks += 1;
+                    if *tracks > 1 {
+                        return Err(format!(
+                            "its cue sheet reads several tracks from {name}, and a CHD is made of one file a track"
+                        ));
+                    }
+                    let number: u32 =
+                        words.get(1).and_then(|n| n.parse().ok()).ok_or_else(|| {
+                            format!("its cue sheet has a TRACK it can't read: {line}")
+                        })?;
+                    if number as usize != given.len() + 1 {
+                        return Err(format!(
+                            "its cue sheet numbers a track {number} where track {} is due: a CHD is made of tracks \
+                             numbered 1 onwards, in order",
+                            given.len() + 1
+                        ));
+                    }
+                    let mode = words.get(2).cloned().unwrap_or_default();
+                    let kind = match mode.as_str() {
+                        "MODE1/2352" | "MODE1_RAW" => Kind::Mode1Raw,
+                        "MODE2/2352" | "MODE2_RAW" | "CDI/2352" => Kind::Mode2Raw,
+                        "AUDIO" => Kind::Audio,
+                        "MODE1/2048" | "MODE1" | "MODE2/2336" | "MODE2" | "MODE2/2048"
+                        | "MODE2_FORM1" | "MODE2/2324" | "MODE2_FORM2" | "MODE2_FORM_MIX" => {
+                            return Err(format!(
+                                "its cue sheet's track {number} is {mode}, whose sectors aren't the 2352 bytes a \
+                                 CHD gives back as a track, so it would never match the DAT's"
+                            ));
+                        }
+                        _ => {
+                            return Err(format!(
+                                "its cue sheet's track {number} is of a type it doesn't know: {line}"
+                            ));
+                        }
+                    };
+                    if let Some(sub) = words.get(3) {
+                        return Err(format!(
+                            "its cue sheet's track {number} carries subchannel data ({sub}), which isn't made into a \
+                             CHD"
+                        ));
+                    }
+                    given.push(Given {
+                        number,
+                        kind,
+                        file: name.clone(),
+                        index00: None,
+                        index01: None,
+                        pregap: None,
+                        postgap: None,
+                        high_density: gd && high_density,
+                    });
+                }
+                "INDEX" => {
+                    current(&mut given)?;
+                    let track = given.last_mut().expect("checked above");
+                    let n: u32 = words
+                        .get(1)
+                        .and_then(|n| n.parse().ok())
+                        .filter(|n| *n <= 99)
+                        .ok_or_else(|| {
+                            format!("its cue sheet has an INDEX it can't read: {line}")
+                        })?;
+                    let at = frames_of(words.get(2).map_or("", String::as_str), line)?;
+                    match n {
+                        0 if track.pregap.is_some() => {
+                            return Err(format!(
+                                "its cue sheet's track {} has both a PREGAP and an INDEX 00, which chdman lays out in \
+                                 a way no test has confirmed",
+                                track.number
+                            ));
+                        }
+                        0 if track.index00.is_some() || track.index01.is_some() => {
+                            return Err(format!(
+                                "its cue sheet's track {} has an INDEX 00 after another INDEX, which chdman lays \
+                                 out in a way no test has confirmed",
+                                track.number
+                            ));
+                        }
+                        0 => track.index00 = Some(at),
+                        1 if track.index01.is_some() => {
+                            return Err(format!(
+                                "its cue sheet's track {} has two INDEX 01 lines",
+                                track.number
+                            ));
+                        }
+                        1 => track.index01 = Some(at),
+                        // A later index marks a place within the track, which a CHD doesn't keep.
+                        _ if track.index01.is_none() => {
+                            return Err(format!(
+                                "its cue sheet's track {} has an INDEX {n} before its INDEX 01",
+                                track.number
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                "PREGAP" => {
+                    current(&mut given)?;
+                    let at = frames_of(words.get(1).map_or("", String::as_str), line)?;
+                    let track = given.last_mut().expect("checked above");
+                    if track.pregap.is_some() || track.index00.is_some() || track.index01.is_some()
+                    {
+                        return Err(format!(
+                            "its cue sheet's track {} has a PREGAP after an INDEX or another PREGAP, which chdman \
+                             lays out in a way no test has confirmed",
+                            track.number
+                        ));
+                    }
+                    track.pregap = Some(at);
+                }
+                "POSTGAP" => {
+                    current(&mut given)?;
+                    let at = frames_of(words.get(1).map_or("", String::as_str), line)?;
+                    let track = given.last_mut().expect("checked above");
+                    if track.postgap.is_some() {
+                        return Err(format!(
+                            "its cue sheet's track {} has two POSTGAP lines",
+                            track.number
+                        ));
+                    }
+                    track.postgap = Some(at);
+                }
+                // CATALOG, FLAGS, ISRC, PERFORMER, TITLE and the like: chdman keeps none of them in a CHD.
+                _ => {}
+            }
+        }
+        if let Some((name, 0)) = &file {
+            return Err(format!("its cue sheet's file {name} holds no track"));
+        }
+        if given.is_empty() {
+            return Err("its cue sheet lists no track".into());
+        }
+        let mut tracks = Vec::with_capacity(given.len());
+        for g in &given {
+            let bytes = size_of(&g.file).map_err(|e| format!("{}: {e}", g.file))?;
+            if bytes == 0 || !bytes.is_multiple_of(u64::from(SECTOR_BYTES)) {
+                return Err(format!(
+                    "{} is {bytes} bytes, not whole {SECTOR_BYTES}-byte sectors, so a CHD couldn't give it back",
+                    g.file
+                ));
+            }
+            let frames = u32::try_from(bytes / u64::from(SECTOR_BYTES))
+                .map_err(|_| format!("{} holds more sectors than a disc can", g.file))?;
+            let Some(index01) = g.index01 else {
+                return Err(format!(
+                    "its cue sheet's track {} has no INDEX 01",
+                    g.number
+                ));
+            };
+            if index01 >= frames {
+                return Err(format!(
+                    "its cue sheet starts track {}'s INDEX 01 past the end of {}",
+                    g.number, g.file
+                ));
+            }
+            // chdman's: an INDEX 00 gives the track a pregap its file holds, from INDEX 00 to INDEX 01, of its own
+            // type; a PREGAP directive one its file doesn't hold, which chdman types MODE1.
+            let (pregap, pregap_kind, pregap_stored) = match (g.pregap, g.index00) {
+                (Some(_), Some(_)) => unreachable!("refused above"),
+                (Some(pregap), None) => (pregap, Kind::Mode1, false),
+                (None, Some(index00)) if index00 > index01 => {
+                    return Err(format!(
+                        "its cue sheet's track {} has its INDEX 00 after its INDEX 01",
+                        g.number
+                    ));
+                }
+                (None, Some(index00)) => (index01 - index00, g.kind, true),
+                (None, None) => (0, Kind::Mode1, false),
+            };
+            tracks.push(Track {
+                kind: g.kind,
+                file: g.file.clone(),
+                frames,
+                extra: 0,
+                pregap,
+                pregap_kind,
+                pregap_stored,
+                postgap: g.postgap.unwrap_or(0),
+                offset: 0,
+                pad: 0,
+                split: 0,
+            });
+        }
+        if gd {
+            gd_rom(&given, &mut tracks)?;
+        }
+        for t in &mut tracks {
+            t.extra = t.frames.next_multiple_of(TRACK_PADDING) - t.frames;
+        }
+        Ok(Sheet { gd, tracks })
+    }
+
+    /// The frames its CHD holds, each track's padded to a multiple of four.
+    fn frames(&self) -> u64 {
+        self.tracks
+            .iter()
+            .map(|t| u64::from(t.frames) + u64::from(t.extra))
+            .sum()
+    }
+
+    /// The track metadata chdman writes for it, each entry's tag and text, as `cdrom_file::write_metadata` does:
+    /// `CHT2` for a CD's track, `CHGD` for a GD-ROM's.
+    pub fn metadata(&self) -> Vec<([u8; 4], String)> {
+        self.tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let n = i + 1;
+                let (kind, pregap, postgap) = (t.kind.name(), t.pregap, t.postgap);
+                match self.gd {
+                    true => (
+                        *b"CHGD",
+                        format!(
+                            "TRACK:{n} TYPE:{kind} SUBTYPE:NONE FRAMES:{} PAD:{} PREGAP:{pregap} PGTYPE:{} \
+                             PGSUB:NONE POSTGAP:{postgap}",
+                            t.frames,
+                            t.pad,
+                            t.pregap_kind.name()
+                        ),
+                    ),
+                    false => (
+                        *b"CHT2",
+                        format!(
+                            "TRACK:{n} TYPE:{kind} SUBTYPE:NONE FRAMES:{} PREGAP:{pregap} PGTYPE:{}{} PGSUB:NONE \
+                             POSTGAP:{postgap}",
+                            t.frames,
+                            if t.pregap_stored { "V" } else { "" },
+                            t.pregap_kind.name()
+                        ),
+                    ),
+                }
+            })
+            .collect()
+    }
+}
+
+/// What follows `REM` and the whitespace after it on `line`, as chdman reads a remark; none for any other line.
+fn rem(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix("REM")?;
+    rest.starts_with(char::is_whitespace)
+        .then(|| rest.trim_start())
+}
+
+/// Whether the cue sheet `text` is a GD-ROM's, as chdman's `is_gdicue` tells: it names both density areas.
+fn is_gd_rom(text: &str) -> bool {
+    let area = |name: &str| {
+        text.lines()
+            .any(|line| rem(line).is_some_and(|r| r.starts_with(name)))
+    };
+    area("SINGLE-DENSITY AREA") && area("HIGH-DENSITY AREA")
+}
+
+/// A GD-ROM's layout, as chdman's `parse_cue` makes it of Redump's sheet: each track's pregap moves to the end of the
+/// track before, and the last single-density track is padded up to the high-density area, at sector 45,000.
+fn gd_rom(given: &[Given], tracks: &mut [Track]) -> Result<(), String> {
+    if given[0].high_density {
+        return Err("its cue sheet's GD-ROM starts in its high-density area".into());
+    }
+    if let Some(w) = given
+        .windows(2)
+        .find(|w| w[0].high_density && !w[1].high_density)
+    {
+        return Err(format!(
+            "its cue sheet's GD-ROM goes back to its single-density area at track {}",
+            w[1].number
+        ));
+    }
+    if !given.iter().any(|g| g.high_density) {
+        return Err("its cue sheet's GD-ROM has no track in its high-density area".into());
+    }
+    if let Some(g) = given
+        .iter()
+        .find(|g| g.pregap.is_some() || g.postgap.is_some())
+    {
+        return Err(format!(
+            "its cue sheet's GD-ROM track {} has a PREGAP or POSTGAP line, which chdman lays out in a way no test has \
+             confirmed",
+            g.number
+        ));
+    }
+    if tracks[0].pregap > 0 {
+        return Err(
+            "its cue sheet's GD-ROM track 1 has a pregap, which chdman lays out in a way no test has confirmed".into(),
+        );
+    }
+    for k in 1..tracks.len() {
+        let pregap = tracks[k].pregap;
+        if pregap >= tracks[k].frames {
+            return Err(format!(
+                "its cue sheet's GD-ROM track {} is no longer than its pregap",
+                k + 1
+            ));
+        }
+        let (before, rest) = tracks.split_at_mut(k);
+        let (prev, this) = (&mut before[k - 1], &mut rest[0]);
+        prev.frames += pregap;
+        prev.split += pregap;
+        this.offset += u64::from(pregap) * u64::from(SECTOR_BYTES);
+        this.frames -= pregap;
+        this.pregap = 0;
+        this.pregap_kind = Kind::Mode1;
+        this.pregap_stored = false;
+    }
+    let mut start = 0u32;
+    for k in 1..tracks.len() {
+        if given[k].high_density && !given[k - 1].high_density {
+            let end = start + tracks[k - 1].frames;
+            let gap = GD_HIGH_DENSITY.checked_sub(end).ok_or_else(|| {
+                format!(
+                    "its cue sheet's GD-ROM single-density area runs past sector {GD_HIGH_DENSITY}, where its \
+                     high-density area starts"
+                )
+            })?;
+            tracks[k - 1].frames += gap;
+            tracks[k - 1].pad = gap;
+            start = GD_HIGH_DENSITY;
+        } else {
+            start += tracks[k - 1].frames;
+        }
+    }
+    Ok(())
+}
+
+/// A CHD metadata tag, its four characters.
+struct Tag([u8; 4]);
+
+impl MetadataTag for Tag {
+    fn metatag(&self) -> u32 {
+        u32::from_be_bytes(self.0)
+    }
+}
+
+/// Why a CHD wasn't made.
+#[derive(Debug)]
+pub enum Failure {
+    /// Reading its input or writing it failed.
+    Io(io::Error),
+    /// chd-rs's writer refused or failed.
+    Writer(String),
+    /// It was stopped before it was done.
+    Cancelled,
+}
+
+impl Failure {
+    /// Why, as a clause about the CHD.
+    pub fn why(&self) -> String {
+        match self {
+            Failure::Io(e) => format!("its CHD couldn't be made: {e}"),
+            Failure::Writer(e) => format!("its CHD couldn't be made: {e}"),
+            Failure::Cancelled => "its CHD was stopped before it was made".into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why())
+    }
+}
+
+impl std::error::Error for Failure {}
+
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Failure {
+        Failure::Io(e)
+    }
+}
+
+/// chd-rs's error, as a failure. Its writer keeps no I/O error's cause, only its kind.
+fn writer(e: chd::Error) -> Failure {
+    Failure::Writer(e.to_string())
+}
+
+/// Where a disc's bytes are read from: `read_exact_at(file, offset, buf)` fills `buf` from file `file` (its index in
+/// [`Disc::files`], or 0 for a DVD's image) at `offset`.
+pub type Input<'a> = dyn FnMut(usize, u64, &mut [u8]) -> io::Result<()> + 'a;
+
+/// Fills one hunk after another with a disc's frames, in its CHD's order.
+struct Frames<'s> {
+    disc: &'s Disc,
+    /// The track reached, and the frame within it; a DVD's bytes read so far.
+    track: usize,
+    frame: u32,
+    read: u64,
+}
+
+impl Frames<'_> {
+    /// Fills `hunk` with the next hunk's bytes: a CD's frames as chdman's `chd_cd_compressor::read_data` gives them, or
+    /// a DVD's image, the last hunk padded with zeros.
+    fn fill(&mut self, hunk: &mut [u8], input: &mut Input<'_>) -> io::Result<()> {
+        hunk.fill(0);
+        match self.disc {
+            Disc::Dvd { bytes } => {
+                let n = (bytes - self.read).min(hunk.len() as u64) as usize;
+                input(0, self.read, &mut hunk[..n])?;
+                self.read += n as u64;
+            }
+            Disc::Cd(sheet) => {
+                for frame in hunk.as_chunks_mut::<{ FRAME_BYTES as usize }>().0 {
+                    self.cd_frame(sheet, frame, input)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The next frame of the CD `sheet` into `frame`, zeroed: none past its last track.
+    fn cd_frame(
+        &mut self,
+        sheet: &Sheet,
+        frame: &mut [u8],
+        input: &mut Input<'_>,
+    ) -> io::Result<()> {
+        let tracks = &sheet.tracks;
+        while let Some(t) = tracks.get(self.track) {
+            if self.frame < t.frames + t.extra {
+                break;
+            }
+            self.track += 1;
+            self.frame = 0;
+        }
+        let k = self.track;
+        let Some(t) = tracks.get(k) else {
+            return Ok(());
+        };
+        let f = self.frame;
+        self.frame += 1;
+        // Past its frames, the padding to a multiple of four, zeros.
+        if f >= t.frames {
+            return Ok(());
+        }
+        let data = &mut frame[..SECTOR_BYTES as usize];
+        let own = t.frames - t.split - t.pad;
+        if f < own {
+            input(k, t.offset + u64::from(f) * u64::from(SECTOR_BYTES), data)?;
+        } else if f >= own + t.pad {
+            // The next track's pregap, from the start of its file.
+            input(
+                k + 1,
+                u64::from(f - own - t.pad) * u64::from(SECTOR_BYTES),
+                data,
+            )?;
+        }
+        // As chdman, by the track's own type, even for frames from the next track's file.
+        if t.kind == Kind::Audio {
+            let (pairs, _) = data.as_chunks_mut::<2>();
+            for pair in pairs {
+                pair.swap(0, 1);
+            }
+        }
+        debug_assert_eq!(frame.len() as u32, SECTOR_BYTES + NO_SUBCODE);
+        Ok(())
+    }
+}
+
+/// A file a CHD is written to, through a buffer: chd-rs's writer seeks before each hunk, which would flush a
+/// [`io::BufWriter`] every time, so a seek to where it already is goes no further.
+struct Appender<W: Write + Seek> {
+    inner: io::BufWriter<W>,
+    at: u64,
+}
+
+impl<W: Write + Seek> Write for Appender<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.at += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl<W: Write + Seek> Seek for Appender<W> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        if to == SeekFrom::Start(self.at) {
+            return Ok(self.at);
+        }
+        self.at = self.inner.seek(to)?;
+        Ok(self.at)
+    }
+}
+
+/// The bytes of [`Appender`]'s buffer.
+const OUT_BUFFER: usize = 1 << 16;
+
+/// What [`make`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Made {
+    /// The hunks it wrote, and the bytes they expand to.
+    pub hunks: u64,
+    pub logical_bytes: u64,
+}
+
+/// Makes the CHD of `disc` into `out`, from start to end, reading its bytes through `input`: its metadata first, then
+/// every hunk in order, compressed on `threads` threads with chdman's codecs for its kind, then its map, SHA-1s and
+/// header. This thread reads each hunk's bytes, asking `cancelled` before each, and `read` is told each hunk's logical
+/// bytes once read. Each thread holds its codecs and one hunk at a time, and there are twice as many hunks in hand as
+/// threads at most. On a failure what `out` holds is no CHD: its header is written last.
+pub fn make<W: Write + Seek + Send>(
+    disc: &Disc,
+    input: &mut Input<'_>,
+    out: W,
+    threads: NonZeroUsize,
+    cancelled: &dyn Fn() -> bool,
+    read: &mut dyn FnMut(u64),
+) -> Result<Made, Failure> {
+    let logical_bytes = disc.logical_bytes();
+    let hunk_bytes = disc.hunk_bytes() as usize;
+    let hunks = disc.hunks();
+    let options = match disc {
+        Disc::Cd(_) => ChdWriteOptions::cd(),
+        Disc::Dvd { .. } => ChdWriteOptions::dvd(),
+    }
+    .logical_bytes(logical_bytes);
+    let out = Appender {
+        inner: io::BufWriter::with_capacity(OUT_BUFFER, out),
+        at: 0,
+    };
+    let mut chd = ChdWriter::new(out, options).map_err(writer)?;
+    match disc {
+        Disc::Cd(sheet) => {
+            for (tag, text) in sheet.metadata() {
+                let mut data = text.into_bytes();
+                data.push(0);
+                chd.add_metadata(Tag(tag), data.as_slice(), true)
+                    .map_err(writer)?;
+            }
+        }
+        // chdman writes a DVD's tag with an empty string: one NUL byte.
+        Disc::Dvd { .. } => chd
+            .add_metadata(Tag(*b"DVD "), &[0u8][..], true)
+            .map_err(writer)?,
+    }
+    let threads = threads.get();
+    let compressors = (0..threads)
+        .map(|_| chd.compressor().map_err(writer))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut frames = Frames {
+        disc,
+        track: 0,
+        frame: 0,
+        read: 0,
+    };
+    let turn = Turn {
+        state: Mutex::new(Ordered {
+            chd: Some(chd),
+            next: 0,
+            failed: None,
+        }),
+        moved: Condvar::new(),
+    };
+    let (free_tx, free_rx) = mpsc::channel::<Vec<u8>>();
+    for _ in 0..threads * 2 {
+        free_tx
+            .send(vec![0u8; hunk_bytes])
+            .expect("the receiver is here");
+    }
+    let (work_tx, work_rx) = mpsc::sync_channel::<(u64, Vec<u8>)>(threads);
+    let work_rx = Mutex::new(work_rx);
+    let stopped = std::thread::scope(|scope| -> Result<(), Failure> {
+        // Dropped as the reading ends, however it does, so that each thread finds no more work once it has written
+        // what it holds.
+        let work_tx = work_tx;
+        for mut compressor in compressors {
+            let (turn, work_rx, free_tx) = (&turn, &work_rx, free_tx.clone());
+            scope.spawn(move || {
+                loop {
+                    let next = work_rx
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .recv();
+                    let Ok((n, hunk)) = next else { break };
+                    {
+                        let compressed = compressor.compress(&hunk).map_err(writer);
+                        let mut state = turn.wait_for(n);
+                        if state.failed.is_none() {
+                            let written = compressed.and_then(|c| {
+                                state
+                                    .chd
+                                    .as_mut()
+                                    .expect("held until the end")
+                                    .write_compressed_hunk(c)
+                                    .map_err(writer)
+                            });
+                            if let Err(e) = written {
+                                state.failed = Some(e);
+                            }
+                        }
+                        state.next += 1;
+                    }
+                    turn.moved.notify_all();
+                    let _ = free_tx.send(hunk);
+                }
+            });
+        }
+        drop(free_tx);
+        for n in 0..hunks {
+            if cancelled() {
+                return Err(Failure::Cancelled);
+            }
+            if turn.failed() {
+                break;
+            }
+            let Ok(mut hunk) = free_rx.recv() else { break };
+            frames.fill(&mut hunk, input)?;
+            read(hunk.len() as u64);
+            if work_tx.send((n, hunk)).is_err() {
+                break;
+            }
+        }
+        Ok(())
+    });
+    // Every worker has finished once the scope ends, its hunk written or its failure kept.
+    let state = turn
+        .state
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner);
+    stopped?;
+    if let Some(failed) = state.failed {
+        return Err(failed);
+    }
+    let chd = state.chd.expect("held until the end");
+    if chd.bytes_written() != hunks * hunk_bytes as u64 {
+        return Err(Failure::Writer(format!(
+            "it holds {} bytes of hunks, not the {}",
+            chd.bytes_written(),
+            hunks * hunk_bytes as u64
+        )));
+    }
+    let mut out = chd.finish().map_err(writer)?;
+    out.flush()?;
+    out.inner
+        .into_inner()
+        .map_err(|e| Failure::Io(e.into_error()))?;
+    Ok(Made {
+        hunks,
+        logical_bytes,
+    })
+}
+
+/// The writer the threads take turns at, in hunk order.
+struct Turn<W: Write + Seek> {
+    state: Mutex<Ordered<W>>,
+    moved: Condvar,
+}
+
+struct Ordered<W: Write + Seek> {
+    chd: Option<ChdWriter<Appender<W>>>,
+    /// The hunk to write next.
+    next: u64,
+    /// Why it stopped, once it has.
+    failed: Option<Failure>,
+}
+
+impl<W: Write + Seek> Turn<W> {
+    /// Waits until hunk `n` is the next to write.
+    fn wait_for(&self, n: u64) -> std::sync::MutexGuard<'_, Ordered<W>> {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while state.next != n {
+            state = self
+                .moved
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        state
+    }
+
+    fn failed(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .failed
+            .is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sized<'a>(files: &'a [(&'a str, u64)]) -> impl FnMut(&str) -> io::Result<u64> + 'a {
+        move |name| {
+            files
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, s)| *s)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))
+        }
+    }
+
+    fn parse(cue: &str, files: &[(&str, u64)]) -> Result<Sheet, String> {
+        Sheet::parse(cue.as_bytes(), &mut sized(files))
+    }
+
+    const S: u64 = SECTOR_BYTES as u64;
+
+    #[test]
+    fn a_cds_track_metadata_is_chdmans() {
+        // As chdman 0.289 wrote it for this cue sheet: a data track, and an audio track whose file holds its pregap.
+        let sheet = parse(
+            "FILE \"a (Track 1).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n\
+             FILE \"a (Track 2).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n",
+            &[("a (Track 1).bin", 301 * S), ("a (Track 2).bin", 350 * S)],
+        )
+        .unwrap();
+        assert_eq!(
+            sheet.metadata(),
+            [
+                (
+                    *b"CHT2",
+                    "TRACK:1 TYPE:MODE1_RAW SUBTYPE:NONE FRAMES:301 PREGAP:0 PGTYPE:MODE1 PGSUB:NONE POSTGAP:0".into()
+                ),
+                (
+                    *b"CHT2",
+                    "TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:350 PREGAP:150 PGTYPE:VAUDIO PGSUB:NONE POSTGAP:0".into()
+                ),
+            ]
+        );
+        // 304 and 352 frames once padded, at 2448 bytes.
+        assert_eq!(Disc::Cd(sheet).logical_bytes(), 656 * 2448);
+    }
+
+    #[test]
+    fn a_pregap_or_postgap_line_is_kept_but_not_stored() {
+        let sheet = parse(
+            "FILE t1.bin BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\nPOSTGAP 00:02:00\n\
+             FILE t2.bin BINARY\nTRACK 02 AUDIO\nPREGAP 00:01:00\nINDEX 01 00:00:00\n",
+            &[("t1.bin", 10 * S), ("t2.bin", 11 * S)],
+        )
+        .unwrap();
+        let meta = sheet.metadata();
+        assert!(
+            meta[0].1.contains("TYPE:MODE2_RAW") && meta[0].1.ends_with("POSTGAP:150"),
+            "{meta:?}"
+        );
+        assert!(meta[1].1.contains("PREGAP:75 PGTYPE:MODE1 "), "{meta:?}");
+    }
+
+    #[test]
+    fn a_gd_roms_pregaps_move_back_and_its_single_density_area_is_padded() {
+        // As chdman 0.289 made a GD-ROM of tracks of 300, 225 and 500 sectors, the second with a 150-sector pregap.
+        let sheet = parse(
+            "REM SINGLE-DENSITY AREA\nFILE t1.bin BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n\
+             FILE t2.bin BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n\
+             REM HIGH-DENSITY AREA\nFILE t3.bin BINARY\n  TRACK 03 MODE1/2352\n    INDEX 01 00:00:00\n",
+            &[("t1.bin", 300 * S), ("t2.bin", 225 * S), ("t3.bin", 500 * S)],
+        )
+        .unwrap();
+        assert!(sheet.gd);
+        let frames: Vec<(u32, u32)> = sheet
+            .metadata()
+            .iter()
+            .map(|(tag, text)| {
+                assert_eq!(tag, b"CHGD");
+                let field = |k: &str| {
+                    text.split(' ')
+                        .find_map(|w| w.strip_prefix(k)?.strip_prefix(':'))
+                        .unwrap()
+                        .parse::<u32>()
+                        .unwrap()
+                };
+                (field("FRAMES"), field("PAD"))
+            })
+            .collect();
+        assert_eq!(frames, [(450, 0), (44_550, 44_475), (500, 0)]);
+    }
+
+    #[test]
+    fn what_isnt_proven_against_chdman_is_refused_and_says_why() {
+        let files = [("a.bin", 10 * S), ("b.bin", 10 * S)];
+        let refused = |cue: &str| parse(cue, &files).unwrap_err();
+        let one = |mode: &str| format!("FILE a.bin BINARY\nTRACK 01 {mode}\nINDEX 01 00:00:00\n");
+        assert!(refused(&one("MODE1/2048")).contains("aren't the 2352 bytes"));
+        assert!(refused(&one("MODE2/2336")).contains("aren't the 2352 bytes"));
+        assert!(refused(&one("MODE1/2352 RW")).contains("subchannel"));
+        assert!(refused(&one("MODE1/2352 RW_RAW")).contains("subchannel"));
+        assert!(
+            refused("FILE a.bin MOTOROLA\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n")
+                .contains("MOTOROLA")
+        );
+        assert!(refused("FILE a.wav WAVE\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n").contains("WAVE"));
+        assert!(
+            refused("FILE a.bin BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\nTRACK 02 AUDIO\nINDEX 01 00:00:05\n")
+                .contains("several tracks from a.bin")
+        );
+        assert!(
+            refused("FILE a.bin BINARY\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n")
+                .contains("track 1 is due")
+        );
+        assert!(
+            refused("FILE a.bin BINARY\nTRACK 01 AUDIO\nINDEX 00 00:00:00\n")
+                .contains("no INDEX 01")
+        );
+        assert!(
+            refused("FILE a.bin BINARY\nTRACK 01 AUDIO\nPREGAP 00:02:00\nINDEX 00 00:00:00\nINDEX 01 00:00:02\n")
+                .contains("PREGAP")
+                || refused("FILE a.bin BINARY\nTRACK 01 AUDIO\nPREGAP 00:02:00\nINDEX 00 00:00:00\nINDEX 01 00:00:02\n")
+                    .contains("INDEX 00 after")
+        );
+        assert!(
+            refused("FILE ../a.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n")
+                .contains("not a file beside it")
+        );
+        // A GD-ROM held in one file is several tracks in one file.
+        assert!(
+            refused(
+                "REM SINGLE-DENSITY AREA\nFILE a.bin BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n\
+                 REM HIGH-DENSITY AREA\nTRACK 02 MODE1/2352\nINDEX 01 00:00:05\n"
+            )
+            .contains("several tracks")
+        );
+        let odd = parse(&one("AUDIO"), &[("a.bin", 10 * S + 1)]).unwrap_err();
+        assert!(odd.contains("not whole 2352-byte sectors"), "{odd}");
+    }
+
+    #[test]
+    fn a_dvd_image_must_be_whole_sectors() {
+        assert_eq!(Disc::dvd(4096 * 3 + 2048), Ok(Disc::Dvd { bytes: 14_336 }));
+        assert!(Disc::dvd(2049).is_err());
+        assert!(Disc::dvd(0).is_err());
+        assert_eq!(Disc::Dvd { bytes: 14_336 }.hunks(), 4);
+    }
+
+    #[test]
+    fn quoted_words_are_one_and_quotes_go() {
+        assert_eq!(
+            words("FILE \"a b (Track 1).bin\" BINARY\r"),
+            ["FILE", "a b (Track 1).bin", "BINARY"]
+        );
+        assert_eq!(words("  INDEX 01 00:00:00"), ["INDEX", "01", "00:00:00"]);
+    }
+}

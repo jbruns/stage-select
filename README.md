@@ -316,11 +316,11 @@ An audit against a DAT that names a header rule, here an Atari 7800 DAT, adds th
   every hunk and checks its CRC, checks the CRC of the CHD's hunk map, and hashes the data, and the data with its
   metadata, which must give back both SHA-1s its header records. An incremental audit reuses that while the CHD is
   unchanged. A CHD is read like any other file, by a reader and a hash worker, under the same ceilings and byte caps;
-  it needs no chdman, and the audit's progress counts the bytes its hunks hold. A damaged CHD, one whose data doesn't
+  the audit's progress counts the bytes its hunks hold. A damaged CHD, one whose data doesn't
   give back its SHA-1s, or an uncompressed CHD, which holds no SHA-1 of its data to verify, is unreadable, with what
   the read found. So is a delta CHD, which can't be read without its parent CHD: its `reason` names that parent's
   disk, and you replace it with a self-contained CHD. A CHD of version 4 or 5 can match a disk; one of an earlier
-  version is unmatched, with no evidence and a `reason`: update it with `chdman copy` and audit again. A disk the DAT
+  version is unmatched, with no evidence and a `reason`: update it outside Stage Select, with MAME's `chdman copy`, and audit again. A disk the DAT
   marks `nodump` is never matched. A `.chd` beside a DAT that lists no disks is read as any other file.
 - A game's `disks` names its disks, `<disk>.chd`, in DAT order, nodump and optional ones included. A CHD's entry lists
   in `disks` each disk it counts for, `{"game", "name"}`: a disk counts by one CHD, the first with the strongest
@@ -686,7 +686,6 @@ one. There is no configuration file. A change takes effect when you restart the 
 | `--identity-header` | `STAGE_SELECT_IDENTITY_HEADER` | the header your authenticating reverse proxy names you in; see "Auth" | none |
 | `--trusted-proxies` | `STAGE_SELECT_TRUSTED_PROXIES` | the proxies that header is trusted from, as comma-separated CIDRs; see "Auth" | none |
 | `--dev-identity` | `STAGE_SELECT_DEV_IDENTITY` | for local development, the identity of a request with no credential; see "Auth" | none |
-| `--chdman` | `STAGE_SELECT_CHDMAN` | the chdman a build runs to make a CHD; see "Storage policy" | `chdman` on the `PATH`; the image's is `/usr/local/bin/chdman` |
 
 A flag you give wins over its environment variable. The service refuses to start, saying which flag and environment
 variable to fix, when it has no way to authenticate you, or when the auth settings don't fit together; see "Auth".
@@ -694,19 +693,18 @@ variable to fix, when it has no way to authenticate you, or when the auth settin
 ### Operations settings
 
 The workbench's Settings page holds every other setting, each in its group: Source sets, Jobs, Fetching DATs, Ingest
-folders, RomM and Notifications, with the CHD time limits under Storage. Each applies as soon as you save it, without a restart, and is kept in the store, so
+folders, RomM and Notifications, and Storage. Each applies as soon as you save it, without a restart, and is kept in the store, so
 a backup of the store keeps it too.
 
 | Setting | What it does | Default |
 | --- | --- | --- |
 | Job pace | the share of each ceiling jobs use: gentle, default or unthrottled; see "Jobs" | default |
-| Ceilings | under "Adjust ceilings", your own value for each ceiling of the host and of each root, each a whole number of at least 1: jobs at once, hash workers and readers at most 1,024, archive workers (7z and chdman) at most 64, and read and write rates at most 1,048,576 MiB/s; see "Jobs" | none: calibration, then the CPU count; 2 archive workers |
+| Ceilings | under "Adjust ceilings", your own value for each ceiling of the host and of each root, each a whole number of at least 1: jobs at once, hash workers and readers at most 1,024, archive workers (7z) at most 64, and read and write rates at most 1,048,576 MiB/s; see "Jobs" | none: calibration, then the CPU count; 2 archive workers |
 | 7z archives | the largest dictionary a 7z in an ingest folder may need, from 1 to 4,096 MiB, shown with the memory it may cost; see "Ingest folders" and "Memory" | 128 MiB |
 | Retention | full audits and full selections each source set keeps, from 1 to 10,000 | 20 each |
 | Path templates | the paths registration proposes for a source set and a library folder; see "Path templates" | `{provider}/{dat}`, `{platform}` |
 | Checking source sets | how often each audited source set is checked for changed files, at most every 525,600 minutes (a year); 0 checks only when you ask | every 360 minutes |
 | Fetching DAT revisions | whether newer DAT revisions are fetched from Redump and from MAME, and with MAME its support files; see "Fetching DATs" | off |
-| CHD time limits | the longest chdman may run on a disc: a limit, plus more for each GiB of its tracks, each at most 604,800 seconds (a week); see "Storage policy" | 600 seconds, plus 240 a GiB |
 | Ingest folders | for each ingest folder, how long an item stays unchanged before it is assessed, up to 86,400 seconds (a day), and how often it is scanned on its own, every 1 to 10,080 minutes (a week) | 60 seconds; only when you ask, and once arriving items could settle |
 | Webhook | the URL events are posted to, the secret they are signed with, which events, and your workbench's address for their links; see "Notifications and metrics" | off |
 | RomM | whether to use RomM, its address, a RomM token, and the root RomM's library is in; see "RomM" | off |
@@ -1075,7 +1073,7 @@ share isn't mounted.
 
 ```sh
 stage-select serve [--listen <address:port>] [--ui <dir>] [--clone-lists <dir>] [--identity-header <name>
-  --trusted-proxies <cidr>,…] [--dev-identity <name>] [--chdman <file>]
+  --trusted-proxies <cidr>,…] [--dev-identity <name>]
 ```
 
 Runs the Service: the `/api/v1` JSON API, and the jobs that run audits and selections. It listens on `--listen` or
@@ -1136,7 +1134,7 @@ Ceilings are the most work the service does at once, shared by every job running
 
 - **The host's:** `concurrent`, the most jobs that run at once; `hashers`, one pool of hash workers every job's
   checksums share; `readers`, the payload readers of each root that has none of its own; and `archive_workers`, the
-  most 7z archives decoded and chdman runs at once, of either kind (see "Memory").
+  most 7z archives decoded at once (see "Memory").
 - **Each root's:** `readers`, the payload readers, which also decompress ZIP members, shared by every job reading that
   root; `read_mib_per_s` and `write_mib_per_s`, the most it reads and writes each second, in MiB. Roots on one
   storage pool, such as folders of one disk or one ZFS pool, add up: their ceilings together are what the pool sees.
@@ -1164,8 +1162,9 @@ than 1:
 | `default`     | half                  | the default                                             |
 | `unthrottled` | all of it, and no limit on reads or writes | an otherwise idle server; the workbench's header says so while it is on |
 
-Under `gentle` and `default`, each chdman is told as it starts to compress with the pace's share of the hash
-workers; `unthrottled` leaves it its own default, every core.
+A build making a CHD compresses it on hash workers: it waits for one, then takes as many more as no job is using, up
+to the pace's share, as each CHD begins. So every CHD being made and every job's checksums together stay within the
+hash workers, under every pace.
 
 The pace's share of a root's `read_mib_per_s` and `write_mib_per_s` is its byte-rate cap: the most every job together
 reads from that root, and writes into it, each second. Under `default`, a `read_mib_per_s` of 400 caps reads at
@@ -1183,8 +1182,10 @@ sets its `write_mib_per_s`. What caps limit:
   each aligned so that a filesystem that clones blocks still can. Below 64 MiB/s a piece is smaller than 16 MiB, so
   a filesystem that clones only whole records of that size may copy the bytes instead: under a cap that low, that's
   the price of holding to it. Under `unthrottled`, copies move as fast as the filesystem allows.
-- **Not chdman.** chdman reads and writes on its own, so no byte-rate cap holds it back; under `gentle` and
-  `default`, only its share of the hash workers limits it.
+- **Not the store's own folder.** A build making a CHD writes the disc's tracks into the store's `tmp/` folder, which
+  is on no root, and makes the CHD there from them: those bytes count in the job's throughput, but no root's cap holds
+  them. Reading the tracks from the source set, and copying the CHD into the play library, count against those roots'
+  caps.
 - **Not a calibration**, which measures what each root gives.
 
 A cap lets a short burst through after a pause, a tenth of a second's worth, so over a few seconds a root's rate stays
@@ -1195,7 +1196,7 @@ at once, and moves when that turn comes. While a copy goes from a fast root to a
 cap to the slow one's pace for its own chunks, so other jobs reading the fast root may see less than its cap.
 
 A new pace or ceiling applies without a restart, whether you raise it or lower it: to jobs not yet started, to every
-running job at its next file, and to the next 7z archive or chdman run. A lower one never stops a running job or a file being read;
+running job at its next file, and to the next 7z archive or CHD made. A lower one never stops a running job or a file being read;
 it only holds back the next until fewer are at work. A byte-rate cap is quicker: a new one reaches a file being read or
 copied within about a second.
 
@@ -1547,19 +1548,23 @@ A disc system's play libraries can also store each disc as CHD, `<game>.chd`. On
 not the global one, and source sets never can: a source set keeps each file exactly as the DAT lists it. A disc is
 stored as CHD when it is one `.cue` sheet and its `.bin` tracks, each whole 2352-byte sectors, or one `.iso` of whole
 2048-byte sectors; any other disc stays TorrentZip, with every other disc of its game, and the plan says why. A CD's cue
-sheet must name each of its `.bin` tracks once, and no other file. A build makes a CD's CHD with `chdman createcd` and
-an `.iso`'s with `chdman createdvd`, then reads the new CHD back once, itself, and checks every track, or the image,
-against the DAT's hashes. A CHD that doesn't give back the DAT's files is never put in place: its item fails and says
+sheet must name each of its `.bin` tracks once, and no other file. A build makes the CHD itself, laid out as MAME's
+`chdman createcd` lays out a CD's or a GD-ROM's and `chdman createdvd` an `.iso`'s, then reads the new CHD back once
+and checks every track, or the image, against the DAT's hashes. A CHD that doesn't give back the DAT's files is never put in place: its item fails and says
 why. The
 checked CHD's SHA-1, which its header holds and which covers its data and its track list, is recorded, and a check of
-the folder afterwards reads only that header, never the compressed data: a CHD recompressed by another chdman is the
-same CHD and isn't drift, but one whose data or track list changed is, and the check says which. A build runs chdman as
-`--chdman` or `STAGE_SELECT_CHDMAN` names it, else as `chdman` on the `PATH`; the image ships its own and names it. It works in the store's `tmp/` folder, which needs free space for about the disc's raw size plus
+the folder afterwards reads only that header, never the compressed data: a CHD recompressed by chdman is the
+same CHD and isn't drift, but one whose data or track list changed is, and the check says which. A build works in the
+store's `tmp/` folder, which needs free space for about the disc's raw size plus
 its CHD's size while it runs: it writes the tracks, makes the CHD, reads it back without writing it, and copies it
-into place. It removes that work when the item ends or you cancel. chdman may run for 10 minutes plus 4 minutes for each
-GiB of the disc, set by the CHD time limits under Settings, then Storage; one that runs longer is stopped,
-and its disc fails. Each chdman waits its turn among the `archive_workers` (see "Memory"), and its time limit starts
-once it runs. The discs of one game are put in place together: every disc is made and checked first, and if one
+into place. It removes that work when the item ends or you cancel; a cancel stops the CHD being made before its next
+hunk. A build makes a CD's CHD only from a cue sheet whose layout has been checked against chdman's, so that the CHD
+is the one chdman would make: tracks of `MODE1/2352`, `MODE1_RAW`, `MODE2/2352`, `MODE2_RAW`, `CDI/2352` and `AUDIO`,
+each in a `BINARY` file of its own, with their `INDEX`, `PREGAP` and `POSTGAP` lines, CD-Extra sessions, and a GD-ROM's
+single- and high-density areas as Redump writes them. A disc whose cue sheet uses anything else (cooked sectors such
+as `MODE1/2048` or `MODE2/2336`, subchannel data, a `MOTOROLA` or `WAVE` file, several tracks in one file, or a GD-ROM
+with `PREGAP` or `POSTGAP` lines) fails its build item, saying what its cue sheet uses and that its CHD can't yet be
+shown to be chdman's. The discs of one game are put in place together: every disc is made and checked first, and if one
 fails, or you cancel before the last is checked, none is, and the game stays as it was. Once any file is set aside or
 put in place for them, the rest follow, even if you cancel or the service stops. If one disc can't be put in place, its
 checked file and anything set aside are held, the folder takes no new build, and the build says why; it finishes the
@@ -1835,7 +1840,7 @@ A library folder of a MAME ListXML holds each selected game ready to play, as MA
   repack is. Both give the same bytes.
 - `<game>/<disk>.chd` for each of its disks, copied from where your source set keeps them, normally the family's
   folder, `<parent>/`, and checked: the copy is read whole, every hunk expanded and checked, and must give back the
-  SHA-1s its header records, and that SHA-1 must be the disk's. No chdman runs for it. A CHD damaged since the latest
+  SHA-1s its header records, and that SHA-1 must be the disk's. A CHD damaged since the latest
   audit fails its build item, and nothing of its game is put in place. A clone's disks go in the clone's own folder.
 
 A game whose own ROMs are all there, but not every ROM of a dependency, such as a device's, isn't built: its plan item
@@ -2018,7 +2023,7 @@ limit takes effect without touching the file. Every zstd frame in a 7z is held t
 other dictionaries decoding beside it, and to 128 MiB whatever the limit, as it streams. A header larger than 8 MiB, or one that lists more than 4096 entries, is
 unsupported without being read further; a compressed header is decoded within the same dictionary limit. At most
 `archive_workers` (a host ceiling; see "Jobs") 7z archives are read at once, from their header to their last member, across every scan
-and plan, and chdman runs count among them; others wait their turn. Members are decoded in order and hashed as they stream, never kept, so a solid
+and plan; others wait their turn. Members are decoded in order and hashed as they stream, never kept, so a solid
 archive is decoded once per scan. An encrypted 7z, a damaged one, or one compressed another way (PPMd, BZip2, Deflate) is unreadable, with
 the reason. When a plan moves a 7z's members into a source set or an additions set, they are decoded again and
 written as a TorrentZip, or a loose file, and each is checked against its hashes before it is put in place; the 7z
@@ -2511,10 +2516,9 @@ headers read to find a payload aren't counted. Bytes written are everything a jo
 Caps are `{"read_bytes_per_s", "write_bytes_per_s"}`, the byte-rate caps in force now, each absent where nothing caps
 that way, as under `unthrottled`. In `throughput`, `total` and each of `roots` (`{"root", "rates", "caps"}`) cover
 every job, and `caps` beside `total` adds up the caps of the roots moving bytes that way now, absent if any of them is
-uncapped; each of `jobs` is `{"job", "rates", "caps", "readers", "hashers", "allowance", "chdman"}`, its `caps` added
+uncapped; each of `jobs` is `{"job", "rates", "caps", "readers", "hashers", "allowance"}`, its `caps` added
 up over the roots it moves bytes in that way now, not every root it has touched, the payload readers and hash workers at work against the `allowance`
-(`{"readers", "hashers"}`) it may use now, its own workers capped by what the pace gives the pools it shares, and `chdman` while chdman runs, whose bytes are counted from its files as
-it goes but not capped. `cpu` is the service's CPU use as a share of the CPUs it may use, from 0 to 1, absent where the
+(`{"readers", "hashers"}`) it may use now, and its own workers capped by what the pace gives the pools it shares. `cpu` is the service's CPU use as a share of the CPUs it may use, from 0 to 1, absent where the
 computer has no `/proc`. Once nothing has moved for 3 seconds, one last `throughput` comes with every rate at 0, no
 `roots`, no `jobs` and no `cpu`; then none until bytes move again. A finished job carries `throughput`, `{"bytes_read",
 "bytes_written", "duration_ms"}`, once it was counted; jobs from before this version have none.
@@ -2561,10 +2565,10 @@ the token is refused or the Service cannot be reached.
 
 `ghcr.io/jbruns/stage-select` is a static binary, the workbench's bundle (at `/ui`), the pinned clone lists and
 metadata selection reads (at `/opt/clone-lists`), the pinned curated list arcade selection reads (at
-`/opt/curated-list`), and chdman (at `/usr/local/bin/chdman`, from a pinned MAME release) on
+`/opt/curated-list`) on
 `gcr.io/distroless/cc-debian12:nonroot`, for linux/amd64. The licence texts the About page shows are at
 `/ui/licences`: Stage Select's, that of the project selection is derived from, the clone lists and metadata's, the
-curated list's, chd-rs's, whose codecs the CHD reader uses, MAME's, which chdman is part of, and the Lucide icons'; the fonts' are beside them in `/ui/fonts`. It runs `serve` on `0.0.0.0:8080` as the nonroot user, with the store at the volume
+curated list's, chd-rs's, whose writer and codecs make and read CHDs, and the Lucide icons'; the fonts' are beside them in `/ui/fonts`. It runs `serve` on `0.0.0.0:8080` as the nonroot user, with the store at the volume
 `/store`, and serves the workbench at `/`. It needs nothing else writable but your writable roots, not even `/tmp`, so you can
 run it with a read-only root filesystem. You set it up with environment variables alone (see "Starting the
 service"), and register your roots in the workbench once it runs:
@@ -2641,23 +2645,24 @@ that minor release's latest. CI also publishes `sha-<commit>` (the full commit S
 ### Memory
 
 Stage Select's memory grows with the DATs you select against and the files in a job, not with the size of the files:
-[docs/memory.md](docs/memory.md) has the measurements and how to take them. `archive_workers` bounds the two kinds of
-work that each hold a lot of memory, 7z archives and chdman, together: at most that many run at once, of either kind,
-across every job. Reading a 7z holds its dictionary, up to `max_dictionary_mib`, and up to 24 MiB for its header. A
-chdman run, as a build makes a CHD, is a process of its own. Its memory isn't measured yet, so treat 145 MiB as an
-estimate for it. Reading a CHD, a disk's or the tracks of one placed or made, in an audit, an ingest scan, a build, a
-return or a cleanup, runs no chdman and isn't an archive worker: it is a reader's work, and holds a few MiB however
-large the CHD. That's why a calibration doesn't measure `archive_workers`: what limits it is memory, not the CPUs or
-the disks. Size the service's memory limit at about:
+[docs/memory.md](docs/memory.md) has the measurements and how to take them. `archive_workers` bounds the work that
+holds the most memory, reading 7z archives: at most that many are read at once, across every job. Reading a 7z holds
+its dictionary, up to `max_dictionary_mib`, and up to 24 MiB for its header. That's why a calibration doesn't measure
+`archive_workers`: what limits it is memory, not the CPUs or the disks. Reading a CHD, a disk's or the tracks of one
+placed or made, in an audit, an ingest scan, a build, a return or a cleanup, is a reader's work, and holds a few MiB
+however large the CHD.
 
-> 2 × the peak you measure without 7z or chdman + `archive_workers` × the larger of (`max_dictionary_mib` + 24 MiB) and chdman's cost
+Making a CHD, as a build does, holds about 2.5 MiB for each hash worker compressing it, and about 100 bytes for each
+hunk of the disc: under 5 MiB for any CD, but about 110 MiB for a single-layer DVD's 4.7 GB and 200 MiB for a
+dual-layer one's 8.5 GB. A build makes one CHD at a time. Size the service's memory limit at about:
 
-With the defaults, 2 workers and 128 MiB, a 7z's 152 MiB is the larger, so 7z and chdman add about 304 MiB. If you
-unpack many 7z archives, or ones made with large dictionaries, raise both settings and the memory limit with them. If
-you never drop 7z archives into an ingest folder, lowering `max_dictionary_mib` lowers the term only as far as
-`archive_workers` × chdman's estimate, while your builds make CHDs. A change to `archive_workers`
-takes effect at the next archive or chdman run, under the pace like the other ceilings; a change to
-`max_dictionary_mib` takes effect on the next scan.
+> 2 × the peak you measure without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB) +
+> `hashers` in force × 2.5 MiB + for each build that may run at once, 100 bytes × the hunks of its largest disc
+
+With the defaults, 2 workers and 128 MiB, 7z adds about 304 MiB. If you unpack many 7z archives, or ones made with
+large dictionaries, raise both settings and the memory limit with them. A change to `archive_workers` takes effect at
+the next archive read, under the pace like the other ceilings; a change to `max_dictionary_mib` takes effect on the
+next scan.
 
 ### Health
 
@@ -3014,7 +3019,7 @@ Its screens:
   conversion deletes each original once its converted file verifies, a disc system's disc layout, a MAME system's set
   layout for its source sets (a line saying what it is, which opens to explain each layout), whether play libraries
   keep each game once under single copy and place games stored as CHD too, which systems put SBI files beside their
-  discs, and the CHD time limits. Saving changes no file; each folder's next plan proposes its conversions, and a
+  discs. Saving changes no file; each folder's next plan proposes its conversions, and a
   build or repair plan says which format it follows and which games stay TorrentZip, and why. **Source sets**,
   **Jobs** (with the ceilings for the host and each root, and calibration), **Fetching DATs**, **Ingest folders**,
   **RomM** (with a connection test and RomM's platforms) and **Notifications** hold the settings in "Operations
@@ -3303,15 +3308,21 @@ ListXMLs the tests read; the crates take it only as a dev-dependency, and it nev
 
 ### chdman
 
-The Dockerfile's `chdman-build` stage builds chdman alone from the MAME release tag its `MAME_VERSION` pins, which
-Renovate bumps. It builds MAME's tools with the emulator off (`SUBTARGET=tiny TOOLS=1 EMULATOR=0`) and makes only the
-`chdman` target; MAME's tools link SDL, which chdman never calls, so
+Stage Select makes and reads CHDs itself (ADR 0013, ADR 0035), and the image holds no chdman. chdman is the tests'
+oracle alone: the CHD tests check that every CHD layout Stage Select makes has chdman's header SHA-1, passes
+`chdman verify`, and gives back its tracks byte for byte through `chdman extractcd` or `extractdvd`, and that the
+reader agrees with chdman on CHDs chdman makes.
+
+[tools/chdman/Dockerfile](tools/chdman/Dockerfile) builds chdman alone from the MAME release tag its `MAME_VERSION`
+pins, which Renovate bumps. It builds MAME's tools with the emulator off (`SUBTARGET=tiny TOOLS=1 EMULATOR=0`) and
+makes only the `chdman` target; MAME's tools link SDL, which chdman never calls, so
 [tools/chdman/sdl-stub.c](tools/chdman/sdl-stub.c) stands in for SDL's library and the C++ runtime is linked in
-statically, leaving a binary that needs only the C library. The `chdman` stage holds that binary alone, so CI's test
-job exports it (`docker buildx build --target chdman --output type=local,dest=<dir> .`) and runs the CHD tests with
-`STAGE_SELECT_CHDMAN` naming it. Those tests skip when chdman can't be found, except under CI, where they fail. To run
-them elsewhere, such as on macOS, build chdman from the same tag following MAME's build instructions, with
-`SUBTARGET=tiny TOOLS=1 EMULATOR=0`, or install one, and set `STAGE_SELECT_CHDMAN` to it.
+statically, leaving a binary that needs only the C library. Its final stage holds that binary alone, so CI's test job
+exports it (`docker buildx build --file tools/chdman/Dockerfile --output type=local,dest=<dir> tools/chdman`) and runs
+the CHD tests with `CHDMAN` naming it. The tests that need chdman skip when it can't be found, except under CI, where
+they fail; none of a build's, a return's or a check's tests needs it. To run them elsewhere, such as on macOS, build
+chdman from the same tag following MAME's build instructions, with `SUBTARGET=tiny TOOLS=1 EMULATOR=0`, or install
+one, and set `CHDMAN` to it.
 
 ### Selection
 
@@ -3364,7 +3375,7 @@ list, Unlicense, with its licence. The workbench's icons are vendored from Lucid
 Plex Sans and Mono, subset and renamed Stage Sans and Stage Mono, all under the SIL Open Font License, each licence
 beside its fonts in [crates/ui/assets/fonts/](crates/ui/assets/fonts/). The Stage Select emblem and artwork are Stage
 Select's own, drawn by [crates/ui/assets/make-artwork.py](crates/ui/assets/make-artwork.py), and MIT like the rest. The
-CHD reader expands hunks with the codecs of chd-rs, by Ronny Chan, BSD-3-Clause
-([third_party/chd-rs/LICENSE.md](third_party/chd-rs/LICENSE.md)). The image's chdman is built from MAME's source,
-GPL-2.0, at the release the Dockerfile pins. The image ships every licence
+CHD reader and maker compress and expand hunks with the writer and codecs of chd-rs, by Ronny Chan, BSD-3-Clause
+([third_party/chd-rs/LICENSE.md](third_party/chd-rs/LICENSE.md)). The CI oracle's chdman is built from MAME's source,
+GPL-2.0, at the release `tools/chdman/Dockerfile` pins, and never ships. The image ships every licence
 text under `/ui/licences` and `/ui/fonts`, and the workbench's About page lists them all.

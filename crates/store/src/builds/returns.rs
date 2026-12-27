@@ -65,8 +65,8 @@ pub(super) struct Returning<'a> {
     /// Folder's.
     pub to: &'a Tally,
     pub from: &'a Tally,
-    /// chdman, to extract a placed CHD, and the store's scratch directory it extracts into; none in recovery, which
-    /// only finishes or undoes what a return began.
+    /// What extracting a placed CHD needs, such as the store's scratch directory it extracts into; none in recovery,
+    /// which only finishes or undoes what a return began.
     pub chd: Option<&'a ChdWork<'a>>,
 }
 

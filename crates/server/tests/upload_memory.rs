@@ -48,7 +48,6 @@ fn an_uploaded_dat_is_never_held_whole() {
     let service = stage_select_server::spawn(Settings {
         store: tmp.path().join("store"),
         auth: AuthSettings::default(),
-        chdman: None,
         listen: "127.0.0.1:0".parse().unwrap(),
         token_file: Some(token),
         ui: None,

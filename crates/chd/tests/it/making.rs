@@ -1,0 +1,323 @@
+//! The CHDs Stage Select makes are the ones chdman makes (ADR 0035's second stage). For each layout it makes, of
+//! synthetic discs: the header SHA-1 and the raw SHA-1 are those `chdman createcd` or `createdvd` gives the same input,
+//! `chdman verify` passes it, and `chdman extractcd -sb` or `extractdvd` gives back every original file byte for byte.
+//! Without chdman, outside CI, Stage Select's own reader checks the last two.
+//!
+//! Each case exercises a part of the layout the maker ports from chdman: an audio track's pregap held in its file, a
+//! PREGAP and a POSTGAP line, an INDEX 01 past the start of its file with no INDEX 00, a later index, a CD-Extra's
+//! sessions, Mode 2 sectors under each name a cue sheet gives them, a GD-ROM's pregaps moved back and its
+//! single-density area padded, and a DVD whose last hunk is half full. Track lengths are odd, never a multiple of the
+//! four frames chdman pads each track to.
+
+use std::fs::File;
+use std::num::NonZeroUsize;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+
+use stage_select_chd::cd::{Layout, extract, toc};
+use stage_select_chd::make::{self, Disc, Sheet};
+use stage_select_chd::read_header;
+use stage_select_test_fixtures::disc::{self, Data, Track, track};
+
+use crate::{assert_verifies, chdman, chdman_verifies, header, run};
+
+/// A synthetic disc: its name, and its tracks, or a DVD's sectors.
+enum Case {
+    Cd(&'static str, Vec<Track>),
+    Dvd(&'static str, usize),
+}
+
+fn cases() -> Vec<Case> {
+    use Data::*;
+    vec![
+        // Redump's commonest: a data track, then songs whose files hold their pregaps.
+        Case::Cd(
+            "cd",
+            vec![
+                track("MODE1/2352", Mode1, 301),
+                track("AUDIO", Audio, 205).pregap(150),
+                track("AUDIO", Audio, 135).pregap(150),
+                track("AUDIO", Audio, 163).pregap(150),
+            ],
+        ),
+        // The gaps a cue sheet can give: a POSTGAP, a PREGAP line, a short pregap with a POSTGAP, an INDEX 01 past
+        // the start of a file with no INDEX 00, a later index, and Mode 2 data after audio, with its pregap held.
+        Case::Cd(
+            "gaps",
+            vec![
+                Track {
+                    after_index: "    POSTGAP 00:02:00\n",
+                    ..track("MODE1/2352", Mode1, 301)
+                },
+                Track {
+                    after_track: "    PREGAP 00:02:00\n",
+                    ..track("AUDIO", Audio, 123)
+                },
+                Track {
+                    after_index: "    POSTGAP 00:01:00\n",
+                    ..track("AUDIO", Audio, 101).pregap(105)
+                },
+                Track {
+                    before: 37,
+                    after_index: "    INDEX 02 00:01:00\n",
+                    ..track("AUDIO", Audio, 99)
+                },
+                track("MODE2/2352", Mode2, 77).pregap(150),
+            ],
+        ),
+        // CD-Extra as Redump writes it: songs in the first session, a data track in the second.
+        Case::Cd(
+            "extra",
+            vec![
+                Track {
+                    ahead: "REM SESSION 01\n",
+                    ..track("AUDIO", Audio, 201)
+                },
+                track("AUDIO", Audio, 153).pregap(150),
+                Track {
+                    ahead: "REM LEAD-OUT 01:30:00\nREM SESSION 02\nREM LEAD-IN 01:00:00\nREM PREGAP 00:02:00\n",
+                    ..track("MODE2/2352", Mode2, 301)
+                },
+            ],
+        ),
+        // Mode 2 under each name: a PlayStation's, a CD-i's, and the names chdman's own cue sheets use.
+        Case::Cd(
+            "mode2",
+            vec![
+                track("MODE2/2352", Mode2, 503),
+                track("CDI/2352", Mode2, 101).pregap(150),
+                track("MODE2_RAW", Mode2, 99),
+                track("MODE1_RAW", Mode1, 97),
+                track("AUDIO", Audio, 103).pregap(150),
+            ],
+        ),
+        // Redump's GD-ROM: a single-density area of data and audio, and a high-density area of data.
+        Case::Cd(
+            "gd3",
+            vec![
+                Track {
+                    ahead: "REM SINGLE-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 300)
+                },
+                track("AUDIO", Audio, 225).pregap(150),
+                Track {
+                    ahead: "REM HIGH-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 1003)
+                },
+            ],
+        ),
+        // A GD-ROM whose high-density area is data, audio, and data with a three-second pregap.
+        Case::Cd(
+            "gd5",
+            vec![
+                Track {
+                    ahead: "REM SINGLE-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 300)
+                },
+                track("AUDIO", Audio, 225).pregap(150),
+                Track {
+                    ahead: "REM HIGH-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 501)
+                },
+                track("AUDIO", Audio, 151).pregap(150),
+                track("MODE1/2352", Mode1, 403).pregap(225),
+            ],
+        ),
+        // A DVD whose last hunk holds one sector of two.
+        Case::Dvd("dvd", 1023),
+    ]
+}
+
+/// Writes `case` into `dir`, returning the name of its cue sheet or image, and its tracks' or image's files in order.
+fn write(case: &Case, dir: &Path) -> (String, Vec<PathBuf>) {
+    match case {
+        Case::Cd(name, tracks) => {
+            disc::cd(dir, name, tracks, name.len() as u64);
+            let files = (1..=tracks.len())
+                .map(|n| dir.join(format!("{name} (Track {n}).bin")))
+                .collect();
+            (format!("{name}.cue"), files)
+        }
+        Case::Dvd(name, sectors) => {
+            let iso = dir.join(format!("{name}.iso"));
+            std::fs::write(&iso, disc::dvd(*sectors, 99)).unwrap();
+            (format!("{name}.iso"), vec![iso])
+        }
+    }
+}
+
+/// Makes the CHD of the disc whose cue sheet or image is `main`, in `dir`, at `out`, on `threads` threads.
+pub fn ours(dir: &Path, main: &str, out: &Path, threads: usize) {
+    let disc = match main.ends_with(".iso") {
+        true => Disc::dvd(std::fs::metadata(dir.join(main)).unwrap().len()).unwrap(),
+        false => Disc::Cd(
+            Sheet::parse(&std::fs::read(dir.join(main)).unwrap(), &mut |name| {
+                std::fs::metadata(dir.join(name)).map(|m| m.len())
+            })
+            .unwrap(),
+        ),
+    };
+    let files: Vec<File> = match &disc {
+        Disc::Dvd { .. } => vec![File::open(dir.join(main)).unwrap()],
+        Disc::Cd(_) => disc
+            .files()
+            .iter()
+            .map(|f| File::open(dir.join(f)).unwrap())
+            .collect(),
+    };
+    let mut read = 0;
+    let made = make::make(
+        &disc,
+        &mut |i, at, buf| files[i].read_exact_at(buf, at),
+        File::create(out).unwrap(),
+        NonZeroUsize::new(threads).unwrap(),
+        &|| false,
+        &mut |n| read += n,
+    )
+    .unwrap();
+    assert_eq!(read, made.hunks * u64::from(disc.hunk_bytes()));
+}
+
+/// What Stage Select's reader gives back of the CHD at `path`, file by file: a CD's tracks or a DVD's image.
+fn given_back(path: &Path, dvd: bool) -> Vec<Vec<u8>> {
+    let file = File::open(path).unwrap();
+    let header = read_header(&file).unwrap();
+    let layout = match dvd {
+        true => Layout::image(&header),
+        false => Layout::cue_bin(&toc(&file, &header).unwrap()).unwrap(),
+    };
+    let mut tracks = vec![Vec::new(); layout.tracks.len()];
+    extract(
+        &file,
+        &header,
+        layout,
+        &|| false,
+        &mut |_| {},
+        &mut |i, bytes| {
+            tracks[i].extend_from_slice(bytes);
+            Ok(())
+        },
+    )
+    .unwrap();
+    tracks
+}
+
+/// What `chdman info -v` says of the CHD at `path` after its header lines: its metadata.
+fn metadata(chdman: &Path, path: &Path) -> String {
+    let info = run(
+        chdman,
+        path.parent().unwrap(),
+        &["info", "-v", "-i", path.to_str().unwrap()],
+    );
+    info.lines()
+        .skip_while(|l| !l.starts_with("Metadata"))
+        .take_while(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What chdman gives back of the CHD at `path`, file by file, extracted into `dir`.
+fn chdman_gives_back(chdman: &Path, path: &Path, dir: &Path, dvd: bool) -> Vec<Vec<u8>> {
+    std::fs::create_dir(dir).unwrap();
+    let chd = path.to_str().unwrap();
+    if dvd {
+        run(chdman, dir, &["extractdvd", "-i", chd, "-o", "x.iso"]);
+        return vec![std::fs::read(dir.join("x.iso")).unwrap()];
+    }
+    run(
+        chdman,
+        dir,
+        &[
+            "extractcd",
+            "-i",
+            chd,
+            "-o",
+            "x.cue",
+            "-ob",
+            "t%02t.bin",
+            "-sb",
+        ],
+    );
+    (1..)
+        .map(|n| dir.join(format!("t{n:02}.bin")))
+        .take_while(|p| p.exists())
+        .map(|p| std::fs::read(p).unwrap())
+        .collect()
+}
+
+#[test]
+fn every_layout_made_is_chdmans_by_its_sha1s_verify_and_extraction() {
+    let chdman = chdman();
+    for case in cases() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        std::fs::create_dir(&input).unwrap();
+        let (main, files) = write(&case, &input);
+        let dvd = matches!(case, Case::Dvd(..));
+        let originals: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
+        let made = dir.path().join("ours.chd");
+        ours(&input, &main, &made, 2);
+        let header = assert_verifies(&made);
+        assert_eq!(header.parent_sha1, None, "{main}: no parent");
+        assert!(
+            given_back(&made, dvd) == originals,
+            "{main}: Stage Select's reader gives back the original files"
+        );
+        let Some(chdman) = &chdman else { continue };
+        let theirs = dir.path().join("chdman.chd");
+        let verb = if dvd { "createdvd" } else { "createcd" };
+        run(
+            chdman,
+            &input,
+            &[
+                verb,
+                "-i",
+                &main,
+                "-o",
+                theirs.to_str().unwrap(),
+                "-np",
+                "1",
+            ],
+        );
+        let (ours_h, theirs_h) = (header, crate::header(&theirs));
+        assert_eq!(
+            ours_h.sha1, theirs_h.sha1,
+            "{main}: the header SHA-1 is chdman's"
+        );
+        assert_eq!(
+            ours_h.raw_sha1, theirs_h.raw_sha1,
+            "{main}: the raw SHA-1 is chdman's"
+        );
+        assert_eq!(
+            (ours_h.logical_bytes, ours_h.hunk_bytes, ours_h.unit_bytes),
+            (
+                theirs_h.logical_bytes,
+                theirs_h.hunk_bytes,
+                theirs_h.unit_bytes
+            ),
+            "{main}"
+        );
+        assert_eq!(
+            metadata(chdman, &made),
+            metadata(chdman, &theirs),
+            "{main}: chdman's metadata"
+        );
+        assert!(chdman_verifies(chdman, &made), "{main}: chdman verifies it");
+        assert!(
+            chdman_gives_back(chdman, &made, &dir.path().join("x"), dvd) == originals,
+            "{main}: chdman gives back the original files"
+        );
+    }
+}
+
+#[test]
+fn a_chd_made_on_one_thread_or_several_holds_the_same() {
+    let case = &cases()[1];
+    let dir = tempfile::tempdir().unwrap();
+    let (main, _) = write(case, dir.path());
+    let (one, four) = (dir.path().join("one.chd"), dir.path().join("four.chd"));
+    ours(dir.path(), &main, &one, 1);
+    ours(dir.path(), &main, &four, 4);
+    assert_eq!(header(&one).sha1, header(&four).sha1);
+    assert_verifies(&four);
+}

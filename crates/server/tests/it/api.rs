@@ -54,7 +54,6 @@ impl Env {
         Settings {
             store: self.store(),
             auth: AuthSettings::default(),
-            chdman: None,
             listen: "127.0.0.1:0".parse().unwrap(),
             token_file: Some(self.tmp.path().join("token")),
             ui: None,

@@ -2,8 +2,7 @@
 //! DAT Provider and name, never its format, and gets what a ListXML gets: its Disks, a Set Layout read from `merge=` and
 //! `romof`, and the MAME Build's self-contained Games. Its console DATs stay ordinary Logiqx DATs.
 //!
-//! The tests with Disks make their CHDs with chdman, found as the store finds it. Where it is missing they are skipped,
-//! except in CI, where they fail.
+//! The test fixtures write the CHDs of the tests with Disks with chd-rs's writer, as `chdman createraw` lays them out.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -19,6 +18,7 @@ use stage_select_api::selection::{
 use stage_select_api::storage::{SetLayout, StorageScope, SystemStorage};
 use stage_select_api::{AuditEvidence, Finding, GameStatus, JobKind, JobState, SourceSetStale};
 use stage_select_store::{Error, Store, Workers};
+use stage_select_test_fixtures::chd::{Stored, raw_chd};
 use stage_select_test_fixtures::{finalburn_neo, write_torrentzip};
 
 const WORKERS: Workers = Workers {
@@ -107,37 +107,9 @@ fn family(layout: SetLayout) -> Vec<(&'static str, Vec<&'static str>)> {
     zips
 }
 
-/// chdman, as the store finds it; `None`, outside CI, where it isn't there.
-fn chdman() -> Option<PathBuf> {
-    match stage_select_engine::chd::locate(None) {
-        Ok(path) if path.is_file() => Some(path),
-        found if std::env::var_os("CI").is_some() => {
-            panic!("CI runs these tests with chdman: {found:?}")
-        }
-        _ => {
-            eprintln!("skipped: chdman isn't here; set STAGE_SELECT_CHDMAN to run this test");
-            None
-        }
-    }
-}
-
-/// Makes a CHD of 64 KiB of noise at `path` with chdman; returns its combined SHA-1.
-fn make_chd(chdman: &Path, path: &Path) -> String {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let scratch = tempfile::tempdir().unwrap();
-    let raw = scratch.path().join("disk.raw");
-    std::fs::write(&raw, noise(11, 64 * 1024)).unwrap();
-    let out = std::process::Command::new(chdman)
-        .args(["createraw", "-hs", "4096", "-us", "512", "-i"])
-        .arg(&raw)
-        .arg("-o")
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    stage_select_engine::chd::header(&std::fs::File::open(path).unwrap())
-        .unwrap()
-        .sha1
+/// Makes a CHD of 64 KiB of noise at `path`; returns its combined SHA-1.
+fn make_chd(path: &Path) -> String {
+    raw_chd(path, &noise(11, 64 * 1024), Stored::Compressed)
 }
 
 /// A store with the Source Set `fbneo` of FinalBurn Neo's arcade DAT in the Root `sets`, which repairs and builds may
@@ -151,12 +123,11 @@ struct Env {
 }
 
 impl Env {
-    /// The DAT is `xml`, and chdman is found at `chdman`.
-    fn new(xml: &str, chdman: Option<&Path>) -> Env {
+    /// The DAT is `xml`.
+    fn new(xml: &str) -> Env {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("sets").join(SET)).unwrap();
         let store = Store::open(&tmp.path().join("store")).unwrap();
-        store.use_chdman(chdman.map(Path::to_path_buf));
         crate::register(
             &store,
             &[
@@ -218,7 +189,7 @@ impl Env {
 
     /// The Source Set holds the family as `layout` keeps it, and its Storage Policy gives that layout.
     fn stored(layout: SetLayout) -> Env {
-        let env = Env::new(&arcade(None), None);
+        let env = Env::new(&arcade(None));
         env.layout(layout);
         for (zip, members) in family(layout) {
             env.zip(zip, &members);
@@ -442,7 +413,7 @@ fn complete(report: &stage_select_api::Report) {
 
 #[test]
 fn finalburn_neos_arcade_dat_imports_as_its_own_arcade_dat_and_its_console_dats_as_ordinary_ones() {
-    let env = Env::new(&arcade(None), None);
+    let env = Env::new(&arcade(None));
     let revisions = env.store.dat_revisions().unwrap();
     let dat = revisions
         .iter()
@@ -545,7 +516,7 @@ fn single_copy_places_nothing_from_its_split_source_set_and_the_plan_says_why() 
 
 #[test]
 fn its_source_set_takes_no_coverage() {
-    let env = Env::new(&arcade(None), None);
+    let env = Env::new(&arcade(None));
     match env.store.set_coverage(SET, Some(&["USA".to_owned()])) {
         Err(Error::Refused(why)) => assert_eq!(why, ARCADE_COVERAGE_REFUSAL),
         other => panic!("{other:?}"),
@@ -554,7 +525,7 @@ fn its_source_set_takes_no_coverage() {
 
 #[test]
 fn a_source_set_moved_onto_it_from_an_ordinary_dat_loses_its_coverage_and_says_so() {
-    let env = Env::new(&arcade(None), None);
+    let env = Env::new(&arcade(None));
     let (console, _) = env
         .store
         .import_dat_bytes(
@@ -585,10 +556,9 @@ fn a_source_set_moved_onto_it_from_an_ordinary_dat_loses_its_coverage_and_says_s
 #[test]
 fn a_build_lays_out_each_selected_game_self_contained_with_its_bios_roms_and_its_disk_in_its_folder()
  {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("mslug.chd"));
-    let env = Env::new(&arcade(Some(&sha1)), Some(&chdman));
+    let sha1 = make_chd(&scratch.path().join("mslug.chd"));
+    let env = Env::new(&arcade(Some(&sha1)));
     env.layout(SetLayout::Split);
     for (zip, members) in family(SetLayout::Split) {
         env.zip(zip, &members);
@@ -631,11 +601,10 @@ fn a_build_lays_out_each_selected_game_self_contained_with_its_bios_roms_and_its
 
 #[test]
 fn a_missing_disk_leaves_its_game_incomplete_until_an_ingest_folder_fills_it() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
     let incoming = scratch.path().join("mslug");
-    let sha1 = make_chd(&chdman, &incoming.join("mslug.chd"));
-    let env = Env::new(&arcade(Some(&sha1)), Some(&chdman));
+    let sha1 = make_chd(&incoming.join("mslug.chd"));
+    let env = Env::new(&arcade(Some(&sha1)));
     for (zip, members) in family(SetLayout::NonMerged) {
         env.zip(zip, &members);
     }
@@ -666,7 +635,7 @@ fn a_missing_disk_leaves_its_game_incomplete_until_an_ingest_folder_fills_it() {
 #[test]
 fn an_arcade_dat_imported_before_finalburn_neo_was_recognised_moves_to_its_provider_when_the_store_opens()
  {
-    let env = Env::new(&arcade(None), None);
+    let env = Env::new(&arcade(None));
     let mut policy = env.store.storage_policy().unwrap();
     policy.source_sets.systems.insert(
         ARCADE.into(),
@@ -785,7 +754,7 @@ fn a_source_set_whose_dat_becomes_an_arcade_dat_when_the_store_opens_loses_its_c
 
 #[test]
 fn an_earlier_import_kept_apart_from_a_newer_revision_joins_it_when_the_store_opens() {
-    let env = Env::new(&arcade(None), None);
+    let env = Env::new(&arcade(None));
     let newer = arcade(None).replace("1.0.0.02", "1.0.0.03");
     let (newer, _) = env
         .store

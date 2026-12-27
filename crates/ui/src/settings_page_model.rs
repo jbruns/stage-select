@@ -125,7 +125,6 @@ impl Group {
                 SingleCopy,
                 PlaceConverted,
                 Sbi,
-                ChdTimeLimits,
             ],
             Group::SourceSets => &[
                 CheckEvery,
@@ -157,7 +156,6 @@ pub enum Entry {
     SingleCopy,
     PlaceConverted,
     Sbi,
-    ChdTimeLimits,
     CheckEvery,
     AuditsKept,
     SelectionsKept,
@@ -202,7 +200,7 @@ pub enum RootSetting {
 }
 
 impl Entry {
-    pub const ALL: [Entry; 36] = [
+    pub const ALL: [Entry; 35] = [
         Entry::SourceSetFormat,
         Entry::SourceSetDeleteOriginals,
         Entry::SetLayout,
@@ -212,7 +210,6 @@ impl Entry {
         Entry::SingleCopy,
         Entry::PlaceConverted,
         Entry::Sbi,
-        Entry::ChdTimeLimits,
         Entry::CheckEvery,
         Entry::AuditsKept,
         Entry::SelectionsKept,
@@ -261,7 +258,6 @@ impl Entry {
             Entry::SingleCopy => "single-copy",
             Entry::PlaceConverted => "place-converted",
             Entry::Sbi => "sbi",
-            Entry::ChdTimeLimits => "chd-time-limits",
             Entry::CheckEvery => "check-every",
             Entry::AuditsKept => "audits-kept",
             Entry::SelectionsKept => "selections-kept",
@@ -307,7 +303,6 @@ impl Entry {
             Entry::SingleCopy => "Single copy",
             Entry::PlaceConverted => "Place converted games",
             Entry::Sbi => "Put SBI files beside discs",
-            Entry::ChdTimeLimits => "CHD time limits",
             Entry::CheckEvery => "Check for changed files every",
             Entry::AuditsKept => "Full audits kept",
             Entry::SelectionsKept => "Full selections kept",
@@ -358,9 +353,6 @@ impl Entry {
             }
             Entry::PlaceConverted => "With single copy, also place games a build stores as CHD.",
             Entry::Sbi => "Only a disc system turns this on, on its page. There is no default.",
-            Entry::ChdTimeLimits => {
-                "The longest chdman may run on one disc: a limit, plus more for each GiB of its tracks."
-            }
             Entry::CheckEvery => {
                 "How often each audited source set is checked for changed files. 0 checks only when you ask."
             }
@@ -454,9 +446,6 @@ impl Entry {
             }
             Entry::Sbi => {
                 "Resetting a system here turns it off for that system: its next build plan sets its SBI files aside in kept files."
-            }
-            Entry::ChdTimeLimits => {
-                "Applies to chdman runs that start after you save. A run that takes longer is stopped and its disc fails."
             }
             Entry::CheckEvery => {
                 "Applies from the next check after you save. A check reads names, sizes and times, never contents."
@@ -851,10 +840,6 @@ pub fn changed(
             Entry::CheckEvery => a.check_every_minutes.trim() != b.check_every_minutes.trim(),
             Entry::FetchRedump => a.fetch.redump != b.fetch.redump,
             Entry::FetchMame => a.fetch.mame != b.fetch.mame,
-            Entry::ChdTimeLimits => {
-                a.chd_seconds.trim() != b.chd_seconds.trim()
-                    || a.chd_seconds_per_gib.trim() != b.chd_seconds_per_gib.trim()
-            }
             Entry::IngestSettle => a.ingest_folders.iter().any(|(root, c)| {
                 b.ingest_folders
                     .get(root)
@@ -1006,7 +991,6 @@ fn old_field(anchor: &str) -> Option<Entry> {
         "selections-keep" => Entry::SelectionsKept,
         "source-set-template" => Entry::SourceSetPath,
         "library-folder-template" => Entry::LibraryFolderPath,
-        "chd-seconds" | "chd-per-gib" => Entry::ChdTimeLimits,
         "romm-url" => Entry::RommAddress,
         "romm-token" => Entry::RommToken,
         "romm-root" => Entry::RommRoot,
@@ -1060,7 +1044,6 @@ mod tests {
             ("Path templates", &[SourceSetPath, LibraryFolderPath]),
             ("Checking source sets", &[CheckEvery]),
             ("Fetching DAT revisions", &[FetchRedump, FetchMame]),
-            ("CHD time limits", &[ChdTimeLimits]),
             ("Ingest folders", &[IngestSettle, IngestScan]),
             (
                 "Webhook",
@@ -1549,8 +1532,6 @@ mod tests {
                 "/settings/jobs?setting=archive-dictionary",
             ),
             ("#calibration-title", "/settings/jobs?setting=calibration"),
-            ("#chd-seconds", "/settings/storage?setting=chd-time-limits"),
-            ("#chd-per-gib", "/settings/storage?setting=chd-time-limits"),
             ("#romm-url", "/settings/romm?setting=romm-address"),
             ("#romm-token", "/settings/romm?setting=romm-token"),
             ("#romm-root", "/settings/romm?setting=romm-root"),

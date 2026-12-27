@@ -77,3 +77,23 @@ codegen-units = 16
 # Line tables (test inherits them) give panics their file and line; CARGO_PROFILE_DEV_DEBUG=true builds full debug info.
 [profile.dev]
 debug = "line-tables-only"
+
+# The CHD codecs a debug build would run a hundred times slower than a release one: a test making a CHD compresses each
+# hunk with every codec of its kind (ADR 0035). Optimised in the dev and test profiles too, so that those tests take
+# seconds.
+[profile.dev.package.chd]
+opt-level = 3
+[profile.dev.package.lzma-rust2]
+opt-level = 3
+[profile.dev.package.flacenc]
+opt-level = 3
+[profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.claxon]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.crc]
+opt-level = 3

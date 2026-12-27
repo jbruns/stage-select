@@ -389,7 +389,7 @@ impl Store {
             .expect("ceilings are worked out once ready"))
     }
 
-    fn live_ceilings(&self) -> Result<&Live> {
+    pub(crate) fn live_ceilings(&self) -> Result<&Live> {
         if !self.ceilings.ready.load(Ordering::Acquire) {
             self.refresh_ceilings()?;
         }
@@ -435,23 +435,11 @@ impl Store {
         })
     }
 
-    /// The threads chdman compresses with: the pace's share of the hash workers Ceiling, or chdman's own choice of
-    /// every core when `unthrottled`.
-    pub(crate) fn chdman_threads(&self) -> Result<Option<usize>> {
-        self.live_ceilings()?;
-        Ok(self.chdman_threads_now())
-    }
-
-    /// [`Store::chdman_threads`] as the Ceilings stand now, without looking at the database: for each chdman as it
-    /// starts, so that a pace changed during a Build reaches its next CHD. One already running keeps its threads.
-    pub(crate) fn chdman_threads_now(&self) -> Option<usize> {
-        let view = self.ceilings.view.read().unwrap_or_else(|e| e.into_inner());
-        match view.as_ref() {
-            Some(view) => view
-                .pace
-                .chdman_threads(view.host.hashers.ceiling.unwrap_or(1) as usize),
-            None => Some(1),
-        }
+    /// The Host's hash workers, the pool every Job shares, sized to the pace's share of their Ceiling: a Build making
+    /// a CHD compresses it on permits of this pool (ADR 0013), so that it and every Job's hashing together stay within
+    /// the Ceiling.
+    pub(crate) fn hash_workers(&self) -> Result<Arc<Pool>> {
+        Ok(self.live_ceilings()?.hashers.clone())
     }
 
     /// Each Root's byte-rate caps in force now, in bytes a second, by name: none for a Root under `unthrottled`, or
@@ -473,8 +461,7 @@ impl Store {
             .collect()
     }
 
-    /// The gate every 7z archive decodes, and every chdman runs, through (ADR 0018), its size the pace's share of the
-    /// archive workers Ceiling.
+    /// The gate every 7z archive decodes through (ADR 0018), its size the pace's share of the archive workers Ceiling.
     pub(crate) fn archive_gate(&self) -> &Arc<Gate> {
         match self.live_ceilings() {
             Ok(live) => &live.archives,

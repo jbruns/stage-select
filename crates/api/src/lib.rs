@@ -1477,8 +1477,6 @@ pub struct JobLoad {
     pub hashers: usize,
     /// The payload readers and hash workers the pace allows the Job now.
     pub allowance: Workers,
-    /// Whether chdman, whose bytes aren't capped, runs for the Job now.
-    pub chdman: bool,
 }
 
 /// The Jobs a client of `/events` should know about: every Queued or Running Job, the most recently finished, and

@@ -171,9 +171,6 @@ enum Command {
         /// `--listen` is a loopback address.
         #[arg(long, env = stage_select_server::DEV_IDENTITY.1)]
         dev_identity: Option<String>,
-        /// The chdman that makes CHDs. Every CHD is read without it. Defaults to `chdman` on the `PATH`.
-        #[arg(long, env = stage_select_engine::chd::CHDMAN_ENV)]
-        chdman: Option<PathBuf>,
     },
     /// Select from a DAT with a selection profile, using the pinned clone lists, and print the explained selection
     /// as JSON: every game group's kept games, clones and games left out, with the rule responsible for each.
@@ -920,7 +917,6 @@ fn run(cli: Cli) -> Result<(), String> {
             identity_header,
             trusted_proxies,
             dev_identity,
-            chdman,
         } => {
             let store = store.ok_or("no store: pass --store <dir> or set STAGE_SELECT_STORE")?;
             stage_select_server::run(Settings {
@@ -930,7 +926,6 @@ fn run(cli: Cli) -> Result<(), String> {
                     trusted_proxies: parse_cidrs(&trusted_proxies)?,
                     dev_identity,
                 },
-                chdman,
                 listen,
                 token_file: cli.token_file,
                 ui,

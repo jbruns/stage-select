@@ -1,43 +1,27 @@
 //! Stage Select's CHD reader against chdman, the oracle (ADR 0035): CHDs chdman makes of synthetic data, one for each
 //! set of codecs, verify with both of their header's SHA-1s, and damaged ones never do.
 //!
-//! The tests that run chdman find it as the Service does: `STAGE_SELECT_CHDMAN`, else `chdman` on the `PATH`. Where it
-//! is missing they are skipped, except in CI, where they fail.
+//! Stage Select's own CHD writer against chdman too (ADR 0013): every layout it makes, chdman makes alike, verifies and
+//! extracts byte for byte.
+//!
+//! The tests that run chdman find it as `CHDMAN`, else `chdman` on the `PATH`. Where it is missing they are skipped,
+//! except in CI, where they fail.
 
 mod ahead;
 mod damage;
 mod hand_made;
 mod made_by_chdman;
+mod making;
 mod mutation;
 mod no_sys;
 mod tracks;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use stage_select_chd::{Failure, Header, Verified, read_header, verify};
 
-/// chdman, as the Service finds it; `None`, outside CI, where it isn't there.
-pub fn chdman() -> Option<PathBuf> {
-    let found = std::env::var_os("STAGE_SELECT_CHDMAN")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::split_paths(&std::env::var_os("PATH")?)
-                .map(|dir| dir.join("chdman"))
-                .find(|p| p.is_file())
-        });
-    match found {
-        Some(path) if path.is_file() => Some(path),
-        found if std::env::var_os("CI").is_some() => {
-            panic!("CI runs these tests with chdman: {found:?}")
-        }
-        _ => {
-            eprintln!("skipped: chdman isn't here; set STAGE_SELECT_CHDMAN to run this test");
-            None
-        }
-    }
-}
+pub use stage_select_test_fixtures::chd::chdman;
 
 /// Runs chdman with `args` in `dir`, which must succeed; returns what it printed.
 pub fn run(chdman: &Path, dir: &Path, args: &[&str]) -> String {

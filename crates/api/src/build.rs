@@ -710,7 +710,7 @@ pub struct PlanItem {
     /// Whether it is written as a loose file, its one ROM, rather than a TorrentZip, as the storage policy says.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub loose: bool,
-    /// Whether it is written as a CHD, `<game>.chd`, that chdman builds from the disc's ROMs and that is checked by
+    /// Whether it is written as a CHD, `<game>.chd`, that Stage Select makes from the disc's ROMs and checks by
     /// extracting it before it is put in place, as the storage policy says.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub chd: bool,

@@ -220,9 +220,9 @@ struct Released {
     several: bool,
     /// The files laid out beside the release's CHDs, set aside with its first disc.
     beside: Vec<String>,
-    /// Whether the Audit proved each CHD of the release it found damaged so, by reading what it holds: one chdman
-    /// couldn't extract may be damaged, or chdman missing, stopped or short of space, so it is released only by the
-    /// Operator's choice.
+    /// Whether the Audit proved each CHD of the release it found damaged so, by reading what it holds: one that
+    /// couldn't be read for another reason, as when it was stopped or short of space, may be whole, so it is released
+    /// only by the Operator's choice.
     proven: bool,
 }
 

@@ -61,3 +61,33 @@ compressed image held against a DAT of its uncompressed tracks or image, such as
 Such a DAT's header may name Redump's site without Redump having published it, so its DAT Provider is unknown and its
 system is not a disc system. Its Source Sets then default to TorrentZip; a per-system Storage Policy override to loose
 keeps each image as it is.
+
+## Amendment (2026-12-26): Stage Select makes its CHDs; chdman is the oracle (#520)
+
+A Build makes a CD's, a GD-ROM's and a DVD's CHD itself, with chd-rs's writer (pinned `=0.4.0`, its `encode` feature,
+no `-sys` crate) under a layout of its own that ports chdman 0.289's `parse_cue`, `createcd`, `read_data` and
+`write_metadata`, ADR 0035's second stage. The verify-once rule is unchanged: the CHD made is read back by Stage
+Select's own reader and every track, or the image, matched against the DAT before it is put in place. chdman leaves
+the image: no `--chdman`, no `STAGE_SELECT_CHDMAN`, no CHD time limits, no place at the archive gate.
+
+- **chdman stays the judge, in CI alone.** `tools/chdman/Dockerfile` builds chdman at a pinned MAME release, and the
+  chd crate's tests check every layout Stage Select makes: a CD of data and audio with pregaps, CD-Extra, every
+  Mode 2 name, a three- and a five-track GD-ROM and a DVD each have chdman's header SHA-1, raw SHA-1 and metadata,
+  pass `chdman verify`, and give back their tracks byte for byte through `chdman extractcd` or `extractdvd`. A Build's
+  own check uses Stage Select's reader, so a mistake shared by the writer and the reader could cancel out there; this
+  oracle is what rules it out.
+- **Nothing unproven is written.** A cue sheet feature no oracle check covers is refused before anything is written,
+  and the Build item fails saying why: cooked sectors (`MODE1/2048`, `MODE2/2336`, `MODE2/2048`), subchannel data,
+  `MOTOROLA` and `WAVE` files, several tracks in one file, a command written in lower case, index orders chdman lays
+  out in its own way, and a GD-ROM with `PREGAP` or `POSTGAP` lines or a pregap on track 1. Most of these a Build
+  could not keep before either: one track a file was already required, and the others failed the check against the
+  DAT. Covering one later means adding it to the oracle checks first.
+- **Threads come from the hash workers.** A CHD is compressed on permits of the Host's hash worker pool every Job
+  shares: one waited for, and as many more as nobody is using, up to the Pace's share of the Ceiling, as each CHD
+  begins. So the Ceiling caps every CHD and every Job's hashing together, never one thread a core. A Build makes one
+  CHD at a time.
+- **Memory is measured and pinned.** Making a CHD holds about 2.5 MiB a thread and, in chd-rs's writer, its map and
+  its index of stored hunks, about 100 bytes a hunk (`docs/memory.md`, and the chd crate's `memory` test). Only a DVD
+  makes the hunk term large: about 200 MiB for a dual-layer one. Shrinking it would take a change to chd-rs's writer.
+- **A cancel stops before the next hunk**, and the partial CHD goes with the Build's scratch folder, as every other
+  failure's does. A CHD a Build makes never has a parent.

@@ -68,3 +68,9 @@ taking a permit, and once no Audit waits at the gate the put-off pass goes. Unti
 `createdvd` until ADR 0035's second stage, a chdman run takes its permit as the amendment above says, and the memory
 rule's chdman term is `archive_workers` × what the largest such run holds, not 145 MiB.
 
+
+## Amendment (2026-12-26): chdman leaves the gate (#520)
+
+No chdman runs any more: a Build makes its CHDs in process (ADR 0013's amendment of 2026-12-26), on permits of the hash
+workers rather than the archive gate. The gate is 7z's alone again, and `archive_workers` bounds 7z decodes alone. The
+memory rule's chdman term gives way to a term for making CHDs (`docs/memory.md`).

@@ -70,3 +70,8 @@ This breaks ADR 0030's additive promise for the Root API and CLI, once, as an ex
 client: `general` is refused like any unknown kind, and the register and edit request bodies lose `writable` and
 `writable_paths`, which responses keep as derived fields. The CLI loses `--writable`, `--read-only`, `--writable-path`
 and `--no-writable-paths`. The release notes list the change.
+
+## Amendment (2026-12-26): no chdman path (#520)
+
+chdman is no longer outside the store, nor anywhere: `--chdman` and `STAGE_SELECT_CHDMAN` are gone, as Stage Select
+makes CHDs itself (ADR 0013's amendment of 2026-12-26).

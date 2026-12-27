@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use stage_select_api::paths::PathTemplate;
 use stage_select_api::romm::{RommCheck, RommPlatform, RommUpdate, TESTED_RELEASES};
 use stage_select_api::settings::{
-    ArchiveLimits, Ceiling, CeilingSource, CeilingsUpdate, ChdTimeouts, FetchSettings,
-    IngestCadence, JobsView, NotifyEvent, NotifyUpdate, Pace, PathTemplates, Retention,
-    RootCeilingsUpdate, SecretUpdate, SettingsUpdate, SettingsView, SourceSetChecks,
+    ArchiveLimits, Ceiling, CeilingSource, CeilingsUpdate, FetchSettings, IngestCadence, JobsView,
+    NotifyEvent, NotifyUpdate, Pace, PathTemplates, Retention, RootCeilingsUpdate, SecretUpdate,
+    SettingsUpdate, SettingsView, SourceSetChecks,
 };
 
 use crate::parts::status::Tone;
@@ -54,7 +54,7 @@ impl CeilingField {
             CeilingField::Concurrent => "Jobs at once",
             CeilingField::Hashers => "Hash workers",
             CeilingField::HostReaders => "Readers on each root without its own",
-            CeilingField::ArchiveWorkers => "Archive workers, 7z and chdman",
+            CeilingField::ArchiveWorkers => "Archive workers",
             CeilingField::Readers => "Readers",
             CeilingField::ReadMibPerS => "Reads, MiB/s",
             CeilingField::WriteMibPerS => "Writes, MiB/s",
@@ -207,8 +207,6 @@ pub struct Draft {
     pub library_folder_template: String,
     pub check_every_minutes: String,
     pub fetch: FetchSettings,
-    pub chd_seconds: String,
-    pub chd_seconds_per_gib: String,
     pub ingest_folders: BTreeMap<String, CadenceDraft>,
     pub url: SecretUpdate,
     pub secret: SecretUpdate,
@@ -270,8 +268,6 @@ impl Draft {
             library_folder_template: saved.path_templates.library_folder.as_str().to_owned(),
             check_every_minutes: saved.source_sets.check_every_minutes.to_string(),
             fetch: saved.fetch,
-            chd_seconds: saved.chd.seconds.to_string(),
-            chd_seconds_per_gib: saved.chd.seconds_per_gib.to_string(),
             ingest_folders: saved
                 .ingest_folders
                 .iter()
@@ -405,10 +401,6 @@ impl Draft {
         let source_sets = SourceSetChecks {
             check_every_minutes: whole("Check for changes every", &self.check_every_minutes)?,
         };
-        let chd = ChdTimeouts {
-            seconds: whole("Each chdman run's time limit", &self.chd_seconds)?,
-            seconds_per_gib: whole("The time added for each GiB", &self.chd_seconds_per_gib)?,
-        };
         let mut ingest_folders = BTreeMap::new();
         for (root, draft) in &self.ingest_folders {
             let cadence = IngestCadence {
@@ -459,7 +451,6 @@ impl Draft {
             path_templates: (path_templates != saved.path_templates).then_some(path_templates),
             source_sets: (source_sets != saved.source_sets).then_some(source_sets),
             fetch: (self.fetch != saved.fetch).then_some(self.fetch),
-            chd: (chd != saved.chd).then_some(chd),
             ingest_folders: (!ingest_folders.is_empty()).then_some(ingest_folders),
             notify: notify_changed.then_some(notify),
             romm: romm_changed.then_some(romm),
@@ -497,13 +488,9 @@ pub fn romm_releases(
 /// The most a 7z's header may take while it is read, beside its dictionary.
 const HEADER_MIB: u64 = 24;
 
-/// What one chdman run is estimated to take as it makes a CHD: not measured (`docs/memory.md`). No read of a
-/// CHD runs chdman (ADR 0035).
-const CHDMAN_MIB: u64 = 145;
-
-/// What the archive workers may cost in memory with `draft`'s largest dictionary: about the archive workers Ceiling
-/// times the larger of a 7z's cost, its dictionary and the header's room, and a chdman run's estimate, with the workers you typed
-/// or else those in `jobs`. None while either isn't a whole number.
+/// What the archive workers may cost in memory with `draft`'s largest dictionary: the archive workers Ceiling times a
+/// 7z's dictionary and its header's room, with the workers you typed or else those in `jobs`. None while either isn't
+/// a whole number. Making a CHD takes no archive worker (ADR 0013).
 pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
     let mib: u64 = draft.max_dictionary_mib.trim().parse().ok()?;
     let workers: u64 = match draft
@@ -516,7 +503,7 @@ pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
         None => jobs.host.archive_workers.ceiling?,
     };
     let sevenz = mib.saturating_add(HEADER_MIB);
-    let total = workers.saturating_mul(sevenz.max(CHDMAN_MIB));
+    let total = workers.saturating_mul(sevenz);
     let amount = if total >= 1024 && total.is_multiple_of(1024) {
         format!("{} GiB", total / 1024)
     } else if total >= 1024 {
@@ -525,19 +512,8 @@ pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
         format!("{total} MiB")
     };
     let noun = if workers == 1 { "worker" } else { "workers" };
-    let each = if sevenz >= CHDMAN_MIB {
-        format!(
-            "({mib} MiB + {HEADER_MIB} MiB for its header) for a 7z, more than the {CHDMAN_MIB} MiB estimated, \
-             not measured, for chdman making a CHD"
-        )
-    } else {
-        format!(
-            "{CHDMAN_MIB} MiB, estimated and not measured, for chdman making a CHD, more than a 7z's \
-             {mib} MiB + {HEADER_MIB} MiB"
-        )
-    };
     Some(format!(
-        "Up to about {amount} of memory: {workers} archive {noun} × {each}."
+        "Up to about {amount} of memory: {workers} archive {noun} × ({mib} MiB + {HEADER_MIB} MiB for its header) for a 7z."
     ))
 }
 
@@ -837,7 +813,6 @@ mod tests {
             path_templates: PathTemplates::default(),
             source_sets: SourceSetChecks::default(),
             fetch: FetchSettings::default(),
-            chd: ChdTimeouts::default(),
             ingest_folders: [("drop".to_owned(), IngestCadence::default())].into(),
             notify: NotifyView {
                 url_set: true,
@@ -952,8 +927,7 @@ mod tests {
         assert_eq!(
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
-                "Up to about 304 MiB of memory: 2 archive workers × (128 MiB + 24 MiB for its header) for a 7z, more \
-                 than the 145 MiB estimated, not measured, for chdman making a CHD."
+                "Up to about 304 MiB of memory: 2 archive workers × (128 MiB + 24 MiB for its header) for a 7z."
             )
         );
         draft
@@ -963,17 +937,15 @@ mod tests {
         assert_eq!(
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
-                "Up to about 8.2 GiB of memory: 8 archive workers × (1024 MiB + 24 MiB for its header) for a 7z, \
-                 more than the 145 MiB estimated, not measured, for chdman making a CHD."
+                "Up to about 8.2 GiB of memory: 8 archive workers × (1024 MiB + 24 MiB for its header) for a 7z."
             )
         );
-        // Below a chdman run's estimate, the dictionary no longer sets it.
+        // A small dictionary is no longer held up to an estimate for making a CHD.
         draft.max_dictionary_mib = "64".into();
         assert_eq!(
             archive_memory(&saved.jobs, &draft).as_deref(),
             Some(
-                "Up to about 1.1 GiB of memory: 8 archive workers × 145 MiB, estimated and not measured, for chdman \
-                 making a CHD, more than a 7z's 64 MiB + 24 MiB."
+                "Up to about 704 MiB of memory: 8 archive workers × (64 MiB + 24 MiB for its header) for a 7z."
             )
         );
         draft.max_dictionary_mib = "lots".into();
@@ -1116,10 +1088,10 @@ mod tests {
     fn a_field_that_isnt_a_whole_number_or_a_template_that_doesnt_parse_is_named() {
         let saved = saved();
         let mut draft = Draft::of(&saved, &own());
-        draft.chd_seconds = "ten".into();
+        draft.check_every_minutes = "ten".into();
         assert_eq!(
             draft.update(&saved, &own()),
-            Err("Each chdman run's time limit: enter a whole number.".into())
+            Err("Check for changes every: enter a whole number.".into())
         );
         let mut draft = Draft::of(&saved, &own());
         draft.source_set_template = "{nope}".into();

@@ -22,8 +22,10 @@ release run checks every golden (ADR 0015). `ONLY_DAT=<file name>` narrows the f
 nextest runs no doctests, and there are none. The first doctest brings `cargo test --doc --locked` back: into CI after
 the debug nextest run, into the Build and test block in `AGENTS.md`, and into `tools/check`.
 
-The CHD tests need chdman. They skip without it, except where `CI` is set, where a missing chdman is a failure;
-`STAGE_SELECT_CHDMAN` names the binary when it isn't on `PATH`.
+The CHD oracle tests need chdman: those of the chd crate, the engine's Disk tests and two drift tests of the store.
+They skip without it, except where `CI` is set, where a missing chdman is a failure; `CHDMAN` names the binary when it
+isn't on `PATH`. No Build, Single Copy, Return or drift test needs chdman: they make CHDs as a Build does, and Disk
+fixtures with chd-rs's writer (`stage_select_test_fixtures::chd::raw_chd`).
 
 ## `tools/check`
 

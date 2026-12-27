@@ -1,67 +1,26 @@
-//! CHD (MAME's Compressed Hunks of Data): what a Play Library stores a disc as when its Storage Policy says so. chdman
-//! builds each one as a subprocess; Stage Select's own reader (ADR 0035) then takes every track back from it, without
-//! writing a file, to check each against the DAT before it is published, and afterwards only its header is read. A
-//! placed CHD's tracks are taken the same way, by an Audit, a Return or a cleanup, and a Disk's CHD (ADR 0026) is read
-//! every hunk of it: see [`verify_disk`] and [`verify`].
+//! CHD (MAME's Compressed Hunks of Data): what a Play Library stores a disc as when its Storage Policy says so. Stage
+//! Select makes each one itself, with chd-rs's writer under its own layout ([`make`]), then its own reader (ADR 0035)
+//! takes every track back from it, without writing a file, to check each against the DAT before it is published, and
+//! afterwards only its header is read. A placed CHD's tracks are taken the same way, by an Audit, a Return or a
+//! cleanup, and a Disk's CHD (ADR 0026) is read every hunk of it: see [`verify_disk`] and [`verify`]. No other program
+//! runs for any of it.
 
-use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::time::Duration;
 
 use stage_select_api::build::ExpectedRom;
 use stage_select_api::storage::ChdKind;
 
 use crate::hex;
-use crate::meter::{JobMeter, Tally};
-use crate::sevenz::Gate;
-
-/// The environment variable naming the chdman to run; without it, `chdman` on the `PATH`.
-pub const CHDMAN_ENV: &str = "STAGE_SELECT_CHDMAN";
+use crate::meter::Tally;
 
 /// The bytes of a CHD v5 header.
 pub const V5_HEADER: usize = 124;
 
 /// The bytes of a cue sheet read to find its tracks; a Redump sheet is a few kilobytes.
 pub const CUE_MAX: u64 = 1 << 20;
-
-/// The bytes of chdman's output kept for an error.
-const LOG_TAIL: u64 = 2048;
-
-/// How often a running chdman is checked for cancellation.
-const POLL: Duration = Duration::from_millis(100);
-
-/// The bytes the regular files in `out` and every folder in it take, as they are now: links aren't followed, and
-/// entries removed while it is read aren't counted.
-fn written(out: &Path) -> u64 {
-    walkdir::WalkDir::new(out)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|e| e.metadata().ok())
-        .map(|m| m.len())
-        .fold(0, u64::saturating_add)
-}
-
-/// The bytes chdman, run in `dir` with `args`, reads: those of its `-i` file, or of every file in the folder it is in
-/// when that is a folder of `dir`'s, as a cue sheet and its tracks are.
-fn input_bytes<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> u64 {
-    let Some(input) = args
-        .windows(2)
-        .find(|w| w[0].as_ref() == "-i")
-        .map(|w| dir.join(w[1].as_ref()))
-    else {
-        return 0;
-    };
-    match input.parent() {
-        Some(folder) if folder != dir => written(folder),
-        _ => std::fs::metadata(&input).map_or(0, |m| m.len()),
-    }
-}
 
 /// What a CHD's header says of its data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,8 +165,8 @@ pub fn verify_disk(
 }
 
 /// The file each track of the cue sheet `cue` is read from, in order: one `FILE` per track, each naming a plain file
-/// beside the sheet, as a Redump sheet does. A sheet with a `FILE` holding no track or several is refused, since
-/// chdman gives back one file per track.
+/// beside the sheet, as a Redump sheet does. A sheet with a `FILE` holding no track or several is refused, since a CHD
+/// is made, and checked, one file a track.
 pub fn cue_tracks(cue: &[u8]) -> Result<Vec<String>, String> {
     let text = std::str::from_utf8(cue).map_err(|_| "its cue sheet is not UTF-8 text")?;
     let mut files: Vec<(String, usize)> = Vec::new();
@@ -529,76 +488,16 @@ const CD_FRAME: u64 = stage_select_chd::cd::FRAME_BYTES as u64;
 /// The sectors chdman pads each CD track to a multiple of.
 const CD_TRACK_PADDING: u64 = stage_select_chd::cd::TRACK_PADDING as u64;
 
-/// How long chdman may run on one disc: `base`, and `per_gib` for each GiB of the disc's tracks, prorated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Limits {
-    pub base: Duration,
-    pub per_gib: Duration,
-}
-
-impl Default for Limits {
-    /// The configuration's defaults.
-    fn default() -> Limits {
-        let timeouts = stage_select_api::settings::ChdTimeouts::default();
-        Limits {
-            base: Duration::from_secs(timeouts.seconds),
-            per_gib: Duration::from_secs(timeouts.seconds_per_gib),
-        }
-    }
-}
-
-impl Limits {
-    /// The time chdman may take over a disc of `bytes`.
-    pub fn for_bytes(&self, bytes: u64) -> Duration {
-        let per_gib = self.per_gib.as_nanos();
-        let extra = per_gib.saturating_mul(u128::from(bytes)) >> 30;
-        self.base.saturating_add(Duration::from_nanos(
-            u64::try_from(extra).unwrap_or(u64::MAX),
-        ))
-    }
-}
-
-/// The chdman a Build runs, how many threads it compresses with (chdman's own choice, every CPU, when `None`), and how long each run may take before it is
-/// stopped; where the bytes it reads and writes are counted, from its files' sizes as it runs; and the archive gate
-/// each run takes a permit of first, which 7z decoding shares (ADR 0018), so that chdman's memory is bounded with it.
-#[derive(Debug, Clone)]
-pub struct Chdman {
-    pub program: PathBuf,
-    pub threads: Option<usize>,
-    pub deadline: Duration,
-    pub tally: Tally,
-    pub gate: Arc<Gate>,
-}
-
-/// Where chdman is: `configured` (`serve --chdman`, or a test's), else the program [`CHDMAN_ENV`] names, else
-/// `chdman` on the `PATH`.
-pub fn locate(configured: Option<&Path>) -> Result<PathBuf, String> {
-    if let Some(path) = configured {
-        return Ok(path.to_owned());
-    }
-    if let Some(path) = std::env::var_os(CHDMAN_ENV).filter(|p| !p.is_empty()) {
-        return Ok(PathBuf::from(path));
-    }
-    std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
-        .map(|dir| dir.join("chdman"))
-        .find(|p| p.is_file())
-        .ok_or_else(|| {
-            format!("chdman was not found: name it with {CHDMAN_ENV}, or put it on the PATH")
-        })
-}
-
-/// Why chdman's work stopped short.
+/// Why making, checking or extracting a CHD stopped short.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stop {
-    /// You cancelled it; chdman was stopped.
+    /// You cancelled it.
     Cancelled,
     /// It failed, or what it gave back does not match the DAT: why.
     Failed(String),
-    /// What the CHD gives back, or chdman itself, proves the CHD doesn't hold the disc the DAT lists: a track or image
-    /// of another size, other bytes or another count, or a CHD found damaged. Never a timeout, a crash or a failure to
-    /// read or write: those say nothing of what the CHD holds.
+    /// What the CHD gives back proves it doesn't hold the disc the DAT lists: a track or image of another size, other
+    /// bytes or another count, or a CHD found damaged. Never a failure to read or write: that says nothing of what the
+    /// CHD holds.
     Corrupt(String),
 }
 
@@ -606,7 +505,7 @@ impl Stop {
     /// Why it stopped, however it did.
     pub fn why(&self) -> String {
         match self {
-            Stop::Cancelled => "you cancelled it, and chdman was stopped".into(),
+            Stop::Cancelled => "you cancelled it".into(),
             Stop::Failed(why) | Stop::Corrupt(why) => why.clone(),
         }
     }
@@ -633,177 +532,92 @@ impl Unverified {
     }
 }
 
-/// What chdman says of a CHD whose data or metadata is damaged, as its errors read: its own word that the CHD doesn't
-/// hold what it should, rather than that it couldn't read or write a file.
-const CORRUPT: [&str; 7] = [
-    "decompression error",
-    "invalid data",
-    "invalid file",
-    "invalid metadata",
-    "hunk out of range",
-    "codec error",
-    "metadata not found",
-];
-
-/// Whether chdman's log `tail` says the CHD it read is damaged.
-fn says_corrupt(tail: &str) -> bool {
-    let tail = tail.to_ascii_lowercase();
-    CORRUPT.iter().any(|c| tail.contains(c))
-}
-
 impl From<String> for Stop {
     fn from(why: String) -> Stop {
         Stop::Failed(why)
     }
 }
 
-/// The last bytes of the log at `path`, as text.
-fn tail(path: &Path) -> String {
-    let Ok(mut file) = File::open(path) else {
-        return String::new();
+/// Makes the CHD `out`, a new file, of the disc whose files are written loose in the folder `input`, `main` being its
+/// `.cue` or `.iso`, with Stage Select's own writer (ADR 0035): chd-rs's codecs and writer, under the layout chdman
+/// 0.289's `createcd` and `createdvd` give the same input, which the oracle tests check. It compresses on `threads`
+/// threads; what it reads and writes is counted to `tally`, and `cancelled` is asked before each hunk. A cue sheet
+/// whose layout those tests don't cover is refused before anything is written, saying why. What `out` holds once it
+/// fails is no CHD, and is for the caller to remove.
+pub fn make(
+    input: &Path,
+    main: &str,
+    kind: ChdKind,
+    out: &Path,
+    threads: NonZeroUsize,
+    tally: &Tally,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Stop> {
+    use stage_select_chd::make::{Disc, Sheet};
+    use std::os::unix::fs::FileExt;
+    let open = |name: &str| {
+        File::open(input.join(name)).map_err(|e| format!("{}: {e}", input.join(name).display()))
     };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let _ = file.seek(SeekFrom::Start(len.saturating_sub(LOG_TAIL)));
-    let mut out = Vec::new();
-    let _ = file.take(LOG_TAIL).read_to_end(&mut out);
-    let text = String::from_utf8_lossy(&out);
-    // chdman redraws its progress with carriage returns; only the last of each line is worth reading.
-    text.lines()
-        .map(|l| l.rsplit('\r').next().unwrap_or(l).trim())
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-impl Chdman {
-    /// Runs chdman with `args` in `dir`, its output appended to `chdman.log` there, until it exits, `cancelled` says
-    /// to stop it, or it outruns its deadline: then it is killed and waited for. It first waits for a permit of its
-    /// archive gate, which it holds until chdman has exited; the deadline counts from once it has one.
-    pub fn run<S: AsRef<OsStr>>(
-        &self,
-        dir: &Path,
-        args: &[S],
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<(), Stop> {
-        // Every chdman run passes here, so none runs outside the gate. A thread that holds a reader permit has taken
-        // its permit already, which this shares: see [`Gate`].
-        let Some(_turn) = self.gate.enter_unless(cancelled) else {
+    let size = |file: &File, name: &str| {
+        file.metadata()
+            .map(|m| m.len())
+            .map_err(|e| format!("{name}: {e}"))
+    };
+    let main_file = open(main)?;
+    let (disc, files) = match kind {
+        ChdKind::Dvd => {
+            let disc = Disc::dvd(size(&main_file, main)?)?;
+            (disc, vec![main_file])
+        }
+        ChdKind::Cd => {
+            let cue = read_cue(&main_file)?;
+            let mut files: Vec<(String, File)> = Vec::new();
+            let sheet = Sheet::parse(&cue, &mut |name| {
+                let file = File::open(input.join(name))?;
+                let bytes = file.metadata()?.len();
+                files.push((name.to_owned(), file));
+                Ok(bytes)
+            })?;
+            let disc = Disc::Cd(sheet);
+            let files = disc
+                .files()
+                .iter()
+                .map(|name| {
+                    files
+                        .iter()
+                        .position(|(n, _)| n == name)
+                        .map(|i| files.swap_remove(i).1)
+                        .ok_or_else(|| format!("{name}: it was not opened"))
+                })
+                .collect::<Result<Vec<File>, String>>()?;
+            (disc, files)
+        }
+    };
+    let written = File::create_new(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let made = stage_select_chd::make::make(
+        &disc,
+        &mut |i, at, buf| {
+            files[i].read_exact_at(buf, at)?;
+            tally.read(buf.len())
+        },
+        crate::meter::Metered::new(&written, tally),
+        threads,
+        cancelled,
+        &mut |_| {},
+    );
+    match made {
+        Ok(_) => {}
+        Err(stage_select_chd::make::Failure::Cancelled) => return Err(Stop::Cancelled),
+        Err(stage_select_chd::make::Failure::Io(ref e)) if crate::meter::is_cancelled(e) => {
             return Err(Stop::Cancelled);
-        };
-        let _running = self.tally.job().map(JobMeter::running_chdman);
-        // chdman is a process of its own: what it reads is counted as the size of its input as it starts, and what it
-        // writes as the files in `dir` grow, at each poll.
-        self.tally
-            .read_outside(usize::try_from(input_bytes(dir, args)).unwrap_or(usize::MAX));
-        let mut seen = written(dir);
-        let mut count_written = || {
-            let now = written(dir);
-            self.tally
-                .wrote_outside(usize::try_from(now.saturating_sub(seen)).unwrap_or(usize::MAX));
-            seen = now;
-        };
-        let log_path = dir.join("chdman.log");
-        let log = File::options()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .map_err(|e| format!("{}: {e}", log_path.display()))?;
-        let err = log.try_clone().map_err(|e| e.to_string())?;
-        let mut child = Command::new(&self.program)
-            .args(args)
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .stdout(log)
-            .stderr(err)
-            .spawn()
-            .map_err(|e| format!("chdman could not be run as {}: {e}", self.program.display()))?;
-        let verb = args
-            .first()
-            .map(|a| a.as_ref().to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let started = std::time::Instant::now();
-        let mut counted_at = started;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if cancelled() => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Stop::Cancelled);
-                }
-                Ok(None) if started.elapsed() > self.deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Stop::Failed(format!(
-                        "chdman {verb} took longer than {}, the most this disc is given, and was stopped. If your \
-                         host needs longer, raise the CHD time limits under Settings, then Storage",
-                        match self.deadline.as_secs() {
-                            1 => "1 second".to_string(),
-                            n => format!("{n} seconds"),
-                        }
-                    )));
-                }
-                Ok(None) => {
-                    if counted_at.elapsed() >= POLL {
-                        count_written();
-                        counted_at = std::time::Instant::now();
-                    }
-                    std::thread::sleep(POLL);
-                }
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Stop::Failed(e.to_string()));
-                }
-            }
-        };
-        count_written();
-        if status.success() {
-            return Ok(());
         }
-        let said = tail(&log_path);
-        let why = format!("chdman {verb} failed ({status}): {said}");
-        // Only an exit chdman chose, saying the CHD is damaged: a crash proves nothing of it.
-        match status.code().is_some() && says_corrupt(&said) {
-            true => Err(Stop::Corrupt(why)),
-            false => Err(Stop::Failed(why)),
-        }
+        Err(failure) => return Err(Stop::Failed(failure.why())),
     }
-
-    /// Builds `dir/out.chd` from the disc whose ROMs are written loose in `dir/in`, `main` being its `.cue` or
-    /// `.iso`.
-    pub fn create(
-        &self,
-        dir: &Path,
-        kind: ChdKind,
-        main: &str,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<PathBuf, Stop> {
-        let verb = match kind {
-            ChdKind::Cd => "createcd",
-            ChdKind::Dvd => "createdvd",
-        };
-        let args = self.create_args(verb, main);
-        let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-        self.run(dir, &args, cancelled)?;
-        Ok(dir.join("out.chd"))
-    }
-
-    /// What [`Chdman::create`] runs chdman with: `--numprocessors` only when its threads are held back.
-    fn create_args(&self, verb: &str, main: &str) -> Vec<OsString> {
-        let mut args: Vec<OsString> = vec![
-            verb.into(),
-            "-i".into(),
-            Path::new("in").join(main).into(),
-            "-o".into(),
-            "out.chd".into(),
-        ];
-        if let Some(threads) = self.threads {
-            args.push("--numprocessors".into());
-            args.push(threads.max(1).to_string().into());
-        }
-        args
-    }
+    written
+        .sync_all()
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    tally.file_written();
+    Ok(())
 }
 
 /// The disc a placed CHD holds, as its ROMs `roms` of Game `game` say: whether it is a CD or a DVD, a CD's cue sheet,
@@ -1061,37 +875,6 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    #[test]
-    fn chdman_is_held_to_its_threads_only_when_it_has_a_count() {
-        let chdman = |threads| Chdman {
-            program: "chdman".into(),
-            threads,
-            deadline: Duration::from_secs(1),
-            tally: Default::default(),
-            gate: Arc::new(Gate::new(1)),
-        };
-        let args = |threads| {
-            chdman(threads)
-                .create_args("createcd", "d.cue")
-                .into_iter()
-                .map(|a| a.into_string().unwrap())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            args(Some(3)),
-            [
-                "createcd",
-                "-i",
-                "in/d.cue",
-                "-o",
-                "out.chd",
-                "--numprocessors",
-                "3"
-            ]
-        );
-        assert_eq!(args(None), ["createcd", "-i", "in/d.cue", "-o", "out.chd"]);
-    }
-
     fn v5(raw: [u8; 20], sha1: [u8; 20]) -> Vec<u8> {
         let mut h = vec![0u8; V5_HEADER];
         h[0..8].copy_from_slice(b"MComprHD");
@@ -1338,57 +1121,9 @@ mod tests {
         assert!(fits(&chd_of_metadata(819_201, &[]), ChdKind::Dvd, &iso).is_err());
     }
 
-    /// A shell script standing in for chdman: `name` in `tests/data/chdman`, run where it is, not written by the test:
-    /// a script written while another thread forks may be held open for writing in the child, and running it then
-    /// fails as a busy text file.
-    fn fake_chdman(name: &str) -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/data/chdman")
-            .join(name)
-    }
-
+    /// A synthetic GD-ROM, made and extracted by Stage Select.
     #[test]
-    fn what_chdman_reads_and_writes_is_counted_from_its_files_sizes() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("in")).unwrap();
-        std::fs::write(dir.path().join("in/g.cue"), [0; 100]).unwrap();
-        std::fs::write(dir.path().join("in/t1.bin"), [0; 7000]).unwrap();
-        let meter = crate::meter::Meter::default();
-        let job = meter.start(1, crate::ONE_WORKER_EACH);
-        let chdman = Chdman {
-            program: fake_chdman("grows"),
-            threads: Some(1),
-            deadline: Duration::from_secs(60),
-            tally: job.tally(None),
-            gate: Arc::new(Gate::new(1)),
-        };
-
-        chdman
-            .create(dir.path(), ChdKind::Cd, "g.cue", &|| false)
-            .unwrap();
-
-        let counted = job.counted();
-        assert_eq!(counted.read, 7100, "the cue sheet and its track");
-        let log = std::fs::metadata(dir.path().join("chdman.log"))
-            .unwrap()
-            .len();
-        assert_eq!(counted.written, 500_000 + log);
-        assert_eq!(meter.total().written, counted.written);
-        assert!(!meter.sample().jobs[0].chdman, "no longer running");
-    }
-
-    /// A synthetic GD-ROM, made and extracted by the chdman here, when there is one.
-    #[test]
-    fn a_gd_rom_chdman_makes_fits_and_gives_back_its_cue_sheets_layout() {
-        let Ok(program) = locate(None).map_err(|e| eprintln!("skipped: {e}")) else {
-            if std::env::var_os("CI").is_some() {
-                panic!("CI runs this test with chdman");
-            }
-            return;
-        };
-        if !program.is_file() {
-            return;
-        }
+    fn a_gd_rom_made_fits_and_gives_back_its_cue_sheets_layout() {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("in");
         std::fs::create_dir(&input).unwrap();
@@ -1409,18 +1144,19 @@ mod tests {
                    REM HIGH-DENSITY AREA\nFILE \"t3.bin\" BINARY\n  TRACK 03 MODE1/2352\n    INDEX 01 00:00:00\n";
         std::fs::write(input.join("g.cue"), cue).unwrap();
         roms.push(sized("g.cue", cue.len() as u64));
-        let chdman = Chdman {
-            program,
-            threads: Some(1),
-            deadline: Duration::from_secs(120),
-            tally: Default::default(),
-            gate: Arc::new(Gate::new(1)),
-        };
-        chdman
-            .create(dir.path(), ChdKind::Cd, "g.cue", &|| false)
-            .unwrap();
+        let made = dir.path().join("out.chd");
+        make(
+            &input,
+            "g.cue",
+            ChdKind::Cd,
+            &made,
+            NonZeroUsize::MIN,
+            &Tally::default(),
+            &|| false,
+        )
+        .unwrap();
         let bins: Vec<&ExpectedRom> = roms[..3].iter().collect();
-        let made = File::open(dir.path().join("out.chd")).unwrap();
+        let made = File::open(made).unwrap();
         assert_eq!(fits(&made, ChdKind::Cd, &bins), Ok(()));
         let tally = Tally::default();
         verify_adopted(
@@ -1453,32 +1189,92 @@ mod tests {
     }
 
     #[test]
-    fn chdman_running_past_its_deadline_is_stopped() {
+    fn what_making_a_chd_reads_and_writes_is_counted() {
         let dir = tempfile::tempdir().unwrap();
-        let chdman = Chdman {
-            program: fake_chdman("slow"),
-            threads: Some(1),
-            deadline: Duration::from_millis(300),
-            tally: Default::default(),
-            gate: Arc::new(Gate::new(1)),
-        };
-        let stop = chdman
-            .run(dir.path(), &["createcd"], &|| false)
-            .unwrap_err();
-        let Stop::Failed(why) = stop else {
-            panic!("{stop:?}")
-        };
-        assert!(why.contains("longer than"), "{why}");
+        // Three sectors: the last hunk holds one of its two.
+        std::fs::write(
+            dir.path().join("d.iso"),
+            (0..6144u32).map(|i| (i % 251) as u8).collect::<Vec<u8>>(),
+        )
+        .unwrap();
+        let meter = crate::meter::Meter::default();
+        let job = meter.start(1, crate::ONE_WORKER_EACH);
+        let out = dir.path().join("out.chd");
+        make(
+            dir.path(),
+            "d.iso",
+            ChdKind::Dvd,
+            &out,
+            NonZeroUsize::MIN,
+            &job.tally(None),
+            &|| false,
+        )
+        .unwrap();
+        let counted = job.counted();
+        assert_eq!(counted.read, 6144, "the image, once");
+        // Every byte written, the CHD's, and its header written again once its hunks are: a few hundred more.
+        let len = std::fs::metadata(&out).unwrap().len();
+        assert!(
+            (len..len + 1024).contains(&counted.written),
+            "{} counted of {len}",
+            counted.written
+        );
+        assert_eq!(
+            header(&File::open(&out).unwrap()).unwrap().logical_bytes,
+            6144
+        );
     }
 
     #[test]
-    fn the_deadline_grows_with_the_disc() {
-        let limits = Limits {
-            base: Duration::from_secs(600),
-            per_gib: Duration::from_secs(120),
-        };
-        assert_eq!(limits.for_bytes(0), Duration::from_secs(600));
-        assert_eq!(limits.for_bytes(1 << 30), Duration::from_secs(720));
-        assert_eq!(limits.for_bytes(3 << 29), Duration::from_secs(780));
+    fn making_a_chd_you_cancel_stops_before_its_next_hunk() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("d.iso"), vec![7u8; 4096 * 64]).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let stop = make(
+            dir.path(),
+            "d.iso",
+            ChdKind::Dvd,
+            &dir.path().join("out.chd"),
+            NonZeroUsize::new(2).unwrap(),
+            &Tally::default(),
+            &|| {
+                asked.set(asked.get() + 1);
+                asked.get() > 3
+            },
+        )
+        .unwrap_err();
+        assert_eq!(stop, Stop::Cancelled);
+        assert_eq!(
+            asked.get(),
+            4,
+            "asked before each hunk, and stopped at once"
+        );
+    }
+
+    #[test]
+    fn a_cue_sheet_whose_layout_isnt_proven_is_refused_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("t1.bin"), vec![0u8; 2352 * 4]).unwrap();
+        std::fs::write(
+            dir.path().join("d.cue"),
+            "FILE \"t1.bin\" MOTOROLA\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        let out = dir.path().join("out.chd");
+        let stop = make(
+            dir.path(),
+            "d.cue",
+            ChdKind::Cd,
+            &out,
+            NonZeroUsize::MIN,
+            &Tally::default(),
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&stop, Stop::Failed(why) if why.contains("MOTOROLA")),
+            "{stop:?}"
+        );
+        assert!(!out.exists(), "nothing written");
     }
 }

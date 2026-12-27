@@ -79,3 +79,9 @@ Roots. #20 asks for byte-rate caps for each Pace, a display of throughput, and d
 - Ceilings move from the configuration file alone into the store, where a backup of the store keeps them. Keys set in
   the configuration file keep their meaning and pin their value.
 - `[ingest] archive_workers` becomes a Ceiling, which the Pace scales.
+
+## Amendment (2026-12-26): no chdman (#520)
+
+The `chdman` exceptions above are gone with chdman (ADR 0013's amendment of 2026-12-26). A CHD is compressed on permits
+of the hash worker pool, under every Pace, and its reads and writes are counted like any other; those in the Store's
+`tmp/` folder are on no Root, so no Root's byte cap holds them.

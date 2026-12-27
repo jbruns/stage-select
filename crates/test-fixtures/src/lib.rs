@@ -12,6 +12,7 @@ use sha1::Digest;
 use stage_select_engine::torrentzip;
 
 pub mod chd;
+pub mod disc;
 
 /// A ROM as a DAT lists it: the checksums are computed from `payload` at test time.
 pub struct RomSpec {

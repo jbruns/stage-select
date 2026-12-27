@@ -4,9 +4,8 @@
 //! incremental one reuses that while the file is unchanged. A delta CHD is Unreadable, and an older or newer CHD
 //! Unmatched.
 //!
-//! chdman makes the CHDs of these tests, the oracle of what each holds; it never reads them for an Audit. It is found as
-//! the store finds it: `STAGE_SELECT_CHDMAN`, else `chdman` on the `PATH`. Where it is missing those tests are skipped,
-//! except in CI, where they fail.
+//! chdman makes the CHDs of these tests, the oracle of what each holds; Stage Select never runs it. It is found as
+//! `CHDMAN`, else `chdman` on the `PATH`. Where it is missing those tests are skipped, except in CI, where they fail.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -16,21 +15,7 @@ use stage_select_engine::{
     AuditEvidence, Entry, EvidenceLevel, Finding, Game, GameStatus, ONE_WORKER_EACH, Options,
     PayloadRead, PayloadReads, Report, Reuse, audit_with,
 };
-use stage_select_test_fixtures::chd::{avi, cd, hard_disk, v4};
-
-/// chdman, as the store finds it; `None`, outside CI, where it isn't there.
-fn chdman() -> Option<PathBuf> {
-    match stage_select_engine::chd::locate(None) {
-        Ok(path) if path.is_file() => Some(path),
-        found if std::env::var_os("CI").is_some() => {
-            panic!("CI runs these tests with chdman: {found:?}")
-        }
-        _ => {
-            eprintln!("skipped: chdman isn't here; set STAGE_SELECT_CHDMAN to run this test");
-            None
-        }
-    }
-}
+use stage_select_test_fixtures::chd::{avi, cd, chdman, hard_disk, v4};
 
 /// Records the reads an Audit makes, and offers `prior` as earlier ones.
 #[derive(Default)]

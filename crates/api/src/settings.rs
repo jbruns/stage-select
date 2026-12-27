@@ -64,24 +64,15 @@ impl Pace {
             _ => ceiling.map(|c| self.of(usize::try_from(c).unwrap_or(usize::MAX)) as u64),
         }
     }
-
-    /// The threads chdman is told to compress with under this pace: its share of the hash workers under `gentle` and
-    /// `default`, and none under `unthrottled`, where chdman keeps its own default of every core.
-    pub fn chdman_threads(self, hashers: usize) -> Option<usize> {
-        match self {
-            Pace::Unthrottled => None,
-            _ => Some(self.of(hashers)),
-        }
-    }
 }
 
 /// The most worker threads a worker ceiling may be: the most Jobs at once, hash workers or readers on a Root.
 pub const MAX_WORKERS: u64 = 1024;
-/// The most 7z archives that may decode, and chdman processes run, at once.
+/// The most 7z archives that may decode at once.
 pub const MAX_ARCHIVE_WORKERS: u64 = 64;
 /// The largest byte-rate ceiling, in MiB/s: 1 TiB/s.
 pub const MAX_MIB_PER_S: u64 = 1 << 20;
-/// How many 7z archives decode, and chdman processes run, at once unless the Operator says otherwise.
+/// How many 7z archives decode at once unless the Operator says otherwise.
 pub const DEFAULT_ARCHIVE_WORKERS: u64 = 2;
 
 /// Where a Ceiling's value comes from: the first of these that has one (ADR 0022).
@@ -124,7 +115,7 @@ pub struct HostCeilings {
     /// Payload readers on each Root that sets none of its own: only ever the Operator's, as each Root is measured
     /// on its own.
     pub readers: Ceiling,
-    /// 7z archives decoded and chdman processes run at once, of either kind.
+    /// 7z archives decoded at once.
     pub archive_workers: Ceiling,
 }
 
@@ -261,8 +252,6 @@ pub struct Retention {
 pub const MAX_KEPT: usize = 10_000;
 /// The longest a check-for-changes interval may be, in minutes: a year.
 pub const MAX_CHECK_EVERY_MINUTES: u64 = 525_600;
-/// The longest chdman's time limit may be, in seconds, before or for each GiB: a week.
-pub const MAX_CHD_SECONDS: u64 = 604_800;
 /// The longest an Ingest Folder's settle time may be, in seconds: a day.
 pub const MAX_SETTLE_SECS: u64 = 86_400;
 /// The longest an Ingest Folder's scan schedule may be, in minutes: a week.
@@ -335,28 +324,6 @@ impl FetchSettings {
         match provider {
             crate::fetch::FetchProvider::Redump => self.redump,
             crate::fetch::FetchProvider::Mame => self.mame,
-        }
-    }
-}
-
-/// How long chdman may run on a disc before it is stopped and the disc fails.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChdTimeouts {
-    /// Seconds for each run, before `seconds_per_gib` is added.
-    pub seconds: u64,
-    /// Seconds added for each GiB of the disc's tracks.
-    pub seconds_per_gib: u64,
-}
-
-impl Default for ChdTimeouts {
-    /// Generous, so that only a stuck chdman reaches them: chdman 0.289 compressed a GiB of incompressible CD tracks
-    /// in about a minute on one fast desktop core, its worst case. 4 minutes a GiB allows a host core four times
-    /// slower; 10 minutes covers starting up, and a small disc on a busy host.
-    fn default() -> Self {
-        ChdTimeouts {
-            seconds: 600,
-            seconds_per_gib: 240,
         }
     }
 }
@@ -535,7 +502,6 @@ pub struct SettingsView {
     pub path_templates: PathTemplates,
     pub source_sets: SourceSetChecks,
     pub fetch: FetchSettings,
-    pub chd: ChdTimeouts,
     /// Each Ingest Folder's cadence, by its Root's name: every ingest Root, set or not.
     pub ingest_folders: BTreeMap<String, IngestCadence>,
     pub notify: NotifyView,
@@ -565,8 +531,6 @@ pub struct SettingsUpdate {
     pub source_sets: Option<SourceSetChecks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetch: Option<FetchSettings>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chd: Option<ChdTimeouts>,
     /// The cadence of each Ingest Folder named; those not named stay as they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ingest_folders: Option<BTreeMap<String, IngestCadence>>,
@@ -599,14 +563,6 @@ mod tests {
         assert_eq!(Pace::Default.rate(Some(1)), Some(1));
         assert_eq!(Pace::Unthrottled.rate(Some(400)), None);
         assert_eq!(Pace::Gentle.rate(None), None);
-    }
-
-    #[test]
-    fn chdman_is_given_the_paces_share_of_the_hash_workers_except_unthrottled() {
-        assert_eq!(Pace::Gentle.chdman_threads(16), Some(4));
-        assert_eq!(Pace::Default.chdman_threads(16), Some(8));
-        assert_eq!(Pace::Gentle.chdman_threads(2), Some(1));
-        assert_eq!(Pace::Unthrottled.chdman_threads(16), None);
     }
 
     #[test]

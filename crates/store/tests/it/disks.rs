@@ -1,10 +1,9 @@
 //! A MAME Source Set's Disks (ADR 0026): CHDs in their family's folder, `<parent>/<disk>.chd`. An Audit proves one by
 //! reading every hunk of it with Stage Select's own reader (ADR 0035), and an incremental one reuses that; an Ingest
 //! Folder's folder named for a Game, holding only CHDs, is assessed CHD by CHD, each verified before a repair files it
-//! into its family's folder; and a repair never sets a Disk aside, nor writes one into a ZIP. None of it runs chdman.
+//! into its family's folder; and a repair never sets a Disk aside, nor writes one into a ZIP.
 //!
-//! chdman makes the CHDs of these tests. It is found as the store finds it: `STAGE_SELECT_CHDMAN`, else `chdman` on the
-//! `PATH`. Where it is missing those tests are skipped, except in CI, where they fail.
+//! The test fixtures write the CHDs of these tests with chd-rs's writer, as `chdman createraw` lays them out.
 
 use std::path::{Path, PathBuf};
 
@@ -15,50 +14,20 @@ use stage_select_api::roots::{RootKind, RootSpec};
 use stage_select_api::storage::{SetLayout, StoragePolicy, SystemStorage};
 use stage_select_api::{AuditEvidence, EvidenceLevel, Finding, GameStatus, JobState, Reuse};
 use stage_select_store::{Store, Workers};
+use stage_select_test_fixtures::chd::{Stored, raw_chd};
 
 const WORKERS: Workers = Workers {
     readers: 1,
     hashers: 1,
 };
 
-/// chdman, as the store finds it; `None`, outside CI, where it isn't there.
-fn chdman() -> Option<PathBuf> {
-    match stage_select_engine::chd::locate(None) {
-        Ok(path) if path.is_file() => Some(path),
-        found if std::env::var_os("CI").is_some() => {
-            panic!("CI runs these tests with chdman: {found:?}")
-        }
-        _ => {
-            eprintln!("skipped: chdman isn't here; set STAGE_SELECT_CHDMAN to run this test");
-            None
-        }
-    }
-}
-
-/// Makes a CHD of 64 KiB of noise from `seed` at `path` with chdman, with `extra` arguments, such as a parent to make
-/// it a delta CHD against; returns its combined SHA-1.
-fn make_chd(chdman: &Path, path: &Path, seed: u64, extra: &[&std::ffi::OsStr]) -> String {
-    let dir = path.parent().unwrap();
-    std::fs::create_dir_all(dir).unwrap();
-    let scratch = tempfile::tempdir().unwrap();
-    let raw = scratch.path().join("disk.raw");
-    std::fs::write(&raw, noise(seed, 64 * 1024)).unwrap();
-    let out = std::process::Command::new(chdman)
-        .args(["createraw", "-hs", "4096", "-us", "512", "-i"])
-        .arg(&raw)
-        .arg("-o")
-        .arg(path)
-        .args(extra)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    stage_select_engine::chd::header(&std::fs::File::open(path).unwrap())
-        .unwrap()
-        .sha1
+/// Makes a CHD of 64 KiB of noise from `seed` at `path`, stored as `stored`; returns its combined SHA-1.
+fn make_chd(path: &Path, seed: u64, stored: Stored<'_>) -> String {
+    raw_chd(path, &noise(seed, 64 * 1024), stored)
 }
 
 /// A store with the MAME Source Set `mame` in the Root `sets`, which a repair may write, and the Ingest Folder `in`,
-/// which settles at once, both found with chdman `chdman`.
+/// which settles at once.
 struct Env {
     tmp: tempfile::TempDir,
     store: Store,
@@ -66,13 +35,12 @@ struct Env {
 
 impl Env {
     /// The DAT is a ListXML of `machines`, each `(name, attributes, body)`.
-    fn new(chdman: PathBuf, machines: &[(&str, &str, String)]) -> Env {
+    fn new(machines: &[(&str, &str, String)]) -> Env {
         let tmp = tempfile::tempdir().unwrap();
         for dir in ["roots/sets/mame", "in"] {
             std::fs::create_dir_all(tmp.path().join(dir)).unwrap();
         }
         let store = Store::open(&tmp.path().join("store")).unwrap();
-        store.use_chdman(Some(chdman));
         crate::register(
             &store,
             &[
@@ -207,10 +175,9 @@ fn entry<'r>(report: &'r stage_select_api::Report, path: &str) -> &'r stage_sele
 
 #[test]
 fn a_disk_verified_by_a_full_audit_is_reused_by_the_next_incremental_audit() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("blaster.chd"), 1, &[]);
-    let env = Env::new(chdman, &[("blaster", "", disk("blaster", &sha1))]);
+    let sha1 = make_chd(&scratch.path().join("blaster.chd"), 1, Stored::Compressed);
+    let env = Env::new(&[("blaster", "", disk("blaster", &sha1))]);
     std::fs::create_dir_all(env.set().join("blaster")).unwrap();
     std::fs::copy(
         scratch.path().join("blaster.chd"),
@@ -242,27 +209,23 @@ fn a_disk_verified_by_a_full_audit_is_reused_by_the_next_incremental_audit() {
 
 #[test]
 fn an_ingest_folder_of_a_familys_chds_is_assessed_verified_and_filed_into_the_parents_folder() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
     let incoming = scratch.path().join("blasterj");
-    let parent_sha1 = make_chd(&chdman, &incoming.join("blaster.chd"), 1, &[]);
-    let clone_sha1 = make_chd(&chdman, &incoming.join("blasterj.chd"), 2, &[]);
+    let parent_sha1 = make_chd(&incoming.join("blaster.chd"), 1, Stored::Compressed);
+    let clone_sha1 = make_chd(&incoming.join("blasterj.chd"), 2, Stored::Compressed);
     // The folder is named for the clone, and holds its parent's Disk too: both are the family's.
-    let env = Env::new(
-        chdman,
-        &[
-            ("blaster", "", disk("blaster", &parent_sha1)),
-            (
-                "blasterj",
-                r#"cloneof="blaster" romof="blaster""#,
-                format!(
-                    "{}\n{}",
-                    disk("blaster", &parent_sha1).replace("<disk ", r#"<disk merge="blaster" "#),
-                    disk("blasterj", &clone_sha1)
-                ),
+    let env = Env::new(&[
+        ("blaster", "", disk("blaster", &parent_sha1)),
+        (
+            "blasterj",
+            r#"cloneof="blaster" romof="blaster""#,
+            format!(
+                "{}\n{}",
+                disk("blaster", &parent_sha1).replace("<disk ", r#"<disk merge="blaster" "#),
+                disk("blasterj", &clone_sha1)
             ),
-        ],
-    );
+        ),
+    ]);
     copy_dir(&incoming, &env.ingest_dir().join("blasterj"));
     let before = env.audit(AuditEvidence::Full);
     assert_eq!(status(&before, "blasterj"), GameStatus::Missing);
@@ -324,20 +287,20 @@ fn an_ingest_folder_of_a_familys_chds_is_assessed_verified_and_filed_into_the_pa
 
 #[test]
 fn a_disk_a_game_shares_with_its_bios_is_filed_into_the_bioss_folder_under_its_name() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("drv/drvdisk.chd"), 1, &[]);
-    let env = Env::new(
-        chdman,
-        &[
-            ("sysbios", r#"isbios="yes""#, disk("biosdisk", &sha1)),
-            (
-                "drv",
-                r#"romof="sysbios""#,
-                disk("drvdisk", &sha1).replace("<disk ", r#"<disk merge="biosdisk" "#),
-            ),
-        ],
+    let sha1 = make_chd(
+        &scratch.path().join("drv/drvdisk.chd"),
+        1,
+        Stored::Compressed,
     );
+    let env = Env::new(&[
+        ("sysbios", r#"isbios="yes""#, disk("biosdisk", &sha1)),
+        (
+            "drv",
+            r#"romof="sysbios""#,
+            disk("drvdisk", &sha1).replace("<disk ", r#"<disk merge="biosdisk" "#),
+        ),
+    ]);
     copy_dir(&scratch.path().join("drv"), &env.ingest_dir().join("drv"));
     env.audit(AuditEvidence::Full);
     env.scan();
@@ -359,37 +322,27 @@ fn a_disk_a_game_shares_with_its_bios_is_filed_into_the_bioss_folder_under_its_n
 
 #[test]
 fn a_chd_in_an_ingest_folder_that_doesnt_verify_or_is_a_delta_stays_put_with_why() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
     let parent = scratch.path().join("blaster.chd");
-    let parent_sha1 = make_chd(&chdman, &parent, 1, &[]);
+    let parent_sha1 = make_chd(&parent, 1, Stored::Compressed);
     let delta_sha1 = make_chd(
-        &chdman,
         &scratch.path().join("blasterj.chd"),
         2,
-        &["-op".as_ref(), parent.as_os_str()],
+        Stored::Delta(&parent),
     );
-    let raw_sha1 = make_chd(
-        &chdman,
-        &scratch.path().join("raw.chd"),
-        3,
-        &["-c".as_ref(), "none".as_ref()],
-    );
-    let env = Env::new(
-        chdman,
-        &[
-            ("blaster", "", disk("blaster", &parent_sha1)),
-            (
-                "blasterj",
-                r#"cloneof="blaster" romof="blaster""#,
-                format!(
-                    "{}\n{}",
-                    disk("blasterj", &delta_sha1),
-                    disk("raw", &raw_sha1)
-                ),
+    let raw_sha1 = make_chd(&scratch.path().join("raw.chd"), 3, Stored::Uncompressed);
+    let env = Env::new(&[
+        ("blaster", "", disk("blaster", &parent_sha1)),
+        (
+            "blasterj",
+            r#"cloneof="blaster" romof="blaster""#,
+            format!(
+                "{}\n{}",
+                disk("blasterj", &delta_sha1),
+                disk("raw", &raw_sha1)
             ),
-        ],
-    );
+        ),
+    ]);
     let incoming = env.ingest_dir().join("blaster");
     std::fs::create_dir_all(&incoming).unwrap();
     std::fs::copy(
@@ -436,17 +389,13 @@ fn a_chd_in_an_ingest_folder_that_doesnt_verify_or_is_a_delta_stays_put_with_why
 
 #[test]
 fn a_repair_leaves_a_complete_games_disk_where_it_is_and_never_writes_it_into_its_zip() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("blaster.chd"), 1, &[]);
+    let sha1 = make_chd(&scratch.path().join("blaster.chd"), 1, Stored::Compressed);
     let rom = format!(
         r#"    <rom name="prog.u1" size="7" crc="{:08x}"/>"#,
         crc32fast::hash(b"program")
     );
-    let env = Env::new(
-        chdman,
-        &[("blaster", "", format!("{rom}\n{}", disk("blaster", &sha1)))],
-    );
+    let env = Env::new(&[("blaster", "", format!("{rom}\n{}", disk("blaster", &sha1)))]);
     // Its ROM is loose, so a repair repacks it into its ZIP, without its Disk.
     write_file(&env.set().join("prog.u1"), b"program");
     std::fs::create_dir_all(env.set().join("blaster")).unwrap();
@@ -481,9 +430,8 @@ fn a_repair_leaves_a_complete_games_disk_where_it_is_and_never_writes_it_into_it
 
 #[test]
 fn a_family_repacked_into_any_set_layout_leaves_its_disk_in_its_parents_folder() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("blaster.chd"), 1, &[]);
+    let sha1 = make_chd(&scratch.path().join("blaster.chd"), 1, Stored::Compressed);
     let rom = |name: &str, payload: &[u8]| {
         format!(
             r#"    <rom name="{name}" size="{}" crc="{:08x}"/>"#,
@@ -495,21 +443,18 @@ fn a_family_repacked_into_any_set_layout_leaves_its_disk_in_its_parents_folder()
         r#"    <disk name="blaster" merge="blaster" sha1="{sha1}" region="ide:0:hdd" index="0" writable="no"/>"#
     );
     for layout in SetLayout::ALL {
-        let env = Env::new(
-            chdman.clone(),
-            &[
-                (
-                    "blaster",
-                    "",
-                    format!("{}\n{}", rom("prog.u1", b"program"), disk("blaster", &sha1)),
-                ),
-                (
-                    "blasterj",
-                    r#"cloneof="blaster" romof="blaster""#,
-                    format!("{}\n{shared}", rom("progj.u1", b"program j")),
-                ),
-            ],
-        );
+        let env = Env::new(&[
+            (
+                "blaster",
+                "",
+                format!("{}\n{}", rom("prog.u1", b"program"), disk("blaster", &sha1)),
+            ),
+            (
+                "blasterj",
+                r#"cloneof="blaster" romof="blaster""#,
+                format!("{}\n{shared}", rom("progj.u1", b"program j")),
+            ),
+        ]);
         // Its ROMs are loose, so a repair writes each Game's ZIP as the Set Layout gives it.
         write_file(&env.set().join("prog.u1"), b"program");
         write_file(&env.set().join("progj.u1"), b"program j");
@@ -566,17 +511,12 @@ fn a_family_repacked_into_any_set_layout_leaves_its_disk_in_its_parents_folder()
 
 #[test]
 fn a_game_whose_disk_no_ingest_folder_holds_is_left_incomplete_naming_the_disk() {
-    // No CHD is made or read, so chdman need not be there.
-    let scratch = tempfile::tempdir().unwrap();
     let rom = format!(
         r#"    <rom name="prog.u1" size="7" crc="{:08x}"/>"#,
         crc32fast::hash(b"program")
     );
     let sha1 = "0123456789abcdef0123456789abcdef01234567";
-    let env = Env::new(
-        scratch.path().join("no-chdman"),
-        &[("blaster", "", format!("{rom}\n{}", disk("blaster", sha1)))],
-    );
+    let env = Env::new(&[("blaster", "", format!("{rom}\n{}", disk("blaster", sha1)))]);
     write_zip(&env.set().join("blaster.zip"), &[("prog.u1", b"program")]);
     let report = env.audit(AuditEvidence::Full);
     assert_eq!(status(&report, "blaster"), GameStatus::Incomplete);
@@ -603,10 +543,13 @@ fn a_game_whose_disk_no_ingest_folder_holds_is_left_incomplete_naming_the_disk()
 
 #[test]
 fn a_disk_filed_from_an_ingest_folder_replaces_an_older_chd_which_is_kept_aside() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("blaster/blaster.chd"), 1, &[]);
-    let env = Env::new(chdman, &[("blaster", "", disk("blaster", &sha1))]);
+    let sha1 = make_chd(
+        &scratch.path().join("blaster/blaster.chd"),
+        1,
+        Stored::Compressed,
+    );
+    let env = Env::new(&[("blaster", "", disk("blaster", &sha1))]);
     copy_dir(
         &scratch.path().join("blaster"),
         &env.ingest_dir().join("blaster"),
@@ -645,17 +588,17 @@ fn a_disk_filed_from_an_ingest_folder_replaces_an_older_chd_which_is_kept_aside(
 
 #[test]
 fn a_games_zip_of_its_roms_and_a_folder_of_its_disk_fill_it_together() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("chds/blaster.chd"), 1, &[]);
+    let sha1 = make_chd(
+        &scratch.path().join("chds/blaster.chd"),
+        1,
+        Stored::Compressed,
+    );
     let rom = format!(
         r#"    <rom name="prog.u1" size="7" crc="{:08x}"/>"#,
         crc32fast::hash(b"program")
     );
-    let env = Env::new(
-        chdman,
-        &[("blaster", "", format!("{rom}\n{}", disk("blaster", &sha1)))],
-    );
+    let env = Env::new(&[("blaster", "", format!("{rom}\n{}", disk("blaster", &sha1)))]);
     // The ZIP holds every ROM the Game needs but its Disk, which is a CHD of its own.
     write_zip(
         &env.ingest_dir().join("blaster.zip"),
@@ -726,29 +669,26 @@ fn named_rom(name: &str) -> String {
 /// A store whose Games `blasterj` and `blasteru`, Incomplete, of one family with `blaster` as `kin` says, each list a
 /// Disk of one SHA-1 that `blaster` lists none of, under names of their own, `discj` and `discu`, both missing, and
 /// whose Ingest Folder holds one CHD of it, `blaster/disc.chd`: one item that fills both.
-fn two_disks_of_one_chd(chdman: PathBuf, kin: Kin) -> Env {
+fn two_disks_of_one_chd(kin: Kin) -> Env {
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("chds/disc.chd"), 1, &[]);
+    let sha1 = make_chd(&scratch.path().join("chds/disc.chd"), 1, Stored::Compressed);
     let (parent, child) = match kin {
         Kin::Clones => ("", r#"cloneof="blaster" romof="blaster""#),
         Kin::Bios => (r#"isbios="yes""#, r#"romof="blaster""#),
     };
-    let env = Env::new(
-        chdman,
-        &[
-            ("blaster", parent, named_rom("prog.u1")),
-            (
-                "blasterj",
-                child,
-                format!("{}\n{}", named_rom("progj.u1"), disk("discj", &sha1)),
-            ),
-            (
-                "blasteru",
-                child,
-                format!("{}\n{}", named_rom("progu.u1"), disk("discu", &sha1)),
-            ),
-        ],
-    );
+    let env = Env::new(&[
+        ("blaster", parent, named_rom("prog.u1")),
+        (
+            "blasterj",
+            child,
+            format!("{}\n{}", named_rom("progj.u1"), disk("discj", &sha1)),
+        ),
+        (
+            "blasteru",
+            child,
+            format!("{}\n{}", named_rom("progu.u1"), disk("discu", &sha1)),
+        ),
+    ]);
     write_zip(&env.set().join("blaster.zip"), &[("prog.u1", b"prog.u1")]);
     for (game, rom) in [("blasterj", "progj.u1"), ("blasteru", "progu.u1")] {
         // A non-merged ZIP holds its BIOS's ROMs too.
@@ -821,8 +761,7 @@ fn assert_fills(env: &Env, plan: &RepairPlan, keys: &[&str]) {
 #[test]
 fn one_ingest_item_holding_two_missing_disks_of_a_family_fills_both_in_one_repair() {
     for kin in [Kin::Clones, Kin::Bios] {
-        let Some(chdman) = chdman() else { return };
-        let env = two_disks_of_one_chd(chdman, kin);
+        let env = two_disks_of_one_chd(kin);
         let (j, u) = (
             kin.target("blasterj", "discj"),
             kin.target("blasteru", "discu"),
@@ -854,8 +793,7 @@ fn leaving_one_disk_an_ingest_item_fills_copies_it_into_the_other_and_keeps_it_f
         ("blasterj", "discj", "blasteru", "discu"),
         ("blasteru", "discu", "blasterj", "discj"),
     ] {
-        let Some(chdman) = chdman() else { return };
-        let env = two_disks_of_one_chd(chdman, Kin::Bios);
+        let env = two_disks_of_one_chd(Kin::Bios);
         let left = Kin::Bios.target(left_game, left_disk);
         let filled = Kin::Bios.target(other_game, other_disk);
 
@@ -888,8 +826,7 @@ fn leaving_one_disk_an_ingest_item_fills_copies_it_into_the_other_and_keeps_it_f
 #[test]
 fn a_disk_whose_copy_fails_leaves_the_item_for_the_next_repair_while_the_other_is_filled() {
     for kin in [Kin::Clones, Kin::Bios] {
-        let Some(chdman) = chdman() else { return };
-        let env = two_disks_of_one_chd(chdman, kin);
+        let env = two_disks_of_one_chd(kin);
         let (j, u) = (
             kin.target("blasterj", "discj"),
             kin.target("blasteru", "discu"),
@@ -956,22 +893,18 @@ fn a_disk_whose_copy_fails_leaves_the_item_for_the_next_repair_while_the_other_i
 
 #[test]
 fn one_ingest_item_fills_two_disks_of_one_sha1_a_game_lists_under_two_names() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("chds/disc.chd"), 1, &[]);
-    let env = Env::new(
-        chdman,
-        &[(
-            "blaster",
-            "",
-            format!(
-                "{}\n{}\n{}",
-                named_rom("prog.u1"),
-                disk("disc1", &sha1),
-                disk("disc2", &sha1)
-            ),
-        )],
-    );
+    let sha1 = make_chd(&scratch.path().join("chds/disc.chd"), 1, Stored::Compressed);
+    let env = Env::new(&[(
+        "blaster",
+        "",
+        format!(
+            "{}\n{}\n{}",
+            named_rom("prog.u1"),
+            disk("disc1", &sha1),
+            disk("disc2", &sha1)
+        ),
+    )]);
     write_zip(&env.set().join("blaster.zip"), &[("prog.u1", b"prog.u1")]);
     copy_dir(
         &scratch.path().join("chds"),
@@ -995,17 +928,13 @@ fn one_ingest_item_fills_two_disks_of_one_sha1_a_game_lists_under_two_names() {
 
 #[test]
 fn a_disk_whose_chd_is_only_in_a_zip_in_an_ingest_folder_says_to_extract_it() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("disc.chd"), 1, &[]);
-    let env = Env::new(
-        chdman,
-        &[(
-            "blaster",
-            "",
-            format!("{}\n{}", named_rom("prog.u1"), disk("disc", &sha1)),
-        )],
-    );
+    let sha1 = make_chd(&scratch.path().join("disc.chd"), 1, Stored::Compressed);
+    let env = Env::new(&[(
+        "blaster",
+        "",
+        format!("{}\n{}", named_rom("prog.u1"), disk("disc", &sha1)),
+    )]);
     write_zip(&env.set().join("blaster.zip"), &[("prog.u1", b"prog.u1")]);
     let chd = std::fs::read(scratch.path().join("disc.chd")).unwrap();
     write_zip(&env.ingest_dir().join("blaster.zip"), &[("disc.chd", &chd)]);
@@ -1033,23 +962,27 @@ fn a_disk_whose_chd_is_only_in_a_zip_in_an_ingest_folder_says_to_extract_it() {
 
 #[test]
 fn a_folder_of_a_games_two_chds_fills_both_its_disks() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let one = make_chd(&chdman, &scratch.path().join("chds/disc1.chd"), 1, &[]);
-    let two = make_chd(&chdman, &scratch.path().join("chds/disc2.chd"), 2, &[]);
-    let env = Env::new(
-        chdman,
-        &[(
-            "blaster",
-            "",
-            format!(
-                "{}\n{}\n{}",
-                named_rom("prog.u1"),
-                disk("disc1", &one),
-                disk("disc2", &two)
-            ),
-        )],
+    let one = make_chd(
+        &scratch.path().join("chds/disc1.chd"),
+        1,
+        Stored::Compressed,
     );
+    let two = make_chd(
+        &scratch.path().join("chds/disc2.chd"),
+        2,
+        Stored::Compressed,
+    );
+    let env = Env::new(&[(
+        "blaster",
+        "",
+        format!(
+            "{}\n{}\n{}",
+            named_rom("prog.u1"),
+            disk("disc1", &one),
+            disk("disc2", &two)
+        ),
+    )]);
     write_zip(&env.set().join("blaster.zip"), &[("prog.u1", b"prog.u1")]);
     copy_dir(
         &scratch.path().join("chds"),
@@ -1070,38 +1003,24 @@ fn a_folder_of_a_games_two_chds_fills_both_its_disks() {
     assert_eq!(status(&after, "blaster"), GameStatus::Complete);
 }
 
-/// A chdman that, run, leaves `ran` beside itself and fails: in `dir`, made there.
-fn tattling_chdman(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let path = dir.join("chdman");
-    std::fs::write(
-        &path,
-        "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
-}
-
 #[test]
-fn an_audit_and_a_scan_of_disks_start_no_chdman_and_take_no_archive_gate_permit() {
-    let Some(chdman) = chdman() else { return };
+fn an_audit_and_a_scan_of_disks_take_no_archive_gate_permit() {
     let scratch = tempfile::tempdir().unwrap();
     let held = scratch.path().join("held");
-    let sha1 = make_chd(&chdman, &held.join("blaster.chd"), 1, &[]);
-    let clone_sha1 = make_chd(&chdman, &scratch.path().join("in/blasterj.chd"), 2, &[]);
-    let fake = tempfile::tempdir().unwrap();
-    let env = Env::new(
-        tattling_chdman(fake.path()),
-        &[
-            ("blaster", "", disk("blaster", &sha1)),
-            (
-                "blasterj",
-                r#"cloneof="blaster" romof="blaster""#,
-                disk("blasterj", &clone_sha1),
-            ),
-        ],
+    let sha1 = make_chd(&held.join("blaster.chd"), 1, Stored::Compressed);
+    let clone_sha1 = make_chd(
+        &scratch.path().join("in/blasterj.chd"),
+        2,
+        Stored::Compressed,
     );
+    let env = Env::new(&[
+        ("blaster", "", disk("blaster", &sha1)),
+        (
+            "blasterj",
+            r#"cloneof="blaster" romof="blaster""#,
+            disk("blasterj", &clone_sha1),
+        ),
+    ]);
     copy_dir(&held, &env.set().join("blaster"));
     copy_dir(
         &scratch.path().join("in"),
@@ -1120,16 +1039,18 @@ fn an_audit_and_a_scan_of_disks_start_no_chdman_and_take_no_archive_gate_permit(
     }
     let item = env.item("blasterj/blasterj.chd");
     assert_eq!(item.state, ItemState::Assessed, "{item:#?}");
-    assert!(!fake.path().join("ran").exists(), "chdman ran for a disk");
     assert_eq!(gate.most_at_once(), 0, "a disk's read took a gate permit");
 }
 
 #[test]
 fn a_damaged_disk_put_right_is_read_again_by_the_next_incremental_audit() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("blaster/blaster.chd"), 1, &[]);
-    let env = Env::new(chdman, &[("blaster", "", disk("blaster", &sha1))]);
+    let sha1 = make_chd(
+        &scratch.path().join("blaster/blaster.chd"),
+        1,
+        Stored::Compressed,
+    );
+    let env = Env::new(&[("blaster", "", disk("blaster", &sha1))]);
     copy_dir(&scratch.path().join("blaster"), &env.set().join("blaster"));
     // Damaged, it is refuted; put right, it is read again, never taken from the earlier read.
     let good = std::fs::read(env.set().join("blaster/blaster.chd")).unwrap();
@@ -1172,11 +1093,7 @@ fn v4_chd() -> (Vec<u8>, String) {
 #[test]
 fn a_version_4_chd_an_earlier_release_refused_in_an_ingest_folder_is_read_again_as_a_disk() {
     let (bytes, sha1) = v4_chd();
-    let scratch = tempfile::tempdir().unwrap();
-    let env = Env::new(
-        scratch.path().join("no-chdman"),
-        &[("blaster", "", disk("blaster", &sha1))],
-    );
+    let env = Env::new(&[("blaster", "", disk("blaster", &sha1))]);
     write_file(&env.ingest_dir().join("blaster/blaster.chd"), &bytes);
     env.audit(AuditEvidence::Full);
     env.scan();
@@ -1211,11 +1128,7 @@ fn a_version_4_chd_an_earlier_release_refused_in_an_ingest_folder_is_read_again_
 #[test]
 fn a_version_4_disk_an_earlier_release_found_unmatched_is_proven_by_the_next_incremental_audit() {
     let (bytes, sha1) = v4_chd();
-    let scratch = tempfile::tempdir().unwrap();
-    let env = Env::new(
-        scratch.path().join("no-chdman"),
-        &[("blaster", "", disk("blaster", &sha1))],
-    );
+    let env = Env::new(&[("blaster", "", disk("blaster", &sha1))]);
     write_file(&env.set().join("blaster/blaster.chd"), &bytes);
     env.audit(AuditEvidence::Full);
     // As a release before version 4 CHDs were disks left it: no read of it kept, only its stamp, as unreadable.
@@ -1255,31 +1168,26 @@ fn copy_dir(from: &Path, to: &Path) {
 
 #[test]
 fn a_stored_audit_keeps_which_chd_counts_for_each_disk_and_a_delta_chds_parent() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
     let parent = scratch.path().join("blaster.chd");
-    let parent_sha1 = make_chd(&chdman, &parent, 1, &[]);
+    let parent_sha1 = make_chd(&parent, 1, Stored::Compressed);
     let delta_sha1 = make_chd(
-        &chdman,
         &scratch.path().join("blasterj.chd"),
         2,
-        &["-op".as_ref(), parent.as_os_str()],
+        Stored::Delta(&parent),
     );
-    let env = Env::new(
-        chdman,
-        &[
-            ("blaster", "", disk("blaster", &parent_sha1)),
-            (
-                "blasterj",
-                r#"cloneof="blaster" romof="blaster""#,
-                format!(
-                    "{}\n{}",
-                    disk("blasterj", &delta_sha1),
-                    disk("blasterj-alt", &parent_sha1)
-                ),
+    let env = Env::new(&[
+        ("blaster", "", disk("blaster", &parent_sha1)),
+        (
+            "blasterj",
+            r#"cloneof="blaster" romof="blaster""#,
+            format!(
+                "{}\n{}",
+                disk("blasterj", &delta_sha1),
+                disk("blasterj-alt", &parent_sha1)
             ),
-        ],
-    );
+        ),
+    ]);
     std::fs::create_dir_all(env.set().join("blaster")).unwrap();
     for chd in ["blaster.chd", "blasterj.chd"] {
         std::fs::copy(
@@ -1312,11 +1220,11 @@ fn a_stored_audit_keeps_which_chd_counts_for_each_disk_and_a_delta_chds_parent()
 
 /// A store whose Ingest Folder `in` had the disk `blaster/blaster.chd` discarded, with an empty `blaster` folder left
 /// behind; with the restore of its kept file to plan.
-fn discarded_disk(chdman: PathBuf) -> (Env, stage_select_api::build::PlanKeptRestore, PathBuf) {
+fn discarded_disk() -> (Env, stage_select_api::build::PlanKeptRestore, PathBuf) {
     use stage_select_api::ingest::{IngestAction, PlanIngest};
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("blaster.chd"), 1, &[]);
-    let env = Env::new(chdman, &[("blaster", "", disk("blaster", &sha1))]);
+    let sha1 = make_chd(&scratch.path().join("blaster.chd"), 1, Stored::Compressed);
+    let env = Env::new(&[("blaster", "", disk("blaster", &sha1))]);
     let family = env.ingest_dir().join("blaster");
     std::fs::create_dir_all(&family).unwrap();
     std::fs::copy(
@@ -1363,8 +1271,7 @@ fn approve_restore(
 
 #[test]
 fn a_discarded_disk_goes_back_into_its_family_folder_made_again_unless_a_file_blocks_it() {
-    let Some(chdman) = chdman() else { return };
-    let (env, restoring, family) = discarded_disk(chdman);
+    let (env, restoring, family) = discarded_disk();
     let _ = std::fs::remove_dir(&family);
     std::fs::write(&family, b"in the way").unwrap();
 
@@ -1425,8 +1332,7 @@ fn a_discarded_disk_goes_back_into_its_family_folder_made_again_unless_a_file_bl
 
 #[test]
 fn a_disk_isnt_restored_into_a_folder_a_scan_would_skip_for_its_other_files() {
-    let Some(chdman) = chdman() else { return };
-    let (env, restoring, family) = discarded_disk(chdman);
+    let (env, restoring, family) = discarded_disk();
     std::fs::write(family.join("README.txt"), b"notes").unwrap();
 
     let refused = env
@@ -1477,17 +1383,13 @@ fn a_disk_isnt_restored_into_a_folder_a_scan_would_skip_for_its_other_files() {
 /// only copy of the other Game's Disk, where it is, read in full or by a quick inventory.
 #[test]
 fn a_chd_in_another_games_folder_is_never_set_aside_as_a_spare() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let blaster = make_chd(&chdman, &scratch.path().join("blaster.chd"), 1, &[]);
-    let rival = make_chd(&chdman, &scratch.path().join("rival.chd"), 2, &[]);
-    let env = Env::new(
-        chdman,
-        &[
-            ("blaster", "", disk("blaster", &blaster)),
-            ("rival", "", disk("rival", &rival)),
-        ],
-    );
+    let blaster = make_chd(&scratch.path().join("blaster.chd"), 1, Stored::Compressed);
+    let rival = make_chd(&scratch.path().join("rival.chd"), 2, Stored::Compressed);
+    let env = Env::new(&[
+        ("blaster", "", disk("blaster", &blaster)),
+        ("rival", "", disk("rival", &rival)),
+    ]);
     std::fs::create_dir_all(env.set().join("blaster")).unwrap();
     for name in ["blaster", "rival"] {
         std::fs::copy(
@@ -1537,17 +1439,13 @@ fn a_chd_in_another_games_folder_is_never_set_aside_as_a_spare() {
 /// its file where it is, rather than taking an empty list of what it holds for one other files cover.
 #[test]
 fn a_file_whose_entry_lists_nothing_and_whose_read_is_gone_is_never_set_aside_as_a_spare() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let blaster = make_chd(&chdman, &scratch.path().join("blaster.chd"), 1, &[]);
-    let rival = make_chd(&chdman, &scratch.path().join("rival.chd"), 2, &[]);
-    let env = Env::new(
-        chdman,
-        &[
-            ("blaster", "", disk("blaster", &blaster)),
-            ("rival", "", disk("rival", &rival)),
-        ],
-    );
+    let blaster = make_chd(&scratch.path().join("blaster.chd"), 1, Stored::Compressed);
+    let rival = make_chd(&scratch.path().join("rival.chd"), 2, Stored::Compressed);
+    let env = Env::new(&[
+        ("blaster", "", disk("blaster", &blaster)),
+        ("rival", "", disk("rival", &rival)),
+    ]);
     std::fs::create_dir_all(env.set().join("blaster")).unwrap();
     for name in ["blaster", "rival"] {
         std::fs::copy(

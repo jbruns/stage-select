@@ -22,6 +22,7 @@ pub mod cd;
 mod codecs;
 mod crc16;
 mod header;
+pub mod make;
 mod map;
 mod walk;
 

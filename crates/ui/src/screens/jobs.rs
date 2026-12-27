@@ -592,12 +592,6 @@ fn throughput_facts(live: Live, row: LiveJob) -> impl IntoView {
                             <dd>{workers_fact(&load)}</dd>
                         }
                     })}
-                    {load.filter(|l| l.chdman).map(|_| {
-                        view! {
-                            <dt>"chdman"</dt>
-                            <dd>"chdman isn't byte-capped"</dd>
-                        }
-                    })}
                 }
                 .into_any()
             })
