@@ -2598,7 +2598,10 @@ the token is refused or the Service cannot be reached.
 `ghcr.io/jbruns/stage-select` is a static binary, the workbench's bundle (at `/ui`), the pinned clone lists and
 metadata selection reads (at `/opt/clone-lists`), the pinned curated list arcade selection reads (at
 `/opt/curated-list`) on
-`gcr.io/distroless/cc-debian12:nonroot`, for linux/amd64. The licence texts the About page shows are at
+`gcr.io/distroless/static-debian12:nonroot`, for linux/amd64. It holds no C library and no shared library: the binary
+needs none. Over HTTPS, the service trusts the public certificate authorities built into it (Mozilla's list), never a
+CA bundle in the image or one you mount: a DAT provider, RomM or webhook receiver whose certificate your own CA signed
+is refused. The licence texts the About page shows are at
 `/ui/licences`: Stage Select's, that of the project selection is derived from, the clone lists and metadata's, the
 curated list's, chd-rs's, whose writer and codecs make and read CHDs, and the Lucide icons'; the fonts' are beside them in `/ui/fonts`. It runs `serve` on `0.0.0.0:8080` as the nonroot user, with the store at the volume
 `/store`, and serves the workbench at `/`. It needs nothing else writable but your writable roots, not even `/tmp`, so you can

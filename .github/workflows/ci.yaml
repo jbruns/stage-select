@@ -154,6 +154,92 @@ jobs:
             echo "the image names a chdman" >&2
             exit 1
           fi
+      # The image is the Service's static binary on distroless static: the binary asks for no dynamic loader and names
+      # no library to load, and the image holds no C library, nor any other shared object.
+      - name: static smoke test
+        run: |
+          id="$(docker create stage-select:ci)"
+          docker cp "$id:/stage-select" "$RUNNER_TEMP/stage-select"
+          docker export "$id" | tar -t > "$RUNNER_TEMP/image-files.txt"
+          docker rm "$id"
+          readelf -lW "$RUNNER_TEMP/stage-select" > "$RUNNER_TEMP/program-headers.txt"
+          readelf -dW "$RUNNER_TEMP/stage-select" > "$RUNNER_TEMP/dynamic-section.txt"
+          grep -q LOAD "$RUNNER_TEMP/program-headers.txt"
+          if grep -w INTERP "$RUNNER_TEMP/program-headers.txt"; then
+            echo "the Service binary asks for a dynamic loader" >&2
+            exit 1
+          fi
+          if grep -w NEEDED "$RUNNER_TEMP/dynamic-section.txt"; then
+            echo "the Service binary needs a shared library" >&2
+            exit 1
+          fi
+          grep -qx 'stage-select' "$RUNNER_TEMP/image-files.txt"
+          if grep -E '\.so(\.[0-9]+)*$|(^|/)ld-(linux|musl)' "$RUNNER_TEMP/image-files.txt"; then
+            echo "the image holds a shared library" >&2
+            exit 1
+          fi
+          if grep -E '^var/lib/dpkg/status\.d/(libc6|libgcc|libssl|libstdc|libgomp|libc-)' \
+            "$RUNNER_TEMP/image-files.txt"; then
+            echo "the image's base ships a C library" >&2
+            exit 1
+          fi
+      # Fetching DATs over HTTPS verifies each server's certificate against the Mozilla roots compiled into the
+      # Service (webpki-roots), never the CA bundle the base image ships. RomM's connection test sends its request
+      # through the same HTTP client, so it shows from inside the image that a certificate chained to a public root is
+      # accepted (api.github.com, where MAME DATs come from: this step needs the network), that a certificate from a CA
+      # the Service doesn't know is refused, with TLS's unknown CA alert, while the same server over plain HTTP
+      # answers, and that both still hold when that CA is the only one in the image's CA bundle and SSL_CERT_FILE
+      # names it.
+      - name: TLS smoke test
+        run: |
+          cd "$RUNNER_TEMP"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=smoke test CA' -keyout ca.key -out ca.crt \
+            -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign
+          openssl req -newkey rsa:2048 -nodes -subj '/CN=tls.test' -keyout tls.key -out tls.csr
+          printf 'subjectAltName=DNS:tls.test\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n' > tls.ext
+          openssl x509 -req -in tls.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 1 -extfile tls.ext -out tls.crt
+          chmod 644 ca.crt
+          trap 'kill $(jobs -p)' EXIT
+          openssl s_server -accept 8443 -cert tls.crt -key tls.key -www >> s_server.log 2>&1 &
+          mkdir plain && python3 -m http.server 8081 --directory plain &
+          for _ in $(seq 10); do
+            curl -fsS --cacert ca.crt --resolve tls.test:8443:127.0.0.1 -o /dev/null https://tls.test:8443/ && break
+            sleep 1
+          done
+          # The test server's chain verifies against its CA, so the Service's refusal below is about trust alone.
+          curl -fsS --cacert ca.crt --resolve tls.test:8443:127.0.0.1 -o /dev/null https://tls.test:8443/
+          token="$(cat token)"
+          romm_test() {
+            curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+              -d "{\"base_url\": \"$2\", \"token\": \"clear\"}" "localhost:$1/api/v1/romm/test" | jq -r .failure
+          }
+          port=8090
+          for bundle in image test-ca; do
+            mount=()
+            if [ "$bundle" = test-ca ]; then
+              mount=(-v "$RUNNER_TEMP/ca.crt:/etc/ssl/certs/ca-certificates.crt:ro"
+                -e SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt -e SSL_CERT_DIR=/etc/ssl/certs)
+            fi
+            docker run --detach --name "tls-$bundle" --read-only --cap-drop ALL -p "$port:8080" \
+              --add-host tls.test:host-gateway -v "tls-$bundle-store:/store" \
+              -v "$RUNNER_TEMP/token:/run/operator-token:ro" -e STAGE_SELECT_OPERATOR_TOKEN_FILE=/run/operator-token \
+              "${mount[@]}" stage-select:ci
+            for _ in $(seq 30); do curl -fsS "localhost:$port/api/v1/health" > /dev/null && break; sleep 1; done
+            public="$(romm_test "$port" https://api.github.com)"
+            : > s_server.log
+            untrusted="$(romm_test "$port" https://tls.test:8443)"
+            plain="$(romm_test "$port" http://tls.test:8081)"
+            printf '%s bundle\n  public: %s\n  untrusted: %s\n  plain: %s\n' \
+              "$bundle" "$public" "$untrusted" "$plain"
+            # An answer was read, whatever it said, so the certificate was accepted.
+            [[ -n "$public" && "$public" != "RomM can't be reached"* ]]
+            [[ "$untrusted" == "RomM can't be reached: "* ]]
+            # The Service ended the handshake with TLS's unknown CA alert: it refused the chain, not the connection.
+            grep -qi 'unknown ca' s_server.log
+            [[ "$plain" == "RomM answered HTTP 404 to /api/heartbeat." ]]
+            docker rm -f "tls-$bundle"
+            port=$((port + 1))
+          done
       - if: always()
         run: docker logs service
 
