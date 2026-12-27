@@ -163,7 +163,7 @@ impl<'a> Line<'a> {
     /// outside single quotes, or a single quote outside double quotes, opens or closes a quote and is dropped; a quote
     /// never closed takes the rest of the line, its line feed too.
     fn word(&mut self) -> String {
-        self.at += self.rest_from(self.at);
+        self.at += self.spaces_at(self.at);
         let (mut single, mut double) = (false, false);
         let mut word = Vec::new();
         while let Some(&b) = self.bytes.get(self.at) {
@@ -179,8 +179,8 @@ impl<'a> Line<'a> {
         String::from_utf8(word).expect("a word of UTF-8 text is UTF-8")
     }
 
-    /// The spaces at `at`, in bytes.
-    fn rest_from(&self, at: usize) -> usize {
+    /// How many bytes of spaces run from `at`.
+    fn spaces_at(&self, at: usize) -> usize {
         self.bytes[at.min(self.bytes.len())..]
             .iter()
             .take_while(|b| is_space(**b))
@@ -189,7 +189,7 @@ impl<'a> Line<'a> {
 
     /// The line past the next spaces, as chdman reads a remark's words: from the line itself, not its words.
     fn rest(&self) -> &'a [u8] {
-        &self.bytes[(self.at + self.rest_from(self.at)).min(self.bytes.len())..]
+        &self.bytes[(self.at + self.spaces_at(self.at)).min(self.bytes.len())..]
     }
 }
 
@@ -266,12 +266,13 @@ impl Sheet {
             };
             // chdman reads the words it needs of a line and passes over any after them: words it never reads might
             // mean something it doesn't make.
+            let more = || {
+                format!("its cue sheet has more than chdman reads on a {command} line: {line_text}")
+            };
             let ended = |line: &Line| -> Result<(), String> {
                 match line.rest().is_empty() {
                     true => Ok(()),
-                    false => Err(format!(
-                        "its cue sheet has more than chdman reads on a {command} line: {line_text}"
-                    )),
+                    false => Err(more()),
                 }
             };
             // chdman reads its commands, file types and track types in upper case alone, and passes over any other
@@ -399,9 +400,7 @@ impl Sheet {
                         ));
                     }
                     if !sub.is_empty() {
-                        return Err(format!(
-                            "its cue sheet has more than chdman reads on a TRACK line: {line_text}"
-                        ));
+                        return Err(more());
                     }
                     given.push(Given {
                         number,

@@ -6,8 +6,9 @@
 //! Each case exercises a part of the layout the maker ports from chdman: an audio track's pregap held in its file, a
 //! PREGAP and a POSTGAP line, an INDEX 01 past the start of its file with no INDEX 00, a later index, a CD-Extra's
 //! sessions, Mode 2 sectors under each name a cue sheet gives them, a GD-ROM's pregaps moved back and its
-//! single-density area padded, and a DVD whose last hunk is half full. Respelt cue sheets pin the words chdman reads:
-//! quotes, spaces and line ends it reads alike, and remarks it takes for a GD-ROM's, or doesn't, by how they are spelt. Track lengths are odd, never a multiple of the
+//! single-density area padded, and a DVD whose last hunk is half full. Respelt cue sheets pin the words chdman
+//! reads: quotes, spaces and line ends it reads alike, and remarks it takes for a GD-ROM's, or doesn't, by how they
+//! are spelt. Track lengths are odd, never a multiple of the
 //! four frames chdman pads each track to.
 
 use std::fs::File;
@@ -112,6 +113,23 @@ fn cases() -> Vec<Case> {
                     ..track("MODE2/2352", Mode2, 301)
                 },
             ],
+        ),
+        // The same, its session remarks quoted: chdman reads each from the line past its first word.
+        Case::Spelt(
+            "extraquoted",
+            vec![
+                Track {
+                    ahead: "\"REM\" SESSION 01\n",
+                    ..track("AUDIO", Audio, 201)
+                },
+                track("AUDIO", Audio, 153).pregap(150),
+                Track {
+                    ahead: "'REM' LEAD-OUT 01:30:00\n\"REM\"\tSESSION 02\n\"REM\" LEAD-IN 01:00:00\n\
+                            \"REM\" PREGAP 00:02:00\n",
+                    ..track("MODE2/2352", Mode2, 301)
+                },
+            ],
+            str::to_owned,
         ),
         // Mode 2 under each name: a PlayStation's, a CD-i's, and the names chdman's own cue sheets use; and a Mode 1
         // track after it whose file holds its pregap.
