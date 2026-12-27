@@ -164,7 +164,10 @@ jobs:
           docker rm "$id"
           readelf -lW "$RUNNER_TEMP/stage-select" > "$RUNNER_TEMP/program-headers.txt"
           readelf -dW "$RUNNER_TEMP/stage-select" > "$RUNNER_TEMP/dynamic-section.txt"
-          grep -q LOAD "$RUNNER_TEMP/program-headers.txt"
+          if ! grep -qw LOAD "$RUNNER_TEMP/program-headers.txt"; then
+            echo "readelf read no program headers from the Service binary" >&2
+            exit 1
+          fi
           if grep -w INTERP "$RUNNER_TEMP/program-headers.txt"; then
             echo "the Service binary asks for a dynamic loader" >&2
             exit 1
@@ -173,7 +176,10 @@ jobs:
             echo "the Service binary needs a shared library" >&2
             exit 1
           fi
-          grep -qx 'stage-select' "$RUNNER_TEMP/image-files.txt"
+          if ! grep -qx 'stage-select' "$RUNNER_TEMP/image-files.txt"; then
+            echo "the image's file list holds no Service binary" >&2
+            exit 1
+          fi
           if grep -E '\.so(\.[0-9]+)*$|(^|/)ld-(linux|musl)' "$RUNNER_TEMP/image-files.txt"; then
             echo "the image holds a shared library" >&2
             exit 1
@@ -201,13 +207,14 @@ jobs:
           chmod 644 ca.crt
           trap 'kill $(jobs -p)' EXIT
           openssl s_server -accept 8443 -cert tls.crt -key tls.key -www >> s_server.log 2>&1 &
-          mkdir plain && python3 -m http.server 8081 --directory plain &
-          for _ in $(seq 10); do
-            curl -fsS --cacert ca.crt --resolve tls.test:8443:127.0.0.1 -o /dev/null https://tls.test:8443/ && break
-            sleep 1
-          done
+          mkdir plain
+          python3 -m http.server 8081 --directory plain &
+          tls_up() { curl -fsS --cacert ca.crt --resolve tls.test:8443:127.0.0.1 -o /dev/null https://tls.test:8443/; }
+          plain_up() { test "$(curl -s -o /dev/null -w '%{http_code}' localhost:8081/api/heartbeat)" = 404; }
+          for _ in $(seq 10); do tls_up && plain_up && break; sleep 1; done
           # The test server's chain verifies against its CA, so the Service's refusal below is about trust alone.
-          curl -fsS --cacert ca.crt --resolve tls.test:8443:127.0.0.1 -o /dev/null https://tls.test:8443/
+          tls_up
+          plain_up
           token="$(cat token)"
           romm_test() {
             curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
@@ -225,14 +232,15 @@ jobs:
               -v "$RUNNER_TEMP/token:/run/operator-token:ro" -e STAGE_SELECT_OPERATOR_TOKEN_FILE=/run/operator-token \
               "${mount[@]}" stage-select:ci
             for _ in $(seq 30); do curl -fsS "localhost:$port/api/v1/health" > /dev/null && break; sleep 1; done
+            curl -fsS "localhost:$port/api/v1/health"
             public="$(romm_test "$port" https://api.github.com)"
             : > s_server.log
             untrusted="$(romm_test "$port" https://tls.test:8443)"
             plain="$(romm_test "$port" http://tls.test:8081)"
             printf '%s bundle\n  public: %s\n  untrusted: %s\n  plain: %s\n' \
               "$bundle" "$public" "$untrusted" "$plain"
-            # An answer was read, whatever it said, so the certificate was accepted.
-            [[ -n "$public" && "$public" != "RomM can't be reached"* ]]
+            # GitHub answered over HTTP, whatever it said, so the certificate was accepted.
+            [[ "$public" =~ ^RomM\ (answered\ HTTP\ [0-9]{3}\ to\ /api/heartbeat|refused) ]]
             [[ "$untrusted" == "RomM can't be reached: "* ]]
             # The Service ended the handshake with TLS's unknown CA alert: it refused the chain, not the connection.
             grep -qi 'unknown ca' s_server.log
@@ -241,7 +249,9 @@ jobs:
             port=$((port + 1))
           done
       - if: always()
-        run: docker logs service
+        run: |
+          docker logs service
+          for container in tls-image tls-test-ca; do docker logs "$container" 2>/dev/null || true; done
 
   publish:
     name: publish image
