@@ -528,6 +528,15 @@ impl Sheet {
             let (pregap, pregap_kind, pregap_stored) = match (g.pregap, g.index00) {
                 (Some(_), Some(_)) => unreachable!("refused above"),
                 (Some(pregap), None) => (pregap, Kind::Mode1, false),
+                // Redump's sheets of one file a track start each file at its INDEX 00; a file holding frames before
+                // it is a layout no oracle test makes.
+                (None, Some(index00)) if index00 > 0 => {
+                    return Err(format!(
+                        "its cue sheet's track {} starts its INDEX 00 past the start of its file, a layout Stage \
+                         Select can't yet show it makes as chdman does",
+                        g.number
+                    ));
+                }
                 (None, Some(index00)) if index00 > index01 => {
                     return Err(format!(
                         "its cue sheet's track {} has its INDEX 00 after its INDEX 01",
@@ -619,6 +628,11 @@ fn is_gd_rom(lines: &[&[u8]]) -> bool {
 const SINGLE_DENSITY: &[u8] = b"SINGLE-DENSITY AREA";
 const HIGH_DENSITY: &[u8] = b"HIGH-DENSITY AREA";
 
+/// The pregap, in frames, chdman's `extractcd` gives each GD-ROM track but the first of each density area, and a last
+/// track of data.
+const GD_PREGAP: u32 = 150;
+const GD_LAST_DATA_PREGAP: u32 = 225;
+
 /// A GD-ROM's layout, as chdman's `parse_cue` makes it of Redump's sheet: each track's pregap moves to the end of the
 /// track before, and the last single-density track is padded up to the high-density area, at sector 45,000.
 fn gd_rom(given: &[Given], tracks: &mut [Track]) -> Result<(), String> {
@@ -655,11 +669,11 @@ fn gd_rom(given: &[Given], tracks: &mut [Track]) -> Result<(), String> {
     // has more than one track (else its first track is padded, and it reads another layout): each track but the
     // first of each area starts with a pregap its file holds, of 150 frames, or 225 for a last track of data. A sheet
     // laid out otherwise makes a CHD whose tracks would not come back as the files they were made of.
-    let high = given
+    let first_high = given
         .iter()
         .position(|g| g.high_density)
         .expect("checked above");
-    if high == 1 {
+    if first_high == 1 {
         return Err(
             "its cue sheet's GD-ROM has one track in its single-density area, a layout Stage Select can't yet show \
              it makes as chdman does"
@@ -678,15 +692,15 @@ fn gd_rom(given: &[Given], tracks: &mut [Track]) -> Result<(), String> {
     }
     for k in 1..tracks.len() {
         let last_data = k + 1 == tracks.len() && tracks[k].kind != Kind::Audio;
-        let due = match (k == high, last_data) {
+        let due = match (k == first_high, last_data) {
             (true, _) => 0,
-            (false, true) => 225,
-            (false, false) => 150,
+            (false, true) => GD_LAST_DATA_PREGAP,
+            (false, false) => GD_PREGAP,
         };
         if tracks[k].pregap != due {
             return Err(format!(
-                "its cue sheet's GD-ROM track {} has a pregap of {} frames where chdman gives back {due}, so its \
-                 tracks would not come back as their files",
+                "its cue sheet's GD-ROM track {} has a pregap of {} frames where chdman gives back {due}, a layout \
+                 Stage Select can't yet show it makes as chdman does",
                 k + 1,
                 tracks[k].pregap
             ));
@@ -1343,7 +1357,7 @@ mod tests {
             let refused = gd(tracks).unwrap_err();
             assert!(refused.contains(why), "{refused}");
         };
-        // The reviewer's: track 2 with no pregap.
+        // Track 2 with no pregap, or one of other than two seconds.
         refused(
             &[
                 (SD, "MODE1/2352", NONE),
@@ -1460,6 +1474,11 @@ mod tests {
         assert!(
             refused(&format!("FLAGS DCP\n{}", one("INDEX 01 00:00:00")))
                 .contains("FLAGS before any TRACK")
+        );
+        // A file holding frames before its INDEX 00.
+        assert!(
+            refused(&one("INDEX 00 00:00:01\nINDEX 01 00:00:03"))
+                .contains("INDEX 00 past the start")
         );
         // Session remarks it reads otherwise.
         assert!(refused(&format!("REM SESSION\n{}", one("INDEX 01 00:00:00"))).contains("SESSION"));

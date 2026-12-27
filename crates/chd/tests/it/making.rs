@@ -172,6 +172,40 @@ fn cases() -> Vec<Case> {
         Case::Spelt("gdopen", gd3(), |cue| {
             cue.replace("REM HIGH-DENSITY AREA", "\"REM HIGH-DENSITY AREA")
         }),
+        // A GD-ROM of three single-density tracks, and a high-density area of two data tracks, the last with its
+        // three-second pregap.
+        Case::Cd(
+            "gd6",
+            vec![
+                Track {
+                    ahead: "REM SINGLE-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 300)
+                },
+                track("AUDIO", Audio, 225).pregap(150),
+                track("AUDIO", Audio, 177).pregap(150),
+                Track {
+                    ahead: "REM HIGH-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 601)
+                },
+                track("MODE1/2352", Mode1, 403).pregap(225),
+            ],
+        ),
+        // A GD-ROM whose high-density area ends in audio.
+        Case::Cd(
+            "gd4",
+            vec![
+                Track {
+                    ahead: "REM SINGLE-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 300)
+                },
+                track("AUDIO", Audio, 225).pregap(150),
+                Track {
+                    ahead: "REM HIGH-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 501)
+                },
+                track("AUDIO", Audio, 251).pregap(150),
+            ],
+        ),
         // A GD-ROM whose high-density area is data, audio, and data with a three-second pregap.
         Case::Cd(
             "gd5",

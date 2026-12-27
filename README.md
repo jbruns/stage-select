@@ -1563,8 +1563,8 @@ is the one chdman would make: tracks of `MODE1/2352`, `MODE1_RAW`, `MODE2/2352`,
 each in a `BINARY` file of its own, with their `INDEX`, `PREGAP` and `POSTGAP` lines, CD-Extra sessions, and a GD-ROM's
 single- and high-density areas as Redump writes them. A disc whose cue sheet uses anything else (cooked sectors such
 as `MODE1/2048` or `MODE2/2336`, subchannel data, a `MOTOROLA` or `WAVE` file, several tracks in one file, or a GD-ROM
-with `PREGAP` or `POSTGAP` lines, or with pregaps other than Redump's two seconds, three before a last data track)
-fails its build item, saying what its cue sheet uses and that its CHD can't yet be
+with `PREGAP` or `POSTGAP` lines, with one track in its single-density area, or with a pregap other than Redump's
+before each track but the first of each area: two seconds, or three before a last data track) fails its build item, saying what its cue sheet uses and that its CHD can't yet be
 shown to be chdman's. The discs of one game are put in place together: every disc is made and checked first, and if one
 fails, or you cancel before the last is checked, none is, and the game stays as it was. Once any file is set aside or
 put in place for them, the rest follow, even if you cancel or the service stops. If one disc can't be put in place, its
