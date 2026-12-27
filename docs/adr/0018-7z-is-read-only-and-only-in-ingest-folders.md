@@ -85,3 +85,9 @@ many tracks (measured on #531).
   last move from the archive, at the end of the repair, or by recovery after a kill. The store's tmp then needs room
   for the archive's unpacked size while its moves run.
 - A move recovery resumes, or any move outside a repair, decodes the archive as before.
+
+## Amendment (2026-12-26): chdman leaves the gate (#520)
+
+No chdman runs any more: a Build makes its CHDs in process (ADR 0013's amendment of 2026-12-26), on permits of the hash
+workers rather than the archive gate. The gate is 7z's alone again, and `archive_workers` bounds 7z decodes alone. The
+memory rule's chdman term gives way to a term for making CHDs (`docs/memory.md`).

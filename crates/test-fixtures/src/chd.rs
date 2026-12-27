@@ -1,11 +1,73 @@
 //! CHD writers for the tests of Stage Select's own CHD reader, which chdman, the oracle, checks: a version 4 CHD, which
 //! chdman no longer makes, and a version 5 CHD whose compressed map holds millions of hunks that refer back, which it
-//! would take chdman minutes to make. Each holds only what these tests need; chdman makes every other kind, from the
-//! synthetic hard disk, CD and laserdisc images here.
+//! would take chdman minutes to make. Each holds only what these tests need; in the reader's oracle tests chdman makes
+//! every other kind, from the synthetic hard disk, CD and laserdisc images here. Beside them, [`raw_chd`] writes a raw
+//! CHD with chd-rs's writer for the tests of Disks, which need no chdman, and [`chdman`] finds the oracle.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use sha1::{Digest, Sha1};
+
+/// chdman, the oracle the CHD tests check Stage Select's own CHDs and reader against (ADR 0013): `CHDMAN`, else
+/// `chdman` on the `PATH`. Stage Select itself never runs it. `None` where it is missing, outside CI; in CI, where
+/// `CI` is set, a missing chdman is a failure.
+pub fn chdman() -> Option<PathBuf> {
+    let found = std::env::var_os("CHDMAN")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|dir| dir.join("chdman"))
+                .find(|p| p.is_file())
+        });
+    match found {
+        Some(path) if path.is_file() => Some(path),
+        found if std::env::var_os("CI").is_some() => {
+            panic!("CI runs these tests with chdman: {found:?}")
+        }
+        _ => {
+            eprintln!("skipped: chdman isn't here; set CHDMAN to run this test");
+            None
+        }
+    }
+}
+
+/// How [`raw_chd`] stores its hunks.
+pub enum Stored<'a> {
+    /// Compressed with chdman's default codecs for a raw image: LZMA, Deflate, Huffman and FLAC.
+    Compressed,
+    /// Uncompressed.
+    Uncompressed,
+    /// Compressed, against the CHD at this path as its parent: a delta CHD.
+    Delta(&'a Path),
+}
+
+/// Writes at `path` a raw CHD of `raw`, in hunks of 4096 bytes and units of 512, as `chdman createraw -hs 4096 -us 512`
+/// does, with chd-rs's writer; returns its header's SHA-1, of its data and metadata, as hex.
+pub fn raw_chd(path: &Path, raw: &[u8], stored: Stored<'_>) -> String {
+    use chd::write::{ChdWriteOptions, ChdWriter};
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let out = std::io::BufWriter::new(std::fs::File::create_new(path).unwrap());
+    let mut writer = match stored {
+        Stored::Compressed => ChdWriter::new(out, ChdWriteOptions::raw(512)),
+        Stored::Uncompressed => ChdWriter::new(out, ChdWriteOptions::new(4096, 512)),
+        Stored::Delta(parent) => {
+            let file = std::io::BufReader::new(std::fs::File::open(parent).unwrap());
+            let mut parent = chd::Chd::open(file, None).unwrap();
+            ChdWriter::with_parent(out, ChdWriteOptions::raw(512), &mut parent)
+        }
+    }
+    .unwrap();
+    std::io::Write::write_all(&mut writer, raw).unwrap();
+    let mut out = writer.finish().unwrap();
+    std::io::Write::flush(&mut out).unwrap();
+    out.get_ref().sync_all().unwrap();
+    stage_select_engine::chd::header(&std::fs::File::open(path).unwrap())
+        .unwrap()
+        .sha1
+}
 
 /// The tag of a hard disk's geometry metadata, which the overall SHA-1 covers.
 const GDDD: &[u8; 4] = b"GDDD";

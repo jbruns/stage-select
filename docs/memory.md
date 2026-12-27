@@ -212,8 +212,8 @@ code and neither yet reproduced end to end:
 - **One `chdman verify` ran for each reader.** On 0.18.0 an incremental or full Audit proved each CHD with chdman, as
   a child process of the reader that reached it, so up to 48 ran at once. `memory.peak` and `memory.stat` count the whole
   container, child processes included. This killed the incremental Audit within 20 seconds. A quick Audit runs no
-  chdman. Since #501 every chdman run takes a permit of the archive gate, so at most `archive_workers` run at once:
-  see "7z and chdman: the archive gate" below.
+  chdman. Since #501 every chdman run took a permit of the archive gate, so at most `archive_workers` ran at once;
+  since #520 no chdman runs at all: see "Making a CHD" below.
 
 `chdman verify` alone, from the same image, in a container of its own on the Host with 2 CPUs:
 
@@ -406,7 +406,7 @@ above, with nothing else running. #490 is met when the highest anonymous memory 
 | Plan a Build of 754 Games                       |      |               |                   |
 | Build of 754 Games, with its approval           |      |               |                   |
 
-## 7z and chdman: the archive gate
+## 7z: the archive gate
 
 Decoding a 7z (ADR 0018) needs its dictionary in memory: LZMA and LZMA2 allocate it whole, and zstd allocates its
 window. The other memory 7z needs is small and fixed: members stream through the hasher, and nothing is cached.
@@ -428,23 +428,22 @@ window. The other memory 7z needs is small and fixed: members stream through the
 - One global gate in the Store lets at most `[ingest] archive_workers` (2 by default, before the Pace's share) archives
   be read at once, across every ingest scan and Change Plan. The permit is taken before the header is read and held
   to the last member, so header decoding counts against it too.
-- The same gate bounds chdman (#501, ADR 0018's amendment of 2026-12-07). Every chdman run takes a permit before it
-  starts and holds it until chdman exits: since #516 only a Build's `createcd` and `createdvd`. It is one pool: at
-  most `archive_workers` 7z decodes and chdman processes run at once, of either kind. Since #515 a Disk's CHD is read
-  in process, and since #516 so are a CD's, a GD-ROM's and a DVD's tracks, in an Audit of a placed CHD, a Build
-  checking the CHD it made or extracting a placed one, a Return and a cleanup: none runs chdman or takes a permit
-  (ADR 0035). `createcd` and `createdvd` are not yet measured.
+- The gate bounded chdman too, from #501 until #520 (ADR 0018's amendment of 2026-12-07). Since #515 a Disk's CHD is
+  read in process, since #516 so are a disc's tracks, and since #520 a Build makes a disc's CHD in process too
+  (ADR 0013): nothing runs chdman, and nothing but a 7z takes a permit of the gate.
 - A repack decodes each solid block once. Members needed later in the ZIP are staged in the Store's
   `tmp/7z-<id>` and bounded by their declared sizes while they stream, so this uses disk, not memory. Interrupted-move
   recovery at startup removes any staging a kill left behind.
 
-7z and chdman therefore add at most `archive_workers` × the larger of one 7z's cost, `max_dictionary_mib` + 24 MiB,
-and one chdman's, to the peaks above. Since #516 chdman runs only where a Build makes a CHD; no read of a CHD runs
-it. Its cost there is not measured: the 145 MiB the
-Settings page uses is an estimate, the largest `chdman verify` of a CD-sized CHD seen above, until it is. The
-Operator sizes the limit at about:
+7z therefore adds at most `archive_workers` × (`max_dictionary_mib` + 24 MiB) to the peaks above, and making CHDs
+adds what "Making a CHD" below measures. The Operator sizes the limit at about:
 
-> 2 × the largest peak without 7z or chdman + `archive_workers` × max(`max_dictionary_mib` + 24 MiB, chdman's cost)
+> 2 × the largest peak without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB)
+> + the hash workers in force × 2.5 MiB + for each Build that may run at once, 1.5 MiB + 115 bytes × the hunks of
+> the largest disc of at most 262,144 hunks it makes a CHD of (30.25 MiB at most) + `large_chds` × 229 MiB
+
+`large_chds` is the Ceiling of large CHDs in the making at once, across every Job, 1 by default (see "Large CHDs"
+below).
 
 On 0.18.0, while an Audit still verified Disks with chdman, that was about 2 × 475 + 2 × 480, near 1.9G, for the
 Host's MAME Source Set. A Disk's read now adds a few MiB for each reader at work instead: since #524 at most 4 MiB
@@ -453,7 +452,77 @@ once" above). An Audit's peak measured with Disks among its files counts that al
 leaves out up to readers × 4 MiB.
 
 On 0.19.0 the largest peak of that Source Set is planning a Build, 1,226 MiB, so the rule gives 2 × 1,226 + 304,
-about 2.7G, with the defaults. The Audit alone, at 666 MiB, would give about 1.6G.
+about 2.7G, with the defaults, before any CHD is made. The Audit alone, at 666 MiB, would give about 1.6G.
 
 With the 400M limit above and the defaults, that is about 704M. Measure an ingest scan of a large solid 7z after
 release to confirm the term, and record it here.
+
+## Making a CHD
+
+Since #520 a Build makes a disc's CHD in process with chd-rs's writer (ADR 0013), laid out as chdman 0.289 lays it
+out, and chdman runs nowhere. The Build reads the disc's hunks on its own thread and compresses them on others,
+writing them in order; it compresses on permits of the hash workers every Job shares, one waited for and as many more
+as nobody is using, up to the pace's share of the Ceiling. So every CHD being made and every Job's hashing together
+use at most the hash workers in force, never one thread a core unless that is the Ceiling. A Build makes one CHD at a
+time, so at most as many CHDs are made at once as Builds run at once, and of the large ones at most `large_chds`.
+
+What making one CHD holds, measured with a counting allocator, a release build on macOS, from synthetic discs (the
+`making` tests of the chd crate's `memory` test binary, which fail above the bounds in the last column). CI runs those
+tests as a debug build on Linux: they count the same allocations, which the optimizer doesn't change. Their bounds sit
+about a fifth above what was measured, but for the DVD's, which is the rule's own: 1.5 MiB, 2.5 MiB a thread and 115
+bytes a hunk, and 115 bytes for each hunk more from the smaller DVD to the larger.
+
+| Disc                                             | Threads | Peak         | Test fails above                  |
+|--------------------------------------------------|--------:|-------------:|-----------------------------------|
+| CD: data and two songs, 3,141 frames, 394 hunks  | 1       | 3.74 MiB     | 5 MiB                             |
+| The same CD                                      | 4       | 11.25 MiB    | 3 MiB more a thread               |
+| GD-ROM: 3 tracks, padded to 45,000 frames        | 1       | 3.81 MiB     | 5 MiB                             |
+| DVD, 16,384 hunks of 4 KiB (64 MiB)              | 1       | 2.78 MiB     | not a test                        |
+| DVD, 57,345 hunks, its index growing at the end  | 1       | 6.87 MiB     | 4 MiB + 115 bytes a hunk          |
+| DVD, 114,689 hunks, its index growing at the end | 1       | 13.06 MiB    | that, and 115 bytes more a hunk   |
+| DVD, 262,144 hunks (1 GiB)                       | 1       | 25.5 MiB     | not a test                        |
+| DVD, 917,505 hunks, its index growing at the end | 1       | 99.68 MiB    | not a test                        |
+| DVD, 2,085,856 hunks, a dual-layer DVD's size    | 1       | 198.7 MiB    | not a test                        |
+
+Each thread compresses with its own codecs and holds two hunks in flight: 2.5 MiB a thread for a CD or a GD-ROM, whose
+codecs keep more state, and about 1 MiB for a DVD, measured once on four threads and not pinned by a test: the
+rule counts every thread at the CD's 2.5 MiB. The rest grows with the disc: chd-rs's writer keeps its map in
+memory until it writes it at the end, 12 bytes a hunk in a vector that doubles as it fills, and an index of every
+distinct hunk it has stored so that a repeat is stored once. That index is a hash table of 29 bytes a slot, which
+doubles once it is seven eighths full, and holds its old table beside the new one while it moves its entries over:
+at that moment, the most it ever holds, the two tables and the map come to 113 bytes a distinct hunk (three tables'
+29 bytes, and the map's 12, for each of 8/7 slots a hunk). The table above shows it: each DVD whose last hunk is the
+first past a growth, at 57,345, 114,689 and 917,505 hunks, measures 0.7 MB + 113.1 bytes a hunk, and 917,505 hunks,
+a 3.76 GB image, comes to 99.7 MiB. Between growths it holds less: the dual-layer DVD's index last grew at hunk
+1,835,009, and the 2,085,856 hunks peak there. chd-rs's writer takes no hunk count to size the index by ahead, which
+would avoid the growth.
+
+So the rule counts 115 bytes for every hunk, distinct or not, an upper bound with the growth in it: about 5 MiB for
+a full 80-minute CD (45,000 hunks), 126 MiB for a single-layer DVD and 229 MiB for a dual-layer one. A disc of
+repeated hunks holds less: the GD-ROM's padding is one hunk stored once.
+
+So making a CHD costs at most 1.5 MiB + 2.5 MiB × its threads + 115 bytes × its hunks, and making CHDs costs at most
+the hash workers in force × 2.5 MiB, plus 1.5 MiB + 115 bytes a hunk for each Build making one, as the rule above has
+it.
+Only that last term grows with the disc, and only a DVD makes it large: the map and the index are chd-rs's, and
+shrinking them would take a change to its writer.
+
+### Large CHDs
+
+A CHD of more than 262,144 hunks, which only a DVD image over 1 GiB has, is a large one (`LARGE_CHD_HUNKS`). At that
+size the hunk term, 115 bytes × 262,144 = 28.75 MiB (25.5 MiB measured above), is already more than the rest of what
+making it holds on up to ten threads (1.5 MiB + 2.5 MiB a thread), and it grows to 229 MiB for a dual-layer DVD. A full
+80-minute CD is 45,000 hunks and a GD-ROM, padded to its high-density area, under 70,000, so neither is ever large,
+nor is a DVD image of 1 GiB or less. The hunks are those of the layout the maker will write, worked out from the DAT's sizes
+before the CHD is begun (`engine::chd::is_large`): a DVD image's in 4,096-byte hunks, a CD's frames in hunks of eight,
+each track padded to four, with a GD-ROM's single-density area padded up to sector 45,000 and its pregaps moved as
+the maker moves them. Counting only the input's tracks would miss that padding: a GD-ROM of 300, 228 and 2,096,624
+sectors comes to 262,144 hunks by its files and 267,704 as made.
+
+Across every Job, at most the `large_chds` Ceiling of large CHDs are made at once: 1 by default, at most 16, set
+under Settings with the other Ceilings and shared out by the Pace like them (never less than 1). A Build takes its
+turn before it waits for a hash worker, so a CHD waiting its turn holds no permit of the hash workers, and takes no
+permit of the archive gate at all, so it can't deadlock against either; a cancel ends its wait, and a raised Ceiling
+lets a waiting one in at once. The large CHDs together hold at most `large_chds` × 229 MiB, the term in the rule
+above; each compresses on the shared hash workers, so more at once add no threads beyond them, but compete for them
+with Audits and other Builds.

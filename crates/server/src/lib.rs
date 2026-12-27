@@ -37,8 +37,6 @@ pub struct Settings {
     pub store: PathBuf,
     /// How the Service knows a request comes from the Operator, beside the token.
     pub auth: AuthSettings,
-    /// The chdman to run. When `None`, the program `STAGE_SELECT_CHDMAN` names, else `chdman` on the `PATH`.
-    pub chdman: Option<PathBuf>,
     pub listen: SocketAddr,
     /// The file holding the Operator token, if the token is enabled.
     pub token_file: Option<PathBuf>,
@@ -94,7 +92,6 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
     let Settings {
         store,
         auth,
-        chdman,
         listen,
         token_file,
         ui,
@@ -115,7 +112,6 @@ fn prepare(settings: Settings) -> Result<Prepared, StartError> {
     };
     let auth = auth::Auth::new(&auth, token_file.as_deref(), listen)?;
     let store = Store::open(&store)?;
-    store.use_chdman(chdman);
     if let Some(engine) = &engine {
         match engine.regions() {
             Ok(regions) => store.set_regions(move |game| regions.of(game)),

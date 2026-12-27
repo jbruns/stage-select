@@ -13,10 +13,10 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use stage_select_api::settings::{
-    ArchiveLimits, ChdTimeouts, FetchSettings, HostOverrides, IngestCadence, JobsView,
-    MAX_CHD_SECONDS, MAX_CHECK_EVERY_MINUTES, MAX_DICTIONARY_MIB, MAX_KEPT, MAX_SCAN_EVERY_MINUTES,
-    MAX_SETTLE_SECS, NotifyEvent, NotifyUpdate, NotifyView, Pace, PathTemplates, Retention,
-    SecretUpdate, SettingsUpdate, SettingsView, SourceSetChecks,
+    ArchiveLimits, FetchSettings, HostOverrides, IngestCadence, JobsView, MAX_CHECK_EVERY_MINUTES,
+    MAX_DICTIONARY_MIB, MAX_KEPT, MAX_SCAN_EVERY_MINUTES, MAX_SETTLE_SECS, NotifyEvent,
+    NotifyUpdate, NotifyView, Pace, PathTemplates, Retention, SecretUpdate, SettingsUpdate,
+    SettingsView, SourceSetChecks,
 };
 
 use stage_select_api::permissions::PermissionSettings;
@@ -137,7 +137,6 @@ pub struct Settings {
     pub path_templates: PathTemplates,
     pub source_sets: SourceSetChecks,
     pub fetch: FetchSettings,
-    pub chd: ChdTimeouts,
     /// The cadence set for each Ingest Folder, by its Root's name. One not here has the defaults.
     pub ingest_folders: BTreeMap<String, IngestCadence>,
     pub notify: Notify,
@@ -155,14 +154,6 @@ impl Settings {
         self.ingest_folders.get(root).copied().unwrap_or_default()
     }
 
-    /// How long chdman may run on a disc.
-    pub fn chd_limits(&self) -> stage_select_engine::chd::Limits {
-        stage_select_engine::chd::Limits {
-            base: std::time::Duration::from_secs(self.chd.seconds),
-            per_gib: std::time::Duration::from_secs(self.chd.seconds_per_gib),
-        }
-    }
-
     /// What the API returns: every setting but the secrets, with the Ceilings in force, `jobs`, and the cadence of
     /// every Ingest Folder in `roots`.
     pub fn view(&self, roots: &Roots, jobs: JobsView) -> SettingsView {
@@ -172,7 +163,6 @@ impl Settings {
             path_templates: self.path_templates.clone(),
             source_sets: self.source_sets,
             fetch: self.fetch,
-            chd: self.chd,
             ingest_folders: roots
                 .ingest()
                 .map(|root| (root.name.clone(), self.ingest(&root.name)))
@@ -190,7 +180,6 @@ const RETENTION: &str = "retention";
 const PATH_TEMPLATES: &str = "path_templates";
 const SOURCE_SETS: &str = "source_sets";
 const FETCH: &str = "fetch";
-const CHD: &str = "chd";
 const INGEST_FOLDERS: &str = "ingest_folders";
 const NOTIFY: &str = "notify";
 const ROMM: &str = "romm";
@@ -217,13 +206,13 @@ pub(crate) fn load(c: &Connection) -> Result<Settings> {
             PATH_TEMPLATES => settings.path_templates = parse(&section, &value)?,
             SOURCE_SETS => settings.source_sets = parse(&section, &value)?,
             FETCH => settings.fetch = parse(&section, &value)?,
-            CHD => settings.chd = parse(&section, &value)?,
             INGEST_FOLDERS => settings.ingest_folders = parse(&section, &value)?,
             NOTIFY => settings.notify = parse(&section, &value)?,
             ROMM => settings.romm = parse(&section, &value)?,
             CEILINGS => settings.ceilings = parse(&section, &value)?,
             ARCHIVE => settings.archive = parse(&section, &value)?,
             PERMISSIONS => settings.permissions = parse(&section, &value)?,
+            // A section no longer set, such as the CHD time limits of a release that ran chdman: kept, unread.
             _ => {}
         }
     }
@@ -348,10 +337,6 @@ impl Store {
                 settings.fetch = fetch;
                 put(tx, FETCH, &fetch, actor)?;
             }
-            if let Some(chd) = update.chd {
-                settings.chd = chd;
-                put(tx, CHD, &chd, actor)?;
-            }
             if let Some(folders) = &update.ingest_folders {
                 settings.ingest_folders.extend(folders.clone());
                 put(tx, INGEST_FOLDERS, &settings.ingest_folders, actor)?;
@@ -411,18 +396,6 @@ fn check(roots: &Roots, update: &SettingsUpdate) -> Result<()> {
             "Check source sets for changes at least every {MAX_CHECK_EVERY_MINUTES} minutes (a year), or set 0 to \
              check only when you ask."
         ));
-    }
-    if let Some(chd) = &update.chd {
-        if !(1..=MAX_CHD_SECONDS).contains(&chd.seconds) {
-            return refuse(format!(
-                "Give chdman from 1 to {MAX_CHD_SECONDS} seconds (a week) for each disc."
-            ));
-        }
-        if chd.seconds_per_gib > MAX_CHD_SECONDS {
-            return refuse(format!(
-                "Add at most {MAX_CHD_SECONDS} seconds (a week) for each GiB of a disc."
-            ));
-        }
     }
     if let Some(archive) = &update.archive
         && !(1..=MAX_DICTIONARY_MIB).contains(&archive.max_dictionary_mib)
@@ -530,7 +503,6 @@ mod tests {
         assert_eq!(settings.retention.audits_keep, 3);
         assert!(settings.fetch.redump && !settings.fetch.mame);
         assert_eq!(settings.ingest("in").settle_secs, 5);
-        assert_eq!(settings.chd, ChdTimeouts::default());
         assert_eq!(settings.path_templates, PathTemplates::default());
         let view = store.settings_view().unwrap();
         assert_eq!(view.ingest_folders.keys().collect::<Vec<_>>(), ["in"]);
@@ -540,6 +512,31 @@ mod tests {
             hashers.in_force,
             Some(Pace::Gentle.of(hashers.ceiling.unwrap() as usize) as u64)
         );
+    }
+
+    #[test]
+    fn the_chd_time_limits_an_earlier_release_saved_are_passed_over() {
+        let (_dir, store) = store();
+        store
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO settings (section, value, updated_by, updated_at) VALUES ('chd', ?1, 'Operator', ?2)",
+                    params![r#"{"seconds":600,"seconds_per_gib":240}"#, now()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(store.settings().unwrap(), Settings::default());
+        store
+            .update_settings(
+                &SettingsUpdate {
+                    pace: Some(Pace::Gentle),
+                    ..SettingsUpdate::default()
+                },
+                "Operator",
+            )
+            .unwrap();
+        assert_eq!(store.pace(), Pace::Gentle);
     }
 
     #[test]
@@ -577,13 +574,6 @@ mod tests {
                 ..SettingsUpdate::default()
             },
             SettingsUpdate {
-                chd: Some(ChdTimeouts {
-                    seconds: 0,
-                    seconds_per_gib: 1,
-                }),
-                ..SettingsUpdate::default()
-            },
-            SettingsUpdate {
                 ingest_folders: Some(cadence(Some(MAX_SCAN_EVERY_MINUTES + 1))),
                 ..SettingsUpdate::default()
             },
@@ -611,13 +601,6 @@ mod tests {
                 retention: Some(Retention {
                     audits_keep: usize::MAX,
                     selections_keep: 1,
-                }),
-                ..SettingsUpdate::default()
-            },
-            SettingsUpdate {
-                chd: Some(ChdTimeouts {
-                    seconds: 1,
-                    seconds_per_gib: u64::MAX,
                 }),
                 ..SettingsUpdate::default()
             },

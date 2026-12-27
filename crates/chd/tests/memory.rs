@@ -135,3 +135,163 @@ fn verifying_a_chd_of_large_hunks_holds_about_two_of_them() {
     // One hunk kept, expanded, and one hunk's stored bytes read, with the map's window and its codec.
     assert!(peak < 3 << 20, "{peak} bytes held for hunks of 1 MiB");
 }
+
+/// Making a disc's CHD (ADR 0013) holds a few MiB for each thread it compresses on and, for chd-rs's writer, its map
+/// and its index of the hunks it has stored, at most 115 bytes a hunk: what `docs/memory.md` records.
+mod making {
+    use super::*;
+    use stage_select_chd::make::{Disc, Sheet, make};
+    use stage_select_test_fixtures::disc::{self, Data, Track, track};
+    use std::num::NonZeroUsize;
+    use std::os::unix::fs::FileExt;
+
+    const MIB: usize = 1 << 20;
+
+    /// The most bytes held at once, above those held before, while `disc` is made on `threads` threads, its bytes read
+    /// with `input`.
+    fn peak_while_made(
+        disc: &Disc,
+        input: &mut stage_select_chd::make::Input<'_>,
+        out: &Path,
+        threads: usize,
+    ) -> usize {
+        let before = HELD.load(Ordering::SeqCst);
+        PEAK.store(before, Ordering::SeqCst);
+        make(
+            disc,
+            input,
+            File::create(out).unwrap(),
+            NonZeroUsize::new(threads).unwrap(),
+            &|| false,
+            &mut |_| {},
+        )
+        .unwrap();
+        PEAK.load(Ordering::SeqCst) - before
+    }
+
+    /// The most bytes held at once while the CD whose cue sheet is `cue`, in `dir`, is made on `threads` threads.
+    fn peak_of_cd(dir: &Path, cue: &str, threads: usize) -> usize {
+        let disc = Disc::Cd(
+            Sheet::parse(cue.as_bytes(), &mut |name| {
+                std::fs::metadata(dir.join(name)).map(|m| m.len())
+            })
+            .unwrap(),
+        );
+        let files: Vec<File> = disc
+            .files()
+            .iter()
+            .map(|f| File::open(dir.join(f)).unwrap())
+            .collect();
+        peak_while_made(
+            &disc,
+            &mut |i, at, buf| files[i].read_exact_at(buf, at),
+            &dir.join("out.chd"),
+            threads,
+        )
+    }
+
+    /// The most bytes held at once while a DVD of `hunks` hunks is made on one thread: each hunk different, so that
+    /// each is stored and indexed, but quick to compress, zeros but for its number.
+    fn peak_of_dvd(dir: &Path, hunks: u64) -> usize {
+        let disc = Disc::dvd(hunks * 4096).unwrap();
+        peak_while_made(
+            &disc,
+            &mut |_, at, buf| {
+                buf.fill(0);
+                buf[..8].copy_from_slice(&(at / 4096).to_le_bytes());
+                Ok(())
+            },
+            &dir.join("out.chd"),
+            1,
+        )
+    }
+
+    #[test]
+    fn making_a_cd_holds_a_few_mib_and_under_3_mib_for_each_thread() {
+        use Data::*;
+        let _alone = alone();
+        let dir = tempfile::tempdir().unwrap();
+        let cue = disc::cd(
+            dir.path(),
+            "cd",
+            &[
+                track("MODE1/2352", Mode1, 1201),
+                track("AUDIO", Audio, 905).pregap(150),
+                track("AUDIO", Audio, 735).pregap(150),
+            ],
+            7,
+        );
+
+        let one = peak_of_cd(dir.path(), &cue, 1);
+        let four = peak_of_cd(dir.path(), &cue, 4);
+        eprintln!("CD: {one} bytes on one thread, {four} on four");
+
+        assert!(one < 5 * MIB, "{one} bytes on one thread");
+        let each = four.saturating_sub(one) / 3;
+        assert!(
+            each < 3 * MIB,
+            "{each} bytes for each thread past the first"
+        );
+    }
+
+    #[test]
+    fn making_a_gd_rom_holds_what_a_cd_does_though_its_single_density_area_is_padded() {
+        use Data::*;
+        let _alone = alone();
+        let dir = tempfile::tempdir().unwrap();
+        let cue = disc::cd(
+            dir.path(),
+            "gd",
+            &[
+                Track {
+                    ahead: "REM SINGLE-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 300)
+                },
+                track("AUDIO", Audio, 225).pregap(150),
+                Track {
+                    ahead: "REM HIGH-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 1003)
+                },
+            ],
+            5,
+        );
+
+        let one = peak_of_cd(dir.path(), &cue, 1);
+        eprintln!("GD-ROM: {one} bytes on one thread");
+
+        // Padded to 45,000 frames, the single-density area is over 5,000 hunks, all but a few of them the same.
+        assert!(one < 5 * MIB, "{one} bytes on one thread");
+    }
+
+    /// What `docs/memory.md` states making a CHD holds at most: 1.5 MiB, 2.5 MiB for each thread, and this for each
+    /// hunk, whose index of distinct hunks, as it grows, briefly holds its old table beside the new one.
+    const RULE_PER_HUNK: usize = 115;
+    const RULE_BASE: usize = 3 * MIB / 2;
+    const RULE_PER_THREAD: usize = 5 * MIB / 2;
+
+    #[test]
+    fn making_a_dvd_holds_at_most_115_bytes_a_hunk_as_its_index_grows() {
+        let _alone = alone();
+        let dir = tempfile::tempdir().unwrap();
+        // chd-rs's index of distinct hunks is a hash table that doubles once it is seven eighths full, so making a
+        // disc's last hunk the first past 57,344 and 114,688 measures it while its old and new tables are both held:
+        // the most it holds for its hunks.
+        let (small, large) = (57_345, 114_689);
+        let at_small = peak_of_dvd(dir.path(), small);
+        let at_large = peak_of_dvd(dir.path(), large);
+        eprintln!("DVD: {at_small} bytes for {small} hunks, {at_large} for {large}");
+
+        for (hunks, peak) in [(small, at_small), (large, at_large)] {
+            let rule = RULE_BASE + RULE_PER_THREAD + RULE_PER_HUNK * hunks as usize;
+            assert!(
+                peak <= rule,
+                "{peak} bytes for {hunks} hunks, past the rule's {rule}"
+            );
+        }
+        let each = (at_large - at_small) / (large - small) as usize;
+        assert!(
+            each <= RULE_PER_HUNK,
+            "{each} bytes for each hunk more, past the rule's {RULE_PER_HUNK}"
+        );
+    }
+}

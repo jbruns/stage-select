@@ -3,7 +3,7 @@
 //! An archive's header is read first, within a bound, and judged without decoding: one that is encrypted, uses a
 //! method other than LZMA, LZMA2 or zstd (and their filters), or declares a dictionary larger than the Operator's
 //! limit is refused before any dictionary is allocated. Only then is it decoded, one block at a time, inside a
-//! [`Gate`] that bounds how many archives decode, and chdman processes run, at once across every job; each member
+//! [`Gate`] that bounds how many archives decode at once across every job; each member
 //! streams through the hasher or the writer and nothing decoded is kept.
 
 mod header;
@@ -54,8 +54,8 @@ pub fn is_7z(file: &File) -> io::Result<bool> {
     Ok(head == SIGNATURE)
 }
 
-/// How many 7z archives may decode, and chdman processes run, at once: one per permit, whichever job decodes or runs
-/// them, of either kind (ADR 0018, amended 2026-12-07). Its size can change while they work, from the next one.
+/// How many 7z archives may decode at once: one per permit, whichever job decodes them (ADR 0018). Its size can change
+/// while they work, from the next one.
 ///
 /// A thread holds at most one permit of a gate: one asked for while the thread holds another of it shares it, so a thread
 /// never waits on the gate for a second permit, which a gate of one would never give. A permit is waited for only by
@@ -76,8 +76,7 @@ thread_local! {
     static TURNS: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
-/// One archive's turn to decode, or one chdman's to run, given back when the last [`Permit`] of the thread sharing it
-/// drops.
+/// One archive's turn to decode, given back when the last [`Permit`] of the thread sharing it drops.
 #[derive(Debug)]
 #[must_use = "a permit is given back as soon as it drops"]
 pub struct Permit<'a> {
@@ -125,7 +124,7 @@ impl Drop for Permit<'_> {
 }
 
 impl Gate {
-    /// A gate letting `permits` archives decode, or chdman processes run, at once; at least one.
+    /// A gate letting `permits` archives decode at once; at least one.
     pub fn new(permits: usize) -> Gate {
         Gate {
             permits: Pool::new(permits),
@@ -138,12 +137,12 @@ impl Gate {
         std::ptr::from_ref(self).addr()
     }
 
-    /// Lets `permits` archives decode, or chdman processes run, at once, at least one, from the next to start.
+    /// Lets `permits` archives decode at once, at least one, from the next to start.
     pub fn set_permits(&self, permits: usize) {
         self.permits.set_limit(permits);
     }
 
-    /// How many archives may decode, or chdman processes run, at once now.
+    /// How many archives may decode at once now.
     pub fn permits(&self) -> usize {
         self.permits.limit()
     }
@@ -184,7 +183,7 @@ impl Gate {
         self.permits.most_at_once()
     }
 
-    /// How many archives or chdman processes wait for a permit now.
+    /// How many archives wait for a permit now.
     pub fn waiting(&self) -> usize {
         self.permits.waiting()
     }

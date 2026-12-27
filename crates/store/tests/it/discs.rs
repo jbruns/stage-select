@@ -3,7 +3,6 @@
 //! named for the release that lists its discs in disc order, and every file of every disc beside it; or every file flat. SBI files go beside their disc's `.cue` or
 //! `.chd` when the system opts in.
 //!
-//! The CHD test finds chdman as the store does; where it is missing it is skipped, except in CI, where it fails.
 
 use stage_select_api::roots::RootSpec;
 use std::collections::BTreeMap;
@@ -121,19 +120,6 @@ const ES_DE_LOOSE: [&str; 9] = [
     "Saga (USA).m3u/Saga (USA) (Disc 2).cue",
     M3U,
 ];
-
-fn chdman() -> Option<PathBuf> {
-    match stage_select_engine::chd::locate(None) {
-        Ok(path) if path.is_file() => Some(path),
-        found if std::env::var_os("CI").is_some() => {
-            panic!("CI runs these tests with chdman: {found:?}")
-        }
-        _ => {
-            eprintln!("skipped: chdman isn't here; set STAGE_SELECT_CHDMAN to run this test");
-            None
-        }
-    }
-}
 
 /// A store with the Redump disc system's Source Set as loose folders, its games stored in play libraries as
 /// `format`, and a writable Root `play`.
@@ -568,14 +554,13 @@ fn per_disc_groups_whose_regions_number_the_disc_differently_build_each_chosen_d
 
 #[test]
 fn a_chd_build_lays_each_disc_out_as_one_file_with_an_m3u_listing_its_chds() {
-    let Some(_) = chdman() else { return };
     let env = Env::new(StorageFormat::Chd);
     let folder = env.folder();
     let selection = env.selection(&ALL);
     let play = env.store.meter().root("play");
     env.built(&folder, selection);
 
-    // Each CHD is copied from what chdman made and read back from the folder once, to hash what was copied: that and
+    // Each CHD is copied from what the Build made and read back from the folder once, to hash what was copied: that and
     // the m3u are all that is read back.
     let play = env.store.meter().root("play") - play;
     let m3u = std::fs::metadata(env.dir().join(M3U)).unwrap().len();
@@ -925,7 +910,6 @@ fn a_release_one_of_whose_discs_now_has_nothing_to_build_is_left_as_it_is_when_i
 
 #[test]
 fn a_release_with_a_file_gone_is_built_from_what_is_left_when_its_format_changes() {
-    let Some(_) = chdman() else { return };
     let (env, folder, selection, _) = duo_built_then(
         &[1],
         SystemStorage {
@@ -2570,7 +2554,6 @@ fn a_placed_disc_whose_roms_differ_from_its_torrentzip_stays_as_it_is_placed() {
 
 #[test]
 fn a_disc_placed_as_torrentzip_isnt_converted_to_chd_where_it_is_placed() {
-    let Some(_) = chdman() else { return };
     let (env, folder, selection) = placed_as_torrentzip_then_loose(false);
     env.set(SystemStorage {
         format: Some(StorageFormat::Chd),
@@ -3567,7 +3550,6 @@ const ES_DE_CHD: [&str; 5] = [
 
 #[test]
 fn a_cleanup_adopts_an_es_de_tree_of_chds_you_laid_out_by_extracting_each_once() {
-    let Some(_) = chdman() else { return };
     let env = Env::new(StorageFormat::Chd);
     let (folder, selection) = laid_out_by_hand(&env);
     adopts_all(&env, &folder, selection, &ES_DE_CHD);
@@ -3576,7 +3558,6 @@ fn a_cleanup_adopts_an_es_de_tree_of_chds_you_laid_out_by_extracting_each_once()
 
 #[test]
 fn a_chd_that_does_not_hold_its_disc_is_not_adopted_and_stays_drift() {
-    let Some(_) = chdman() else { return };
     let env = Env::new(StorageFormat::Chd);
     let (folder, selection) = laid_out_by_hand(&env);
     let orbit = env.dir().join("Orbit (USA).chd");
@@ -3592,12 +3573,7 @@ fn a_chd_that_does_not_hold_its_disc_is_not_adopted_and_stays_drift() {
     changed[1000] ^= 0xff;
     std::fs::write(&track, changed).unwrap();
     std::fs::copy(set.join("Orbit (USA).cue"), work.join("Orbit (USA).cue")).unwrap();
-    let made = std::process::Command::new(chdman().unwrap())
-        .current_dir(&work)
-        .args(["createcd", "-i", "Orbit (USA).cue", "-o", "out.chd"])
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{made:?}");
+    make_cd_chd(&work, "Orbit (USA).cue", &work.join("out.chd"));
     std::fs::copy(work.join("out.chd"), &orbit).unwrap();
     let bytes = std::fs::read(&orbit).unwrap();
 
@@ -3795,7 +3771,21 @@ fn an_sbi_file_other_than_the_one_a_build_places_is_never_adopted_and_never_over
     assert_eq!(names, [sbi]);
 }
 
-/// Puts in place of Orbit's CHD one chdman makes from Orbit's own tracks, as the source set holds them, laid out by
+/// Makes at `out` the CHD of the disc whose cue sheet is `cue` in `dir`, as a Build makes one.
+fn make_cd_chd(dir: &Path, cue: &str, out: &Path) {
+    stage_select_engine::chd::make(
+        dir,
+        cue,
+        stage_select_api::storage::ChdKind::Cd,
+        out,
+        std::num::NonZeroUsize::MIN,
+        &stage_select_engine::meter::Tally::default(),
+        &|| false,
+    )
+    .unwrap();
+}
+
+/// Puts in place of Orbit's CHD one Stage Select makes from Orbit's own tracks, as the source set holds them, laid out by
 /// `cue` in place of the DAT's cue sheet.
 fn orbit_chd_laid_out_as(env: &Env, cue: &str) {
     let work = env.tmp.path().join("orbit-chd");
@@ -3806,12 +3796,7 @@ fn orbit_chd_laid_out_as(env: &Env, cue: &str) {
         std::fs::copy(set.join(track), work.join(track)).unwrap();
     }
     std::fs::write(work.join("Orbit (USA).cue"), cue).unwrap();
-    let made = std::process::Command::new(chdman().unwrap())
-        .current_dir(&work)
-        .args(["createcd", "-i", "Orbit (USA).cue", "-o", "out.chd"])
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{made:?}");
+    make_cd_chd(&work, "Orbit (USA).cue", &work.join("out.chd"));
     std::fs::copy(work.join("out.chd"), env.dir().join("Orbit (USA).chd")).unwrap();
 }
 
@@ -3848,7 +3833,6 @@ fn orbit_chd_is_refused(env: &Env, folder: &LibraryFolder, selection: i64, why: 
 
 #[test]
 fn a_chd_of_the_right_tracks_in_another_track_mode_is_not_adopted() {
-    let Some(_) = chdman() else { return };
     let env = Env::new(StorageFormat::Chd);
     let (folder, selection) = laid_out_by_hand(&env);
     orbit_chd_laid_out_as(
@@ -3858,12 +3842,16 @@ fn a_chd_of_the_right_tracks_in_another_track_mode_is_not_adopted() {
              FILE \"{CD} (Track 2).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n"
         ),
     );
-    orbit_chd_is_refused(&env, &folder, selection, "track 1 is MODE2/2352");
+    orbit_chd_is_refused(
+        &env,
+        &folder,
+        selection,
+        "holds `CHT2 TRACK:1 TYPE:MODE2_RAW",
+    );
 }
 
 #[test]
 fn a_chd_of_the_right_tracks_with_another_index_is_not_adopted() {
-    let Some(_) = chdman() else { return };
     let env = Env::new(StorageFormat::Chd);
     let (folder, selection) = laid_out_by_hand(&env);
     orbit_chd_laid_out_as(
@@ -3873,12 +3861,11 @@ fn a_chd_of_the_right_tracks_with_another_index_is_not_adopted() {
              FILE \"{CD} (Track 2).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:01:00\n"
         ),
     );
-    orbit_chd_is_refused(&env, &folder, selection, "track 2 starts INDEX 01 at");
+    orbit_chd_is_refused(&env, &folder, selection, "PREGAP:75 PGTYPE:VAUDIO");
 }
 
 #[test]
 fn a_chd_laid_out_as_the_dats_cue_sheet_in_other_words_is_adopted() {
-    let Some(_) = chdman() else { return };
     let env = Env::new(StorageFormat::Chd);
     let (folder, _) = laid_out_by_hand(&env);
     orbit_chd_laid_out_as(
@@ -3902,7 +3889,6 @@ fn a_chd_laid_out_as_the_dats_cue_sheet_in_other_words_is_adopted() {
 
 #[test]
 fn adopting_a_chd_counts_it_read_from_the_librarys_root_and_its_cue_sheet_from_the_source_sets() {
-    let Some(_) = chdman() else { return };
     let env = Env::new(StorageFormat::Chd);
     let (folder, _) = laid_out_by_hand(&env);
     let cue = std::fs::read_to_string(
@@ -3953,7 +3939,6 @@ fn adopting_a_chd_counts_it_read_from_the_librarys_root_and_its_cue_sheet_from_t
 
 #[test]
 fn a_chd_whose_cue_sheet_the_source_set_no_longer_holds_is_not_adopted() {
-    let Some(_) = chdman() else { return };
     let env = Env::new(StorageFormat::Chd);
     let (folder, _) = laid_out_by_hand(&env);
     std::fs::remove_file(
@@ -3988,7 +3973,6 @@ fn a_chd_whose_cue_sheet_the_source_set_no_longer_holds_is_not_adopted() {
 
 #[test]
 fn a_chd_whose_header_says_it_holds_more_than_its_disc_is_refused_before_it_is_copied() {
-    let Some(_) = chdman() else { return };
     let env = Env::new(StorageFormat::Chd);
     let (folder, selection) = laid_out_by_hand(&env);
     let orbit = env.dir().join("Orbit (USA).chd");
@@ -4005,7 +3989,6 @@ fn a_chd_whose_header_says_it_holds_more_than_its_disc_is_refused_before_it_is_c
 
 #[test]
 fn a_chd_whose_track_metadata_says_it_holds_more_than_its_disc_is_refused_before_it_is_extracted() {
-    let Some(_) = chdman() else { return };
     let env = Env::new(StorageFormat::Chd);
     let (folder, selection) = laid_out_by_hand(&env);
     let orbit = env.dir().join("Orbit (USA).chd");

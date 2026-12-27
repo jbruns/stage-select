@@ -241,6 +241,12 @@ struct Inputs {
     storage: Storage,
     /// What it says for its Source Set: the format a Placed Game goes back to its folder in.
     set_storage: Storage,
+    /// The games the storage policy stores as CHD that stay TorrentZip, as the maker refuses their cue sheets, with
+    /// why: but for those of `in_place`.
+    refused: HashMap<String, String>,
+    /// The games the maker refuses whose CHD is in place in the folder, recorded as built and matching the DAT, with
+    /// why ([`take_in_place`]): each stays a CHD, so long as it is still the file built.
+    in_place: HashMap<String, String>,
     /// The originals conversions recorded before they put their converted files in place: by name, the name each
     /// was converted to, and the original's identity.
     originals: HashSet<(String, String, Identity)>,
@@ -444,6 +450,8 @@ fn load(
         left_out,
         storage,
         set_storage,
+        refused: HashMap::new(),
+        in_place: HashMap::new(),
         additions,
         sbi: None,
         unrecovered,
@@ -564,6 +572,9 @@ pub(super) struct Planned {
     /// revision now expects for the item's game.
     pub retained: HashSet<String>,
     pub scan: Option<Scan>,
+    /// The selected discs the maker refuses, with why, recorded with the plan for checks and cleanups of its folder
+    /// once its Build is the folder's current one.
+    pub refused: HashMap<String, String>,
 }
 
 fn blocker(kind: BlockerKind, message: impl Into<String>) -> Blocker {
@@ -769,6 +780,7 @@ fn check_folder(
                     selected: &inputs.selected,
                     dat,
                     storage: inputs.storage,
+                    refused: &inputs.refused,
                     sbi: inputs.sbi.as_ref(),
                     cached: &inputs.cached,
                     acks: &inputs.acks,
@@ -1633,6 +1645,7 @@ fn compute(
         }
     }
     let folder = check_folder(roots, inputs, dat, &mut blockers, meter);
+    let (refused, standing_notes) = still_refused(inputs, dat, folder.as_ref());
 
     let mut items = Vec::new();
     let mut placing = Vec::new();
@@ -1641,6 +1654,7 @@ fn compute(
         items = plan_items(
             roots,
             inputs,
+            &refused,
             dat,
             folder.as_ref(),
             &unresolved,
@@ -1703,7 +1717,13 @@ fn compute(
     };
     let retained = retained(inputs, &items, check.as_ref());
     let places_nothing = place::places_nothing(roots, inputs, &items);
-    let mut notes = storage_notes(inputs.storage, dat, &items);
+    let mut notes = storage_notes(inputs.storage, dat, &refused, &items);
+    notes.extend(
+        standing_notes
+            .into_iter()
+            .filter(|(game, _)| items.iter().any(|i| i.game == *game))
+            .map(|(_, note)| note),
+    );
     notes.extend(placing);
     Planned {
         content: PlanContent {
@@ -1730,6 +1750,7 @@ fn compute(
         check,
         retained,
         scan,
+        refused: HashMap::new(),
     }
 }
 
@@ -1769,6 +1790,7 @@ fn short(sha256: &str) -> &str {
 fn plan_items(
     roots: &crate::roots::Roots,
     inputs: &Inputs,
+    refused: &HashMap<String, String>,
     dat: &Dat,
     folder: Option<&Folder>,
     unresolved: &BTreeSet<&str>,
@@ -1793,7 +1815,7 @@ fn plan_items(
     let arcade = dat.is_arcade();
     let laid = match arcade {
         true => BTreeMap::new(),
-        false => laid_out(inputs.storage, dat),
+        false => laid_out(inputs.storage, dat, refused),
     };
     let mut contained: HashMap<&str, Vec<usize>> = HashMap::new();
     let mut disks: HashMap<&str, Vec<usize>> = HashMap::new();
@@ -3247,13 +3269,226 @@ fn conversions(
     }
 }
 
-/// How the storage policy stores each game of `dat`, as [`lay_out`] decides.
-pub(crate) fn laid_out(storage: Storage, dat: &Dat) -> BTreeMap<String, Laid> {
+/// How the storage policy stores each game of `dat`, as [`lay_out`] decides, but each of `refused`, a disc whose cue
+/// sheet the maker refuses, kept TorrentZip.
+pub(crate) fn laid_out(
+    storage: Storage,
+    dat: &Dat,
+    refused: &HashMap<String, String>,
+) -> BTreeMap<String, Laid> {
+    let mut laid = policy_laid_out(storage, dat);
+    crate::cue_verdicts::keep_refused(&mut laid, refused);
+    laid
+}
+
+/// The CHD target the storage policy gives `game` in `policy`, if it stores it as CHD.
+fn chd_target<'a>(policy: &'a BTreeMap<String, Laid>, game: &str) -> Option<&'a String> {
+    policy
+        .get(game)
+        .filter(|l| l.format == StorageFormat::Chd)
+        .and_then(|l| l.files.first())
+}
+
+/// Takes from `refused`, the games the maker refuses, those whose CHD is in place in a Library Folder as `built`
+/// records it, and gives them back with why. A CHD is in place when `built` records it at the target the storage
+/// policy gives its game, as a CHD with the header SHA-1 its extraction matched, built for that game from the DAT's
+/// ROMs. Each stays a CHD (#520): a refusal stops a CHD being made, never converts one there is. A release stays CHD
+/// only while every disc of it the maker refuses is in place, as its discs are stored alike: once one has no CHD, the
+/// release goes TorrentZip, as it would with none. Its file must also be as built by `as_built`, given its target and
+/// record: a plan sees that from its own check ([`still_refused`]), so asks nothing more here.
+pub(crate) fn take_in_place(
+    refused: &mut HashMap<String, String>,
+    built: &BTreeMap<String, Built>,
+    storage: Storage,
+    dat: &Dat,
+    as_built: &dyn Fn(&str, &Built) -> bool,
+) -> HashMap<String, String> {
+    if refused.is_empty() {
+        return HashMap::new();
+    }
+    let policy = policy_laid_out(storage, dat);
+    let recorded = |game: &str| {
+        chd_target(&policy, game)
+            .and_then(|target| built.get_key_value(target))
+            .is_some_and(|(target, b)| {
+                b.chd
+                    && b.chd_sha1.is_some()
+                    && b.game == game
+                    && same_roms(&b.roms, &roms_of(dat, game))
+                    && as_built(target, b)
+            })
+    };
+    let in_place = in_place_whole(
+        refused
+            .iter()
+            .map(|(game, why)| (game.clone(), why.clone(), recorded(game))),
+    );
+    refused.retain(|game, _| !in_place.contains_key(game));
+    in_place
+}
+
+/// Each of `judged`, a refused game with why and whether its CHD is in place, that is in place, where every refused
+/// game of its release is.
+fn in_place_whole(judged: impl Iterator<Item = (String, String, bool)>) -> HashMap<String, String> {
+    let mut lost = BTreeSet::new();
+    let mut in_place = HashMap::new();
+    for (game, why, good) in judged {
+        match good {
+            true => {
+                in_place.insert(game, why);
+            }
+            false => {
+                lost.insert(release_of(&game));
+            }
+        }
+    }
+    in_place.retain(|game, _| !lost.contains(&release_of(game)));
+    in_place
+}
+
+/// The games of the folder's DAT the storage policy stores as CHD that stay TorrentZip, as its latest plan found
+/// ([`folder_refused`]), with why: but for those whose CHD is in place ([`take_in_place`]), as a folder check and a
+/// cleanup lay them out. In place is what a plan takes it to be: at its target in `dir`, the folder, and as built
+/// ([`super::checks::chd_as_built`]); none is while the folder can't be opened.
+pub(crate) fn refused_here(
+    c: &Connection,
+    folder: i64,
+    storage: Storage,
+    dat: &Dat,
+    dir: Option<&FolderDir>,
+) -> Result<HashMap<String, String>> {
+    let mut refused = folder_refused(c, folder, storage, dat)?;
+    let as_built = |target: &str, b: &Built| {
+        dir.is_some_and(|dir| super::checks::chd_as_built(dir, target, b))
+    };
+    take_in_place(
+        &mut refused,
+        &read_built(c, folder)?,
+        storage,
+        dat,
+        &as_built,
+    );
+    Ok(refused)
+}
+
+/// The games a plan lays out TorrentZip as the maker refuses them: `inputs.refused`, and each game of
+/// `inputs.in_place` whose CHD at its target isn't the file built, as the plan's check of `folder` finds it, with
+/// every other such disc of its release. And a note for each game whose CHD stays.
+fn still_refused(
+    inputs: &Inputs,
+    dat: Option<&Dat>,
+    folder: Option<&Folder>,
+) -> (HashMap<String, String>, Vec<(String, String)>) {
+    let mut refused = inputs.refused.clone();
+    let Some(dat) = dat.filter(|_| !inputs.in_place.is_empty()) else {
+        return (refused, Vec::new());
+    };
+    let policy = policy_laid_out(inputs.storage, dat);
+    let files = folder.map(|f| &f.files);
+    let scan = folder.and_then(|f| f.scan.as_ref());
+    let as_built = |game: &str| {
+        let Some((target, b)) =
+            chd_target(&policy, game).and_then(|target| inputs.built.get_key_value(target))
+        else {
+            return false;
+        };
+        b.game == game
+            && b.chd
+            && files
+                .and_then(|f| f.get(&name_key(target)))
+                .is_some_and(|found| {
+                    found.name == *target
+                        && match scan.and_then(|s| s.files.iter().find(|f| f.target == *target)) {
+                            Some(checked) => matches!(
+                                checked.outcome,
+                                FileOutcome::Unchanged
+                                    | FileOutcome::Refreshed
+                                    | FileOutcome::Repacked
+                            ),
+                            None => b.unchanged(&found.seen()),
+                        }
+                })
+    };
+    let standing = in_place_whole(
+        (inputs.in_place.iter()).map(|(game, why)| (game.clone(), why.clone(), as_built(game))),
+    );
+    let mut notes = Vec::new();
+    for (game, why) in &inputs.in_place {
+        match standing.contains_key(game) {
+            true => notes.push((
+                game.clone(),
+                format!(
+                    "{game} stays CHD, as its CHD in this folder matches the DAT, but a CHD of it couldn't be made \
+                     again, so if that CHD changes or is lost, it is built again as TorrentZip: {why}"
+                ),
+            )),
+            false => {
+                refused.insert(game.clone(), why.clone());
+            }
+        }
+    }
+    notes.sort();
+    (refused, notes)
+}
+
+/// How the storage policy stores each game of `dat`, as [`lay_out`] decides, whatever the maker says of its discs.
+pub(crate) fn policy_laid_out(storage: Storage, dat: &Dat) -> BTreeMap<String, Laid> {
     let mut roms: Vec<Vec<(&str, u64)>> = vec![Vec::new(); dat.games.len()];
     for rom in &dat.roms {
         roms[rom.game].push((&rom.name, rom.size));
     }
     lay_out(storage, dat.games.iter().map(String::as_str).zip(roms))
+}
+
+/// The games of `dat` the storage policy `storage` stores as CHD that stay TorrentZip in Library Folder `folder`, as
+/// its latest plan found the maker refuses them among the discs it selects, with why.
+pub(crate) fn folder_refused(
+    c: &Connection,
+    folder: i64,
+    storage: Storage,
+    dat: &Dat,
+) -> Result<HashMap<String, String>> {
+    if dat.is_arcade() || storage.format != StorageFormat::Chd {
+        return Ok(HashMap::new());
+    }
+    crate::cue_verdicts::of_folder(c, folder, &policy_laid_out(storage, dat))
+}
+
+/// What a plan knows of cue sheets as it judges them ([`Store::judge_cues`]): the verdicts and reads recorded, those
+/// it finds, the discs placed as CHD, and each folder it opens.
+struct Judged {
+    verdicts: HashMap<String, Option<String>>,
+    reads: HashMap<String, (String, String)>,
+    new_verdicts: Vec<(String, Option<String>)>,
+    new_reads: Vec<(String, String, String)>,
+    placed_chds: Vec<crate::placements::PlacedChd>,
+    dirs: HashMap<Option<i64>, std::result::Result<FolderDir, String>>,
+}
+
+impl Judged {
+    /// The maker's verdict on the cue sheet whose bytes hash to `sha256`, of the disc whose ROMs are `roms`: as
+    /// recorded, else judged from its bytes, which `bytes` gives, and recorded by what they hash to.
+    fn verdict(
+        &mut self,
+        store: &Store,
+        sha256: &str,
+        bytes: &dyn Fn() -> std::result::Result<Vec<u8>, String>,
+        roms: &[ExpectedRom],
+    ) -> std::result::Result<Option<String>, String> {
+        if let Some(verdict) = self.verdicts.get(&crate::cue_verdicts::key(sha256, roms)) {
+            return Ok(verdict.clone());
+        }
+        let bytes = bytes()?;
+        let key = crate::cue_verdicts::key(&stage_select_engine::sha256_hex(&bytes), roms);
+        let cue = crate::cue_verdicts::cue_of(roms).expect("a disc with a cue sheet");
+        let verdict = match store.cue_refusal_override(&cue.name) {
+            Some(why) => Some(why),
+            None => stage_select_engine::chd::cue_refusal(&bytes, roms).err(),
+        };
+        self.verdicts.insert(key.clone(), verdict.clone());
+        self.new_verdicts.push((key, verdict.clone()));
+        Ok(verdict)
+    }
 }
 
 /// The ROMs the DAT lists for `game`, in DAT order.
@@ -3385,6 +3620,7 @@ impl LaidFile {
 pub(crate) fn laid_files<'a>(
     storage: Storage,
     dat: &Dat,
+    refused: &HashMap<String, String>,
     sbi: Option<&crate::sbi_packs::SbiPack>,
     titles: impl IntoIterator<Item = &'a str>,
 ) -> HashMap<String, LaidFile> {
@@ -3392,7 +3628,7 @@ pub(crate) fn laid_files<'a>(
     if dat.is_arcade() {
         return HashMap::new();
     }
-    let laid = laid_out(storage, dat);
+    let laid = laid_out(storage, dat, refused);
     let titles: BTreeSet<&str> = titles.into_iter().collect();
     let mut out = HashMap::new();
     for title in &titles {
@@ -3443,7 +3679,12 @@ pub(crate) fn laid_files<'a>(
 }
 
 /// Why games the storage policy would store loose or as CHD stay TorrentZip, with how many each reason covers.
-fn storage_notes(storage: Storage, dat: Option<&Dat>, items: &[PlanItem]) -> Vec<String> {
+fn storage_notes(
+    storage: Storage,
+    dat: Option<&Dat>,
+    refused: &HashMap<String, String>,
+    items: &[PlanItem],
+) -> Vec<String> {
     // An Arcade DAT's Games are self-contained ZIPs, whatever the storage policy says (ADR 0026).
     if dat.is_some_and(Dat::is_arcade) {
         return match storage.format {
@@ -3455,7 +3696,15 @@ fn storage_notes(storage: Storage, dat: Option<&Dat>, items: &[PlanItem]) -> Vec
             ],
         };
     }
-    let laid = dat.map(|d| laid_out(storage, d)).unwrap_or_default();
+    let laid = dat
+        .map(|d| laid_out(storage, d, refused))
+        .unwrap_or_default();
+    let mut kept: BTreeMap<&str, &str> = BTreeMap::new();
+    for item in items.iter().filter(|i| !i.chd && i.addition_of().is_none()) {
+        if let Some(why) = refused.get(&item.game) {
+            kept.insert(&item.game, why);
+        }
+    }
     let mut counts: BTreeMap<&'static str, usize> = BTreeMap::new();
     for item in items
         .iter()
@@ -3482,6 +3731,10 @@ fn storage_notes(storage: Storage, dat: Option<&Dat>, items: &[PlanItem]) -> Vec
             1 => format!("1 game is not stored {stored}: {why}"),
             n => format!("{n} games are not stored {stored}, each because {why}"),
         })
+        .chain(
+            kept.into_iter()
+                .map(|(game, why)| crate::cue_verdicts::note(game, why)),
+        )
         .collect()
 }
 
@@ -3629,7 +3882,9 @@ pub(super) fn insert_plan(tx: &Transaction, planned: &Planned, check: Option<i64
             check
         ],
     )?;
-    plan_by_id(tx, tx.last_insert_rowid())
+    let id = tx.last_insert_rowid();
+    crate::cue_verdicts::record_plan(tx, id, &planned.refused)?;
+    plan_by_id(tx, id)
 }
 
 impl Store {
@@ -3726,6 +3981,199 @@ impl Store {
         })
     }
 
+    /// The selected games the storage policy stores as CHD that stay TorrentZip, as the maker refuses their cue
+    /// sheets, with why; and a note for each whose cue sheet no file gives now. Each selected disc's cue sheet is
+    /// judged from a file the Audit found holding it ([`Store::judge_cue`]), and only those: a disc the folder doesn't
+    /// select has no say in its layout. What is recorded only saves reading or judging a sheet again. One that no file
+    /// holds leaves its game
+    /// unbuildable anyway; one that none can be read from now has no verdict, and its game is laid out as the policy
+    /// says, with a note saying why: its Build reads it again, and fails, saying why, if it can't.
+    fn judge_cues(
+        &self,
+        inputs: &Inputs,
+        dat: &Dat,
+    ) -> Result<(HashMap<String, String>, Vec<String>)> {
+        let mut refused = HashMap::new();
+        let mut unread = Vec::new();
+        if dat.is_arcade() || inputs.storage.format != StorageFormat::Chd {
+            return Ok((refused, unread));
+        }
+        let laid = policy_laid_out(inputs.storage, dat);
+        let mut judged = Judged {
+            verdicts: self.read(crate::cue_verdicts::verdicts)?,
+            reads: self.read(crate::cue_verdicts::reads)?,
+            new_verdicts: Vec::new(),
+            new_reads: Vec::new(),
+            placed_chds: self
+                .read(|c| crate::placements::placed_chds_of(c, inputs.folder.source_set_id))?,
+            dirs: HashMap::new(),
+        };
+        let titles =
+            (inputs.selection.groups.iter()).flat_map(|g| g.kept.iter().map(|w| w.title.as_str()));
+        for title in titles.collect::<BTreeSet<_>>() {
+            if laid
+                .get(title)
+                .is_none_or(|l| l.format != StorageFormat::Chd)
+            {
+                continue;
+            }
+            let roms = roms_of(dat, title);
+            if crate::cue_verdicts::cue_of(&roms).is_none() {
+                continue;
+            }
+            match self.judge_cue(inputs, dat, title, &roms, &mut judged)? {
+                Some(Ok(Some(why))) => {
+                    refused.insert(title.to_owned(), why);
+                }
+                Some(Ok(None)) | None => {}
+                Some(Err(why)) => unread.push(format!(
+                    "{title}'s cue sheet can't be read now to tell whether a CHD of it can be made, so the plan \
+                     can't say; if it can't, its build fails and says why: {why}"
+                )),
+            }
+        }
+        self.write(|tx| {
+            crate::cue_verdicts::record(tx, &judged.new_verdicts)?;
+            crate::cue_verdicts::record_reads(tx, &judged.new_reads)
+        })?;
+        Ok((refused, unread))
+    }
+
+    /// The maker's verdict on the cue sheet of the game `title`, whose ROMs are `roms`: why it refuses it, or none. The
+    /// sheet is read from the first file the Audit found holding it that reads as the DAT has it: in the Source Set's
+    /// folder, or placed in a Library Folder; or, held by a disc placed as CHD, the copy of it the store keeps. A file
+    /// read before, and unchanged since, isn't read again, nor a sheet judged before judged again: `judged` keeps what
+    /// is known, and what is found. None when no file holds it; why not, for each file, when none gives it.
+    fn judge_cue(
+        &self,
+        inputs: &Inputs,
+        dat: &Dat,
+        title: &str,
+        roms: &[ExpectedRom],
+        judged: &mut Judged,
+    ) -> Result<Option<std::result::Result<Option<String>, String>>> {
+        let cue = crate::cue_verdicts::cue_of(roms).expect("a disc with a cue sheet");
+        let Some(r) = dat
+            .game_index(title)
+            .and_then(|g| (dat.roms.iter()).position(|rom| rom.game == g && rom.name == cue.name))
+        else {
+            return Ok(None);
+        };
+        let mut why = Vec::new();
+        for n in inputs.candidates.holding(dat, r) {
+            let held = inputs.candidates.held(n);
+            let (folder, path) = match stage_select_api::storage::split_placed(&held.path) {
+                Some((folder, rel)) => (Some(folder), rel),
+                None => (None, &held.path[..]),
+            };
+            // A CHD holds no cue sheet: the store keeps the one it was placed with, by its SHA-256.
+            let placed = folder.and_then(|f| {
+                (judged.placed_chds.iter()).find(|p| p.folder == f && p.path == path)
+            });
+            let verdict = match placed {
+                // The kept copy is small and in the store: it is read, and checked against the DAT, each time.
+                Some(chd) => match &chd.cue {
+                    Some(sha256) => self
+                        .kept_cue(sha256)
+                        .map_err(|e| e.to_string())
+                        .and_then(|bytes| stage_select_engine::build::checked_rom(bytes, cue))
+                        .and_then(|bytes| {
+                            let sha256 = stage_select_engine::sha256_hex(&bytes);
+                            judged.verdict(self, &sha256, &|| Ok(bytes.clone()), roms)
+                        }),
+                    None => Err("no copy of it is kept in the store".into()),
+                },
+                None => self.judge_held(inputs, held, folder, path, roms, judged)?,
+            };
+            match verdict {
+                Ok(verdict) => return Ok(Some(Ok(verdict))),
+                Err(e) => why.push(format!("{path}: {e}")),
+            }
+        }
+        Ok((!why.is_empty()).then(|| Err(why.join("; "))))
+    }
+
+    /// The maker's verdict on the cue sheet of the disc whose ROMs are `roms`, held at `path` in `folder` (none for the
+    /// Source Set's) as `held`: read, and checked against the DAT's entry, only if it wasn't read and checked against
+    /// that entry before while the file was as it is now.
+    fn judge_held(
+        &self,
+        inputs: &Inputs,
+        held: &candidates::Held,
+        folder: Option<i64>,
+        path: &str,
+        roms: &[ExpectedRom],
+        judged: &mut Judged,
+    ) -> Result<std::result::Result<Option<String>, String>> {
+        let cue = crate::cue_verdicts::cue_of(roms).expect("a disc with a cue sheet");
+        let dir = match judged.dirs.entry(folder) {
+            std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
+            std::collections::hash_map::Entry::Vacant(empty) => empty.insert(match folder {
+                None => self.set_folder_dir(inputs.folder.source_set_id)?,
+                Some(f) => {
+                    let row = self.read(|c| folder_by_id(c, f))?;
+                    open_folder(&self.roots(), &row.root, &row.path)
+                }
+            }),
+        };
+        let file = match dir
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|dir| open_in(dir, path).map_err(|e| e.to_string()))
+        {
+            Ok(file) => file,
+            Err(why) => return Ok(Err(why)),
+        };
+        let member = held.member.as_deref();
+        let read = || {
+            stage_select_engine::build::read_rom(
+                &file,
+                member,
+                cue,
+                stage_select_engine::chd::CUE_MAX,
+            )
+        };
+        let sum = |s: &Option<String>| s.clone().unwrap_or_default();
+        let holder = format!(
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            inputs.folder.source_set_id,
+            held.path,
+            member.unwrap_or_default(),
+            cue.name,
+            cue.size,
+            sum(&cue.crc),
+            sum(&cue.md5),
+            sum(&cue.sha1),
+            sum(&cue.sha256)
+        );
+        let stamp = (file.metadata().ok())
+            .and_then(|m| stage_select_engine::FileStamp::from_metadata(&m))
+            .map(|s| {
+                format!(
+                    "{}:{}:{}:{}:{}",
+                    s.dev, s.ino, s.size, s.mtime_ns, s.ctime_ns
+                )
+            });
+        let known = (judged.reads.get(&holder))
+            .filter(|(was, _)| stamp.as_ref() == Some(was))
+            .map(|(_, sha256)| sha256.clone());
+        if let Some(sha256) = known {
+            return Ok(judged.verdict(self, &sha256, &read, roms));
+        }
+        let bytes = match read() {
+            Ok(bytes) => bytes,
+            Err(why) => return Ok(Err(why)),
+        };
+        let sha256 = stage_select_engine::sha256_hex(&bytes);
+        if let Some(stamp) = stamp {
+            judged
+                .reads
+                .insert(holder.clone(), (stamp.clone(), sha256.clone()));
+            judged.new_reads.push((holder, stamp, sha256.clone()));
+        }
+        Ok(judged.verdict(self, &sha256, &|| Ok(bytes.clone()), roms))
+    }
+
     /// Computes what building `selection` into the Library Folder would do, with your `choices`.
     pub(super) fn compute_plan(
         &self,
@@ -3785,8 +4233,23 @@ impl Store {
                 }
             }
         }
+        let mut unread = Vec::new();
+        let mut refused = HashMap::new();
+        if let Some(dat) = &dat {
+            (inputs.refused, unread) = self.judge_cues(&inputs, dat)?;
+            refused = inputs.refused.clone();
+            inputs.in_place = take_in_place(
+                &mut inputs.refused,
+                &inputs.built,
+                inputs.storage,
+                dat,
+                &|_, _| true,
+            );
+        }
         let reread = self.reread_placed_sources(roots, &mut inputs, dat.as_ref(), meter)?;
         let mut planned = compute(roots, &inputs, dat.as_ref(), meter);
+        planned.content.notes.extend(unread);
+        planned.refused = refused;
         for path in reread {
             planned.content.notes.push(format!(
                 "{path} changed since the audit read it, so nothing is built from it; audit again to build from it"
@@ -4192,6 +4655,18 @@ impl Store {
             job_by_id(tx, job)
         })
     }
+}
+
+/// Opens the file at `path`, relative to the folder `dir`, without following a link.
+fn open_in(dir: &FolderDir, path: &str) -> std::io::Result<std::fs::File> {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    let name = parts.pop().unwrap_or_default();
+    let mut held: Option<FolderDir> = None;
+    for part in parts {
+        let sub = held.as_ref().unwrap_or(dir).sub(part)?;
+        held = Some(sub);
+    }
+    held.as_ref().unwrap_or(dir).open_file(name)
 }
 
 #[cfg(test)]

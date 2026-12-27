@@ -213,7 +213,6 @@ impl Env {
         stage_select_server::spawn(Settings {
             store: self.tmp.path().join("store"),
             auth: Default::default(),
-            chdman: None,
             listen: "127.0.0.1:0".parse().unwrap(),
             token_file: Some(self.tmp.path().join("token")),
             ui: None,

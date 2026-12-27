@@ -46,8 +46,8 @@ use crate::screens::storage::{
 };
 use crate::settings_model::{
     CadenceDraft, CeilingField, CeilingKey, Draft, OwnCeilings, Refreshed, archive_memory, at_pace,
-    ceiling, ceiling_curve, ceiling_keys, own_ceilings, pace_label, refreshed, romm_check_lines,
-    romm_platform_label, romm_releases, secret_state, source_label,
+    ceiling, ceiling_curve, ceiling_keys, large_chd_note, own_ceilings, pace_label, refreshed,
+    romm_check_lines, romm_platform_label, romm_releases, secret_state, source_label,
 };
 use crate::settings_page_model::{
     Entry, Facts, Group, Overrides, RootSetting, SETTING, ceiling_overrides, changed, differs_line,
@@ -671,13 +671,6 @@ fn control(entry: Entry, cx: Cx) -> AnyView {
             </Row>
         }
         .into_any(),
-        Entry::ChdTimeLimits => view! {
-            <Row entry cx>
-                <NumberInput cx id get=|d| d.chd_seconds.clone() set=|d, v| d.chd_seconds = v label="Each chdman run's time limit, in seconds" unit="seconds, plus" />
-                <NumberInput cx id="set-chd-per-gib".to_string() get=|d| d.chd_seconds_per_gib.clone() set=|d, v| d.chd_seconds_per_gib = v label="Time added for each GiB, in seconds" unit="a GiB" />
-            </Row>
-        }
-        .into_any(),
         Entry::CheckEvery => view! {
             <Row entry cx>
                 <NumberInput cx id get=|d| d.check_every_minutes.clone() set=|d, v| d.check_every_minutes = v label="Check for changed files every, in minutes" unit="minutes" />
@@ -741,7 +734,20 @@ fn control(entry: Entry, cx: Cx) -> AnyView {
             .into_any()
         }
         Entry::Ceilings => view! {
-            <Row entry cx below=ViewFn::from(move || view! { <CeilingsTable cx /> })>
+            <Row entry cx below=ViewFn::from(move || {
+                let large = move || {
+                    cx.d.saved.with(|s| {
+                        cx.d.draft.with(|d| match (s, d) {
+                            (Some(s), Some(d)) => large_chd_note(&s.jobs, d),
+                            _ => None,
+                        })
+                    })
+                };
+                view! {
+                    <CeilingsTable cx />
+                    <p class="note small" aria-live="polite">{large}</p>
+                }
+            })>
                 <span id=id class="dim">"Below, for the host and each root"</span>
             </Row>
         }

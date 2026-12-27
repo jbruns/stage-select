@@ -148,14 +148,14 @@ fn keeping(plan: &RepairPlan, path: &str) -> u32 {
 
 /// Places Orbit as a CHD, flags it for review as a return proving it damaged does, then damages it where it is placed,
 /// a track of other bytes, and audits it fully. Returns the folder and the selection that places it.
-fn damaged_orbit(env: &mut Env, chdman: &Path) -> (LibraryFolder, i64) {
-    let folder = place_orbit(env, chdman);
+fn damaged_orbit(env: &mut Env) -> (LibraryFolder, i64) {
+    let folder = place_orbit(env);
     env.audit(stage_select_engine::AuditEvidence::Full);
     let placing = env.select(&[CD]);
     let returning = env.select(&[DVD]);
     flag_orbit(env, &env.plan(&folder, returning));
     let made = tempfile::tempdir().unwrap();
-    let other = orbit_with_another_track(chdman, made.path());
+    let other = orbit_with_another_track(made.path());
     std::fs::copy(&other, env.dir().join("Orbit (USA).chd")).unwrap();
     env.audit(stage_select_engine::AuditEvidence::Full);
     assert_ne!(env.status(CD), GameStatus::Complete);
@@ -179,9 +179,8 @@ fn kept_at(env: &Env, kept: &stage_select_api::repair::SourceKeptFile) -> PathBu
 /// file is.
 #[test]
 fn a_repair_releases_a_damaged_placed_chd_into_the_source_sets_kept_files() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    let (folder, _) = damaged_orbit(&mut env);
     assert_eq!(env.store.review_flags(SET).unwrap().len(), 1);
     let bytes = std::fs::read(env.dir().join("Orbit (USA).chd")).unwrap();
 
@@ -265,11 +264,10 @@ fn orbit_zip(env: &Env) -> Vec<u8> {
 /// it finds the game complete there, and the next build places it again as a CHD a full audit verifies.
 #[test]
 fn a_released_chd_is_rebuilt_by_the_next_repair_for_the_next_build_to_place() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, placing) = damaged_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    let (folder, placing) = damaged_orbit(&mut env);
     let zip = orbit_zip(&env);
-    ingest(&mut env, &chdman, "Orbit (USA).zip", &zip);
+    ingest(&mut env, "Orbit (USA).zip", &zip);
 
     let plan = env.repair_plan(&[]);
     let item = item_of(&plan, CD);
@@ -326,10 +324,9 @@ fn a_released_chd_is_rebuilt_by_the_next_repair_for_the_next_build_to_place() {
 /// placed, and its copy stays kept.
 #[test]
 fn a_damaged_placed_chd_released_across_filesystems_is_deleted_only_with_a_trusted_stamp() {
-    let Some(chdman) = chdman() else { return };
     for spoiled in [false, true] {
-        let mut env = Env::new(Some(&chdman));
-        let (folder, _) = damaged_orbit(&mut env, &chdman);
+        let mut env = Env::new();
+        let (folder, _) = damaged_orbit(&mut env);
         env.store.copy_across_filesystems(true);
         let chd = env.dir().join("Orbit (USA).chd");
         let bytes = std::fs::read(&chd).unwrap();
@@ -395,9 +392,8 @@ fn a_damaged_placed_chd_released_across_filesystems_is_deleted_only_with_a_trust
 #[test]
 fn a_copy_across_filesystems_whose_original_cant_be_deleted_stays_kept_beside_it() {
     use std::os::unix::fs::PermissionsExt;
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, _) = damaged_saga(&mut env, 2);
     env.store.copy_across_filesystems(true);
     let m3u = "Saga (USA).m3u/Saga (USA).m3u";
     let bytes = std::fs::read(env.dir().join(m3u)).unwrap();
@@ -435,9 +431,8 @@ fn a_copy_across_filesystems_whose_original_cant_be_deleted_stays_kept_beside_it
 /// the same plan runs.
 #[test]
 fn a_release_its_root_has_no_space_for_is_refused_before_it_runs() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    damaged_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    damaged_orbit(&mut env);
     env.store.copy_across_filesystems(true);
     let size = std::fs::metadata(env.dir().join("Orbit (USA).chd"))
         .unwrap()
@@ -483,9 +478,8 @@ fn a_release_its_root_has_no_space_for_is_refused_before_it_runs() {
 /// a CHD whose copy won't fit stays placed and recorded, nothing is kept, and the step says why.
 #[test]
 fn a_release_whose_copy_across_mounts_wont_fit_as_it_runs_leaves_the_chd_placed() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    let (folder, _) = damaged_orbit(&mut env);
     let chd = env.dir().join("Orbit (USA).chd");
     let bytes = std::fs::read(&chd).unwrap();
     let plan = env.repair_plan(&[]);
@@ -526,7 +520,7 @@ fn a_release_whose_copy_across_mounts_wont_fit_as_it_runs_leaves_the_chd_placed(
 }
 
 /// A CHD of disc `n` of Saga whose data track holds other bytes, made in `dir`.
-fn saga_with_another_track(chdman: &Path, dir: &Path, n: usize) -> PathBuf {
+fn saga_with_another_track(dir: &Path, n: usize) -> PathBuf {
     for r in saga(n) {
         let mut bytes = r.payload.clone();
         if r.name.ends_with(".bin") {
@@ -535,28 +529,20 @@ fn saga_with_another_track(chdman: &Path, dir: &Path, n: usize) -> PathBuf {
         std::fs::write(dir.join(r.name), bytes).unwrap();
     }
     let out = dir.join("other.chd");
-    let made = std::process::Command::new(chdman)
-        .arg("createcd")
-        .arg("-i")
-        .arg(dir.join(format!("{}.cue", SAGA[n - 1])))
-        .arg("-o")
-        .arg(&out)
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{made:?}");
+    make_cd_chd(dir, &format!("{}.cue", SAGA[n - 1]), &out);
     out
 }
 
 /// Places both discs of Saga as CHDs, audits fully, then damages disc `n`'s CHD where it is placed, its data track of
 /// other bytes, and audits fully again. Returns the folder and the selection placing it.
-fn damaged_saga(env: &mut Env, chdman: &Path, n: usize) -> (LibraryFolder, i64) {
-    placing_chds(env, chdman);
+fn damaged_saga(env: &mut Env, n: usize) -> (LibraryFolder, i64) {
+    placing_chds(env);
     let (folder, selection) = env.folder(&SAGA);
     let job = env.build(&env.plan(&folder, selection));
     assert_eq!(job.state, JobState::Succeeded, "{:?}", states(env, &job));
     env.audit(stage_select_engine::AuditEvidence::Full);
     let made = tempfile::tempdir().unwrap();
-    let other = saga_with_another_track(chdman, made.path(), n);
+    let other = saga_with_another_track(made.path(), n);
     std::fs::copy(&other, env.dir().join(SAGA_CHDS[n - 1])).unwrap();
     env.audit(stage_select_engine::AuditEvidence::Full);
     (folder, selection)
@@ -635,9 +621,8 @@ fn saga_released_with(folder: &LibraryFolder, twice: Option<&str>) -> Vec<String
 /// finds both complete, and the next build places both again as CHDs a full audit verifies.
 #[test]
 fn a_two_disc_release_with_a_damaged_disc_sets_every_disc_aside() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, selection) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, selection) = damaged_saga(&mut env, 2);
     let healthy = std::fs::read(env.dir().join(SAGA_CHDS[0])).unwrap();
 
     let plan = env.repair_plan(&[]);
@@ -672,7 +657,7 @@ fn a_two_disc_release_with_a_damaged_disc_sets_every_disc_aside() {
 
     for n in [1, 2] {
         let zip = saga_zip(&env, n);
-        ingest(&mut env, &chdman, &format!("Saga {n}.zip"), &zip);
+        ingest(&mut env, &format!("Saga {n}.zip"), &zip);
     }
     let done = env.repair(&env.repair_plan(&[]));
     assert!(done.outcomes.iter().all(|o| o.done), "{:#?}", done.outcomes);
@@ -695,9 +680,8 @@ fn a_two_disc_release_with_a_damaged_disc_sets_every_disc_aside() {
 /// is kept for disc 2, and neither disc is placed any more.
 #[test]
 fn a_two_disc_release_with_a_gone_disc_sets_the_other_aside_and_forgets_it() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    placing_chds(&mut env, &chdman);
+    let mut env = Env::new();
+    placing_chds(&mut env);
     let (folder, selection) = env.folder(&SAGA);
     let job = env.build(&env.plan(&folder, selection));
     assert_eq!(job.state, JobState::Succeeded, "{:?}", states(&env, &job));
@@ -734,9 +718,8 @@ fn a_two_disc_release_with_a_gone_disc_sets_the_other_aside_and_forgets_it() {
 /// what is placed. Once the game is filled, the next build places it again, and the check finds nothing missing.
 #[test]
 fn after_a_release_the_folder_check_reports_the_released_discs_missing() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, selection) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, selection) = damaged_saga(&mut env, 2);
     env.repair(&env.repair_plan(&[]));
 
     let check = env.check(&folder);
@@ -767,7 +750,7 @@ fn after_a_release_the_folder_check_reports_the_released_discs_missing() {
     // Filled from an ingest folder, the next build places both again, and the folder is whole.
     for n in [1, 2] {
         let zip = saga_zip(&env, n);
-        ingest(&mut env, &chdman, &format!("Saga {n}.zip"), &zip);
+        ingest(&mut env, &format!("Saga {n}.zip"), &zip);
     }
     env.repair(&env.repair_plan(&[]));
     let job = env.build(&env.plan(&folder, selection));
@@ -782,11 +765,10 @@ fn after_a_release_the_folder_check_reports_the_released_discs_missing() {
 /// repair that releases it. The repair after that fills disc 2.
 #[test]
 fn a_release_left_part_way_is_released_whole_by_the_next_repair() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, _) = damaged_saga(&mut env, 2);
     let zip = saga_zip(&env, 2);
-    ingest(&mut env, &chdman, "Saga 2.zip", &zip);
+    ingest(&mut env, "Saga 2.zip", &zip);
     let plan = env.repair_plan(&[]);
     assert_eq!(item_of(&plan, SAGA[1]).kind, RepairKind::KeepAside);
     assert!(only_keeps(&plan), "{:#?}", plan.content.steps);
@@ -891,12 +873,11 @@ fn each_disc_once(env: &Env, folder: &LibraryFolder, label: &str, twice: Option<
 /// nothing of Saga placed.
 #[test]
 fn a_release_stopped_and_started_again_leaves_each_disc_placed_or_kept() {
-    let Some(chdman) = chdman() else { return };
     for across in [false, true] {
         // Every fault point a release that isn't stopped passes, in order.
         let points: Vec<Fault> = {
-            let mut env = Env::new(Some(&chdman));
-            damaged_saga(&mut env, &chdman, 2);
+            let mut env = Env::new();
+            damaged_saga(&mut env, 2);
             env.store.copy_across_filesystems(across);
             let plan = env.repair_plan(&[]);
             let approved = env
@@ -935,8 +916,8 @@ fn a_release_stopped_and_started_again_leaves_each_disc_placed_or_kept() {
         );
         for stop in points {
             let label = format!("across {across}, stopped at {stop:?}");
-            let mut env = Env::new(Some(&chdman));
-            let (folder, _) = damaged_saga(&mut env, &chdman, 2);
+            let mut env = Env::new();
+            let (folder, _) = damaged_saga(&mut env, 2);
             env.store.copy_across_filesystems(across);
             let plan = env.repair_plan(&[]);
             // The file whose copy a stop before its delete stamp leaves kept, while it stays placed.
@@ -990,9 +971,8 @@ fn a_release_stopped_and_started_again_leaves_each_disc_placed_or_kept() {
 /// repair offers to set it aside but leaves it placed unless you choose to, and says why.
 #[test]
 fn a_placed_chd_the_audit_couldnt_read_is_set_aside_only_by_your_choice() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let folder = place_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    let folder = place_orbit(&mut env);
     env.audit(stage_select_engine::AuditEvidence::Full);
     unreadable(&mut env, &["Orbit (USA).chd"]);
     env.audit(stage_select_engine::AuditEvidence::Full);
@@ -1044,9 +1024,8 @@ fn unreadable(env: &mut Env, paths: &[&str]) {
 /// aside: the release is never split.
 #[test]
 fn choosing_to_set_aside_one_disc_the_audit_couldnt_read_sets_its_release_aside() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, _) = damaged_saga(&mut env, 2);
     unreadable(&mut env, &SAGA_CHDS);
     env.audit(stage_select_engine::AuditEvidence::Full);
 
@@ -1070,9 +1049,8 @@ fn choosing_to_set_aside_one_disc_the_audit_couldnt_read_sets_its_release_aside(
 /// aside and leave the other is refused: the release is never split.
 #[test]
 fn choosing_to_leave_one_disc_of_a_release_leaves_every_disc_placed() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    damaged_saga(&mut env, 2);
 
     let plan = env.repair_plan(&[(&format!("game:{}", SAGA[0]), RepairChoice::Leave)]);
     for game in SAGA {
@@ -1126,9 +1104,8 @@ fn built_in(env: &Env, folder: &LibraryFolder) -> Vec<String> {
 /// report missing until the next build.
 #[test]
 fn a_released_disc_in_the_system_folder_takes_its_sbi_file_with_it() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    placing_chds(&mut env, &chdman);
+    let mut env = Env::new();
+    placing_chds(&mut env);
     sbi_on(&env, &[("Orbit (USA).sbi", b"SBI\0orbit")]);
     let (folder, selection) = env.folder(&[CD]);
     let job = env.build(&env.plan(&folder, selection));
@@ -1136,7 +1113,7 @@ fn a_released_disc_in_the_system_folder_takes_its_sbi_file_with_it() {
     assert_eq!(tree(&env.dir()), ["Orbit (USA).chd", "Orbit (USA).sbi"]);
     env.audit(stage_select_engine::AuditEvidence::Full);
     let made = tempfile::tempdir().unwrap();
-    let other = orbit_with_another_track(&chdman, made.path());
+    let other = orbit_with_another_track(made.path());
     std::fs::copy(other, env.dir().join("Orbit (USA).chd")).unwrap();
     env.audit(stage_select_engine::AuditEvidence::Full);
 
@@ -1158,8 +1135,8 @@ fn a_released_disc_in_the_system_folder_takes_its_sbi_file_with_it() {
 
 /// Places both discs of Saga as CHDs laid out flat, each with its SBI file beside it in the system folder, and audits
 /// fully. Returns the folder.
-fn flat_saga(env: &mut Env, chdman: &Path) -> LibraryFolder {
-    placing_chds(env, chdman);
+fn flat_saga(env: &mut Env) -> LibraryFolder {
+    placing_chds(env);
     let mut policy = env.store.storage_policy().unwrap();
     policy
         .play_libraries
@@ -1195,11 +1172,10 @@ fn flat_saga(env: &mut Env, chdman: &Path) -> LibraryFolder {
 /// SBI files: both CHDs and both SBI files set aside, nothing of it left in the folder.
 #[test]
 fn a_release_laid_out_flat_takes_its_sbi_files_with_it() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let folder = flat_saga(&mut env, &chdman);
+    let mut env = Env::new();
+    let folder = flat_saga(&mut env);
     let made = tempfile::tempdir().unwrap();
-    let other = saga_with_another_track(&chdman, made.path(), 2);
+    let other = saga_with_another_track(made.path(), 2);
     std::fs::copy(other, env.dir().join("Saga (USA) (Disc 2).chd")).unwrap();
     env.audit(stage_select_engine::AuditEvidence::Full);
 
@@ -1223,9 +1199,8 @@ fn a_release_laid_out_flat_takes_its_sbi_files_with_it() {
 /// Audited again, the next repair releases the rest.
 #[test]
 fn a_release_one_of_whose_sbi_files_cant_be_set_aside_stays_recorded_by_its_chds() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let folder = flat_saga(&mut env, &chdman);
+    let mut env = Env::new();
+    let folder = flat_saga(&mut env);
     std::fs::remove_file(env.dir().join("Saga (USA) (Disc 2).chd")).unwrap();
     env.audit(stage_select_engine::AuditEvidence::Full);
     let plan = env.repair_plan(&[]);
@@ -1265,9 +1240,8 @@ fn a_release_one_of_whose_sbi_files_cant_be_set_aside_stays_recorded_by_its_chds
 /// set aside in the source set's kept files, and neither disc is recorded placed any more.
 #[test]
 fn a_release_whose_every_chd_is_gone_sets_its_m3u_aside_and_forgets_its_discs() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    placing_chds(&mut env, &chdman);
+    let mut env = Env::new();
+    placing_chds(&mut env);
     let (folder, selection) = env.folder(&SAGA);
     env.build(&env.plan(&folder, selection));
     for chd in SAGA_CHDS {
@@ -1298,9 +1272,8 @@ fn a_release_whose_every_chd_is_gone_sets_its_m3u_aside_and_forgets_its_discs() 
 /// whole.
 #[test]
 fn a_release_whose_m3u_cant_be_set_aside_stays_placed_whole() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, _) = damaged_saga(&mut env, 2);
     let plan = env.repair_plan(&[]);
     let m3u = env.dir().join("Saga (USA).m3u/Saga (USA).m3u");
     env.store
@@ -1333,9 +1306,8 @@ fn a_release_whose_m3u_cant_be_set_aside_stays_placed_whole() {
 /// aside as planned. Audited again, the next repair releases disc 1 once more.
 #[test]
 fn a_release_stopped_before_its_delete_stamp_is_recorded_keeps_the_copy_and_the_placed_chd() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, _) = damaged_saga(&mut env, 2);
     env.store.copy_across_filesystems(true);
     let bytes = std::fs::read(env.dir().join(SAGA_CHDS[0])).unwrap();
     let plan = env.repair_plan(&[]);
@@ -1387,10 +1359,9 @@ fn a_release_stopped_before_its_delete_stamp_is_recorded_keeps_the_copy_and_the_
 /// parted, for the next repair to release the rest of.
 #[test]
 fn a_gone_disc_put_back_as_its_release_is_released_stays_placed() {
-    let Some(chdman) = chdman() else { return };
     for put_back in ["Saga (USA).m3u/Saga (USA).m3u", SAGA_CHDS[0]] {
-        let mut env = Env::new(Some(&chdman));
-        let (folder, _) = damaged_saga(&mut env, &chdman, 2);
+        let mut env = Env::new();
+        let (folder, _) = damaged_saga(&mut env, 2);
         let path = env.dir().join(SAGA_CHDS[1]);
         let bytes = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
@@ -1421,10 +1392,9 @@ fn a_gone_disc_put_back_as_its_release_is_released_stays_placed() {
 /// aside.
 #[test]
 fn a_release_whose_every_chd_is_gone_stays_recorded_until_its_last_side_file_is_kept() {
-    let Some(chdman) = chdman() else { return };
     for changed in [2, 1] {
-        let mut env = Env::new(Some(&chdman));
-        let folder = flat_saga(&mut env, &chdman);
+        let mut env = Env::new();
+        let folder = flat_saga(&mut env);
         for n in 1..=2 {
             std::fs::remove_file(env.dir().join(format!("Saga (USA) (Disc {n}).chd"))).unwrap();
         }
@@ -1504,14 +1474,13 @@ fn plans_nothing_for_saga(plan: &RepairPlan) -> bool {
 /// the game between the source set and the play library.
 #[test]
 fn a_gone_disc_beside_a_placed_chd_read_only_by_its_claim_is_never_filled() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (_folder, _) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (_folder, _) = damaged_saga(&mut env, 2);
     store_as_torrentzip(&env);
     std::fs::remove_file(env.dir().join(SAGA_CHDS[1])).unwrap();
     env.audit(stage_select_engine::AuditEvidence::Quick);
     let zip = saga_zip(&env, 2);
-    ingest(&mut env, &chdman, "Saga 2.zip", &zip);
+    ingest(&mut env, "Saga 2.zip", &zip);
     let plan = env.repair_plan(&[]);
     let done = env.repair(&plan);
     assert!(done.outcomes.iter().all(|outcome| outcome.done));
@@ -1528,9 +1497,8 @@ fn a_gone_disc_beside_a_placed_chd_read_only_by_its_claim_is_never_filled() {
 /// rewritten since under the same size and modification time is neither released nor repaired.
 #[test]
 fn a_placed_chd_rewritten_under_its_stamp_since_an_incremental_audit_is_left_as_it_is() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    damaged_saga(&mut env, 2);
     env.audit(stage_select_engine::AuditEvidence::Quick);
     env.audit(stage_select_engine::AuditEvidence::Incremental);
     let plan = env.repair_plan(&[]);
@@ -1547,15 +1515,14 @@ fn a_placed_chd_rewritten_under_its_stamp_since_an_incremental_audit_is_left_as_
 /// gone disc isn't filled from an ingest folder while the other is still placed.
 #[test]
 fn a_gone_disc_beside_a_placed_chd_changed_since_the_full_audit_is_never_filled() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, _) = damaged_saga(&mut env, 2);
     store_as_torrentzip(&env);
     std::fs::remove_file(env.dir().join(SAGA_CHDS[1])).unwrap();
     env.audit(stage_select_engine::AuditEvidence::Full);
     corrupt_keeping_stamp(&env.dir().join(SAGA_CHDS[0]));
     let zip = saga_zip(&env, 2);
-    ingest(&mut env, &chdman, "Saga 2.zip", &zip);
+    ingest(&mut env, "Saga 2.zip", &zip);
     let plan = env.repair_plan(&[]);
     let gone = item_of(&plan, SAGA[1]);
     assert_eq!(gone.chosen, RepairChoice::Leave);
@@ -1575,9 +1542,8 @@ fn a_gone_disc_beside_a_placed_chd_changed_since_the_full_audit_is_never_filled(
 /// the next repair sees it: the release is parted, never forgotten while a CHD of it is in the play library folder.
 #[test]
 fn a_chd_put_back_before_its_keep_is_recorded_stays_placed() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, _) = damaged_saga(&mut env, 2);
     let plan = env.repair_plan(&[]);
     let seq = keeping(&plan, SAGA_CHDS[0]);
     let path = env.dir().join(SAGA_CHDS[0]);
@@ -1621,13 +1587,12 @@ fn a_chd_put_back_before_its_keep_is_recorded_stays_placed() {
 /// fill of the gone disc from an ingest folder.
 #[test]
 fn a_gone_disc_beside_a_damaged_chd_read_only_by_its_claim_is_never_filled() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    damaged_saga(&mut env, &chdman, 1);
+    let mut env = Env::new();
+    damaged_saga(&mut env, 1);
     std::fs::remove_file(env.dir().join(SAGA_CHDS[1])).unwrap();
     env.audit(stage_select_engine::AuditEvidence::Quick);
     let zip = saga_zip(&env, 2);
-    ingest(&mut env, &chdman, "Saga 2.zip", &zip);
+    ingest(&mut env, "Saga 2.zip", &zip);
     let plan = env.repair_plan(&[]);
     assert!(plans_nothing_for_saga(&plan), "{:#?}", plan.content);
 }
@@ -1636,13 +1601,12 @@ fn a_gone_disc_beside_a_damaged_chd_read_only_by_its_claim_is_never_filled() {
 /// audit or a quick inventory, the next repair only sets disc 2 aside, or leaves it, and fills neither disc.
 #[test]
 fn a_parted_release_with_an_ingest_copy_is_never_filled() {
-    let Some(chdman) = chdman() else { return };
     for evidence in [
         stage_select_engine::AuditEvidence::Full,
         stage_select_engine::AuditEvidence::Quick,
     ] {
-        let mut env = Env::new(Some(&chdman));
-        let (folder, _) = damaged_saga(&mut env, &chdman, 1);
+        let mut env = Env::new();
+        let (folder, _) = damaged_saga(&mut env, 1);
         let first = env.repair_plan(&[]);
         let sibling = env.dir().join(SAGA_CHDS[1]);
         env.store
@@ -1663,7 +1627,7 @@ fn a_parted_release_with_an_ingest_copy_is_never_filled() {
         store_as_torrentzip(&env);
         env.audit(evidence);
         let zip = saga_zip(&env, 1);
-        ingest(&mut env, &chdman, "Saga 1.zip", &zip);
+        ingest(&mut env, "Saga 1.zip", &zip);
         let next = env.repair_plan(&[]);
         assert!(
             !next
@@ -1682,9 +1646,8 @@ fn a_parted_release_with_an_ingest_copy_is_never_filled() {
 /// never by a second Keep of its conflicting entry.
 #[test]
 fn a_conflicting_entry_in_a_released_chd_is_set_aside_once() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_saga(&mut env, &chdman, 1);
+    let mut env = Env::new();
+    let (folder, _) = damaged_saga(&mut env, 1);
     std::fs::copy(env.dir().join(SAGA_CHDS[1]), env.dir().join(SAGA_CHDS[0])).unwrap();
     let report = env.audit(stage_select_engine::AuditEvidence::Full);
     assert!(
@@ -1717,12 +1680,11 @@ fn a_conflicting_entry_in_a_released_chd_is_set_aside_once() {
 /// places both again as CHDs a full audit verifies.
 #[test]
 fn a_two_disc_release_with_copies_ingested_before_it_is_released_is_rebuilt_by_the_next_repair() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, selection) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, selection) = damaged_saga(&mut env, 2);
     for n in [1, 2] {
         let zip = saga_zip(&env, n);
-        ingest(&mut env, &chdman, &format!("Saga {n}.zip"), &zip);
+        ingest(&mut env, &format!("Saga {n}.zip"), &zip);
     }
     let plan = env.repair_plan(&[]);
     assert!(only_keeps(&plan), "{:#?}", plan.content.steps);
@@ -1764,9 +1726,8 @@ fn a_chd_put_back_in_a_replaced_folder_as_its_keep_is_recorded_across_mounts_sta
 }
 
 fn a_chd_put_back_in_a_replaced_folder(across: bool) {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, _) = damaged_saga(&mut env, 2);
     env.store.copy_across_filesystems(across);
     let plan = env.repair_plan(&[]);
     let seq = keeping(&plan, SAGA_CHDS[0]);
@@ -1822,9 +1783,8 @@ fn a_chd_put_back_in_a_replaced_folder(across: bool) {
 /// its copy stays kept, and the next repair after a full audit sets disc 2 aside again.
 #[test]
 fn a_chd_put_back_in_a_replaced_library_folder_as_its_keep_is_recorded_stays_placed() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, _) = damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    let (folder, _) = damaged_saga(&mut env, 2);
     let plan = env.repair_plan(&[]);
     let seq = keeping(&plan, SAGA_CHDS[1]);
     let path = env.dir().join(SAGA_CHDS[1]);
@@ -1870,9 +1830,8 @@ fn a_chd_put_back_in_a_replaced_library_folder_as_its_keep_is_recorded_stays_pla
 /// next repair writes nothing more for either disc.
 #[test]
 fn a_release_split_by_a_chd_put_back_after_its_repair_was_approved_is_written_no_further() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    damaged_saga(&mut env, &chdman, 2);
+    let mut env = Env::new();
+    damaged_saga(&mut env, 2);
     store_as_torrentzip(&env);
     let path = env.dir().join(SAGA_CHDS[0]);
     let bytes = std::fs::read(&path).unwrap();
@@ -1882,7 +1841,7 @@ fn a_release_split_by_a_chd_put_back_after_its_repair_was_approved_is_written_no
     std::fs::remove_file(env.dir().join("Saga (USA).m3u/Saga (USA).m3u")).unwrap();
     env.audit(stage_select_engine::AuditEvidence::Full);
     let zip = saga_zip(&env, 2);
-    ingest(&mut env, &chdman, "Saga 2.zip", &zip);
+    ingest(&mut env, "Saga 2.zip", &zip);
     let plan = env.repair_plan(&[]);
     let approved = env
         .store
@@ -1936,9 +1895,8 @@ fn saga_disc_2_without_its_cue(env: &Env) {
 /// part of is left Incomplete lacking the rest, in the summary as in a plan.
 #[test]
 fn a_disc_of_a_healthy_placed_release_held_in_part_is_left_incomplete_in_the_summary() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    placing_chds(&mut env, &chdman);
+    let mut env = Env::new();
+    placing_chds(&mut env);
     let (folder, selection) = env.folder(&SAGA[..1]);
     let job = env.build(&env.plan(&folder, selection));
     assert_eq!(job.state, JobState::Succeeded, "{:?}", states(&env, &job));
@@ -1961,9 +1919,8 @@ fn a_disc_of_a_healthy_placed_release_held_in_part_is_left_incomplete_in_the_sum
 /// in the summary as in a plan.
 #[test]
 fn a_disc_of_a_release_whose_every_file_is_gone_held_in_part_is_left_incomplete_in_the_summary() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    placing_chds(&mut env, &chdman);
+    let mut env = Env::new();
+    placing_chds(&mut env);
     let (folder, selection) = env.folder(&SAGA);
     let job = env.build(&env.plan(&folder, selection));
     assert_eq!(job.state, JobState::Succeeded, "{:?}", states(&env, &job));
@@ -1988,9 +1945,8 @@ fn a_disc_of_a_release_whose_every_file_is_gone_held_in_part_is_left_incomplete_
 /// Incomplete, in the summary as in a plan.
 #[test]
 fn a_disc_of_a_release_whose_every_chd_is_gone_beside_its_m3u_is_released_not_left_incomplete() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    placing_chds(&mut env, &chdman);
+    let mut env = Env::new();
+    placing_chds(&mut env);
     let (folder, selection) = env.folder(&SAGA);
     let job = env.build(&env.plan(&folder, selection));
     assert_eq!(job.state, JobState::Succeeded, "{:?}", states(&env, &job));

@@ -462,8 +462,6 @@ impl Run<'_> {
             Err(err) => return Ok(Err(err.to_string())),
         };
         let cancelled = || self.store.cancel_requested(self.job).unwrap_or(false);
-        let limits = self.store.settings()?.chd_limits();
-        let threads = self.store.chdman_threads()?;
         let set = self
             .store
             .read(|c| folder_by_id(c, self.folder))?
@@ -471,13 +469,6 @@ impl Run<'_> {
         let job = self.store.meter.job(self.job);
         let work = super::ChdWork {
             store: self.store,
-            chdman: self
-                .store
-                .chdman_with(threads, job.tally(None))
-                .map(|chdman| stage_select_engine::chd::Chdman {
-                    deadline: limits.base,
-                    ..chdman
-                }),
             // The CHD cleaned up is read from the Library Folder it is in.
             to: self.to.clone(),
             // Its cue sheet is extracted from the Source Set.
@@ -490,7 +481,6 @@ impl Run<'_> {
             )),
             additions: Default::default(),
             scratch: job.tally(None),
-            limits,
             tmp: self.store.dir().join(crate::TMP),
             build: self.build,
             cancelled: &cancelled,

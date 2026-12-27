@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 stage-select-engine.workspace = true
+# chd-rs's writer, the one Stage Select makes CHDs with, for the raw CHDs of the Disk tests.
+chd = { version = "=0.4.0", default-features = false, features = ["std", "codec_api", "encode"] }
 crc32fast.workspace = true
 flate2.workspace = true
 md-5.workspace = true

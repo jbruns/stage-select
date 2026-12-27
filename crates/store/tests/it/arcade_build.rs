@@ -3,8 +3,7 @@
 //! one, and its Disks are copied into `<shortname>/`. A Library Folder lacking a Dependency is Incomplete, and Single
 //! Copy places only a non-merged Source Set's ZIPs that no other Game is written from, never a Disk.
 //!
-//! The tests with Disks make their CHDs with chdman, found as the store finds it. Where it is missing they are skipped,
-//! except in CI, where they fail.
+//! The test fixtures write the CHDs of the tests with Disks with chd-rs's writer, as `chdman createraw` lays them out.
 
 use stage_select_api::roots::RootSpec;
 use std::collections::BTreeMap;
@@ -22,6 +21,7 @@ use stage_select_api::selection::{
 use stage_select_api::storage::{SetLayout, SystemStorage};
 use stage_select_api::{AuditEvidence, Job, JobKind, JobState};
 use stage_select_store::{Fault, Store, Workers};
+use stage_select_test_fixtures::chd::{Stored, raw_chd};
 use stage_select_test_fixtures::{mame_rom_xml, write_torrentzip};
 
 const WORKERS: Workers = Workers {
@@ -103,42 +103,14 @@ fn family(layout: SetLayout) -> Vec<(&'static str, Vec<&'static str>)> {
     zips
 }
 
-/// chdman, as the store finds it; `None`, outside CI, where it isn't there.
-fn chdman() -> Option<PathBuf> {
-    match stage_select_engine::chd::locate(None) {
-        Ok(path) if path.is_file() => Some(path),
-        found if std::env::var_os("CI").is_some() => {
-            panic!("CI runs these tests with chdman: {found:?}")
-        }
-        _ => {
-            eprintln!("skipped: chdman isn't here; set STAGE_SELECT_CHDMAN to run this test");
-            None
-        }
-    }
-}
-
-/// Makes a CHD of 64 KiB of noise at `path` with chdman; returns its combined SHA-1.
-fn make_chd(chdman: &Path, path: &Path) -> String {
-    make_chd_of(chdman, path, 7)
+/// Makes a CHD of 64 KiB of noise at `path`; returns its combined SHA-1.
+fn make_chd(path: &Path) -> String {
+    make_chd_of(path, 7)
 }
 
 /// As [`make_chd`], of noise from `seed`.
-fn make_chd_of(chdman: &Path, path: &Path, seed: u64) -> String {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let scratch = tempfile::tempdir().unwrap();
-    let raw = scratch.path().join("disk.raw");
-    std::fs::write(&raw, noise(seed, 64 * 1024)).unwrap();
-    let out = std::process::Command::new(chdman)
-        .args(["createraw", "-hs", "4096", "-us", "512", "-i"])
-        .arg(&raw)
-        .arg("-o")
-        .arg(path)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    stage_select_engine::chd::header(&std::fs::File::open(path).unwrap())
-        .unwrap()
-        .sha1
+fn make_chd_of(path: &Path, seed: u64) -> String {
+    raw_chd(path, &noise(seed, 64 * 1024), Stored::Compressed)
 }
 
 /// A store with the MAME Source Set `mame` in the Root `sets`, which lets Builds write it, and the Library Folder
@@ -153,19 +125,18 @@ struct Env {
 impl Env {
     /// The Source Set holds the family as `layout` keeps it, and the DAT lists no Disk.
     fn new(layout: SetLayout) -> Env {
-        let env = Env::with(listxml(None), None);
+        let env = Env::with(listxml(None));
         env.layout(layout);
         env.stored(layout);
         env
     }
 
-    /// The DAT is `xml`, and chdman is found at `chdman`.
-    fn with(xml: String, chdman: Option<&Path>) -> Env {
+    /// The DAT is `xml`.
+    fn with(xml: String) -> Env {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(tmp.path().join("sets/mame")).unwrap();
         std::fs::create_dir_all(tmp.path().join("play")).unwrap();
         let store = Store::open(&tmp.path().join("store")).unwrap();
-        store.use_chdman(chdman.map(Path::to_path_buf));
         crate::register(
             &store,
             &[
@@ -420,7 +391,7 @@ fn a_non_merged_source_set_is_copied_and_a_merged_one_repacked_into_the_same_sel
 
 #[test]
 fn a_library_folder_lacking_a_selected_games_device_is_incomplete_for_that_dependency() {
-    let env = Env::with(listxml(None), None);
+    let env = Env::with(listxml(None));
     // The Game's own ROMs are all there, but not the sound device's, in its ZIP or of its own.
     write_zip(&env.set().join("acmebios.zip"), &["bios.u1"]);
     write_zip(
@@ -459,22 +430,21 @@ fn a_library_folder_lacking_a_selected_games_device_is_incomplete_for_that_depen
 }
 
 /// A store whose DAT gives the family a Disk, which the Source Set keeps merged, in `blaster/`, beside the family's
-/// non-merged ZIPs; none without chdman.
-fn with_disk() -> Option<Env> {
-    let chdman = chdman()?;
+/// non-merged ZIPs.
+fn with_disk() -> Env {
     let scratch = tempfile::tempdir().unwrap();
     let chd = scratch.path().join("blaster.chd");
-    let sha1 = make_chd(&chdman, &chd);
-    let env = Env::with(listxml(Some(&sha1)), Some(&chdman));
+    let sha1 = make_chd(&chd);
+    let env = Env::with(listxml(Some(&sha1)));
     env.stored(SetLayout::NonMerged);
     std::fs::create_dir(env.set().join("blaster")).unwrap();
     std::fs::copy(&chd, env.set().join("blaster/blaster.chd")).unwrap();
-    Some(env)
+    env
 }
 
 #[test]
 fn a_clone_winners_disk_is_copied_into_a_folder_of_its_own_and_built_for_the_listxmls_mame() {
-    let Some(env) = with_disk() else { return };
+    let env = with_disk();
     env.audit();
     let selection = env.select(&["blasterj"]);
     let plan = env.plan(selection);
@@ -548,7 +518,7 @@ fn a_clone_winners_disk_is_copied_into_a_folder_of_its_own_and_built_for_the_lis
 
 #[test]
 fn single_copy_places_a_non_merged_zip_and_copies_its_disk() {
-    let Some(env) = with_disk() else { return };
+    let env = with_disk();
     env.single_copy();
     env.audit();
     let plan = env.plan(env.select(&["blaster"]));
@@ -694,7 +664,7 @@ fn with_no_holding_folder_and_a_read_only_set_the_reason_names_both_causes() {
 
 #[test]
 fn a_library_folder_lacking_a_selected_games_bios_is_incomplete_for_that_dependency() {
-    let env = Env::with(listxml(None), None);
+    let env = Env::with(listxml(None));
     // The game lists the BIOS's ROM as one it shares, but neither its ZIP nor the BIOS's holds it.
     write_zip(&env.set().join("acmesnd.zip"), &["snd.u2"]);
     write_zip(
@@ -710,7 +680,7 @@ fn a_library_folder_lacking_a_selected_games_bios_is_incomplete_for_that_depende
 
 #[test]
 fn single_copy_places_no_game_whose_zip_isnt_yet_self_contained() {
-    let env = Env::with(listxml(None), None);
+    let env = Env::with(listxml(None));
     env.single_copy();
     // The set layout is non-merged, but the game's ZIP is still split: its BIOS's and device's ROMs are elsewhere.
     env.stored(SetLayout::Split);
@@ -732,19 +702,8 @@ fn single_copy_places_no_game_whose_zip_isnt_yet_self_contained() {
 }
 
 #[test]
-fn a_build_that_copies_disks_starts_no_chdman_and_takes_no_archive_gate_permit() {
-    use std::os::unix::fs::PermissionsExt;
-    let Some(env) = with_disk() else { return };
-    // From now on chdman is one that, run, leaves `ran` beside itself and fails.
-    let fake = tempfile::tempdir().unwrap();
-    let chdman = fake.path().join("chdman");
-    std::fs::write(
-        &chdman,
-        "#!/bin/sh\ntouch \"$(dirname \"$0\")/ran\"\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&chdman, std::fs::Permissions::from_mode(0o755)).unwrap();
-    env.store.use_chdman(Some(chdman));
+fn a_build_that_copies_disks_takes_no_archive_gate_permit() {
+    let env = with_disk();
     let gate = env.store.archive_gate_seam();
     env.audit();
     let plan = env.plan(env.select(&["blaster"]));
@@ -756,13 +715,12 @@ fn a_build_that_copies_disks_starts_no_chdman_and_takes_no_archive_gate_permit()
         files(&env.library()),
         ["blaster.zip", "blaster/blaster.chd"]
     );
-    assert!(!fake.path().join("ran").exists(), "chdman ran");
     assert_eq!(gate.most_at_once(), 0, "a disk's copy took a gate permit");
 }
 
 #[test]
 fn a_disk_whose_chd_was_damaged_after_its_audit_is_never_put_in_place() {
-    let Some(env) = with_disk() else { return };
+    let env = with_disk();
     env.audit();
     // A byte of its data changes, and its header, with the SHA-1 it records, doesn't.
     let chd = env.set().join("blaster/blaster.chd");
@@ -790,7 +748,7 @@ fn a_disk_whose_chd_was_damaged_after_its_audit_is_never_put_in_place() {
 
 #[test]
 fn a_placed_games_disk_stays_the_folders_own_copy_when_planned_again() {
-    let Some(env) = with_disk() else { return };
+    let env = with_disk();
     env.single_copy();
     env.audit();
     let selection = env.select(&["blaster"]);
@@ -817,7 +775,7 @@ fn a_placed_games_disk_stays_the_folders_own_copy_when_planned_again() {
 
 #[test]
 pub(crate) fn single_copy_places_no_zip_another_game_is_repacked_from() {
-    let env = Env::with(listxml(None), None);
+    let env = Env::with(listxml(None));
     env.layout(SetLayout::NonMerged);
     env.single_copy();
     // The parent's ZIP is whole, and the only one to hold the device's ROM, which the clone's lacks.
@@ -856,11 +814,10 @@ pub(crate) fn single_copy_places_no_zip_another_game_is_repacked_from() {
 
 #[test]
 fn a_library_folder_lacking_a_selected_games_disk_is_incomplete() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let sha1 = make_chd(&chdman, &scratch.path().join("blaster.chd"));
+    let sha1 = make_chd(&scratch.path().join("blaster.chd"));
     // The DAT lists the Disk, and the Source Set keeps the family's ZIPs but no CHD.
-    let env = Env::with(listxml(Some(&sha1)), Some(&chdman));
+    let env = Env::with(listxml(Some(&sha1)));
     env.stored(SetLayout::NonMerged);
     env.audit();
     let plan = env.plan(env.select(&["blaster"]));
@@ -898,7 +855,7 @@ fn a_library_folder_lacking_a_selected_games_disk_is_incomplete() {
 
 #[test]
 fn single_copy_places_no_zip_whose_disk_fails_to_verify() {
-    let Some(env) = with_disk() else { return };
+    let env = with_disk();
     env.single_copy();
     env.audit();
     // A byte of its data changes, and its header, with the SHA-1 it records, doesn't.
@@ -929,7 +886,7 @@ fn single_copy_places_no_zip_whose_disk_fails_to_verify() {
 
 #[test]
 pub(crate) fn a_placed_parent_going_home_is_read_first_by_its_clone() {
-    let env = Env::with(listxml(None), None);
+    let env = Env::with(listxml(None));
     env.layout(SetLayout::NonMerged);
     env.single_copy();
     // The parent's ZIP is whole, and the only one to hold the device's ROM, which the clone's lacks.
@@ -974,7 +931,7 @@ pub(crate) fn a_placed_parent_going_home_is_read_first_by_its_clone() {
 
 #[test]
 fn a_cancel_once_a_games_disk_is_in_place_still_places_its_zip() {
-    let Some(env) = with_disk() else { return };
+    let env = with_disk();
     env.single_copy();
     env.audit();
     let plan = env.plan(env.select(&["blaster"]));
@@ -1059,7 +1016,7 @@ pub(crate) fn single_copy_places_a_built_self_contained_zip_with_its_dependencie
 
 #[test]
 pub(crate) fn single_copy_converts_an_ordinary_zip_with_its_dependencies_evidence() {
-    let env = Env::with(listxml(None), None);
+    let env = Env::with(listxml(None));
     env.layout(SetLayout::NonMerged);
     env.single_copy();
     // The game's own ZIP is the only one to hold its BIOS's and device's ROMs.
@@ -1221,10 +1178,9 @@ fn a_placed_self_contained_zip_whose_dependencys_rom_isnt_home_stays_placed() {
 /// Disk (ADR 0017's amendment of 2026-12-07), is still built from that CHD: its read proved the Disk.
 #[test]
 fn a_disk_whose_only_chd_is_in_another_games_folder_is_built_from_it() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let blaster = make_chd(&chdman, &scratch.path().join("blaster.chd"));
-    let rival = make_chd_of(&chdman, &scratch.path().join("rival.chd"), 8);
+    let blaster = make_chd(&scratch.path().join("blaster.chd"));
+    let rival = make_chd_of(&scratch.path().join("rival.chd"), 8);
     let xml = listxml(Some(&blaster)).replace(
         "</mame>",
         &format!(
@@ -1232,7 +1188,7 @@ fn a_disk_whose_only_chd_is_in_another_games_folder_is_built_from_it() {
 </mame>"#
         ),
     );
-    let env = Env::with(xml, Some(&chdman));
+    let env = Env::with(xml);
     env.stored(SetLayout::NonMerged);
     std::fs::create_dir(env.set().join("blaster")).unwrap();
     for name in ["blaster", "rival"] {
@@ -1253,9 +1209,9 @@ fn a_disk_whose_only_chd_is_in_another_games_folder_is_built_from_it() {
 
 /// A store whose DAT adds `machines` to the Blaster family, whose non-merged ZIPs the Source Set keeps, and whose
 /// Source Set holds, for each `(path, chd)` of `chds`, the CHD at `chd` copied to `path`.
-fn with_chds(chdman: &Path, machines: &str, chds: &[(&str, &Path)]) -> Env {
+fn with_chds(machines: &str, chds: &[(&str, &Path)]) -> Env {
     let xml = listxml(None).replace("</mame>", &format!("{machines}</mame>"));
-    let env = Env::with(xml, Some(chdman));
+    let env = Env::with(xml);
     env.stored(SetLayout::NonMerged);
     for (path, chd) in chds {
         let to = env.set().join(path);
@@ -1299,12 +1255,9 @@ fn audit_and_plan(env: &Env, titles: &[&str]) -> Plan {
 
 /// The Racer family, whose two clones need one CHD under names of their own: its machines, with the parent's CHD and
 /// the clones' made in `dir`.
-fn racers(chdman: &Path, dir: &Path) -> (String, PathBuf, PathBuf) {
+fn racers(dir: &Path) -> (String, PathBuf, PathBuf) {
     let (racer, racera) = (dir.join("racer.chd"), dir.join("racera.chd"));
-    let (parent, clone) = (
-        make_chd_of(chdman, &racer, 21),
-        make_chd_of(chdman, &racera, 22),
-    );
+    let (parent, clone) = (make_chd_of(&racer, 21), make_chd_of(&racera, 22));
     let machines = format!(
         r#"  <machine name="racer"><description>Racer</description><disk name="racer" sha1="{parent}"/></machine>
   <machine name="racera" cloneof="racer" romof="racer"><description>Racer (A)</description><disk name="racera" sha1="{clone}"/></machine>
@@ -1316,12 +1269,10 @@ fn racers(chdman: &Path, dir: &Path) -> (String, PathBuf, PathBuf) {
 
 #[test]
 fn a_clones_disk_whose_chd_its_family_holds_under_a_siblings_name_is_copied_from_it() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let (machines, racer, racera) = racers(&chdman, scratch.path());
+    let (machines, racer, racera) = racers(scratch.path());
     // The family's folder holds the clones' CHD only under the first's name.
     let env = with_chds(
-        &chdman,
         &machines,
         &[("racer/racer.chd", &racer), ("racer/racera.chd", &racera)],
     );
@@ -1352,12 +1303,10 @@ fn a_clones_disk_whose_chd_its_family_holds_under_a_siblings_name_is_copied_from
 
 #[test]
 fn a_disks_chd_under_its_own_name_is_copied_before_one_under_a_siblings() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
-    let (machines, racer, racera) = racers(&chdman, scratch.path());
+    let (machines, racer, racera) = racers(scratch.path());
     // The family's folder holds the clones' CHD under both their names; the sibling's comes first by path.
     let env = with_chds(
-        &chdman,
         &machines,
         &[
             ("racer/racer.chd", &racer),
@@ -1375,17 +1324,16 @@ fn a_disks_chd_under_its_own_name_is_copied_before_one_under_a_siblings() {
 
 #[test]
 fn a_clone_listing_two_disks_of_one_sha1_copies_both_from_the_one_chd_its_family_holds() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
     let chd = scratch.path().join("shared.chd");
-    let sha1 = make_chd_of(&chdman, &chd, 23);
+    let sha1 = make_chd_of(&chd, 23);
     // The clone lists a Disk of its own before the one it shares with its parent: both are the parent's one CHD.
     let machines = format!(
         r#"  <machine name="pilot"><description>Pilot</description><disk name="shared" sha1="{sha1}"/></machine>
   <machine name="pilotj" cloneof="pilot" romof="pilot"><description>Pilot (Japan)</description><disk name="extra" sha1="{sha1}"/><disk name="shared" merge="shared" sha1="{sha1}"/></machine>
 "#
     );
-    let env = with_chds(&chdman, &machines, &[("pilot/shared.chd", &chd)]);
+    let env = with_chds(&machines, &[("pilot/shared.chd", &chd)]);
 
     let plan = audit_and_plan(&env, &["pilotj"]);
 
@@ -1413,16 +1361,12 @@ fn a_clone_listing_two_disks_of_one_sha1_copies_both_from_the_one_chd_its_family
 
 #[test]
 fn a_chd_of_a_disks_sha1_that_the_audit_counts_for_another_family_is_never_its_source() {
-    let Some(chdman) = chdman() else { return };
     let scratch = tempfile::tempdir().unwrap();
     let (racer, rival) = (
         scratch.path().join("racer.chd"),
         scratch.path().join("rv.chd"),
     );
-    let (parent, sha1) = (
-        make_chd_of(&chdman, &racer, 21),
-        make_chd_of(&chdman, &rival, 22),
-    );
+    let (parent, sha1) = (make_chd_of(&racer, 21), make_chd_of(&rival, 22));
     // An unrelated Game lists a Disk of the clone's SHA-1 under another name, and only its folder holds a CHD of it.
     let machines = format!(
         r#"  <machine name="racer"><description>Racer</description><disk name="racer" sha1="{parent}"/></machine>
@@ -1431,7 +1375,6 @@ fn a_chd_of_a_disks_sha1_that_the_audit_counts_for_another_family_is_never_its_s
 "#
     );
     let env = with_chds(
-        &chdman,
         &machines,
         &[("racer/racer.chd", &racer), ("rival/rv.chd", &rival)],
     );

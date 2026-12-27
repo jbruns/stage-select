@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1
-# The Service image: one static binary, the workbench's bundle with the licence texts its About page shows, the
-# pinned clone lists that Selection reads, and the pinned chdman that CHD builds run, on distroless cc (the C library
-# chdman links), run as the nonroot user. It needs no writable path but the store volume, so it runs with a read-only
-# root filesystem.
+# The Service image: one static binary, the workbench's bundle with the licence texts its About page shows, and the
+# pinned clone lists that Selection reads, on distroless cc, run as the nonroot user. It holds no chdman: Stage Select
+# makes and reads CHDs itself (ADR 0013), and tools/chdman/Dockerfile builds chdman for CI's tests alone. It needs no
+# writable path but the store volume, so it runs with a read-only root filesystem.
 
 FROM rust:1.99.1-alpine@sha256:b1d5dd5a22a09404d3e798c0cf051b689077360374eb505fa5bb93c479693d87 AS toolchain
 ARG TARGETARCH
@@ -102,30 +102,6 @@ COPY third_party/curated-list third_party/curated-list
 COPY tools/curated-list tools/curated-list
 RUN tools/curated-list/fetch /opt/curated-list
 
-# chdman, for CHD builds, from a pinned MAME release: only chdman is built, not the emulator. MAME's tools build links
-# SDL, which chdman never calls: SDL's headers are there to compile against, but a stub stands in for its library, and
-# the C++ runtime is linked in, so the binary needs only the C library the runtime image has.
-FROM debian:12-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS chdman-build
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl g++ make python3 libsdl2-dev \
-    && rm -rf /var/lib/apt/lists/*
-# renovate: datasource=github-releases depName=mamedev/mame
-ARG MAME_VERSION=mame0289
-WORKDIR /mame
-RUN curl -fsSL "https://github.com/mamedev/mame/archive/refs/tags/$MAME_VERSION.tar.gz" | tar xz --strip-components=1
-COPY tools/chdman/sdl-stub.c /stub/
-RUN gcc -O2 -c /stub/sdl-stub.c -o /stub/sdl-stub.o && ar rcs /stub/libSDL2.a /stub/sdl-stub.o
-RUN make -j"$(nproc)" SUBTARGET=tiny TOOLS=1 EMULATOR=0 IGNORE_GIT=1 OPTIMIZE=2 SYMBOLS=0 NO_X11=1 NO_OPENGL=1 \
-      LDOPTS="-L/stub -static-libstdc++ -static-libgcc" generate build/projects/sdl/mametiny/gmake-linux/Makefile \
-    && make -j"$(nproc)" -C build/projects/sdl/mametiny/gmake-linux config=release chdman \
-    && mkdir /out && cp chdman /out/chdman && cat COPYING docs/legal/GPL-2.0 > /out/mame.txt \
-    && /out/chdman | grep -q "manager 0\.${MAME_VERSION#mame0} " \
-    && test -z "$(ldd /out/chdman | grep -v -e linux-vdso -e libc.so -e libm.so -e ld-linux)"
-
-# chdman alone, for CI's tests to export.
-FROM scratch AS chdman
-COPY --from=chdman-build /out/chdman /chdman
-
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 COPY --from=server /stage-select /stage-select
 COPY --from=front /ui /ui
@@ -137,16 +113,13 @@ COPY --from=clone-lists /opt/curated-list /opt/curated-list
 COPY third_party/retool/LICENSE /ui/licences/retool.txt
 COPY --from=clone-lists /opt/clone-lists/LICENSE /ui/licences/retool-clonelists-metadata.txt
 COPY --from=clone-lists /opt/curated-list/LICENSE /ui/licences/curated-mame-arcade-romset.txt
-# chd-rs's licence: the CHD reader expands each hunk with its codecs.
+# chd-rs's licence: Stage Select makes and reads CHDs with its writer and codecs.
 COPY third_party/chd-rs/LICENSE.md /ui/licences/chd-rs.txt
-COPY --from=chdman-build /out/chdman /usr/local/bin/chdman
-COPY --from=chdman-build /out/mame.txt /ui/licences/mame.txt
 ENV STAGE_SELECT_STORE=/store \
     STAGE_SELECT_LISTEN=0.0.0.0:8080 \
     STAGE_SELECT_UI=/ui \
     STAGE_SELECT_CLONE_LISTS=/opt/clone-lists \
-    STAGE_SELECT_CURATED_LIST=/opt/curated-list \
-    STAGE_SELECT_CHDMAN=/usr/local/bin/chdman
+    STAGE_SELECT_CURATED_LIST=/opt/curated-list
 VOLUME /store
 EXPOSE 8080
 USER nonroot:nonroot

@@ -1,8 +1,8 @@
-//! CHD in Play Libraries: a disc Game built to CHD with chdman, verified once by extraction against the DAT, and
-//! checked afterwards by its header alone. CHD is never a Source Set's format.
+//! CHD in Play Libraries: a disc Game built to CHD by Stage Select itself (ADR 0013), verified once by extraction against
+//! the DAT, and checked afterwards by its header alone. CHD is never a Source Set's format.
 //!
-//! The tests that run chdman find it as the store does: `STAGE_SELECT_CHDMAN`, else `chdman` on the `PATH`. Where
-//! it is missing they are skipped, except in CI, where they fail.
+//! None of these tests needs chdman. The few that recompress a CHD or change its metadata, as chdman would, run chdman
+//! where it is found (`CHDMAN`, else `chdman` on the `PATH`) and are skipped where it isn't, except in CI.
 
 use stage_select_api::roots::{RootKind, RootSpec};
 use std::path::{Path, PathBuf};
@@ -33,8 +33,36 @@ const DVD: &str = "Atlas (USA)";
 const ODD: &str = "Ragged (USA)";
 /// A CD whose cue sheet names its first track twice and its second never.
 const ECHO: &str = "Echo (USA)";
+/// A CD whose track carries subchannel data, which no CHD is made of.
+const SUBCODE: &str = "Subcode (USA)";
+/// A CD whose cue sheet quotes its FILE commands, which chdman reads as it reads any word.
+const QUOTED: &str = "Quoted (USA)";
+/// An audio CD whose cue sheet has a line chdman passes over, a command in mixed case whose words aren't a position.
+const IGNORED: &str = "Ignored (USA)";
+/// A game released on two CDs, the second of whose cue sheet carries subchannel data, which no CHD is made of.
+const SPLIT: [&str; 2] = ["Split (USA) (Disc 1)", "Split (USA) (Disc 2)"];
 /// A game released on two CDs.
 const SAGA: [&str; 2] = ["Saga (USA) (Disc 1)", "Saga (USA) (Disc 2)"];
+/// Two CDs whose ROMs the DAT names alike, `disc.cue` and `t.bin`, of the same sizes and track, listed by SHA-256
+/// alone: the first's cue sheet has a word after an INDEX, which the maker refuses, where the second's has spaces.
+const TWINS: [&str; 2] = ["Twin (Japan)", "Twin (Europe)"];
+
+/// Twin `n`: its cue sheet, its word or its spaces, and its track, each listed by its size and SHA-256 alone.
+fn twin(n: usize) -> Vec<RomSpec> {
+    let tail = ["extra", "     "][n - 1];
+    let cue =
+        format!("FILE \"t.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00 {tail}\n");
+    let bare = |r: RomSpec| RomSpec {
+        crc: false,
+        sha1: false,
+        ..r
+    };
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    vec![
+        bare(rom("disc.cue", leak(cue).as_bytes())),
+        bare(rom("t.bin", &noise(30, 2352 * 40))),
+    ]
+}
 
 /// Disc `n` of Saga: a cue sheet and one data track.
 fn saga(n: usize) -> Vec<RomSpec> {
@@ -66,17 +94,33 @@ fn cd() -> Vec<RomSpec> {
 }
 
 fn echo() -> Vec<RomSpec> {
-    let track = |n: u8| {
+    // Tracks numbered in order, read from files 1, 3 and 1 again.
+    let track = |file: u8, n: u8| {
         format!(
-            "FILE \"{ECHO} (Track {n}).bin\" BINARY\n  TRACK 0{n} AUDIO\n    INDEX 01 00:00:00\n"
+            "FILE \"{ECHO} (Track {file}).bin\" BINARY\n  TRACK 0{n} AUDIO\n    INDEX 01 00:00:00\n"
         )
     };
-    let cue = [track(1), track(3), track(1)].concat();
+    let cue = [track(1, 1), track(3, 2), track(1, 3)].concat();
     vec![
         rom("Echo (USA).cue", cue.as_bytes()),
         rom("Echo (USA) (Track 1).bin", &noise(5, 2352 * 10)),
         rom("Echo (USA) (Track 2).bin", &noise(6, 2352 * 10)),
         rom("Echo (USA) (Track 3).bin", &noise(7, 2352 * 10)),
+    ]
+}
+
+/// The CD `game`, of one data track, whose cue sheet `respell` changes.
+fn respelt(game: &str, seed: u64, respell: fn(String) -> String) -> Vec<RomSpec> {
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    let cue = respell(format!(
+        "FILE \"{game} (Track 1).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n"
+    ));
+    vec![
+        rom(leak(format!("{game}.cue")), leak(cue).as_bytes()),
+        rom(
+            leak(format!("{game} (Track 1).bin")),
+            &noise(seed, 2352 * 50),
+        ),
     ]
 }
 
@@ -86,23 +130,30 @@ fn games() -> Vec<(&'static str, Vec<RomSpec>)> {
         (DVD, vec![rom("Atlas (USA).iso", &noise(3, 2048 * 400))]),
         (ODD, disc(ODD, 1, 2352 * 4 + 1, 4)),
         (ECHO, echo()),
+        (
+            SUBCODE,
+            respelt(SUBCODE, 8, |c| c.replace("MODE1/2352", "MODE1/2352 RW")),
+        ),
+        (
+            QUOTED,
+            respelt(QUOTED, 9, |c| c.replace("FILE ", "\"FILE\" ")),
+        ),
+        (
+            IGNORED,
+            respelt(IGNORED, 22, |c| {
+                c.replace("MODE1/2352", "AUDIO") + "iNdEx 00 ignored\n"
+            }),
+        ),
         (SAGA[0], saga(1)),
         (SAGA[1], saga(2)),
+        (SPLIT[0], respelt(SPLIT[0], 20, |c| c)),
+        (
+            SPLIT[1],
+            respelt(SPLIT[1], 21, |c| c.replace("MODE1/2352", "MODE1/2352 RW")),
+        ),
+        (TWINS[0], twin(1)),
+        (TWINS[1], twin(2)),
     ]
-}
-
-/// chdman, as the store finds it; `None`, outside CI, where it isn't there.
-fn chdman() -> Option<PathBuf> {
-    match stage_select_engine::chd::locate(None) {
-        Ok(path) if path.is_file() => Some(path),
-        found if std::env::var_os("CI").is_some() => {
-            panic!("CI runs these tests with chdman: {found:?}")
-        }
-        _ => {
-            eprintln!("skipped: chdman isn't here; set STAGE_SELECT_CHDMAN to run this test");
-            None
-        }
-    }
 }
 
 /// A store with the Redump disc system's Source Set as loose folders, and a writable Root `play`.
@@ -113,18 +164,13 @@ struct Env {
 }
 
 impl Env {
-    /// An Env whose store uses `chdman`, or finds one.
-    fn new(chdman: Option<&Path>) -> Env {
-        Env::with(chdman)
+    /// An Env whose source set holds every game as a loose folder.
+    fn new() -> Env {
+        Env::setup(&[])
     }
 
-    /// As [`Env::new`].
-    fn with(chdman: Option<&Path>) -> Env {
-        Env::setup(chdman, &[])
-    }
-
-    /// As [`Env::with`], with the games `zipped` in the source set as ZIPs rather than loose folders.
-    fn setup(chdman: Option<&Path>, zipped: &[&str]) -> Env {
+    /// As [`Env::new`], with the games `zipped` in the source set as ZIPs rather than loose folders.
+    fn setup(zipped: &[&str]) -> Env {
         let tmp = tempfile::tempdir().unwrap();
         let sets = tmp.path().join("roots/sets");
         let play = tmp.path().join("roots/play");
@@ -132,7 +178,6 @@ impl Env {
         std::fs::create_dir_all(&play).unwrap();
         std::fs::create_dir_all(tmp.path().join("in")).unwrap();
         let store = Store::open(&tmp.path().join("store")).unwrap();
-        store.use_chdman(chdman.map(Path::to_path_buf));
         crate::register(
             &store,
             &[
@@ -383,23 +428,31 @@ fn outcome(check: &FolderCheck, target: &str) -> (FileOutcome, bool) {
     (file.outcome, file.hashed)
 }
 
-/// A shell script standing in for chdman: `name` in `tests/data/chdman`, linked into `dir`, where it finds and leaves
-/// the files it says. Linked, not written: a script written while another thread forks may be held open for writing
-/// in the child, and running it then fails as a busy text file.
-#[cfg(unix)]
-fn fake_chdman(dir: &Path, name: &str) -> PathBuf {
-    let path = dir.join("chdman");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/chdman")
-        .join(name);
-    std::os::unix::fs::symlink(script, &path).unwrap();
-    path
+/// Each input the store's scratch directory holds for a CHD named `name`, as a Build has written it loose.
+fn chd_inputs(env_store: &Path, name: &str) -> Vec<PathBuf> {
+    std::fs::read_dir(env_store.join(stage_select_store::TMP))
+        .into_iter()
+        .flatten()
+        .map(|e| e.unwrap().path().join("in").join(name))
+        .filter(|p| p.is_file())
+        .collect()
+}
+
+/// Changes the last byte of each input named `name` in the store at `store`'s scratch directory: called as its CHD is
+/// about to be made, after the Build checked it, it has the CHD made of other bytes.
+fn change_chd_input(store: &Path, name: &str) -> usize {
+    let inputs = chd_inputs(store, name);
+    for path in &inputs {
+        let mut bytes = std::fs::read(path).unwrap();
+        *bytes.last_mut().unwrap() ^= 0xff;
+        std::fs::write(path, bytes).unwrap();
+    }
+    inputs.len()
 }
 
 #[test]
 fn a_cd_and_a_dvd_build_to_chd_verify_and_pass_later_checks_by_their_header_alone() {
-    let Some(chdman) = chdman() else { return };
-    let env = Env::new(None);
+    let env = Env::new();
     let (folder, selection) = env.folder(&[CD, DVD, ODD]);
     let plan = env.plan(&folder, selection);
     let items: Vec<_> = plan
@@ -433,40 +486,40 @@ fn a_cd_and_a_dvd_build_to_chd_verify_and_pass_later_checks_by_their_header_alon
     let built = env.store.built_files(folder.id).unwrap();
     assert_eq!(built.len(), 3, "{built:?}");
 
-    // Later checks never run chdman: the store uses one that isn't there.
-    env.store.use_chdman(Some(env.tmp.path().join("no-chdman")));
     let check = env.check(&folder);
     assert_eq!(
         outcome(&check, "Orbit (USA).chd"),
         (FileOutcome::Unchanged, false)
     );
 
-    // Recompressed by another chdman, and so rewritten: the same data, read from its header only.
+    // Recompressed by chdman, where it is found, and so rewritten: the same data, read from its header only.
     let cd = dir.join("Orbit (USA).chd");
-    let copy = env.tmp.path().join("copy.chd");
-    let status = std::process::Command::new(&chdman)
-        .args(["copy", "-i"])
-        .arg(&cd)
-        .arg("-o")
-        .arg(&copy)
-        .args(["-c", "zlib"])
-        .stdout(std::process::Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success());
-    assert_ne!(std::fs::read(&copy).unwrap(), std::fs::read(&cd).unwrap());
-    std::fs::rename(&copy, &cd).unwrap();
-    let check = env.check(&folder);
-    assert_eq!(
-        outcome(&check, "Orbit (USA).chd"),
-        (FileOutcome::Refreshed, false)
-    );
-    assert!(check.drift.is_empty(), "{:?}", check.drift);
-    let check = env.check(&folder);
-    assert_eq!(
-        outcome(&check, "Orbit (USA).chd"),
-        (FileOutcome::Unchanged, false)
-    );
+    if let Some(chdman) = stage_select_test_fixtures::chd::chdman() {
+        let copy = env.tmp.path().join("copy.chd");
+        let status = std::process::Command::new(&chdman)
+            .args(["copy", "-i"])
+            .arg(&cd)
+            .arg("-o")
+            .arg(&copy)
+            .args(["-c", "zlib"])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_ne!(std::fs::read(&copy).unwrap(), std::fs::read(&cd).unwrap());
+        std::fs::rename(&copy, &cd).unwrap();
+        let check = env.check(&folder);
+        assert_eq!(
+            outcome(&check, "Orbit (USA).chd"),
+            (FileOutcome::Refreshed, false)
+        );
+        assert!(check.drift.is_empty(), "{:?}", check.drift);
+        let check = env.check(&folder);
+        assert_eq!(
+            outcome(&check, "Orbit (USA).chd"),
+            (FileOutcome::Unchanged, false)
+        );
+    }
 
     // Its data changed: the header's SHA-1s are no longer the ones verified.
     let mut bytes = std::fs::read(&cd).unwrap();
@@ -490,8 +543,10 @@ fn a_cd_and_a_dvd_build_to_chd_verify_and_pass_later_checks_by_their_header_alon
 
 #[test]
 fn a_chd_whose_metadata_changed_over_the_same_data_is_drift() {
-    let Some(chdman) = chdman() else { return };
-    let env = Env::new(None);
+    let Some(chdman) = stage_select_test_fixtures::chd::chdman() else {
+        return;
+    };
+    let env = Env::new();
     let (folder, selection) = env.folder(&[CD]);
     assert_eq!(
         env.build(&env.plan(&folder, selection)).state,
@@ -566,17 +621,22 @@ fn a_chd_whose_metadata_changed_over_the_same_data_is_drift() {
     assert!(detail.unwrap().contains("its metadata"), "{detail:?}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_chd_whose_extraction_does_not_match_the_dat_is_never_put_in_place() {
-    let Some(real) = chdman() else { return };
-    let root = tempfile::tempdir().unwrap();
-    // It makes a CHD of tracks of the right sizes but other bytes.
-    let fake = saga_chdman(root.path(), &real, "mismatched");
-    let env = Env::new(Some(&fake));
+    let env = Env::new();
+    // Its CHD is made of a first track of the right size but another last byte.
+    let store = env.store.dir().to_path_buf();
+    let changed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = changed.clone();
     let (folder, selection) = env.folder(&[CD]);
     let plan = env.plan(&folder, selection);
-    let ended = env.build(&plan);
+    let ended = env.build_hooked(&plan, move |fault| {
+        if let stage_select_store::Fault::ChdMaking(..) = fault {
+            let n = change_chd_input(&store, "Orbit (USA) (Track 1).bin");
+            count.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    assert_eq!(changed.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     // The build finishes; only the disc's item fails.
     assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
@@ -597,153 +657,72 @@ fn a_chd_whose_extraction_does_not_match_the_dat_is_never_put_in_place() {
     assert!(error.contains("Orbit (USA) (Track 1).bin"), "{error}");
 }
 
-#[cfg(unix)]
 #[test]
-fn a_build_you_cancel_while_chdman_runs_stops_it_and_leaves_no_work_space() {
-    let root = tempfile::tempdir().unwrap();
-    let fake = fake_chdman(root.path(), "slow");
-    let env = Env::new(Some(&fake));
+fn a_build_you_cancel_as_its_chd_is_made_stops_it_and_leaves_no_work_space() {
+    let env = Env::new();
     let (folder, selection) = env.folder(&[CD]);
     let plan = env.plan(&folder, selection);
-    let job = env
-        .store
-        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
-        .unwrap();
-    env.store.claim_job().unwrap().unwrap();
-    let running = root.path().join("running");
-    let ended = std::thread::scope(|scope| {
-        let (ended, end) = std::sync::mpsc::channel();
-        let (env, job) = (&env, &job);
-        scope.spawn(move || {
-            let _ = ended.send(env.store.run_build_job(job.id, None));
-        });
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while !running.exists() {
-            assert!(std::time::Instant::now() < deadline, "chdman never ran");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        env.store.cancel_job(job.id).unwrap();
-        // Left to run, chdman would take a minute.
-        end.recv_timeout(Duration::from_secs(30))
-            .expect("chdman was stopped")
-            .unwrap()
+    let ended = env.build_cancelled_at(&plan, |fault| {
+        matches!(fault, stage_select_store::Fault::ChdMaking(..))
     });
 
     assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
     assert_recorded_as_metered(&env, &ended);
     assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
     assert!(!env.dir().join("Orbit (USA).chd").exists());
+    assert!(!env.dir().join(stage_select_api::build::STAGING).exists());
     let build = env.store.library_folder(folder.id).unwrap();
     let detail = env.store.build(build.unfinished.unwrap().build).unwrap();
     assert_eq!(detail.items[0].state, ItemState::Pending, "{detail:?}");
 }
 
-#[cfg(unix)]
 #[test]
-fn a_build_you_cancel_while_its_chdman_waits_at_the_archive_gate_ends_at_once_running_none() {
-    let root = tempfile::tempdir().unwrap();
-    // Each run adds a line to `seen` in the store's scratch directory, above the folder it runs in.
-    let fake = fake_chdman(root.path(), "counts");
-    let env = Env::new(Some(&fake));
-    let seen = env
-        .tmp
-        .path()
-        .join("store")
-        .join(stage_select_store::TMP)
-        .join("seen");
-    let (folder, selection) = env.folder(&[CD]);
-    let plan = env.plan(&folder, selection);
-    let job = env
-        .store
-        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
-        .unwrap();
-    env.store.claim_job().unwrap().unwrap();
+fn making_a_chd_takes_no_permit_of_the_archive_gate_7z_decoding_shares() {
+    let env = Env::new();
     let gate = env.store.archive_gate_seam();
+    let (folder, selection) = env.folder(&[CD, DVD]);
+    let ended = env.build(&env.plan(&folder, selection));
 
-    let ended = std::thread::scope(|scope| {
-        let release = crate::sevenz_fixtures::hold_every_permit(scope, gate);
-        let running = scope.spawn(|| env.store.run_build_job(job.id, None).unwrap());
-        crate::sevenz_fixtures::until_waiting(gate);
-        env.store.cancel_job(job.id).unwrap();
-        let finished = crate::sevenz_fixtures::finishes(&running);
-        assert_eq!(gate.waiting(), 0, "it still waits for the gate");
-        drop(release);
-        let ended = running.join().unwrap();
-        assert!(finished, "the cancel did not end its wait for the gate");
-        ended
-    });
-
-    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
-    assert!(!seen.exists(), "chdman ran");
-    assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
-    assert!(!env.dir().join("Orbit (USA).chd").exists());
-    let build = env.store.library_folder(folder.id).unwrap();
-    let detail = env.store.build(build.unfinished.unwrap().build).unwrap();
-    assert_eq!(detail.items[0].state, ItemState::Pending, "{detail:?}");
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    for name in ["Orbit (USA).chd", "Atlas (USA).chd"] {
+        assert!(env.dir().join(name).is_file(), "{name}");
+    }
+    assert_eq!(gate.most_at_once(), 0, "making a CHD took a gate permit");
 }
 
-#[cfg(unix)]
-#[test]
-fn a_build_runs_chdman_only_within_a_permit_of_the_archive_gate_7z_decoding_shares() {
-    let root = tempfile::tempdir().unwrap();
-    // Each run adds a line to `seen` in the store's scratch directory, above the folder it runs in.
-    let fake = fake_chdman(root.path(), "counts");
-    let env = Env::new(Some(&fake));
-    let seen = env
-        .tmp
-        .path()
-        .join("store")
-        .join(stage_select_store::TMP)
-        .join("seen");
-    let (folder, selection) = env.folder(&[CD]);
-    let plan = env.plan(&folder, selection);
-    let job = env
-        .store
-        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
-        .unwrap();
-    env.store.claim_job().unwrap().unwrap();
-    let gate = env.store.archive_gate_seam();
-    assert_eq!(gate.permits(), 1, "the default pace's share of 2");
+/// The hash workers Ceiling the pace tests set, so that a pace's share of it differs from the whole.
+const HASHERS: u32 = 8;
 
-    // As a 7z decoding holds it.
-    let decoding = gate.enter();
-    let ended = std::thread::scope(|scope| {
-        let running = scope.spawn(|| env.store.run_build_job(job.id, None));
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while gate.waiting() == 0 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the build never waited for the gate"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(
-            !seen.exists(),
-            "chdman ran while a 7z held the gate's only permit"
-        );
-        drop(decoding);
-        running.join().unwrap().unwrap()
-    });
-
-    // The fake makes no CHD, so the disc fails once chdman has run, once.
-    assert_eq!(std::fs::read_to_string(&seen).unwrap().trim(), "1");
-    assert_eq!(gate.most_at_once(), 1);
-    assert_eq!(
-        only_item(&env, &ended).state,
-        ItemState::Failed,
-        "{ended:?}"
-    );
+/// Sets the Host's hash workers Ceiling to [`HASHERS`].
+fn hashers_ceiling(env: &Env) {
+    use stage_select_api::settings::{CeilingsUpdate, HostCeilingsUpdate, SettingsUpdate};
+    let update = SettingsUpdate {
+        ceilings: Some(CeilingsUpdate {
+            host: HostCeilingsUpdate {
+                hashers: Some(HASHERS.into()),
+                ..HostCeilingsUpdate::default()
+            },
+            ..CeilingsUpdate::default()
+        }),
+        ..SettingsUpdate::default()
+    };
+    env.store.update_settings(&update, "Operator").unwrap();
 }
 
-#[cfg(unix)]
+/// Makes the pace unthrottled.
+fn unthrottled(env: &Env) {
+    let update = stage_select_api::settings::SettingsUpdate {
+        pace: Some(stage_select_api::settings::Pace::Unthrottled),
+        ..Default::default()
+    };
+    env.store.update_settings(&update, "Operator").unwrap();
+}
+
 #[test]
 fn a_pace_changed_during_a_build_reaches_its_next_chd_but_not_the_one_compressing() {
-    let root = tempfile::tempdir().unwrap();
-    let (log, held) = (root.path().join("args"), root.path().join("held"));
-    // Each run records its arguments; the first waits until the pace has changed, then each fails, which is enough.
-    std::fs::write(&held, "").unwrap();
-    let fake = fake_chdman(root.path(), "records");
-    let env = Env::new(Some(&fake));
+    use std::sync::{Arc, Mutex, mpsc};
+    let env = Env::new();
+    hashers_ceiling(&env);
     let (folder, selection) = env.folder(&[CD, DVD]);
     let plan = env.plan(&folder, selection);
     let job = env
@@ -751,49 +730,260 @@ fn a_pace_changed_during_a_build_reaches_its_next_chd_but_not_the_one_compressin
         .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
         .unwrap();
     env.store.claim_job().unwrap().unwrap();
-    let runs = || {
-        std::fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
-            .collect::<Vec<_>>()
-    };
-    std::thread::scope(|scope| {
-        let running = scope.spawn(|| env.store.run_build_job(job.id, None));
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while runs().is_empty() {
-            assert!(std::time::Instant::now() < deadline, "chdman never ran");
-            std::thread::sleep(Duration::from_millis(20));
+    // The threads each CHD is made on; the first waits there until the pace has changed.
+    let threads = Arc::new(Mutex::new(Vec::new()));
+    let (reached, reached_rx) = mpsc::channel();
+    let (go, go_rx) = mpsc::channel::<()>();
+    let (reached, go_rx) = (Mutex::new(reached), Mutex::new(go_rx));
+    let seen = threads.clone();
+    env.store.hook_faults(Some(Arc::new(move |fault| {
+        if let stage_select_store::Fault::ChdMaking(_, n) = fault {
+            let first = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(n);
+                seen.len() == 1
+            };
+            if first {
+                reached.lock().unwrap().send(()).unwrap();
+                go_rx.lock().unwrap().recv().unwrap();
+            }
         }
-        let unthrottled = stage_select_api::settings::SettingsUpdate {
-            pace: Some(stage_select_api::settings::Pace::Unthrottled),
-            ..Default::default()
-        };
-        env.store.update_settings(&unthrottled, "Operator").unwrap();
-        std::fs::remove_file(&held).unwrap();
-        running.join().unwrap().unwrap();
+    })));
+    let ended = std::thread::scope(|scope| {
+        let running = scope.spawn(|| env.store.run_build_job(job.id, None));
+        reached_rx
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the first CHD was made");
+        unthrottled(&env);
+        go.send(()).unwrap();
+        running.join().unwrap().unwrap()
     });
+    env.store.hook_faults(None);
 
-    let runs = runs();
-    assert_eq!(runs.len(), 2, "{runs:?}");
-    assert!(
-        runs[0].contains("--numprocessors"),
-        "the first CHD keeps the default pace's share: {runs:?}"
-    );
-    assert!(
-        !runs[1].contains("--numprocessors"),
-        "the next CHD is left every core, unthrottled: {runs:?}"
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    let share = stage_select_api::settings::Pace::default().of(HASHERS as usize);
+    assert!(share < HASHERS as usize, "{share}");
+    assert_eq!(
+        *threads.lock().unwrap(),
+        [share, HASHERS as usize],
+        "the first CHD keeps the default pace's share; the next has every hash worker, unthrottled"
     );
 }
 
-#[cfg(unix)]
 #[test]
-fn a_pace_changed_while_a_chds_inputs_are_prepared_reaches_the_chdman_it_then_starts() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    let root = tempfile::tempdir().unwrap();
-    let log = root.path().join("args");
-    let fake = fake_chdman(root.path(), "records");
-    let env = Env::new(Some(&fake));
+fn a_chd_waits_for_a_hash_worker_and_is_made_on_those_no_other_job_is_using() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let env = Env::new();
+    hashers_ceiling(&env);
+    unthrottled(&env);
+    let pool = env.store.hash_workers_seam();
+    assert_eq!(pool.limit(), HASHERS as usize);
+    let (folder, selection) = env.folder(&[CD, DVD]);
+    let plan = env.plan(&folder, selection);
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    // The threads each CHD is made on; the first waits there until more hash workers are free.
+    let threads = Arc::new(Mutex::new(Vec::new()));
+    let (reached, reached_rx) = mpsc::channel();
+    let (go, go_rx) = mpsc::channel::<()>();
+    let (reached, go_rx) = (Mutex::new(reached), Mutex::new(go_rx));
+    let seen = threads.clone();
+    env.store.hook_faults(Some(Arc::new(move |fault| {
+        if let stage_select_store::Fault::ChdMaking(_, n) = fault {
+            let first = {
+                let mut seen = seen.lock().unwrap();
+                seen.push(n);
+                seen.len() == 1
+            };
+            if first {
+                reached.lock().unwrap().send(()).unwrap();
+                go_rx.lock().unwrap().recv().unwrap();
+            }
+        }
+    })));
+    // As other Jobs hashing on every hash worker.
+    let mut held: Vec<_> = (0..HASHERS).map(|_| pool.enter()).collect();
+    let ended = std::thread::scope(|scope| {
+        let running = scope.spawn(|| env.store.run_build_job(job.id, None));
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while pool.waiting() == 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "nothing waited for a hash worker"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(threads.lock().unwrap().is_empty(), "a CHD was begun");
+        // One free: the first CHD is made on it alone. Then two more: the next on them and its own.
+        held.pop();
+        reached_rx
+            .recv_timeout(Duration::from_secs(120))
+            .expect("the first CHD was begun");
+        held.truncate(held.len() - 2);
+        go.send(()).unwrap();
+        running.join().unwrap().unwrap()
+    });
+    env.store.hook_faults(None);
+    drop(held);
+
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert_eq!(*threads.lock().unwrap(), [1, 3]);
+    assert_eq!(pool.most_at_once(), HASHERS as usize);
+}
+
+/// The hunks above which these tests make a CHD a large one: Atlas's DVD, of 200 hunks, is one; Orbit's CD, of 63, isn't.
+const LARGE_HUNKS: u64 = 100;
+
+/// Sets the large CHDs at once to `n`, unthrottled, so that all of them are in force.
+fn large_chds(env: &Env, n: u32) {
+    use stage_select_api::settings::{CeilingsUpdate, HostCeilingsUpdate, Pace, SettingsUpdate};
+    let update = SettingsUpdate {
+        pace: Some(Pace::Unthrottled),
+        ceilings: Some(CeilingsUpdate {
+            host: HostCeilingsUpdate {
+                large_chds: Some(n.into()),
+                ..HostCeilingsUpdate::default()
+            },
+            ..CeilingsUpdate::default()
+        }),
+        ..SettingsUpdate::default()
+    };
+    env.store.update_settings(&update, "Operator").unwrap();
+}
+
+/// Approves and claims `plan`'s Build, counting the CHDs it begins to make.
+fn approved_counting_chds(
+    env: &Env,
+    plan: &Plan,
+) -> (
+    stage_select_api::Job,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    let begun = Arc::new(AtomicUsize::new(0));
+    let counted = begun.clone();
+    env.store.hook_faults(Some(Arc::new(move |fault| {
+        if let stage_select_store::Fault::ChdMaking(..) = fault {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    })));
+    (job, begun)
+}
+
+/// Waits until something waits for a turn of `pool`.
+fn until_waiting(pool: &stage_select_engine::pool::Pool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    while pool.waiting() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "nothing waited for a turn"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_cd_or_a_dvd_under_the_threshold_never_waits_for_a_large_chds_turn() {
+    let env = Env::new();
+    let large = env.store.large_chds_seam();
+    assert_eq!(large.limit(), 1, "the default: one at once");
+    let (folder, selection) = env.folder(&[CD, DVD]);
+    let ended = env.build(&env.plan(&folder, selection));
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert_eq!(large.most_at_once(), 0, "a small disc took a turn");
+
+    // With the one turn held, a CD under the threshold is made all the same.
+    let env = Env::new();
+    env.store.large_chd_hunks_seam(LARGE_HUNKS);
+    let large = env.store.large_chds_seam();
+    let held = large.enter();
+    let (folder, selection) = env.folder(&[CD]);
+    let ended = env.build(&env.plan(&folder, selection));
+    drop(held);
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert!(env.dir().join("Orbit (USA).chd").is_file());
+    assert_eq!(large.most_at_once(), 1, "only the turn the test held");
+}
+
+#[test]
+fn a_large_chd_waits_its_turn_holding_no_hash_worker_until_the_setting_is_raised() {
+    use std::sync::atomic::Ordering;
+    let env = Env::new();
+    env.store.large_chd_hunks_seam(LARGE_HUNKS);
+    large_chds(&env, 1);
+    let large = env.store.large_chds_seam();
+    let hashers = env.store.hash_workers_seam();
+    let (folder, selection) = env.folder(&[DVD]);
+    let plan = env.plan(&folder, selection);
+    let (job, begun) = approved_counting_chds(&env, &plan);
+    // As another Job's large CHD in the making.
+    let held = large.enter();
+    let ended = std::thread::scope(|scope| {
+        let running = scope.spawn(|| env.store.run_build_job(job.id, None));
+        until_waiting(&large);
+        assert_eq!(hashers.taken(), 0, "a hash worker was held while it waited");
+        assert_eq!(begun.load(Ordering::SeqCst), 0, "a CHD was begun");
+        // A second turn: the waiting CHD takes it, as another hash worker Ceiling raised would be taken.
+        large_chds(&env, 2);
+        running.join().unwrap().unwrap()
+    });
+    env.store.hook_faults(None);
+    drop(held);
+
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert_eq!(begun.load(Ordering::SeqCst), 1);
+    assert!(env.dir().join("Atlas (USA).chd").is_file());
+    assert_eq!(large.most_at_once(), 2);
+    assert_eq!((large.taken(), large.waiting()), (0, 0));
+}
+
+#[test]
+fn a_large_chd_waiting_its_turn_stops_once_its_build_is_cancelled() {
+    use std::sync::atomic::Ordering;
+    let env = Env::new();
+    env.store.large_chd_hunks_seam(LARGE_HUNKS);
+    let large = env.store.large_chds_seam();
+    let (folder, selection) = env.folder(&[DVD]);
+    let plan = env.plan(&folder, selection);
+    let (job, begun) = approved_counting_chds(&env, &plan);
+    let held = large.enter();
+    let ended = std::thread::scope(|scope| {
+        let running = scope.spawn(|| env.store.run_build_job(job.id, None));
+        until_waiting(&large);
+        env.store.cancel_job(job.id).unwrap();
+        running.join().unwrap().unwrap()
+    });
+    env.store.hook_faults(None);
+
+    assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
+    assert_eq!(begun.load(Ordering::SeqCst), 0, "a CHD was begun");
+    assert_eq!(
+        (large.taken(), large.waiting()),
+        (1, 0),
+        "only the turn the test held"
+    );
+    drop(held);
+    assert!(!env.dir().join("Atlas (USA).chd").exists());
+    assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
+    let build = env.store.library_folder(folder.id).unwrap();
+    let detail = env.store.build(build.unfinished.unwrap().build).unwrap();
+    assert_eq!(detail.items[0].state, ItemState::Pending, "{detail:?}");
+}
+
+#[test]
+fn a_pace_changed_while_a_chds_inputs_are_prepared_reaches_the_chd_it_then_makes() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let env = Env::new();
+    hashers_ceiling(&env);
     let (folder, selection) = env.folder(&[CD]);
     let plan = env.plan(&folder, selection);
     let job = env
@@ -802,53 +992,46 @@ fn a_pace_changed_while_a_chds_inputs_are_prepared_reaches_the_chdman_it_then_st
         .unwrap();
     env.store.claim_job().unwrap().unwrap();
     // Its inputs are paused as they're read, until the pace has changed.
-    let (reached, go) = (
-        std::sync::Arc::new(AtomicBool::new(false)),
-        std::sync::Arc::new(AtomicBool::new(false)),
-    );
-    let (at, until) = (reached.clone(), go.clone());
+    let threads = Arc::new(Mutex::new(Vec::new()));
+    let (reached, reached_rx) = mpsc::channel();
+    let (go, go_rx) = mpsc::channel::<()>();
+    let (reached, go_rx) = (Mutex::new(reached), Mutex::new(go_rx));
+    let seen = threads.clone();
+    let paused = std::sync::atomic::AtomicBool::new(false);
     env.store
-        .hook_faults(Some(std::sync::Arc::new(move |fault| {
-            if let stage_select_store::Fault::ChdSourceRead(_) = fault {
-                at.store(true, Ordering::SeqCst);
-                let deadline = std::time::Instant::now() + Duration::from_secs(60);
-                while !until.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
+        .hook_faults(Some(Arc::new(move |fault| match fault {
+            // The first of its source files read, of three: the cue sheet and its two tracks.
+            stage_select_store::Fault::ChdSourceRead(_)
+                if !paused.swap(true, std::sync::atomic::Ordering::SeqCst) =>
+            {
+                reached.lock().unwrap().send(()).unwrap();
+                go_rx.lock().unwrap().recv().unwrap();
             }
+            stage_select_store::Fault::ChdMaking(_, n) => seen.lock().unwrap().push(n),
+            _ => {}
         })));
-    std::thread::scope(|scope| {
+    let ended = std::thread::scope(|scope| {
         let running = scope.spawn(|| env.store.run_build_job(job.id, None));
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while !reached.load(Ordering::SeqCst) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "its inputs were never read"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let unthrottled = stage_select_api::settings::SettingsUpdate {
-            pace: Some(stage_select_api::settings::Pace::Unthrottled),
-            ..Default::default()
-        };
-        env.store.update_settings(&unthrottled, "Operator").unwrap();
-        go.store(true, Ordering::SeqCst);
-        running.join().unwrap().unwrap();
+        reached_rx
+            .recv_timeout(Duration::from_secs(120))
+            .expect("its inputs were read");
+        unthrottled(&env);
+        go.send(()).unwrap();
+        running.join().unwrap().unwrap()
     });
     env.store.hook_faults(None);
 
-    let runs = std::fs::read_to_string(&log).unwrap_or_default();
-    assert_eq!(runs.lines().count(), 1, "{runs}");
-    assert!(
-        !runs.contains("--numprocessors"),
-        "chdman started after the pace became unthrottled is left every core: {runs}"
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert_eq!(
+        *threads.lock().unwrap(),
+        [HASHERS as usize],
+        "a CHD made after the pace became unthrottled has every hash worker"
     );
 }
 
 #[test]
 fn a_disc_zipped_in_its_source_set_is_read_once_for_all_its_tracks() {
-    let Some(_) = chdman() else { return };
-    let env = Env::setup(None, &[CD]);
+    let env = Env::setup(&[CD]);
     let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = reads.clone();
     env.store.hook_faults(Some(std::sync::Arc::new(move |at| {
@@ -872,7 +1055,6 @@ fn a_disc_zipped_in_its_source_set_is_read_once_for_all_its_tracks() {
 
 #[test]
 fn a_chd_damaged_once_in_place_never_lets_its_original_be_deleted() {
-    let Some(_) = chdman() else { return };
     /// How the CHD is damaged in place, once it is put in place and before its original is disposed of.
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Damage {
@@ -884,7 +1066,7 @@ fn a_chd_damaged_once_in_place_never_lets_its_original_be_deleted() {
     }
     for damage in [Damage::None, Damage::Truncated, Damage::Overwritten] {
         let damaged = damage != Damage::None;
-        let env = Env::new(None);
+        let env = Env::new();
         env.set_format(None, false);
         let (folder, selection) = env.folder(&[CD]);
         assert_eq!(
@@ -963,14 +1145,6 @@ fn a_chd_damaged_once_in_place_never_lets_its_original_be_deleted() {
             "{damage:?}: {said:?}"
         );
     }
-}
-
-/// A chdman that runs `real`, linked beside it in `dir`, except as `name` in `tests/data/chdman` says for Disc 2 of
-/// Saga.
-#[cfg(unix)]
-fn saga_chdman(dir: &Path, real: &Path, name: &str) -> PathBuf {
-    std::os::unix::fs::symlink(real, dir.join("real")).unwrap();
-    fake_chdman(dir, name)
 }
 
 /// An Env with both of Saga's discs built as TorrentZips, and then stored as CHD: the folder, the selection, and the
@@ -1058,16 +1232,17 @@ const SAGA_CHDS: [&str; 2] = [
     "Saga (USA).m3u/Saga (USA) (Disc 2).chd",
 ];
 
-#[cfg(unix)]
 #[test]
 fn when_one_disc_fails_to_verify_no_disc_of_its_game_changes_format() {
-    let Some(real) = chdman() else { return };
-    let root = tempfile::tempdir().unwrap();
-    // Disc 2's CHD holds other bytes.
-    let fake = saga_chdman(root.path(), &real, "saga-disc-2-differs");
-    let env = Env::new(Some(&fake));
+    let env = Env::new();
     let (folder, _, plan) = saga_converting(&env);
-    let ended = env.build(&plan);
+    // Disc 2's CHD is made of other bytes.
+    let store = env.store.dir().to_path_buf();
+    let ended = env.build_hooked(&plan, move |fault| {
+        if let stage_select_store::Fault::ChdMaking(..) = fault {
+            change_chd_input(&store, "Saga (USA) (Disc 2) (Track 1).bin");
+        }
+    });
 
     assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
     assert_eq!(saga_files(&env), SAGA_ZIPS);
@@ -1090,32 +1265,14 @@ fn when_one_disc_fails_to_verify_no_disc_of_its_game_changes_format() {
     );
 }
 
-#[cfg(unix)]
 #[test]
-fn a_build_you_cancel_while_chdman_makes_disc_2_changes_no_disc_of_its_game() {
-    let Some(real) = chdman() else { return };
-    let root = tempfile::tempdir().unwrap();
-    let slow = root.path().join("slow");
-    let fake = saga_chdman(root.path(), &real, "saga-disc-2-slow");
-    let env = Env::new(Some(&fake));
+fn a_build_you_cancel_as_disc_2s_chd_is_made_changes_no_disc_of_its_game() {
+    let env = Env::new();
     let (folder, _, plan) = saga_converting(&env);
-    let job = env
-        .store
-        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
-        .unwrap();
-    env.store.claim_job().unwrap().unwrap();
-    let ended = std::thread::scope(|scope| {
-        let running = scope.spawn(|| env.store.run_build_job(job.id, None));
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while !slow.exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "chdman never made disc 2"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        env.store.cancel_job(job.id).unwrap();
-        running.join().unwrap().unwrap()
+    let store = env.store.dir().to_path_buf();
+    let ended = env.build_cancelled_at(&plan, move |fault| {
+        matches!(fault, stage_select_store::Fault::ChdMaking(..))
+            && !chd_inputs(&store, "Saga (USA) (Disc 2) (Track 1).bin").is_empty()
     });
 
     assert_eq!(ended.state, JobState::Interrupted, "{ended:?}");
@@ -1128,8 +1285,7 @@ fn a_build_you_cancel_while_chdman_makes_disc_2_changes_no_disc_of_its_game() {
 
 #[test]
 fn a_build_that_stops_while_putting_a_games_discs_in_place_finishes_them_on_recovery() {
-    let Some(_) = chdman() else { return };
-    let env = Env::new(None);
+    let env = Env::new();
     let (folder, _, plan) = saga_converting(&env);
     let job = env
         .store
@@ -1176,8 +1332,7 @@ fn nth(
 
 #[test]
 fn a_cancel_while_the_last_disc_is_copied_and_hashed_leaves_its_game_as_it_was() {
-    let Some(_) = chdman() else { return };
-    let env = Env::new(None);
+    let env = Env::new();
     let (folder, _, plan) = saga_converting(&env);
     let ended = env.build_cancelled_at(
         &plan,
@@ -1201,8 +1356,7 @@ fn a_cancel_while_the_last_disc_is_copied_and_hashed_leaves_its_game_as_it_was()
 
 #[test]
 fn a_chd_whose_copy_into_the_folder_comes_out_wrong_is_not_published() {
-    let Some(_) = chdman() else { return };
-    let env = Env::new(None);
+    let env = Env::new();
     let (_, _, plan) = saga_converting(&env);
     let job = env
         .store
@@ -1252,8 +1406,7 @@ fn a_chd_whose_copy_into_the_folder_comes_out_wrong_is_not_published() {
 
 #[test]
 fn a_cancel_once_a_games_discs_are_going_in_place_lets_them_all_finish() {
-    let Some(_) = chdman() else { return };
-    let env = Env::new(None);
+    let env = Env::new();
     let (folder, _, plan) = saga_converting(&env);
     let ended = env.build_cancelled_at(&plan, |f| {
         matches!(f, stage_select_store::Fault::BeforePublish(_))
@@ -1299,8 +1452,7 @@ fn recover(env: &Env) -> Vec<String> {
 
 #[test]
 fn a_disc_that_cannot_be_put_in_place_holds_its_game_until_recovery_finishes_it() {
-    let Some(_) = chdman() else { return };
-    let env = Env::new(None);
+    let env = Env::new();
     let (folder, _, plan) = saga_converting(&env);
     // Something takes Disc 2's name just before it is renamed into place.
     let intruder = env.dir().join(SAGA_CHDS[1]);
@@ -1348,8 +1500,7 @@ fn a_disc_that_cannot_be_put_in_place_holds_its_game_until_recovery_finishes_it(
 
 #[test]
 fn a_keep_that_fails_on_disc_2_holds_its_game_until_recovery_finishes_it() {
-    let Some(_) = chdman() else { return };
-    let env = Env::new(None);
+    let env = Env::new();
     let (folder, _, plan) = saga_converting_over(&env, true);
     // Once Disc 1's file is kept aside, Disc 2's changes, so that it can't be.
     let disc2 = env.dir().join(SAGA_CHDS[1]);
@@ -1386,8 +1537,7 @@ fn a_keep_that_fails_on_disc_2_holds_its_game_until_recovery_finishes_it() {
 
 #[test]
 fn a_build_that_stops_between_two_keeps_finishes_its_game_on_recovery() {
-    let Some(_) = chdman() else { return };
-    let env = Env::new(None);
+    let env = Env::new();
     let (folder, _, plan) = saga_converting_over(&env, true);
     let job = env
         .store
@@ -1420,8 +1570,7 @@ fn a_build_that_stops_between_two_keeps_finishes_its_game_on_recovery() {
 
 #[test]
 fn a_disc_whose_keep_stopped_unsynced_is_never_forgotten_across_two_recoveries() {
-    let Some(_) = chdman() else { return };
-    let env = Env::new(None);
+    let env = Env::new();
     let (folder, _, plan) = saga_converting_over(&env, true);
     let job = env
         .store
@@ -1467,8 +1616,7 @@ fn a_disc_whose_keep_stopped_unsynced_is_never_forgotten_across_two_recoveries()
 
 #[test]
 fn a_copy_of_a_discs_checked_file_at_its_target_is_not_taken_for_it() {
-    let Some(_) = chdman() else { return };
-    let env = Env::new(None);
+    let env = Env::new();
     let (folder, _, plan) = saga_converting(&env);
     // Just before Disc 2 is renamed into place, a copy of its checked file, byte for byte, takes its name.
     let dir = env.dir();
@@ -1517,62 +1665,345 @@ fn only_item(env: &Env, job: &stage_select_api::Job) -> stage_select_api::build:
     detail.items[0].clone()
 }
 
-#[cfg(unix)]
 #[test]
-fn a_cue_sheet_that_names_a_track_twice_is_refused_before_chdman_runs() {
-    let root = tempfile::tempdir().unwrap();
-    let args = root.path().join("args");
-    let fake = fake_chdman(root.path(), "records");
-    let env = Env::new(Some(&fake));
-    let (folder, selection) = env.folder(&[ECHO]);
-    let ended = env.build(&env.plan(&folder, selection));
+fn a_disc_stays_torrentzip_in_its_plan_saying_why_only_where_its_chd_cant_be_made_as_chdman_reads_its_sheet()
+ {
+    let env = Env::new();
+    let made = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = made.clone();
+    let (folder, selection) = env.folder(&[CD, ECHO, SUBCODE, QUOTED, IGNORED]);
+    let plan = env.plan(&folder, selection);
 
-    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
-    assert!(!args.exists(), "chdman ran");
-    let item = only_item(&env, &ended);
-    assert_eq!(item.state, ItemState::Failed, "{item:?}");
-    let error = item.error.unwrap();
+    let items: Vec<_> = (plan.content.items.iter())
+        .map(|i| (i.game.as_str(), i.target.as_str(), i.chd))
+        .collect();
+    // Sheets chdman reads, as the maker reads them: a quoted FILE, and a line it passes over.
+    for game in [CD, QUOTED, IGNORED] {
+        assert!(
+            items.contains(&(game, &format!("{game}.chd"), true)),
+            "{game}: {items:?}"
+        );
+    }
+    for game in [ECHO, SUBCODE] {
+        assert!(
+            items.contains(&(game, &format!("{game}.zip"), false)),
+            "{game}: {items:?}"
+        );
+    }
+    let notes = &plan.content.notes;
+    let note = |game: &str, why: &str| {
+        notes.iter().any(|n| {
+            n.starts_with(&format!("{game} stays TorrentZip, not CHD: ")) && n.contains(why)
+        })
+    };
+    // A track named twice, which would leave another unchecked.
     assert!(
-        error.contains("leaves out Echo (USA) (Track 2).bin"),
-        "{error}"
+        note(ECHO, "names Echo (USA) (Track 1).bin more than once"),
+        "{notes:?}"
     );
-    assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
+    assert!(
+        !notes
+            .iter()
+            .any(|n| n.starts_with(QUOTED) || n.starts_with(IGNORED)),
+        "{notes:?}"
+    );
+    // The maker's own refusal.
+    assert!(note(SUBCODE, "subchannel"), "{notes:?}");
+
+    let ended = env.build_hooked(&plan, move |fault| {
+        if let stage_select_store::Fault::ChdMaking(..) = fault {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert_eq!(
+        made.load(std::sync::atomic::Ordering::SeqCst),
+        3,
+        "Orbit's, Quoted's and Ignored's CHDs were made"
+    );
+    let items = env.items(&ended);
+    assert!(
+        items.iter().all(|i| i.state == ItemState::Applied),
+        "{items:#?}"
+    );
+    for game in [ECHO, SUBCODE] {
+        assert!(env.dir().join(format!("{game}.zip")).is_file(), "{game}");
+    }
+    for game in [QUOTED, IGNORED] {
+        assert!(env.dir().join(format!("{game}.chd")).is_file(), "{game}");
+    }
+
+    // A check of the folder, and a plan again, take each for what the policy now lays it out as.
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    for target in [
+        format!("{ECHO}.zip"),
+        format!("{SUBCODE}.zip"),
+        format!("{QUOTED}.chd"),
+        format!("{IGNORED}.chd"),
+    ] {
+        assert_eq!(
+            outcome(&check, &target),
+            (FileOutcome::Unchanged, false),
+            "{target}"
+        );
+    }
+    let again = env.plan(&folder, selection);
+    assert!(
+        again
+            .content
+            .items
+            .iter()
+            .all(|i| i.kind == stage_select_api::build::ItemKind::Unchanged),
+        "{:#?}",
+        again.content.items
+    );
+    assert!(
+        again.content.removals.is_empty(),
+        "{:?}",
+        again.content.removals
+    );
 }
 
-#[cfg(unix)]
+/// One disc of a release whose CHD can't be made keeps every disc of it TorrentZip, as any disc that can't be a CHD
+/// does: no playlist lists the one disc left, and the release is built whole.
 #[test]
-fn chdman_that_outruns_its_deadline_is_stopped_and_fails_the_disc() {
-    let root = tempfile::tempdir().unwrap();
-    let fake = fake_chdman(root.path(), "slow");
-    let env = Env::with(Some(&fake));
-    env.store
-        .update_settings(
-            &stage_select_api::settings::SettingsUpdate {
-                chd: Some(stage_select_api::settings::ChdTimeouts {
-                    seconds: 1,
-                    seconds_per_gib: 0,
-                }),
-                ..Default::default()
-            },
-            "Operator",
-        )
-        .unwrap();
-    let (folder, selection) = env.folder(&[CD]);
-    let ended = env.build(&env.plan(&folder, selection));
-
-    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
-    let item = only_item(&env, &ended);
-    assert_eq!(item.state, ItemState::Failed, "{item:?}");
+fn a_disc_whose_chd_cant_be_made_keeps_every_disc_of_its_release_torrentzip() {
+    let env = Env::new();
+    let (folder, selection) = env.folder(&SPLIT);
+    let plan = env.plan(&folder, selection);
+    // As the folder lays out a release of several discs, in a folder named for its playlist, the CHD it would be.
+    let mut targets: Vec<(&str, bool)> = plan
+        .content
+        .items
+        .iter()
+        .map(|i| (i.target.as_str(), i.chd))
+        .collect();
     assert!(
-        item.error
-            .as_deref()
-            .unwrap()
-            .contains("took longer than 1 second,"),
-        "{item:?}"
+        !targets.iter().any(|(t, _)| t.contains(".m3u")),
+        "no playlist lists only the disc left: {targets:?}"
     );
-    assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
-    assert!(!env.dir().join("Orbit (USA).chd").exists());
-    assert!(!env.dir().join(stage_select_api::build::STAGING).exists());
+    targets.sort();
+    assert_eq!(
+        targets,
+        [
+            ("Split (USA) (Disc 1).zip", false),
+            ("Split (USA) (Disc 2).zip", false)
+        ],
+        "{:?}",
+        plan.content.items
+    );
+    let notes = &plan.content.notes;
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with(SPLIT[1]) && n.contains("subchannel")),
+        "{notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("another disc of the same game")),
+        "{notes:?}"
+    );
+
+    let job = env.build(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    let mut built: Vec<String> = std::fs::read_dir(env.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("Split"))
+        .collect();
+    built.sort();
+    assert_eq!(
+        built,
+        ["Split (USA) (Disc 1).zip", "Split (USA) (Disc 2).zip"]
+    );
+    assert!(!env.dir().join("Split (USA).m3u").exists());
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{check:?}");
+    let replan = env.plan(&folder, selection);
+    assert!(
+        replan.content.items.iter().all(|i| i.converts.is_empty()),
+        "{:?}",
+        replan.content.items
+    );
+}
+
+/// Why the tests below say the maker refuses a cue sheet, standing in for one chdman made a CHD of.
+const REFUSED: &str = "its cue sheet is one Stage Select can't make as chdman does";
+
+/// Builds Orbit's CHD into a new folder, then has the maker refuse its cue sheet from then on, as for a CHD chdman made.
+fn orbit_built_then_refused(env: &Env) -> (LibraryFolder, i64) {
+    let (folder, selection) = env.folder(&[CD]);
+    assert_eq!(
+        env.build(&env.plan(&folder, selection)).state,
+        JobState::Succeeded
+    );
+    env.store.forget_cue_verdicts_seam();
+    env.store.cue_refusal_override_seam(Some((CD, REFUSED)));
+    (folder, selection)
+}
+
+/// Whether `plan` keeps `target` as it is, changing nothing, with a note that `game` stays CHD and why.
+fn keeps_chd(plan: &Plan, game: &str, target: &str) {
+    assert!(
+        plan.content
+            .items
+            .iter()
+            .all(|i| i.kind == stage_select_api::build::ItemKind::Unchanged),
+        "{:#?}",
+        plan.content.items
+    );
+    assert!(
+        plan.content
+            .items
+            .iter()
+            .any(|i| i.target == target && i.chd),
+        "{:?}",
+        plan.content.items
+    );
+    assert!(
+        plan.content.removals.is_empty(),
+        "{:?}",
+        plan.content.removals
+    );
+    let notes = &plan.content.notes;
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with(&format!("{game} stays CHD"))
+                && n.contains("couldn't be made again")
+                && n.contains(REFUSED)),
+        "{notes:?}"
+    );
+    assert!(
+        !notes.iter().any(|n| n.contains("stays TorrentZip")),
+        "{notes:?}"
+    );
+}
+
+/// A disc whose CHD is built here and matches the DAT stays a CHD once the maker refuses its cue sheet: plans again
+/// and a check leave it as it is, and the plan says it couldn't be made again.
+#[test]
+fn a_disc_whose_chd_is_here_stays_chd_once_its_cue_sheet_is_refused_and_the_plan_says_so() {
+    let env = Env::new();
+    let (folder, selection) = orbit_built_then_refused(&env);
+    for _ in 0..2 {
+        keeps_chd(&env.plan(&folder, selection), CD, "Orbit (USA).chd");
+    }
+    assert_eq!(env.store.cue_verdicts_seam(), [Some(REFUSED.to_owned())]);
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    assert_eq!(
+        outcome(&check, "Orbit (USA).chd"),
+        (FileOutcome::Unchanged, false)
+    );
+    assert!(env.dir().join("Orbit (USA).chd").is_file());
+}
+
+/// A disc whose kept CHD is no longer the file built, changed or gone, is built again as TorrentZip, which its CHD
+/// can't be made again as.
+#[test]
+fn a_refused_disc_whose_chd_changed_or_is_gone_is_built_again_as_torrentzip() {
+    for gone in [false, true] {
+        let env = Env::new();
+        let (folder, selection) = orbit_built_then_refused(&env);
+        let chd = env.dir().join("Orbit (USA).chd");
+        match gone {
+            true => std::fs::remove_file(&chd).unwrap(),
+            false => std::fs::write(&chd, noise(77, 4096)).unwrap(),
+        }
+        let plan = env.plan(&folder, selection);
+        let item = plan.content.items.iter().find(|i| i.game == CD).unwrap();
+        assert!(
+            item.target == "Orbit (USA).zip" && !item.chd && item.kind.writes(),
+            "gone {gone}: {item:?}"
+        );
+        assert!(
+            plan.content
+                .notes
+                .iter()
+                .any(|n| n.starts_with("Orbit (USA) stays TorrentZip, not CHD: ")
+                    && n.contains(REFUSED)),
+            "{:?}",
+            plan.content.notes
+        );
+        let job = env.build(&plan);
+        assert_eq!(
+            job.state,
+            JobState::Succeeded,
+            "{job:?} {:?}",
+            env.items(&job)
+        );
+        assert!(env.dir().join("Orbit (USA).zip").is_file());
+        // A changed CHD is no longer the file built, so the build leaves it where it is, as with any file it didn't make.
+        assert_eq!(chd.exists(), !gone);
+        let check = env.check(&folder);
+        assert!(check.drift.is_empty(), "gone {gone}: {:?}", check.drift);
+        assert_eq!(
+            outcome(&check, "Orbit (USA).zip"),
+            (FileOutcome::Unchanged, false),
+            "gone {gone}"
+        );
+        let again = env.plan(&folder, selection);
+        assert!(
+            again
+                .content
+                .items
+                .iter()
+                .all(|i| i.kind == stage_select_api::build::ItemKind::Unchanged),
+            "{:?}",
+            again.content.items
+        );
+    }
+}
+
+/// Of a release of two discs built as CHDs, one whose cue sheet is refused keeps the release CHD while its CHD is
+/// here, playlist and all; once that CHD is gone, it can't be made again, so the whole release is built as TorrentZip,
+/// with no playlist, rather than leave the other disc alone in one.
+#[test]
+fn a_release_stays_chd_while_its_refused_discs_chd_is_here_and_goes_torrentzip_whole_once_it_is_gone()
+ {
+    let env = Env::new();
+    let (folder, selection) = env.folder(&SAGA);
+    assert_eq!(
+        env.build(&env.plan(&folder, selection)).state,
+        JobState::Succeeded
+    );
+    env.store.forget_cue_verdicts_seam();
+    env.store
+        .cue_refusal_override_seam(Some(("Disc 2", REFUSED)));
+    let plan = env.plan(&folder, selection);
+    keeps_chd(&plan, SAGA[1], SAGA_CHDS[1]);
+    assert!(
+        plan.content
+            .items
+            .iter()
+            .any(|i| i.target == "Saga (USA).m3u/Saga (USA).m3u"),
+        "{:?}",
+        plan.content.items
+    );
+
+    std::fs::remove_file(env.dir().join(SAGA_CHDS[1])).unwrap();
+    let plan = env.plan(&folder, selection);
+    let mut targets: Vec<&str> = plan
+        .content
+        .items
+        .iter()
+        .map(|i| i.target.as_str())
+        .collect();
+    targets.sort();
+    assert_eq!(targets, SAGA_ZIPS, "{:?}", plan.content.items);
+    let job = env.build(&plan);
+    assert_eq!(
+        job.state,
+        JobState::Succeeded,
+        "{job:?} {:?}",
+        env.items(&job)
+    );
+    assert_eq!(saga_files(&env), SAGA_ZIPS);
+    assert!(!env.dir().join("Saga (USA).m3u").exists());
 }
 
 /// A source set keeps each file exactly as the DAT lists it, so the storage policy never lets one hold a CHD.
@@ -1629,7 +2060,7 @@ fn a_chd_is_never_a_source_sets_format_nor_a_play_librarys_for_a_system_without_
 /// isn't the DAT's bytes, so it can't be the game's only copy.
 #[test]
 fn under_single_copy_a_game_stored_as_chd_is_copied_not_placed() {
-    let env = Env::new(None);
+    let env = Env::new();
     // The source set's folder writable, so nothing but the format keeps the game from being placed.
     crate::let_change(&env.store, SET);
     let mut policy = env.store.storage_policy().unwrap();
@@ -1651,13 +2082,39 @@ fn under_single_copy_a_game_stored_as_chd_is_copied_not_placed() {
     );
 }
 
-/// Turns single copy on for `env`, with its source set's folder writable and the system's games stored in play
-/// libraries as loose folders, so that each disc's files can be placed; with `chdman`, when one is given.
-fn placing(env: &mut Env, chdman: Option<&Path>) {
+/// Under single copy too, a disc whose cue sheet its CHD can't be made from stays TorrentZip, saying why.
+#[test]
+fn under_single_copy_a_disc_whose_chd_cant_be_made_stays_torrentzip() {
+    let env = Env::new();
     crate::let_change(&env.store, SET);
-    if let Some(chdman) = chdman {
-        env.store.use_chdman(Some(chdman.to_path_buf()));
-    }
+    let mut policy = env.store.storage_policy().unwrap();
+    policy.play_libraries.single_copy = true;
+    env.store.set_storage_policy(&policy, "Operator").unwrap();
+    let (folder, selection) = env.folder(&[SUBCODE]);
+
+    let plan = env.store.plan_build(folder.id, selection).unwrap();
+    let item = &plan.content.items[0];
+    assert!(
+        !item.chd && item.target == format!("{SUBCODE}.zip"),
+        "{item:?}"
+    );
+    assert!(
+        plan.content
+            .notes
+            .iter()
+            .any(|n| n.starts_with(SUBCODE) && n.contains("subchannel")),
+        "{:?}",
+        plan.content.notes
+    );
+    let ended = env.build(&plan);
+    assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
+    assert!(env.dir().join(format!("{SUBCODE}.zip")).is_file());
+}
+
+/// Turns single copy on for `env`, with its source set's folder writable and the system's games stored in play
+/// libraries as loose folders, so that each disc's files can be placed.
+fn placing(env: &mut Env) {
+    crate::let_change(&env.store, SET);
     env.set_format(Some(StorageFormat::LooseFolder), false);
     let mut policy = env.store.storage_policy().unwrap();
     policy.play_libraries.single_copy = true;
@@ -1709,8 +2166,8 @@ fn placing_targets(plan: &Plan, games: &[&str]) -> Vec<String> {
 /// playlist, which the source set doesn't hold, is written fresh beside them.
 #[test]
 fn under_single_copy_every_file_of_a_disc_and_of_a_multi_disc_release_is_placed() {
-    let mut env = Env::new(None);
-    placing(&mut env, None);
+    let mut env = Env::new();
+    placing(&mut env);
     let (folder, selection) = env.folder(&[CD, SAGA[0], SAGA[1]]);
     let plan = env.plan(&folder, selection);
     let orbit = placing_targets(&plan, &[CD]);
@@ -1765,8 +2222,8 @@ fn under_single_copy_every_file_of_a_disc_and_of_a_multi_disc_release_is_placed(
 /// its copies are made on that mount, so each is put in place by a rename within it.
 #[test]
 fn a_disc_copied_into_its_folder_mounted_inside_the_play_library_is_placed() {
-    let mut env = Env::new(None);
-    placing(&mut env, None);
+    let mut env = Env::new();
+    placing(&mut env);
     let (folder, selection) = env.folder(&[CD]);
     // A disc's folder is named for its cue sheet.
     let nested = env.dir().join(format!("{CD}.cue"));
@@ -1835,8 +2292,8 @@ fn a_disc_copied_into_its_folder_mounted_inside_the_play_library_is_placed() {
 /// mount of its own: written on that mount, so each file is put in place by a rename within it.
 #[test]
 fn a_disc_returned_into_its_folder_mounted_inside_the_source_set_goes_home() {
-    let mut env = Env::new(None);
-    placing(&mut env, None);
+    let mut env = Env::new();
+    placing(&mut env);
     let (folder, selection) = env.folder(&[CD]);
     let mut was = tree(&env.tmp.path().join("roots/sets").join(SET));
     was.retain(|f| f.starts_with(CD));
@@ -1929,8 +2386,8 @@ fn a_disc_whose_placement_stops_between_its_files_is_recorded_whole_in_one_place
         ),
     ];
     for (name, across, stop, nth, placed) in stops {
-        let mut env = Env::new(None);
-        placing(&mut env, None);
+        let mut env = Env::new();
+        placing(&mut env);
         env.store.copy_across_filesystems(across);
         let (folder, selection) = env.folder(&[CD]);
         let plan = env.plan(&folder, selection);
@@ -1975,7 +2432,7 @@ fn a_disc_whose_placement_stops_between_its_files_is_recorded_whole_in_one_place
             }
         }
         // The next build places whatever the stop left in the source set.
-        placing(&mut env, None);
+        placing(&mut env);
         env.store.copy_across_filesystems(across);
         env.store
             .audit_source_set(SET, None, stage_select_engine::AuditEvidence::Incremental)
@@ -1990,9 +2447,8 @@ fn a_disc_whose_placement_stops_between_its_files_is_recorded_whole_in_one_place
 /// Another play library folder builds a disc's CHD from its files where they are placed, in the folder holding them.
 #[test]
 fn another_folder_builds_a_chd_from_a_disc_placed_in_the_folder_holding_it() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    placing(&mut env, Some(&chdman));
+    let mut env = Env::new();
+    placing(&mut env);
     let (holding, selection) = env.folder(&[CD]);
     let job = env.build(&env.plan(&holding, selection));
     assert_eq!(job.state, JobState::Succeeded, "{job:?}");
@@ -2032,6 +2488,53 @@ fn another_folder_builds_a_chd_from_a_disc_placed_in_the_folder_holding_it() {
     );
     // The placed disc is as it was.
     assert_eq!(env.store.placed_files(SET).unwrap().len(), 3);
+}
+
+/// A disc whose only copy is placed in a library folder is judged from there: one whose CHD can't be made stays
+/// TorrentZip in another folder storing CHDs, saying why, and its build succeeds.
+#[test]
+fn a_placed_disc_whose_chd_cant_be_made_stays_torrentzip_in_another_folder() {
+    let mut env = Env::new();
+    placing(&mut env);
+    let (holding, selection) = env.folder(&[SUBCODE]);
+    let job = env.build(&env.plan(&holding, selection));
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert!(!env.store.placed_files(SET).unwrap().is_empty());
+
+    let other = env
+        .store
+        .add_library_folder(&AddLibraryFolder {
+            root: "play".into(),
+            path: Some("chds".into()),
+            template: None,
+            source_set: SET.into(),
+            profile: PROFILE.into(),
+        })
+        .unwrap();
+    env.store.set_holding_folder(SET, Some(holding.id)).unwrap();
+    env.set_format(Some(StorageFormat::Chd), false);
+    let plan = env.plan(&other, selection);
+    let item = &plan.content.items[0];
+    assert!(
+        !item.chd && item.target == format!("{SUBCODE}.zip"),
+        "{item:?}"
+    );
+    assert!(
+        plan.content
+            .notes
+            .iter()
+            .any(|n| n.starts_with(SUBCODE) && n.contains("subchannel")),
+        "{:?}",
+        plan.content.notes
+    );
+    let job = env.build(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    assert!(
+        env.tmp
+            .path()
+            .join(format!("roots/play/chds/{SUBCODE}.zip"))
+            .is_file()
+    );
 }
 
 /// Flips the last byte of `path` in place, then sets its modification time back: the same size and stamp, other bytes.
@@ -2078,8 +2581,8 @@ fn a_zip_converted_to_several_files_is_deleted_only_once_every_file_holds() {
         ),
     ];
     for (name, change, stop, across) in cases {
-        let mut env = Env::setup(None, &[CD]);
-        placing(&mut env, None);
+        let mut env = Env::setup(&[CD]);
+        placing(&mut env);
         env.store.copy_across_filesystems(across);
         let (folder, selection) = env.folder(&[CD]);
         let plan = env.plan(&folder, selection);
@@ -2176,9 +2679,9 @@ fn a_zip_converted_to_several_files_is_deleted_only_once_every_file_holds() {
 // its cue sheet kept in the store, rather than copied.
 
 /// Turns single copy on for `env`, with its source set's folder writable and the system's games stored in play
-/// libraries as CHD, converted games placed, by `chdman`.
-fn placing_chds(env: &mut Env, chdman: &Path) {
-    placing(env, Some(chdman));
+/// libraries as CHD, converted games placed.
+fn placing_chds(env: &mut Env) {
+    placing(env);
     let mut policy = env.store.storage_policy().unwrap();
     let system = policy
         .play_libraries
@@ -2250,8 +2753,8 @@ fn orbit_cue() -> Vec<u8> {
 }
 
 /// Places Orbit as a CHD in a new folder, and audits the source set again; returns the folder.
-fn place_orbit(env: &mut Env, chdman: &Path) -> LibraryFolder {
-    placing_chds(env, chdman);
+fn place_orbit(env: &mut Env) -> LibraryFolder {
+    placing_chds(env);
     let (folder, selection) = env.folder(&[CD]);
     let plan = env.plan(&folder, selection);
     let item = &plan.content.items[0];
@@ -2268,9 +2771,8 @@ fn place_orbit(env: &mut Env, chdman: &Path) -> LibraryFolder {
 
 #[test]
 fn a_disc_placed_as_chd_keeps_its_cue_sheet_in_the_store_and_its_tracks_go() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let _folder = place_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    let _folder = place_orbit(&mut env);
     assert_eq!(tree(&env.dir()), ["Orbit (USA).chd"]);
     assert_eq!(env.in_set(CD), Vec::<String>::new());
     let placed = env.store.placed_files(SET).unwrap();
@@ -2284,11 +2786,282 @@ fn a_disc_placed_as_chd_keeps_its_cue_sheet_in_the_store_and_its_tracks_go() {
     assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
 }
 
+/// A disc placed as CHD is its cue sheet's only holder: a plan reads the cue sheet the store keeps for it, so its
+/// verdict is recorded whichever plan comes first.
+#[test]
+fn a_plan_judges_the_cue_sheet_of_a_disc_placed_as_chd_from_the_copy_the_store_keeps() {
+    let mut env = Env::new();
+    let folder = place_orbit(&mut env);
+    env.store.forget_cue_verdicts_seam();
+    let selection = env.select(&[CD]);
+    let plan = env.plan(&folder, selection);
+    assert_eq!(
+        env.store.cue_verdicts_seam(),
+        [None],
+        "{:?}",
+        plan.content.notes
+    );
+}
+
+/// A second Library Folder `chds`, storing CHDs as the first does.
+fn second_folder(env: &Env) -> LibraryFolder {
+    env.store
+        .add_library_folder(&AddLibraryFolder {
+            root: "play".into(),
+            path: Some("chds".into()),
+            template: None,
+            source_set: SET.into(),
+            profile: PROFILE.into(),
+        })
+        .unwrap()
+}
+
+/// The target `plan` gives `game`, and whether it is a CHD.
+fn target_of(plan: &Plan, game: &str) -> (String, bool) {
+    let item = plan.content.items.iter().find(|i| i.game == game);
+    let item = item.unwrap_or_else(|| panic!("{game}: {:?}", plan.content.items));
+    (item.target.clone(), item.chd)
+}
+
+/// A verdict is the maker's on the cue sheet's own bytes: two discs whose DAT entries share names and sizes, listed
+/// by SHA-256 alone, are each judged by their own sheet, whichever is planned first.
+#[test]
+fn each_cue_sheet_is_judged_by_its_own_bytes_whichever_disc_is_planned_first() {
+    for refused_first in [true, false] {
+        let env = Env::new();
+        let (one, _) = env.folder(&[]);
+        let other = second_folder(&env);
+        let order = match refused_first {
+            true => [(TWINS[0], &one), (TWINS[1], &other)],
+            false => [(TWINS[1], &other), (TWINS[0], &one)],
+        };
+        for (game, folder) in order {
+            let plan = env.plan(folder, env.select(&[game]));
+            let expected = match game == TWINS[0] {
+                true => (format!("{game}.zip"), false),
+                false => (format!("{game}.chd"), true),
+            };
+            assert_eq!(
+                target_of(&plan, game),
+                expected,
+                "refused first {refused_first}: {:?}",
+                plan.content.notes
+            );
+        }
+    }
+}
+
+/// In a folder, a cue sheet the maker refuses counts only for the discs the folder selects: another disc of the
+/// release, not selected there, has no say in its layout. So planning another folder that selects it changes nothing
+/// here, whichever plans first, and a CHD here stays as it is.
+#[test]
+fn a_refused_disc_another_folder_selects_has_no_say_in_this_folders_layout() {
+    for built in [true, false] {
+        for other_first in [false, true] {
+            let env = Env::new();
+            let (here, mine) = env.folder(&[SPLIT[0], CD]);
+            let other = second_folder(&env);
+            let theirs = env.select(&[SPLIT[1]]);
+            if other_first {
+                let plan = env.plan(&other, theirs);
+                assert!(!target_of(&plan, SPLIT[1]).1, "{:?}", plan.content.notes);
+            }
+            let plan = env.plan(&here, mine);
+            let (target, chd) = target_of(&plan, SPLIT[0]);
+            assert!(
+                chd && target.ends_with(".chd"),
+                "{target}: {:?}",
+                plan.content.notes
+            );
+            if built {
+                assert_eq!(env.build(&plan).state, JobState::Succeeded);
+            }
+            if !other_first {
+                let plan = env.plan(&other, theirs);
+                assert!(!target_of(&plan, SPLIT[1]).1, "{:?}", plan.content.notes);
+            }
+            let again = env.plan(&here, mine);
+            assert_eq!(target_of(&again, SPLIT[0]), (target.clone(), true));
+            if built {
+                assert!(
+                    again
+                        .content
+                        .items
+                        .iter()
+                        .all(|i| i.kind == stage_select_api::build::ItemKind::Unchanged),
+                    "built {built}, other first {other_first}: {:?}",
+                    again.content.items
+                );
+                let check = env.check(&here);
+                assert!(check.drift.is_empty(), "{:?}", check.drift);
+            }
+        }
+    }
+}
+
+/// A folder check lays out a disc the maker refuses as the plan of the folder's current build did: a later plan of
+/// another selection, not built, changes nothing it expects.
+#[test]
+fn a_check_lays_out_refused_discs_as_the_current_builds_plan_did() {
+    let env = Env::new();
+    let (folder, selection) = env.folder(&[SUBCODE, CD]);
+    let plan = env.plan(&folder, selection);
+    assert_eq!(target_of(&plan, SUBCODE), (format!("{SUBCODE}.zip"), false));
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    let unbuilt = env.plan(&folder, env.select(&[CD]));
+    assert!(unbuilt.content.items.iter().all(|i| i.game != SUBCODE));
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    assert_eq!(
+        outcome(&check, &format!("{SUBCODE}.zip")),
+        (FileOutcome::Unchanged, false)
+    );
+}
+
+/// Builds `games` as CHDs, then has the maker refuse the cue sheets whose names hold `refused`, and builds them again
+/// with Atlas added, so the current build's plan records the refusals of CHDs it keeps. Then deletes the CHDs of
+/// `lost`, and copies into the folder the TorrentZips another folder builds of `games`, at their fallback names: a
+/// check and a cleanup must take those as the plan does.
+fn refused_chds_lost_for_zips(
+    env: &Env,
+    games: &[&str],
+    refused: &str,
+    lost: &[&str],
+) -> (LibraryFolder, i64) {
+    let (folder, selection) = env.folder(games);
+    assert_eq!(
+        env.build(&env.plan(&folder, selection)).state,
+        JobState::Succeeded
+    );
+    env.store.forget_cue_verdicts_seam();
+    env.store
+        .cue_refusal_override_seam(Some((refused, REFUSED)));
+    let with_atlas = env.select(&[games, &[DVD]].concat());
+    let plan = env.plan(&folder, with_atlas);
+    assert!(
+        plan.content.notes.iter().any(|n| n.contains("stays CHD")),
+        "{:?}",
+        plan.content.notes
+    );
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    let other = second_folder(env);
+    assert_eq!(
+        env.build(&env.plan(&other, env.select(games))).state,
+        JobState::Succeeded
+    );
+    let chds = env.tmp.path().join("roots/play/chds");
+    for game in games {
+        let zip = format!("{game}.zip");
+        std::fs::copy(chds.join(&zip), env.dir().join(&zip)).unwrap();
+    }
+    for chd in lost {
+        std::fs::remove_file(env.dir().join(chd)).unwrap();
+    }
+    (folder, with_atlas)
+}
+
+/// Once a kept CHD of a refused disc is lost, a check offers the TorrentZip at its fallback name as the selected
+/// game's, as the plan builds it, and a cleanup adopts it: for one disc, and for a release whose other disc follows.
+#[test]
+fn a_check_and_a_cleanup_take_a_lost_refused_chds_torrentzip_as_the_plan_does() {
+    let env = Env::new();
+    let (folder, selection) = refused_chds_lost_for_zips(&env, &[CD], CD, &["Orbit (USA).chd"]);
+    adopts_zips(&env, &folder, selection, &[CD]);
+
+    let env = Env::new();
+    let (folder, selection) = refused_chds_lost_for_zips(&env, &SAGA, "Disc 2", &[SAGA_CHDS[1]]);
+    adopts_zips(&env, &folder, selection, &SAGA);
+}
+
+/// The plan of `selection` into `folder` lays out each of `games` as TorrentZip; a check offers each TorrentZip there
+/// as its selected game's, and a cleanup adopts them, after which the plan has nothing to build for them.
+fn adopts_zips(env: &Env, folder: &LibraryFolder, selection: i64, games: &[&str]) {
+    let zips: Vec<String> = games.iter().map(|g| format!("{g}.zip")).collect();
+    let plan = env.plan(folder, selection);
+    for (game, zip) in games.iter().zip(&zips) {
+        assert_eq!(target_of(&plan, game), (zip.clone(), false));
+    }
+    let check = env.check(folder);
+    for zip in &zips {
+        let drift = check.drift.iter().find(|d| d.name == *zip);
+        assert!(
+            drift.is_some_and(|d| d.kind == stage_select_api::build::DriftKind::Selected),
+            "{zip}: {:?}",
+            check.drift
+        );
+    }
+    let request = stage_select_api::build::PlanCleanup {
+        entries: zips
+            .iter()
+            .map(|z| (z.clone(), stage_select_api::build::CleanupAction::Adopt))
+            .collect(),
+        ..Default::default()
+    };
+    let cleanup = env.store.plan_cleanup(folder.id, &request).unwrap();
+    assert!(cleanup.approvable(), "{:?}", cleanup.content);
+    let job = env.build(&cleanup);
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    let again = env.plan(folder, selection);
+    for game in games {
+        let item = again
+            .content
+            .items
+            .iter()
+            .find(|i| i.game == *game)
+            .unwrap();
+        assert!(
+            item.kind == stage_select_api::build::ItemKind::Unchanged && !item.chd,
+            "{item:?}"
+        );
+    }
+}
+
+/// A disc placed as CHD, under single copy, stays a CHD where it is placed once the maker refuses its cue sheet, while
+/// another folder storing CHDs builds it as TorrentZip from it: the same whichever folder plans first, and again.
+#[test]
+fn a_disc_placed_as_chd_stays_placed_as_chd_once_refused_whichever_folder_plans_first() {
+    for holding_first in [true, false] {
+        let mut env = Env::new();
+        let holding = place_orbit(&mut env);
+        let other = env
+            .store
+            .add_library_folder(&AddLibraryFolder {
+                root: "play".into(),
+                path: Some("chds".into()),
+                template: None,
+                source_set: SET.into(),
+                profile: PROFILE.into(),
+            })
+            .unwrap();
+        env.store.forget_cue_verdicts_seam();
+        env.store.cue_refusal_override_seam(Some((CD, REFUSED)));
+        let selection = env.select(&[CD]);
+        let order = match holding_first {
+            true => [&holding, &other, &holding, &other],
+            false => [&other, &holding, &other, &holding],
+        };
+        for folder in order {
+            let plan = env.plan(folder, selection);
+            match folder.id == holding.id {
+                true => keeps_chd(&plan, CD, "Orbit (USA).chd"),
+                false => {
+                    let item = &plan.content.items[0];
+                    assert!(
+                        item.target == "Orbit (USA).zip" && !item.chd,
+                        "holding first {holding_first}: {item:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(env.store.cue_verdicts_seam(), [Some(REFUSED.to_owned())]);
+        assert!(env.dir().join("Orbit (USA).chd").is_file());
+    }
+}
+
 #[test]
 fn a_dvd_placed_as_chd_needs_no_cue_sheet() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    placing_chds(&mut env, &chdman);
+    let mut env = Env::new();
+    placing_chds(&mut env);
     let (folder, selection) = env.folder(&[DVD]);
     let job = env.build(&env.plan(&folder, selection));
     assert_eq!(
@@ -2304,7 +3077,7 @@ fn a_dvd_placed_as_chd_needs_no_cue_sheet() {
 
 #[test]
 fn placing_converted_games_is_off_by_default_and_a_choice_for_play_libraries_alone() {
-    let env = Env::new(None);
+    let env = Env::new();
     let policy = env.store.storage_policy().unwrap();
     assert!(!policy.play_libraries.place_converted);
     let mut refused = policy.clone();
@@ -2339,9 +3112,8 @@ fn placing_converted_games_is_off_by_default_and_a_choice_for_play_libraries_alo
 fn a_quick_inventory_claims_a_placed_chd_a_full_audit_verifies_it_and_an_incremental_reuses_that() {
     use stage_select_api::report::{EvidenceLevel, Finding, GameStatus};
     use stage_select_engine::AuditEvidence;
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let folder = place_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    let folder = place_orbit(&mut env);
     let placed = stage_select_api::storage::placed_path(folder.id, "Orbit (USA).chd");
     let of_orbit = |report: &stage_select_api::report::Report| {
         let mut entries: Vec<_> = report
@@ -2406,9 +3178,8 @@ fn a_quick_inventory_claims_a_placed_chd_a_full_audit_verifies_it_and_an_increme
 fn a_placed_chds_cue_sheet_is_audited_from_the_store() {
     use stage_select_api::report::{Finding, GameStatus};
     use stage_select_engine::AuditEvidence;
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let folder = place_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    let folder = place_orbit(&mut env);
     let blob = std::fs::read_dir(env.store.dir().join("cues"))
         .unwrap()
         .next()
@@ -2478,14 +3249,14 @@ fn orbit_roms() -> Vec<(String, Vec<u8>)> {
 }
 
 /// Places Orbit as a CHD, audits the source set, then plans its return home, Orbit no longer selected.
-fn returning_orbit(env: &mut Env, chdman: &Path) -> (LibraryFolder, Plan) {
-    let (folder, plan, _) = returning_orbit_by(env, chdman);
+fn returning_orbit(env: &mut Env) -> (LibraryFolder, Plan) {
+    let (folder, plan, _) = returning_orbit_by(env);
     (folder, plan)
 }
 
 /// As [`returning_orbit`], with the Selection the plan was made from.
-fn returning_orbit_by(env: &mut Env, chdman: &Path) -> (LibraryFolder, Plan, i64) {
-    let folder = place_orbit(env, chdman);
+fn returning_orbit_by(env: &mut Env) -> (LibraryFolder, Plan, i64) {
+    let folder = place_orbit(env);
     env.audit(stage_select_engine::AuditEvidence::Full);
     let selection = env.select(&[DVD]);
     let plan = env.plan(&folder, selection);
@@ -2501,9 +3272,8 @@ fn returning_orbit_by(env: &mut Env, chdman: &Path) -> (LibraryFolder, Plan, i64
 
 #[test]
 fn a_placed_chd_is_returned_home_byte_exact_its_cue_sheet_from_the_store() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (_, plan) = returning_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    let (_, plan) = returning_orbit(&mut env);
     let job = env.build(&plan);
     assert_eq!(job.state, JobState::Succeeded, "{:?}", states(&env, &job));
     assert_eq!(orbit_home(&env), orbit_roms());
@@ -2540,12 +3310,6 @@ fn latest_report(env: &Env) -> (i64, stage_select_api::report::Report) {
     (audit.id, env.store.report(audit.id).unwrap())
 }
 
-/// Has the store use `chdman`, keeping the source set's folder writable.
-fn use_chdman(env: &mut Env, chdman: &Path) {
-    crate::let_change(&env.store, SET);
-    env.store.use_chdman(Some(chdman.to_path_buf()));
-}
-
 /// Whether Orbit is placed as it was before `job` tried to return it, as `before`, with nothing of it home, and the
 /// item failed saying it stays placed.
 fn orbit_stayed(env: &Env, job: &stage_select_api::Job, before: &[u8]) -> String {
@@ -2569,8 +3333,22 @@ fn orbit_stayed(env: &Env, job: &stage_select_api::Job, before: &[u8]) -> String
     error
 }
 
-/// Builds, with `chdman`, Orbit's CHD from its cue sheet and a first track whose last byte differs from the DAT's.
-fn orbit_with_another_track(chdman: &Path, dir: &Path) -> PathBuf {
+/// Makes at `out` the CHD of the disc whose cue sheet is `cue` in `dir`, as a Build makes one.
+fn make_cd_chd(dir: &Path, cue: &str, out: &Path) {
+    stage_select_engine::chd::make(
+        dir,
+        cue,
+        stage_select_api::storage::ChdKind::Cd,
+        out,
+        std::num::NonZeroUsize::MIN,
+        &stage_select_engine::meter::Tally::default(),
+        &|| false,
+    )
+    .unwrap();
+}
+
+/// Makes Orbit's CHD from its cue sheet and a first track whose last byte differs from the DAT's.
+fn orbit_with_another_track(dir: &Path) -> PathBuf {
     let roms = cd();
     for r in &roms {
         let mut bytes = r.payload.clone();
@@ -2580,15 +3358,7 @@ fn orbit_with_another_track(chdman: &Path, dir: &Path) -> PathBuf {
         std::fs::write(dir.join(r.name), bytes).unwrap();
     }
     let out = dir.join("other.chd");
-    let made = std::process::Command::new(chdman)
-        .arg("createcd")
-        .arg("-i")
-        .arg(dir.join("Orbit (USA).cue"))
-        .arg("-o")
-        .arg(&out)
-        .output()
-        .unwrap();
-    assert!(made.status.success(), "{made:?}");
+    make_cd_chd(dir, "Orbit (USA).cue", &out);
     out
 }
 
@@ -2598,9 +3368,8 @@ fn orbit_with_another_track(chdman: &Path, dir: &Path) -> PathBuf {
 /// return that verifies it home.
 #[test]
 fn a_placed_chd_proven_damaged_stays_placed_and_its_game_is_flagged_until_verified() {
-    let Some(chdman) = chdman() else { return };
     let made = tempfile::tempdir().unwrap();
-    let other = orbit_with_another_track(&chdman, made.path());
+    let other = orbit_with_another_track(made.path());
     // How the placed CHD differs from what the DAT lists, once it is read whole for the return and just before its
     // tracks are read: its last byte flipped, as a CHD damaged where it is placed would read but holding still, as it
     // must to be returned at all; or a CHD of a track of other bytes.
@@ -2624,8 +3393,8 @@ fn a_placed_chd_proven_damaged_stays_placed_and_its_game_is_flagged_until_verifi
         ),
     ];
     for (label, said, damage) in damages {
-        let mut env = Env::new(Some(&chdman));
-        let (folder, plan, selection) = returning_orbit_by(&mut env, &chdman);
+        let mut env = Env::new();
+        let (folder, plan, selection) = returning_orbit_by(&mut env);
         // What the latest audit says of Orbit, and in all: the build places the DVD too, which moves its entry.
         let verdict = |env: &Env| {
             let (id, report) = latest_report(env);
@@ -2763,7 +3532,6 @@ type Kill = (&'static str, fn(stage_select_store::Fault) -> bool, usize);
 #[test]
 fn a_disc_whose_placement_as_chd_stops_at_any_step_has_one_recorded_copy_and_is_placed_next() {
     use stage_select_store::Fault;
-    let Some(chdman) = chdman() else { return };
     let kills: [Kill; 11] = [
         ("chd copied", |f| matches!(f, Fault::ChdCopied(_)), 1),
         ("cue sheet kept", |f| matches!(f, Fault::PlaceCueKept(_)), 1),
@@ -2802,8 +3570,8 @@ fn a_disc_whose_placement_as_chd_stops_at_any_step_has_one_recorded_copy_and_is_
         ),
     ];
     for (label, stop, nth) in kills {
-        let mut env = Env::new(Some(&chdman));
-        placing_chds(&mut env, &chdman);
+        let mut env = Env::new();
+        placing_chds(&mut env);
         let (folder, selection) = env.folder(&[CD]);
         let plan = env.plan(&folder, selection);
         let env = killed_at(env, &plan, (stop, nth), label);
@@ -2829,7 +3597,6 @@ fn a_disc_whose_placement_as_chd_stops_at_any_step_has_one_recorded_copy_and_is_
 #[test]
 fn a_placed_chd_whose_return_stops_at_any_step_has_one_recorded_copy_and_is_returned_next() {
     use stage_select_store::Fault;
-    let Some(chdman) = chdman() else { return };
     let kills: [Kill; 9] = [
         (
             "about to extract",
@@ -2862,8 +3629,8 @@ fn a_placed_chd_whose_return_stops_at_any_step_has_one_recorded_copy_and_is_retu
         ("disposed", |f| matches!(f, Fault::ReturnDisposed(_)), 1),
     ];
     for (label, stop, nth) in kills {
-        let mut env = Env::new(Some(&chdman));
-        let (folder, plan, selection) = returning_orbit_by(&mut env, &chdman);
+        let mut env = Env::new();
+        let (folder, plan, selection) = returning_orbit_by(&mut env);
         let env = killed_at(env, &plan, (stop, nth), label);
         orbit_once(&env, label);
         env.audit(stage_select_engine::AuditEvidence::Incremental);
@@ -2883,8 +3650,8 @@ fn a_placed_chd_whose_return_stops_at_any_step_has_one_recorded_copy_and_is_retu
 }
 
 /// Places Orbit as a CHD in its holding folder, audits the source set, and adds another folder, `more`.
-fn orbit_and_another_folder(env: &mut Env, chdman: &Path) -> (LibraryFolder, LibraryFolder) {
-    let holding = place_orbit(env, chdman);
+fn orbit_and_another_folder(env: &mut Env) -> (LibraryFolder, LibraryFolder) {
+    let holding = place_orbit(env);
     env.audit(stage_select_engine::AuditEvidence::Full);
     env.store.set_holding_folder(SET, Some(holding.id)).unwrap();
     let other = env
@@ -2904,9 +3671,8 @@ fn orbit_and_another_folder(env: &mut Env, chdman: &Path) -> (LibraryFolder, Lib
 /// very CHD verified when it was placed, which stays placed as it was.
 #[test]
 fn another_folder_storing_chds_copies_a_disc_placed_as_chd_whole() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (_, other) = orbit_and_another_folder(&mut env, &chdman);
+    let mut env = Env::new();
+    let (_, other) = orbit_and_another_folder(&mut env);
     let selection = env.select(&[CD]);
     let plan = env.plan(&other, selection);
     let item = plan.content.items.iter().find(|i| i.game == CD).unwrap();
@@ -2942,9 +3708,8 @@ fn another_folder_storing_chds_copies_a_disc_placed_as_chd_whole() {
 /// sheet from the store, every file verified against the DAT, as a return writes it home; the CHD stays placed.
 #[test]
 fn another_folder_storing_loose_files_extracts_a_disc_placed_as_chd() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (_, other) = orbit_and_another_folder(&mut env, &chdman);
+    let mut env = Env::new();
+    let (_, other) = orbit_and_another_folder(&mut env);
     env.set_format(Some(StorageFormat::LooseFolder), false);
     let selection = env.select(&[CD]);
     let plan = env.plan(&other, selection);
@@ -2991,8 +3756,7 @@ fn another_folder_storing_loose_files_extracts_a_disc_placed_as_chd() {
 #[test]
 fn a_chd_built_earlier_is_placed_as_it_is_once_converted_games_are_placed() {
     use std::os::unix::fs::MetadataExt;
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
+    let mut env = Env::new();
     let (folder, selection) = env.folder(&[CD]);
     let job = env.build(&env.plan(&folder, selection));
     assert_eq!(job.state, JobState::Succeeded, "{:?}", states(&env, &job));
@@ -3000,7 +3764,7 @@ fn a_chd_built_earlier_is_placed_as_it_is_once_converted_games_are_placed() {
     let built = std::fs::metadata(&chd).unwrap();
     assert_eq!(env.in_set(CD).len(), 3);
 
-    placing_chds(&mut env, &chdman);
+    placing_chds(&mut env);
     let plan = env.plan(&folder, selection);
     let item = plan.content.items.iter().find(|i| i.game == CD).unwrap();
     assert_eq!(
@@ -3029,9 +3793,8 @@ fn a_chd_built_earlier_is_placed_as_it_is_once_converted_games_are_placed() {
 /// repack it into the play library's files for its disc. A copy of its tracks elsewhere is only kept aside.
 #[test]
 fn a_repair_leaves_a_disc_placed_as_chd_as_it_is() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let folder = place_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    let folder = place_orbit(&mut env);
     let set = env.tmp.path().join("roots/sets").join(SET);
     for (n, rom) in cd().into_iter().enumerate() {
         std::fs::write(set.join(format!("stray {n}.bin")), &rom.payload).unwrap();
@@ -3074,9 +3837,8 @@ fn a_repair_leaves_a_disc_placed_as_chd_as_it_is() {
 /// set as it was, never placed without its cue sheet. The next build places it.
 #[test]
 fn a_cue_sheet_collected_before_its_placement_is_recorded_never_leaves_a_chd_placed_without_it() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    placing_chds(&mut env, &chdman);
+    let mut env = Env::new();
+    placing_chds(&mut env);
     let (folder, selection) = env.folder(&[CD]);
     let plan = env.plan(&folder, selection);
     let store = std::sync::Arc::new(std::sync::Mutex::new(None::<Vec<String>>));
@@ -3113,9 +3875,8 @@ fn a_cue_sheet_collected_before_its_placement_is_recorded_never_leaves_a_chd_pla
 /// its two discs going in place, and returned whole.
 #[test]
 fn a_release_of_two_discs_is_placed_as_chds_and_returned_whole() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    placing_chds(&mut env, &chdman);
+    let mut env = Env::new();
+    placing_chds(&mut env);
     let (folder, selection) = env.folder(&SAGA);
     let plan = env.plan(&folder, selection);
     let placing: Vec<_> = plan
@@ -3205,18 +3966,16 @@ fn cue_blob(env: &Env) -> PathBuf {
         .path()
 }
 
-/// A full audit reads each track of a placed CHD where it is, with no chdman and nothing written to the store's
-/// `tmp/` folder: with that folder read-only and chdman gone, every track still has Payload Evidence and matches.
+/// A full audit reads each track of a placed CHD where it is, with nothing written to the store's `tmp/` folder: with
+/// that folder read-only, every track still has Payload Evidence and matches.
 #[cfg(unix)]
 #[test]
-fn a_full_audit_reads_a_placed_chds_tracks_without_chdman_or_tmp() {
+fn a_full_audit_reads_a_placed_chds_tracks_without_tmp() {
     use stage_select_api::report::{EvidenceLevel, Finding};
     use stage_select_engine::AuditEvidence;
     use std::os::unix::fs::PermissionsExt;
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let folder = place_orbit(&mut env, &chdman);
-    env.store.use_chdman(Some(env.tmp.path().join("no-chdman")));
+    let mut env = Env::new();
+    let folder = place_orbit(&mut env);
     let tmp = env.store.dir().join(stage_select_store::TMP);
     std::fs::create_dir_all(&tmp).unwrap();
     let listed = |tmp: &Path| std::fs::read_dir(tmp).unwrap().count();
@@ -3244,9 +4003,8 @@ fn a_full_audit_reads_a_placed_chds_tracks_without_chdman_or_tmp() {
 fn a_quick_inventory_after_a_full_audit_only_claims_a_placed_chd() {
     use stage_select_api::report::{EvidenceLevel, Finding};
     use stage_select_engine::AuditEvidence;
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let folder = place_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    let folder = place_orbit(&mut env);
     let (entries, _) = orbit_found(&env.audit(AuditEvidence::Full), &folder);
     assert!(
         entries
@@ -3271,10 +4029,9 @@ fn a_quick_inventory_after_a_full_audit_only_claims_a_placed_chd() {
 fn a_cue_blob_gone_or_changed_is_found_while_the_tracks_read_is_reused() {
     use stage_select_api::report::{EvidenceLevel, Finding, GameStatus};
     use stage_select_engine::AuditEvidence;
-    let Some(chdman) = chdman() else { return };
     for gone in [true, false] {
-        let mut env = Env::new(Some(&chdman));
-        let folder = place_orbit(&mut env, &chdman);
+        let mut env = Env::new();
+        let folder = place_orbit(&mut env);
         env.audit(AuditEvidence::Full);
         let blob = cue_blob(&env);
         match gone {
@@ -3327,10 +4084,9 @@ fn a_cue_blob_gone_or_changed_is_found_while_the_tracks_read_is_reused() {
 /// sheet let go.
 #[test]
 fn a_repair_rebuilds_a_game_whose_placed_chd_is_gone_in_the_source_set() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
+    let mut env = Env::new();
     // Flagged for review first: a placement dropped needs no review as one.
-    let (_, plan, _) = returning_orbit_by(&mut env, &chdman);
+    let (_, plan, _) = returning_orbit_by(&mut env);
     flag_orbit(&env, &plan);
     std::fs::remove_file(env.dir().join("Orbit (USA).chd")).unwrap();
     let set = env.tmp.path().join("roots/sets").join(SET);
@@ -3416,9 +4172,8 @@ fn flag_orbit(env: &Env, plan: &Plan) {
 /// doesn't.
 #[test]
 fn a_placed_chds_review_flag_stays_while_another_copy_of_its_game_verifies_until_the_chd_does() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let (folder, plan, _) = returning_orbit_by(&mut env, &chdman);
+    let mut env = Env::new();
+    let (folder, plan, _) = returning_orbit_by(&mut env);
     flag_orbit(&env, &plan);
     // The CHD damaged where it is placed, and a DAT-exact copy of Orbit written in the source set's folder.
     let chd = env.dir().join("Orbit (USA).chd");
@@ -3461,10 +4216,11 @@ fn a_placed_chds_review_flag_stays_while_another_copy_of_its_game_verifies_until
     assert!(env.store.review_flags(SET).unwrap().is_empty());
 }
 
-/// Registers the ingest folder `in` with `env`, the store using chdman `chdman`, and settles `bytes` there as `name`.
-fn ingest(env: &mut Env, chdman: &Path, name: &str, bytes: &[u8]) {
+/// Registers the ingest folder `in` with `env`, keeping the source set's folder writable, and settles `bytes` there as
+/// `name`.
+fn ingest(env: &mut Env, name: &str, bytes: &[u8]) {
     let dir = env.tmp.path().join("in");
-    use_chdman(env, chdman);
+    crate::let_change(&env.store, SET);
     if env.store.roots().root("in").is_none() {
         crate::register(
             &env.store,
@@ -3504,18 +4260,17 @@ fn ingest(env: &mut Env, chdman: &Path, name: &str, bytes: &[u8]) {
 /// releases it whole, the track left where it is: a part of the disc is never written beside or in place of its CHD.
 #[test]
 fn a_repair_never_completes_a_damaged_placed_chd_with_a_file_of_another_format() {
-    let Some(chdman) = chdman() else { return };
-    let mut env = Env::new(Some(&chdman));
-    let folder = place_orbit(&mut env, &chdman);
+    let mut env = Env::new();
+    let folder = place_orbit(&mut env);
     let made = tempfile::tempdir().unwrap();
-    let other = orbit_with_another_track(&chdman, made.path());
+    let other = orbit_with_another_track(made.path());
     std::fs::copy(&other, env.dir().join("Orbit (USA).chd")).unwrap();
     let track = cd()
         .into_iter()
         .find(|r| r.name.ends_with("(Track 1).bin"))
         .unwrap();
     env.audit(stage_select_engine::AuditEvidence::Full);
-    ingest(&mut env, &chdman, "track.bin", &track.payload);
+    ingest(&mut env, "track.bin", &track.payload);
     env.audit(stage_select_engine::AuditEvidence::Full);
     let orbit_files = |env: &Env| -> Vec<String> {
         let mut files: Vec<String> = tree(&env.dir())

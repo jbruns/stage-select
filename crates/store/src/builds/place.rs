@@ -1329,7 +1329,7 @@ impl Store {
                 Err(why) => return self.fail_unit(p, unit, &why),
             }
         }
-        // Every file of the release written and verified before any is put in place: a CHD made by chdman, and
+        // Every file of the release written and verified before any is put in place: a CHD made, and
         // extracted again, every track it gives back matched against the DAT, as any CHD a Build makes.
         let mut ready: Vec<(String, File, Identity, Staged)> = Vec::new();
         let set_fd = set.dir.try_clone().map_err(|e| e.to_string());

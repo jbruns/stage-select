@@ -48,9 +48,9 @@
     },
     {
       "customType": "regex",
-      "description": "The MAME release the image builds chdman from, for CHD builds; CI's tests export the same chdman",
+      "description": "The MAME release CI builds chdman from, the oracle its CHD tests check Stage Select's CHDs against",
       "managerFilePatterns": [
-        "/^Dockerfile$/"
+        "/^tools/chdman/Dockerfile$/"
       ],
       "matchStrings": [
         "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\nARG \\w+=(?<currentValue>\\S+)"

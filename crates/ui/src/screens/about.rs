@@ -46,11 +46,6 @@ const LICENCES: &[Licence] = &[
         upstream: Some("https://github.com/SnowflakePowered/chd-rs/blob/master/LICENSE.md"),
     },
     Licence {
-        title: "chdman, from MAME: GNU General Public License, version 2",
-        file: "/licences/mame.txt",
-        upstream: Some("https://github.com/mamedev/mame/blob/master/COPYING"),
-    },
-    Licence {
         title: "curated-mame-arcade-romset: The Unlicense",
         file: "/licences/curated-mame-arcade-romset.txt",
         upstream: Some("https://github.com/zr00da/curated-mame-arcade-romset/blob/master/LICENSE"),
@@ -128,11 +123,11 @@ pub fn About() -> impl IntoView {
             </p>
         </section>
         <section id="chd" aria-labelledby="chd-title">
-            <h3 id="chd-title">"Reading CHDs"</h3>
+            <h3 id="chd-title">"Making and reading CHDs"</h3>
             <p>
-                "Stage Select reads every CHD itself: it expands every hunk and checks each one's CRC, hashes a disk's against the SHA-1s its header records, and takes a disc's tracks from it to check each against the DAT. It expands each hunk with the codecs of "
+                "Stage Select makes and reads every CHD itself. A build lays out each disc's CHD the way MAME's chdman does and compresses its hunks; a read expands every hunk and checks each one's CRC, hashes a disk's against the SHA-1s its header records, and takes a disc's tracks from it to check each against the DAT. It compresses and expands each hunk with the codecs of "
                 <a href=CHD_RS>"chd-rs"</a>
-                ", by Ronny Chan, published under the BSD 3-Clause License, shown below. chdman, from MAME, makes the CHDs a build stores your discs as. Our thanks to both projects."
+                ", by Ronny Chan, published under the BSD 3-Clause License, shown below. Our thanks to both projects."
             </p>
         </section>
         <section id="default-orders" aria-labelledby="default-orders-title">

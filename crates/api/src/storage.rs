@@ -21,7 +21,7 @@ pub enum StorageFormat {
     /// systems' Source Sets (ADR 0013). A disc system's Play Library lays a disc's files out as its [`DiscLayout`]
     /// says (ADR 0014); in any other Play Library it stores a single-ROM Game loose, and any other stays TorrentZip.
     LooseFolder,
-    /// `<game>.chd`, one CHD per disc, built by chdman from its `.cue` and `.bin` tracks or its `.iso`: only a disc
+    /// `<game>.chd`, one CHD per disc, made from its `.cue` and `.bin` tracks or its `.iso`: only a disc
     /// system's Play Libraries store it, never a Source Set, which holds the DAT's exact bytes (ADR 0013). A disc
     /// it can't hold, and every other disc of its release then, stays TorrentZip.
     Chd,
@@ -431,13 +431,13 @@ pub fn target_of(
     }
 }
 
-/// How chdman builds a disc's CHD.
+/// How a disc's CHD is laid out: as chdman's `createcd` or `createdvd` would lay it out (ADR 0013).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ChdKind {
-    /// A CD: one `.cue` sheet and its raw `.bin` tracks, built with `createcd`.
+    /// A CD: one `.cue` sheet and its raw `.bin` tracks.
     Cd,
-    /// A DVD: one `.iso` image of 2048-byte sectors, built with `createdvd`.
+    /// A DVD: one `.iso` image of 2048-byte sectors.
     Dvd,
 }
 
@@ -462,8 +462,8 @@ pub const NOT_A_CHD_NAME: &str =
 
 /// Whether, and as which kind, a disc `game` with ROMs `roms`, by name and size, can be stored as a CHD whose
 /// extraction gives back its exact bytes: one `.cue` with every other ROM a `.bin` of whole raw sectors, or one
-/// `.iso` of whole DVD sectors. The cue sheet itself is not inside the CHD; it is checked against the DAT before
-/// chdman reads it, and each track afterwards. Otherwise the note says why not.
+/// `.iso` of whole DVD sectors. The cue sheet itself is not inside the CHD; it is checked against the DAT before the
+/// CHD is made of it, and each track afterwards. Otherwise the note says why not.
 pub fn chd_of(game: &str, roms: &[(&str, u64)]) -> Result<ChdKind, &'static str> {
     let ext = |name: &str| {
         name.rsplit_once('.')
@@ -553,7 +553,8 @@ pub struct Laid {
 }
 
 impl Laid {
-    fn zip(game: &str, note: Option<&'static str>) -> Laid {
+    /// `game` stored as TorrentZip, `<game>.zip`, with why where the policy said otherwise.
+    pub fn zip(game: &str, note: Option<&'static str>) -> Laid {
         Laid {
             format: StorageFormat::TorrentZip,
             files: vec![format!("{game}.zip")],

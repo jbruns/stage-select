@@ -339,6 +339,16 @@ impl Store {
         if inputs.storage.sbi {
             inputs.sbi = self.latest_sbi_pack(&inputs.folder.system)?;
         }
+        // The refusals of the folder's current Build, carried to this plan, whose Build becomes the current one.
+        let mut refused = HashMap::new();
+        if let Some(dat) = &dat {
+            refused =
+                self.read(|c| super::folder_refused(c, inputs.folder.id, inputs.storage, dat))?;
+            let dir = open_folder(roots, &inputs.folder.root, &inputs.folder.path).ok();
+            inputs.refused = self.read(|c| {
+                super::refused_here(c, inputs.folder.id, inputs.storage, dat, dir.as_ref())
+            })?;
+        }
         let changes = !choices.restore.is_empty()
             || !choices.repack.is_empty()
             || choices.entries.values().any(|a| {
@@ -373,7 +383,7 @@ impl Store {
             ));
         }
         let index = dat.as_ref().map(GameIndex::new);
-        let loose = loose_names(inputs.storage, dat.as_ref());
+        let loose = loose_names(inputs.storage, dat.as_ref(), &inputs.refused);
         let selected = storage_targets(&inputs.selected, &loose);
         let laid = dat
             .as_ref()
@@ -381,6 +391,7 @@ impl Store {
                 laid_files(
                     inputs.storage,
                     dat,
+                    &inputs.refused,
                     inputs.sbi.as_ref(),
                     inputs.selected.values().map(String::as_str),
                 )
@@ -808,6 +819,7 @@ impl Store {
             check,
             retained: HashSet::new(),
             scan,
+            refused,
         })
     }
 

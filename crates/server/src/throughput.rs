@@ -205,7 +205,6 @@ impl Publisher {
                 readers: j.readers,
                 hashers: j.hashers,
                 allowance: j.allowance.unwrap_or_else(|| pace.workers(j.ceilings)),
-                chdman: j.chdman,
             })
             .collect();
         // The Roots moving bytes now, each way.
@@ -309,7 +308,6 @@ mod tests {
                     roots: vec![("roms".into(), counted)],
                     readers: 1,
                     hashers: 1,
-                    chdman: false,
                     ceilings: stage_select_engine::ONE_WORKER_EACH,
                     allowance: None,
                 })
@@ -444,7 +442,6 @@ mod tests {
                 roots: vec![("a".into(), read(a)), ("b".into(), read(b))],
                 readers: 1,
                 hashers: 1,
-                chdman: false,
                 ceilings: stage_select_engine::ONE_WORKER_EACH,
                 allowance: None,
             }],

@@ -1,67 +1,26 @@
-//! CHD (MAME's Compressed Hunks of Data): what a Play Library stores a disc as when its Storage Policy says so. chdman
-//! builds each one as a subprocess; Stage Select's own reader (ADR 0035) then takes every track back from it, without
-//! writing a file, to check each against the DAT before it is published, and afterwards only its header is read. A
-//! placed CHD's tracks are taken the same way, by an Audit, a Return or a cleanup, and a Disk's CHD (ADR 0026) is read
-//! every hunk of it: see [`verify_disk`] and [`verify`].
+//! CHD (MAME's Compressed Hunks of Data): what a Play Library stores a disc as when its Storage Policy says so. Stage
+//! Select makes each one itself, with chd-rs's writer under its own layout ([`make`]), then its own reader (ADR 0035)
+//! takes every track back from it, without writing a file, to check each against the DAT before it is published, and
+//! afterwards only its header is read. A placed CHD's tracks are taken the same way, by an Audit, a Return or a
+//! cleanup, and a Disk's CHD (ADR 0026) is read every hunk of it: see [`verify_disk`] and [`verify`]. No other program
+//! runs for any of it.
 
-use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::time::Duration;
 
 use stage_select_api::build::ExpectedRom;
 use stage_select_api::storage::ChdKind;
 
 use crate::hex;
-use crate::meter::{JobMeter, Tally};
-use crate::sevenz::Gate;
-
-/// The environment variable naming the chdman to run; without it, `chdman` on the `PATH`.
-pub const CHDMAN_ENV: &str = "STAGE_SELECT_CHDMAN";
+use crate::meter::Tally;
 
 /// The bytes of a CHD v5 header.
 pub const V5_HEADER: usize = 124;
 
 /// The bytes of a cue sheet read to find its tracks; a Redump sheet is a few kilobytes.
 pub const CUE_MAX: u64 = 1 << 20;
-
-/// The bytes of chdman's output kept for an error.
-const LOG_TAIL: u64 = 2048;
-
-/// How often a running chdman is checked for cancellation.
-const POLL: Duration = Duration::from_millis(100);
-
-/// The bytes the regular files in `out` and every folder in it take, as they are now: links aren't followed, and
-/// entries removed while it is read aren't counted.
-fn written(out: &Path) -> u64 {
-    walkdir::WalkDir::new(out)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(Result::ok)
-        .filter(|e| e.file_type().is_file())
-        .filter_map(|e| e.metadata().ok())
-        .map(|m| m.len())
-        .fold(0, u64::saturating_add)
-}
-
-/// The bytes chdman, run in `dir` with `args`, reads: those of its `-i` file, or of every file in the folder it is in
-/// when that is a folder of `dir`'s, as a cue sheet and its tracks are.
-fn input_bytes<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> u64 {
-    let Some(input) = args
-        .windows(2)
-        .find(|w| w[0].as_ref() == "-i")
-        .map(|w| dir.join(w[1].as_ref()))
-    else {
-        return 0;
-    };
-    match input.parent() {
-        Some(folder) if folder != dir => written(folder),
-        _ => std::fs::metadata(&input).map_or(0, |m| m.len()),
-    }
-}
 
 /// What a CHD's header says of its data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -205,10 +164,11 @@ pub fn verify_disk(
     Ok(hex(&verified.sha1))
 }
 
-/// The file each track of the cue sheet `cue` is read from, in order: one `FILE` per track, each naming a plain file
-/// beside the sheet, as a Redump sheet does. A sheet with a `FILE` holding no track or several is refused, since
-/// chdman gives back one file per track.
-pub fn cue_tracks(cue: &[u8]) -> Result<Vec<String>, String> {
+/// The file each track of the cue sheet `cue` is read from, in order, by this reader's own reading, which isn't
+/// chdman's: one `FILE` per track, each naming a plain file beside the sheet, as a Redump sheet does. A sheet with a
+/// `FILE` holding no track or several is refused, since a CHD is made, and checked, one file a track. Only a sheet the
+/// maker refuses is read this way ([`track_files`]): one chdman may have made a CHD of all the same.
+fn cue_tracks(cue: &[u8]) -> Result<Vec<String>, String> {
     let text = std::str::from_utf8(cue).map_err(|_| "its cue sheet is not UTF-8 text")?;
     let mut files: Vec<(String, usize)> = Vec::new();
     for line in text.lines() {
@@ -248,7 +208,7 @@ pub fn cue_tracks(cue: &[u8]) -> Result<Vec<String>, String> {
     Ok(files.into_iter().map(|(name, _)| name).collect())
 }
 
-/// The DAT's ROM for each track the cue sheet names, `names` as [`cue_tracks`] gives them, in its order: only when the
+/// The DAT's ROM for each track the cue sheet names, `names` as the maker or [`cue_tracks`] reads them, in its order: only when the
 /// sheet names each of the DAT's `.bin` files exactly once, and nothing else. A track named twice could stand in for
 /// one never named, which extraction would then never check.
 pub fn cue_matches<'a>(
@@ -289,144 +249,71 @@ pub fn cue_matches<'a>(
         .collect())
 }
 
-/// How a cue sheet lays out one track: what a CD's CHD keeps of it, and gives back when it is extracted.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrackLayout {
-    pub number: u32,
-    /// Its mode, such as `MODE1/2352` or `AUDIO`, in upper case.
-    pub mode: String,
-    /// Where its INDEX 00 and 01 are, in frames from the start of its file.
-    pub index00: Option<u32>,
-    pub index01: Option<u32>,
-    /// Its PREGAP and POSTGAP, in frames.
-    pub pregap: Option<u32>,
-    pub postgap: Option<u32>,
+/// The size the DAT lists for the ROM `name` among `roms`, standing in for its file's before a build has checked it.
+fn dat_size(roms: &[ExpectedRom], name: &str) -> std::io::Result<u64> {
+    roms.iter()
+        .find(|r| r.name == name)
+        .map(|r| r.size)
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "the DAT lists no such ROM")
+        })
 }
 
-/// `frames` as a cue sheet writes a position, `mm:ss:ff`.
-fn msf(frames: u32) -> String {
-    format!(
-        "{:02}:{:02}:{:02}",
-        frames / 75 / 60,
-        frames / 75 % 60,
-        frames % 75
-    )
-}
-
-/// The layout of each track of the cue sheet `cue`, in order: file names, other commands, whitespace and case are
-/// not part of it.
-pub fn cue_layout(cue: &[u8]) -> Result<Vec<TrackLayout>, String> {
-    let text = std::str::from_utf8(cue).map_err(|_| "its cue sheet is not UTF-8 text")?;
-    let frames = |at: &str, line: &str| -> Result<u32, String> {
-        let parts: Vec<u32> = at
-            .split(':')
-            .map(|p| p.parse::<u32>().ok().filter(|_| p.len() <= 3))
-            .collect::<Option<_>>()
-            .filter(|p: &Vec<u32>| p.len() == 3 && p[1] < 60 && p[2] < 75)
-            .ok_or_else(|| format!("its cue sheet has a position it can't read: {line}"))?;
-        Ok((parts[0] * 60 + parts[1]) * 75 + parts[2])
-    };
-    let mut tracks: Vec<TrackLayout> = Vec::new();
-    for line in text.lines() {
-        let words: Vec<String> = line
-            .split_whitespace()
-            .map(str::to_ascii_uppercase)
-            .collect();
-        let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        let current = |tracks: &mut Vec<TrackLayout>| -> Result<(), String> {
-            match tracks.is_empty() {
-                true => Err(format!("its cue sheet has {} before any TRACK", words[0])),
-                false => Ok(()),
-            }
-        };
-        match words.as_slice() {
-            ["TRACK", number, mode, ..] => tracks.push(TrackLayout {
-                number: number
-                    .parse()
-                    .map_err(|_| format!("its cue sheet has a TRACK it can't read: {line}"))?,
-                mode: (*mode).to_owned(),
-                index00: None,
-                index01: None,
-                pregap: None,
-                postgap: None,
-            }),
-            ["INDEX", n, at, ..] => {
-                current(&mut tracks)?;
-                let at = frames(at, line)?;
-                let track = tracks.last_mut().expect("checked above");
-                match n.parse::<u32>() {
-                    Ok(0) => track.index00 = Some(at),
-                    Ok(1) => track.index01 = Some(at),
-                    Ok(_) => {}
-                    Err(_) => {
-                        return Err(format!("its cue sheet has an INDEX it can't read: {line}"));
-                    }
-                }
-            }
-            ["PREGAP", at, ..] => {
-                current(&mut tracks)?;
-                tracks.last_mut().expect("checked above").pregap = Some(frames(at, line)?);
-            }
-            ["POSTGAP", at, ..] => {
-                current(&mut tracks)?;
-                tracks.last_mut().expect("checked above").postgap = Some(frames(at, line)?);
-            }
-            _ => {}
+/// Whether the CHD of the disc whose ROMs are `roms`, with its cue sheet `cue` for a CD, is a large one: more than
+/// `threshold` hunks, as the maker lays it out from the DAT's sizes, a GD-ROM's padding up to its high-density area and
+/// its pregaps moved included, or a DVD's image in 4,096-byte hunks.
+pub fn is_large(
+    kind: ChdKind,
+    cue: Option<&[u8]>,
+    roms: &[ExpectedRom],
+    threshold: u64,
+) -> Result<bool, String> {
+    use stage_select_chd::make::{Disc, Sheet};
+    let disc = match (kind, cue) {
+        (ChdKind::Dvd, _) => {
+            let iso = roms
+                .iter()
+                .find(|r| r.name.to_ascii_lowercase().ends_with(".iso"))
+                .ok_or("a DVD is built from its .iso")?;
+            Disc::dvd(iso.size)?
         }
-    }
-    if tracks.is_empty() {
-        return Err("its cue sheet lists no track".into());
-    }
-    Ok(tracks)
+        (ChdKind::Cd, Some(cue)) => Disc::Cd(Sheet::parse(cue, &mut |name| dat_size(roms, name))?),
+        (ChdKind::Cd, None) => return Err("a CD is built from its .cue".into()),
+    };
+    Ok(disc.hunks() > threshold)
 }
 
-/// How the layout `given` differs from the DAT's cue sheet's, `dat`, or none when they are the same.
-pub fn layout_difference(dat: &[TrackLayout], given: &[TrackLayout]) -> Option<String> {
-    if dat.len() != given.len() {
-        return Some(format!(
-            "it has {} tracks, and the DAT's cue sheet lists {}",
-            given.len(),
-            dat.len()
-        ));
+/// Why a CD whose ROMs are `roms` can't be made a CHD from its cue sheet `cue`, if it can't: what the maker refuses
+/// (ADR 0035), or a sheet the readers a build matches and checks its tracks by can't follow. A plan and a build both
+/// ask this of the same bytes, so a plan never lays out a CHD its build would refuse. The DAT's sizes stand in for the
+/// files', which a build checks against them before it makes the CHD.
+pub fn cue_refusal(cue: &[u8], roms: &[ExpectedRom]) -> Result<(), String> {
+    let sheet = maker_sheet(cue, roms)?;
+    cue_matches(&sheet_files(&sheet), roms)?;
+    Ok(())
+}
+
+/// What the maker makes of the cue sheet `cue`, with the DAT's sizes of its files `roms`, or why it refuses it.
+fn maker_sheet(cue: &[u8], roms: &[ExpectedRom]) -> Result<stage_select_chd::make::Sheet, String> {
+    stage_select_chd::make::Sheet::parse(cue, &mut |name| dat_size(roms, name))
+}
+
+/// The file each track of `sheet` is read from, in order.
+fn sheet_files(sheet: &stage_select_chd::make::Sheet) -> Vec<String> {
+    sheet.files().into_iter().map(str::to_owned).collect()
+}
+
+/// The DAT's ROM for each track of the cue sheet `cue`, in order, as chdman reads the sheet: by the maker's reading
+/// wherever it makes the disc, so that a sheet it makes is never refused by another reading. A sheet it refuses, of
+/// which chdman may have made a CHD all the same, is read as [`cue_tracks`] reads it.
+pub fn track_files<'r>(
+    cue: &[u8],
+    roms: &'r [ExpectedRom],
+) -> Result<Vec<&'r ExpectedRom>, String> {
+    match maker_sheet(cue, roms) {
+        Ok(sheet) => cue_matches(&sheet_files(&sheet), roms),
+        Err(_) => cue_matches(&cue_tracks(cue)?, roms),
     }
-    let at = |p: Option<u32>| p.map_or("nowhere".to_owned(), msf);
-    let gap = |p: Option<u32>| p.map_or("none".to_owned(), msf);
-    for (n, (d, g)) in dat.iter().zip(given).enumerate() {
-        let n = n + 1;
-        let why = if d.number != g.number {
-            format!("track {n} is numbered {}, not {}", g.number, d.number)
-        } else if d.mode != g.mode {
-            format!("track {n} is {}, not {}", g.mode, d.mode)
-        } else if d.index00 != g.index00 {
-            format!(
-                "track {n} starts INDEX 00 at {}, not {}",
-                at(g.index00),
-                at(d.index00)
-            )
-        } else if d.index01 != g.index01 {
-            format!(
-                "track {n} starts INDEX 01 at {}, not {}",
-                at(g.index01),
-                at(d.index01)
-            )
-        } else if d.pregap != g.pregap {
-            format!(
-                "track {n} has PREGAP {}, not {}",
-                gap(g.pregap),
-                gap(d.pregap)
-            )
-        } else if d.postgap != g.postgap {
-            format!(
-                "track {n} has POSTGAP {}, not {}",
-                gap(g.postgap),
-                gap(d.postgap)
-            )
-        } else {
-            continue;
-        };
-        return Some(why);
-    }
-    None
 }
 
 /// The sector a GD-ROM's high-density area starts at: chdman pads the single-density area up to it.
@@ -529,76 +416,16 @@ const CD_FRAME: u64 = stage_select_chd::cd::FRAME_BYTES as u64;
 /// The sectors chdman pads each CD track to a multiple of.
 const CD_TRACK_PADDING: u64 = stage_select_chd::cd::TRACK_PADDING as u64;
 
-/// How long chdman may run on one disc: `base`, and `per_gib` for each GiB of the disc's tracks, prorated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Limits {
-    pub base: Duration,
-    pub per_gib: Duration,
-}
-
-impl Default for Limits {
-    /// The configuration's defaults.
-    fn default() -> Limits {
-        let timeouts = stage_select_api::settings::ChdTimeouts::default();
-        Limits {
-            base: Duration::from_secs(timeouts.seconds),
-            per_gib: Duration::from_secs(timeouts.seconds_per_gib),
-        }
-    }
-}
-
-impl Limits {
-    /// The time chdman may take over a disc of `bytes`.
-    pub fn for_bytes(&self, bytes: u64) -> Duration {
-        let per_gib = self.per_gib.as_nanos();
-        let extra = per_gib.saturating_mul(u128::from(bytes)) >> 30;
-        self.base.saturating_add(Duration::from_nanos(
-            u64::try_from(extra).unwrap_or(u64::MAX),
-        ))
-    }
-}
-
-/// The chdman a Build runs, how many threads it compresses with (chdman's own choice, every CPU, when `None`), and how long each run may take before it is
-/// stopped; where the bytes it reads and writes are counted, from its files' sizes as it runs; and the archive gate
-/// each run takes a permit of first, which 7z decoding shares (ADR 0018), so that chdman's memory is bounded with it.
-#[derive(Debug, Clone)]
-pub struct Chdman {
-    pub program: PathBuf,
-    pub threads: Option<usize>,
-    pub deadline: Duration,
-    pub tally: Tally,
-    pub gate: Arc<Gate>,
-}
-
-/// Where chdman is: `configured` (`serve --chdman`, or a test's), else the program [`CHDMAN_ENV`] names, else
-/// `chdman` on the `PATH`.
-pub fn locate(configured: Option<&Path>) -> Result<PathBuf, String> {
-    if let Some(path) = configured {
-        return Ok(path.to_owned());
-    }
-    if let Some(path) = std::env::var_os(CHDMAN_ENV).filter(|p| !p.is_empty()) {
-        return Ok(PathBuf::from(path));
-    }
-    std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>())
-        .map(|dir| dir.join("chdman"))
-        .find(|p| p.is_file())
-        .ok_or_else(|| {
-            format!("chdman was not found: name it with {CHDMAN_ENV}, or put it on the PATH")
-        })
-}
-
-/// Why chdman's work stopped short.
+/// Why making, checking or extracting a CHD stopped short.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stop {
-    /// You cancelled it; chdman was stopped.
+    /// You cancelled it.
     Cancelled,
     /// It failed, or what it gave back does not match the DAT: why.
     Failed(String),
-    /// What the CHD gives back, or chdman itself, proves the CHD doesn't hold the disc the DAT lists: a track or image
-    /// of another size, other bytes or another count, or a CHD found damaged. Never a timeout, a crash or a failure to
-    /// read or write: those say nothing of what the CHD holds.
+    /// What the CHD gives back proves it doesn't hold the disc the DAT lists: a track or image of another size, other
+    /// bytes or another count, or a CHD found damaged. Never a failure to read or write: that says nothing of what the
+    /// CHD holds.
     Corrupt(String),
 }
 
@@ -606,7 +433,7 @@ impl Stop {
     /// Why it stopped, however it did.
     pub fn why(&self) -> String {
         match self {
-            Stop::Cancelled => "you cancelled it, and chdman was stopped".into(),
+            Stop::Cancelled => "you cancelled it".into(),
             Stop::Failed(why) | Stop::Corrupt(why) => why.clone(),
         }
     }
@@ -633,177 +460,95 @@ impl Unverified {
     }
 }
 
-/// What chdman says of a CHD whose data or metadata is damaged, as its errors read: its own word that the CHD doesn't
-/// hold what it should, rather than that it couldn't read or write a file.
-const CORRUPT: [&str; 7] = [
-    "decompression error",
-    "invalid data",
-    "invalid file",
-    "invalid metadata",
-    "hunk out of range",
-    "codec error",
-    "metadata not found",
-];
-
-/// Whether chdman's log `tail` says the CHD it read is damaged.
-fn says_corrupt(tail: &str) -> bool {
-    let tail = tail.to_ascii_lowercase();
-    CORRUPT.iter().any(|c| tail.contains(c))
-}
-
 impl From<String> for Stop {
     fn from(why: String) -> Stop {
         Stop::Failed(why)
     }
 }
 
-/// The last bytes of the log at `path`, as text.
-fn tail(path: &Path) -> String {
-    let Ok(mut file) = File::open(path) else {
-        return String::new();
+/// Makes the CHD `out`, a new file, of the disc whose files are written loose in the folder `input`, `main` being its
+/// `.cue` or `.iso`, with Stage Select's own writer (ADR 0035): chd-rs's codecs and writer, under the layout chdman
+/// 0.289's `createcd` and `createdvd` give the same input, which the oracle tests check. It compresses on `threads`
+/// threads; what it reads and writes is counted to `tally`, and `cancelled` is asked before each hunk. A cue sheet
+/// whose layout those tests don't cover is refused before anything is written, saying why. What `out` holds once it
+/// fails is no CHD, and is for the caller to remove.
+pub fn make(
+    input: &Path,
+    main: &str,
+    kind: ChdKind,
+    out: &Path,
+    threads: NonZeroUsize,
+    tally: &Tally,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), Stop> {
+    use stage_select_chd::make::{Disc, Sheet};
+    use std::os::unix::fs::FileExt;
+    let open = |name: &str| {
+        File::open(input.join(name)).map_err(|e| format!("{}: {e}", input.join(name).display()))
     };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let _ = file.seek(SeekFrom::Start(len.saturating_sub(LOG_TAIL)));
-    let mut out = Vec::new();
-    let _ = file.take(LOG_TAIL).read_to_end(&mut out);
-    let text = String::from_utf8_lossy(&out);
-    // chdman redraws its progress with carriage returns; only the last of each line is worth reading.
-    text.lines()
-        .map(|l| l.rsplit('\r').next().unwrap_or(l).trim())
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-
-impl Chdman {
-    /// Runs chdman with `args` in `dir`, its output appended to `chdman.log` there, until it exits, `cancelled` says
-    /// to stop it, or it outruns its deadline: then it is killed and waited for. It first waits for a permit of its
-    /// archive gate, which it holds until chdman has exited; the deadline counts from once it has one.
-    pub fn run<S: AsRef<OsStr>>(
-        &self,
-        dir: &Path,
-        args: &[S],
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<(), Stop> {
-        // Every chdman run passes here, so none runs outside the gate. A thread that holds a reader permit has taken
-        // its permit already, which this shares: see [`Gate`].
-        let Some(_turn) = self.gate.enter_unless(cancelled) else {
+    let size = |file: &File, name: &str| {
+        file.metadata()
+            .map(|m| m.len())
+            .map_err(|e| format!("{name}: {e}"))
+    };
+    let main_file = open(main)?;
+    let (disc, files) = match kind {
+        ChdKind::Dvd => {
+            let disc = Disc::dvd(size(&main_file, main)?)?;
+            (disc, vec![main_file])
+        }
+        ChdKind::Cd => {
+            let cue = read_cue(&main_file)?;
+            let mut files: Vec<(String, File)> = Vec::new();
+            let sheet = Sheet::parse(&cue, &mut |name| {
+                let file = File::open(input.join(name))?;
+                let bytes = file.metadata()?.len();
+                files.push((name.to_owned(), file));
+                Ok(bytes)
+            })?;
+            let disc = Disc::Cd(sheet);
+            let files = disc
+                .files()
+                .iter()
+                .map(|name| {
+                    files
+                        .iter()
+                        .position(|(n, _)| n == name)
+                        .map(|i| files.swap_remove(i).1)
+                        .ok_or_else(|| format!("{name}: it was not opened"))
+                })
+                .collect::<Result<Vec<File>, String>>()?;
+            (disc, files)
+        }
+    };
+    let written = File::create_new(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let made = stage_select_chd::make::make(
+        &disc,
+        &mut |i, at, buf| {
+            files[i].read_exact_at(buf, at)?;
+            tally.read(buf.len())
+        },
+        crate::meter::Metered::new(&written, tally),
+        threads,
+        cancelled,
+        &mut |_| {},
+    );
+    match made {
+        Ok(_) => {}
+        Err(stage_select_chd::make::Failure::Cancelled) => return Err(Stop::Cancelled),
+        Err(stage_select_chd::make::Failure::Io(ref e)) if crate::meter::is_cancelled(e) => {
             return Err(Stop::Cancelled);
-        };
-        let _running = self.tally.job().map(JobMeter::running_chdman);
-        // chdman is a process of its own: what it reads is counted as the size of its input as it starts, and what it
-        // writes as the files in `dir` grow, at each poll.
-        self.tally
-            .read_outside(usize::try_from(input_bytes(dir, args)).unwrap_or(usize::MAX));
-        let mut seen = written(dir);
-        let mut count_written = || {
-            let now = written(dir);
-            self.tally
-                .wrote_outside(usize::try_from(now.saturating_sub(seen)).unwrap_or(usize::MAX));
-            seen = now;
-        };
-        let log_path = dir.join("chdman.log");
-        let log = File::options()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .map_err(|e| format!("{}: {e}", log_path.display()))?;
-        let err = log.try_clone().map_err(|e| e.to_string())?;
-        let mut child = Command::new(&self.program)
-            .args(args)
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .stdout(log)
-            .stderr(err)
-            .spawn()
-            .map_err(|e| format!("chdman could not be run as {}: {e}", self.program.display()))?;
-        let verb = args
-            .first()
-            .map(|a| a.as_ref().to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let started = std::time::Instant::now();
-        let mut counted_at = started;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if cancelled() => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Stop::Cancelled);
-                }
-                Ok(None) if started.elapsed() > self.deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Stop::Failed(format!(
-                        "chdman {verb} took longer than {}, the most this disc is given, and was stopped. If your \
-                         host needs longer, raise the CHD time limits under Settings, then Storage",
-                        match self.deadline.as_secs() {
-                            1 => "1 second".to_string(),
-                            n => format!("{n} seconds"),
-                        }
-                    )));
-                }
-                Ok(None) => {
-                    if counted_at.elapsed() >= POLL {
-                        count_written();
-                        counted_at = std::time::Instant::now();
-                    }
-                    std::thread::sleep(POLL);
-                }
-                Err(e) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Stop::Failed(e.to_string()));
-                }
-            }
-        };
-        count_written();
-        if status.success() {
-            return Ok(());
         }
-        let said = tail(&log_path);
-        let why = format!("chdman {verb} failed ({status}): {said}");
-        // Only an exit chdman chose, saying the CHD is damaged: a crash proves nothing of it.
-        match status.code().is_some() && says_corrupt(&said) {
-            true => Err(Stop::Corrupt(why)),
-            false => Err(Stop::Failed(why)),
-        }
+        // A capped write stopped by a cancel reaches chd-rs's writer, which keeps only its kind: a failure once the
+        // Job is cancelled is the cancel.
+        Err(_) if cancelled() => return Err(Stop::Cancelled),
+        Err(failure) => return Err(Stop::Failed(failure.why())),
     }
-
-    /// Builds `dir/out.chd` from the disc whose ROMs are written loose in `dir/in`, `main` being its `.cue` or
-    /// `.iso`.
-    pub fn create(
-        &self,
-        dir: &Path,
-        kind: ChdKind,
-        main: &str,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<PathBuf, Stop> {
-        let verb = match kind {
-            ChdKind::Cd => "createcd",
-            ChdKind::Dvd => "createdvd",
-        };
-        let args = self.create_args(verb, main);
-        let args: Vec<&OsStr> = args.iter().map(OsString::as_os_str).collect();
-        self.run(dir, &args, cancelled)?;
-        Ok(dir.join("out.chd"))
-    }
-
-    /// What [`Chdman::create`] runs chdman with: `--numprocessors` only when its threads are held back.
-    fn create_args(&self, verb: &str, main: &str) -> Vec<OsString> {
-        let mut args: Vec<OsString> = vec![
-            verb.into(),
-            "-i".into(),
-            Path::new("in").join(main).into(),
-            "-o".into(),
-            "out.chd".into(),
-        ];
-        if let Some(threads) = self.threads {
-            args.push("--numprocessors".into());
-            args.push(threads.max(1).to_string().into());
-        }
-        args
-    }
+    written
+        .sync_all()
+        .map_err(|e| format!("{}: {e}", out.display()))?;
+    tally.file_written();
+    Ok(())
 }
 
 /// The disc a placed CHD holds, as its ROMs `roms` of Game `game` say: whether it is a CD or a DVD, a CD's cue sheet,
@@ -817,7 +562,7 @@ pub fn disc_of<'r>(
     let sized: Vec<(&str, u64)> = roms.iter().map(|r| (r.name.as_str(), r.size)).collect();
     let kind = stage_select_api::storage::chd_of(game, &sized).map_err(str::to_owned)?;
     let bins = match (kind, cue) {
-        (ChdKind::Cd, Some(cue)) => cue_matches(&cue_tracks(cue)?, roms)?,
+        (ChdKind::Cd, Some(cue)) => track_files(cue, roms)?,
         (ChdKind::Cd, None) => return Err("a CD is extracted by its cue sheet".into()),
         (ChdKind::Dvd, _) => roms.iter().collect(),
     };
@@ -863,15 +608,18 @@ pub(crate) fn layout_of(
 /// and handed to `out` with its index as they come, and each checked to hash to its ROM once all are taken. `file` must
 /// hold still, by its size, modification time and change time, from before it is read until after. Its hunks are read
 /// as a Disk's are, paid for under the read cap of the Root `tally` counts, and counted as read as they expand; under a
-/// permit of its readers. `cancelled` is asked before each hunk. Returns its header, and what each track's layout is.
+/// permit of its readers. `cancelled` is asked before each hunk. Once all are read, its data and metadata are checked
+/// to hash to the SHA-1s its header records. With `made`, the disc the maker makes of the DAT's files, it must also be
+/// the CHD the maker writes of it ([`same_as_made`]). Returns its header.
 fn take_tracks(
     file: &File,
     kind: ChdKind,
     bins: &[&ExpectedRom],
+    made: Option<&stage_select_chd::make::Disc>,
     tally: &Tally,
     cancelled: &dyn Fn() -> bool,
     out: &mut stage_select_chd::cd::Sink<'_, String>,
-) -> Result<(Header, Vec<stage_select_chd::cd::Given>), Stop> {
+) -> Result<Header, Stop> {
     use stage_select_chd::Failure;
     let seen = |file: &File| {
         file.metadata()
@@ -883,7 +631,13 @@ fn take_tracks(
     };
     let before = seen(file)?;
     let (header, layout) = layout_of(file, kind, bins)?;
-    let given = layout.tracks.clone();
+    let layout = match made {
+        Some(disc) => {
+            same_as_made(file, &header, disc)?;
+            layout.bare()
+        }
+        None => layout,
+    };
     let mut hashers: Vec<crate::payload::Hasher> = bins
         .iter()
         .map(|r| crate::payload::Hasher::with_header(r.header))
@@ -926,7 +680,59 @@ fn take_tracks(
             )));
         }
     }
-    Ok((of(header), given))
+    Ok(of(header))
+}
+
+/// Whether the CHD `file`, whose header is `header`, is the one the maker writes of `disc` in all its header and
+/// metadata say of the disc: the same logical size, and the same metadata, every entry's tag, text and checksum flag
+/// alike, so the same track list, CD or GD-ROM, pads and pregaps. Its data is the maker's once each track gives back the
+/// DAT's bytes and every other byte is zero ([`stage_select_chd::cd::Layout::bare`]); its header's SHA-1s are then the
+/// maker's, as the read checks them against what it holds.
+fn same_as_made(
+    file: &File,
+    header: &stage_select_chd::Header,
+    disc: &stage_select_chd::make::Disc,
+) -> Result<(), Stop> {
+    let not = |why: String| {
+        Stop::Failed(format!(
+            "it is not the CHD a build makes of the DAT's files: {why}"
+        ))
+    };
+    if header.logical_bytes != disc.logical_bytes() {
+        return Err(not(format!(
+            "it holds {} bytes of data, not {}",
+            header.logical_bytes,
+            disc.logical_bytes()
+        )));
+    }
+    let mut found = stage_select_chd::cd::metadata(file, header).map_err(not)?;
+    let mut made = disc.metadata();
+    found.sort();
+    made.sort();
+    let missing = made.iter().find(|m| !found.contains(m));
+    let extra = found.iter().find(|m| !made.contains(m));
+    let checksum = |m: &stage_select_chd::cd::Meta| match m.checksummed {
+        true => "",
+        false => ", which its SHA-1 doesn't cover",
+    };
+    match (extra, missing) {
+        (None, None) => Ok(()),
+        (Some(extra), Some(missing)) => Err(not(format!(
+            "its metadata holds `{}`{}, where a build writes `{}`",
+            extra.shown(),
+            checksum(extra),
+            missing.shown()
+        ))),
+        (Some(extra), None) => Err(not(format!(
+            "its metadata holds `{}`{}, which a build doesn't write",
+            extra.shown(),
+            checksum(extra)
+        ))),
+        (None, Some(missing)) => Err(not(format!(
+            "its metadata lacks `{}`, which a build writes",
+            missing.shown()
+        ))),
+    }
 }
 
 /// The disc's files a CHD gives back, as the DAT lists them: each track its cue sheet `cue` names, in order, or a DVD's
@@ -937,7 +743,7 @@ fn files_given<'r>(
     roms: &'r [ExpectedRom],
 ) -> Result<Vec<&'r ExpectedRom>, Stop> {
     match (kind, cue) {
-        (ChdKind::Cd, Some(cue)) => Ok(cue_matches(&cue_tracks(cue)?, roms)?),
+        (ChdKind::Cd, Some(cue)) => Ok(track_files(cue, roms)?),
         (ChdKind::Dvd, None) => Ok(roms.iter().collect()),
         _ => Err(Stop::Failed("a CD is checked by its cue sheet".into())),
     }
@@ -955,13 +761,23 @@ pub fn verify(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Header, Stop> {
     let bins = files_given(kind, cue, roms)?;
-    take_tracks(file, kind, &bins, tally, cancelled, &mut |_, _| Ok(())).map(|(header, _)| header)
+    take_tracks(
+        file,
+        kind,
+        &bins,
+        None,
+        tally,
+        cancelled,
+        &mut |_, _| Ok(()),
+    )
 }
 
-/// As [`verify`], for a CHD a build did not make, such as one you laid out yourself: a CD's tracks are matched against
-/// the `.bin` files its cue sheet `cue`, the DAT's, names, and the layout it gives back with them, each track's mode, its
-/// INDEX 00 and 01, and any PREGAP or POSTGAP, as chdman would write it in a cue sheet, must be that cue sheet's too. A
-/// build makes its CHD from that cue sheet, so its layout is right by construction; a CHD you made is not.
+/// As [`verify`], for a CHD a build did not make, such as one you laid out yourself: it is adopted only as the CHD the
+/// maker writes of the DAT's files, a CD's from its cue sheet `cue` or a DVD's image, in everything the maker determines
+/// of it: its logical size, its metadata, and its data, each track the DAT's bytes and every other byte zero. Its
+/// compression and hunk size may be other, which change neither. A CD whose cue sheet the maker refuses has no CHD a
+/// build makes, so none is adopted for it. A Build makes its CHD from the DAT's files, so it is the maker's by
+/// construction; a CHD you made is not.
 pub fn verify_adopted(
     file: &File,
     kind: ChdKind,
@@ -971,26 +787,26 @@ pub fn verify_adopted(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Header, Stop> {
     let bins = files_given(kind, cue, roms)?;
-    let (header, given) = take_tracks(file, kind, &bins, tally, cancelled, &mut |_, _| Ok(()))?;
-    if let Some(cue) = cue {
-        let given: Vec<TrackLayout> = given
-            .into_iter()
-            .map(|g| TrackLayout {
-                number: g.number,
-                mode: g.mode.to_owned(),
-                index00: g.index00,
-                index01: Some(g.index01),
-                pregap: g.pregap,
-                postgap: g.postgap,
-            })
-            .collect();
-        if let Some(why) = layout_difference(&cue_layout(cue)?, &given) {
-            return Err(Stop::Failed(format!(
-                "its tracks hold the DAT's bytes, but not as the DAT's cue sheet lays them out: {why}"
-            )));
-        }
-    }
-    Ok(header)
+    let made = match (kind, cue) {
+        (ChdKind::Cd, Some(cue)) => maker_sheet(cue, roms)
+            .map(stage_select_chd::make::Disc::Cd)
+            .map_err(|why| {
+                Stop::Failed(format!(
+                    "a build can't make a CHD of the DAT's cue sheet, so none is adopted for it: {why}"
+                ))
+            })?,
+        _ => stage_select_chd::make::Disc::dvd(bins.iter().map(|r| r.size).sum())
+            .map_err(Stop::Failed)?,
+    };
+    take_tracks(
+        file,
+        kind,
+        &bins,
+        Some(&made),
+        tally,
+        cancelled,
+        &mut |_, _| Ok(()),
+    )
 }
 
 /// Extracts the CHD `file` of a disc whose files are `bins`, in order, into the new folder `out`, as [`take_tracks`]
@@ -1018,7 +834,7 @@ pub fn extract(
         files.push(std::io::BufWriter::with_capacity(1 << 16, file));
     }
     let mut written = vec![0u64; bins.len()];
-    let (header, _) = take_tracks(file, kind, bins, from, cancelled, &mut |i, bytes| {
+    let header = take_tracks(file, kind, bins, None, from, cancelled, &mut |i, bytes| {
         written[i] += bytes.len() as u64;
         if written[i] > bins[i].size {
             return Err(format!(
@@ -1060,37 +876,6 @@ pub fn read_cue(file: &File) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
     use std::io::Write;
-
-    #[test]
-    fn chdman_is_held_to_its_threads_only_when_it_has_a_count() {
-        let chdman = |threads| Chdman {
-            program: "chdman".into(),
-            threads,
-            deadline: Duration::from_secs(1),
-            tally: Default::default(),
-            gate: Arc::new(Gate::new(1)),
-        };
-        let args = |threads| {
-            chdman(threads)
-                .create_args("createcd", "d.cue")
-                .into_iter()
-                .map(|a| a.into_string().unwrap())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            args(Some(3)),
-            [
-                "createcd",
-                "-i",
-                "in/d.cue",
-                "-o",
-                "out.chd",
-                "--numprocessors",
-                "3"
-            ]
-        );
-        assert_eq!(args(None), ["createcd", "-i", "in/d.cue", "-o", "out.chd"]);
-    }
 
     fn v5(raw: [u8; 20], sha1: [u8; 20]) -> Vec<u8> {
         let mut h = vec![0u8; V5_HEADER];
@@ -1161,6 +946,107 @@ mod tests {
         ExpectedRom { size, ..rom(name) }
     }
 
+    /// A disc is large past the threshold by the hunks the maker lays out: a CD's frames, each track padded to four,
+    /// a GD-ROM's single-density area padded up to its high-density area, and a DVD's image, each on both sides of it.
+    #[test]
+    fn a_disc_is_large_by_the_hunks_the_maker_lays_out_on_either_side_of_the_threshold() {
+        use stage_select_api::settings::LARGE_CHD_HUNKS as AT;
+        let large = |kind, cue: Option<&str>, roms: &[ExpectedRom]| {
+            is_large(kind, cue.map(str::as_bytes), roms, AT).unwrap()
+        };
+        let cd = "FILE \"t1.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n";
+        let frames = |n: u64| [sized("t1.bin", 2352 * n)];
+        assert!(
+            !large(ChdKind::Cd, Some(cd), &frames(AT * 8)),
+            "exactly the threshold"
+        );
+        assert!(
+            large(ChdKind::Cd, Some(cd), &frames(AT * 8 + 1)),
+            "a frame more, padded to four"
+        );
+
+        let dvd = |bytes: u64| [sized("x.iso", bytes)];
+        assert!(!large(ChdKind::Dvd, None, &dvd(AT * 4096)));
+        assert!(large(ChdKind::Dvd, None, &dvd(AT * 4096 + 2048)));
+
+        // As the input's tracks count, 300 + 228 + 2,096,624 frames come to the threshold exactly; the maker pads the
+        // single-density area up to sector 45,000, past it.
+        let gd = "REM SINGLE-DENSITY AREA\nFILE \"t1.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n\
+                  FILE \"t2.bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n\
+                  REM HIGH-DENSITY AREA\nFILE \"t3.bin\" BINARY\n  TRACK 03 MODE1/2352\n    INDEX 01 00:00:00\n";
+        let tracks = |third: u64| {
+            [
+                sized("t1.bin", 2352 * 300),
+                sized("t2.bin", 2352 * 228),
+                sized("t3.bin", 2352 * third),
+            ]
+        };
+        assert_eq!((300 + 228 + 2_096_624_u64).div_ceil(8), AT);
+        assert!(large(ChdKind::Cd, Some(gd), &tracks(2_096_624)));
+        let made = |third| {
+            let sheet = stage_select_chd::make::Sheet::parse(gd.as_bytes(), &mut |n| {
+                dat_size(&tracks(third), n)
+            })
+            .unwrap();
+            stage_select_chd::make::Disc::Cd(sheet).hunks()
+        };
+        // Track 2's pregap moves to track 1, 450 frames padded to 452; track 2's 78 are padded up to sector 45,000 and to
+        // four, 44,552: 2,141,628 frames.
+        assert_eq!(made(2_096_624), 267_704);
+        // The high-density area's last track as long as leaves the CHD at the threshold, and the next frame that passes
+        // it, once padded to four.
+        let last = 2_096_624 - (267_704 - AT) * 8 + 4;
+        assert_eq!((made(last), made(last + 1)), (AT, AT + 1));
+        assert!(!large(ChdKind::Cd, Some(gd), &tracks(last)));
+        assert!(large(ChdKind::Cd, Some(gd), &tracks(last + 1)));
+    }
+
+    #[test]
+    fn a_disc_is_refused_only_as_the_maker_refuses_it_or_names_the_dats_tracks_otherwise() {
+        let roms = [
+            sized("a.cue", 200),
+            sized("a (Track 1).bin", 300 * 2352),
+            sized("a (Track 2).bin", 375 * 2352),
+        ];
+        let cue = "FILE \"a (Track 1).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n\
+                   FILE \"a (Track 2).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n";
+        assert_eq!(cue_refusal(cue.as_bytes(), &roms), Ok(()));
+        // The maker's refusal: subchannel data.
+        let sub = cue.replace("MODE1/2352", "MODE1/2352 RW");
+        assert!(
+            cue_refusal(sub.as_bytes(), &roms)
+                .unwrap_err()
+                .contains("subchannel")
+        );
+        // A track the DAT doesn't list, which the maker can't size.
+        let other = cue.replace("a (Track 2).bin", "b.bin");
+        assert!(cue_refusal(other.as_bytes(), &roms).is_err());
+        // Spellings chdman reads, as the maker does, that the older readers read otherwise: a quoted FILE, and a line
+        // it passes over whose words aren't a position.
+        let quoted = cue.replace("FILE ", "\"FILE\" ");
+        assert_eq!(cue_refusal(quoted.as_bytes(), &roms), Ok(()));
+        for ignored in ["iNdEx 00 ignored\n", "Pregap soon\n", "index 01 later\n"] {
+            let sheet = format!("{cue}{ignored}");
+            assert_eq!(cue_refusal(sheet.as_bytes(), &roms), Ok(()), "{ignored}");
+            let names: Vec<&str> = track_files(sheet.as_bytes(), &roms)
+                .unwrap()
+                .iter()
+                .map(|r| r.name.as_str())
+                .collect();
+            assert_eq!(names, ["a (Track 1).bin", "a (Track 2).bin"]);
+        }
+        // A FILE in lower case, which chdman passes over, leaves two tracks in one file, which the maker refuses.
+        let lower = cue.replacen("FILE", "file", 2).replacen("file", "FILE", 1);
+        assert!(cue_refusal(lower.as_bytes(), &roms).is_err());
+        // A sheet naming a DAT track twice, which the maker would make, but which would leave a track unchecked.
+        let twice = cue.replace("a (Track 2).bin", "a (Track 1).bin");
+        assert!(
+            cue_refusal(twice.as_bytes(), &roms)
+                .unwrap_err()
+                .contains("more than once")
+        );
+    }
+
     #[test]
     fn a_cue_sheet_names_each_of_the_dats_tracks_exactly_once() {
         let roms = [rom("x.cue"), rom("a.bin"), rom("b.bin"), rom("c.bin")];
@@ -1180,35 +1066,6 @@ mod tests {
         assert!(error.contains("b.bin"), "{error}");
         let error = cue_matches(&names(&["a.bin", "b.bin", "c.bin", "d.bin"]), &roms).unwrap_err();
         assert!(error.contains("d.bin"), "{error}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_cue_sheets_layout_ignores_names_whitespace_and_case() {
-        let dat = cue_layout(
-            b"FILE \"a (Track 1).bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n\
-              FILE \"a (Track 2).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n",
-        )
-        .unwrap();
-        let given = cue_layout(
-            b"file t1.bin binary\r\ntrack 1 mode1/2352\r\n\tindex 1 0:0:0\r\n\
-              file t2.bin binary\r\ntrack 2 audio\r\nindex 0 00:00:00\r\nindex 1 00:02:00\r\n",
-        )
-        .unwrap();
-        assert_eq!(layout_difference(&dat, &given), None);
-        let mut moved = given.clone();
-        moved[1].index01 = Some(75);
-        assert_eq!(
-            layout_difference(&dat, &moved).as_deref(),
-            Some("track 2 starts INDEX 01 at 00:01:00, not 00:02:00")
-        );
-        let mut gap = given.clone();
-        gap[1].pregap = Some(150);
-        assert_eq!(
-            layout_difference(&dat, &gap).as_deref(),
-            Some("track 2 has PREGAP 00:02:00, not none")
-        );
-        assert!(layout_difference(&dat, &given[..1]).is_some());
     }
 
     /// A v5 CHD's header saying it expands to `logical` bytes, and its metadata `entries`, each a tag and its text, as
@@ -1338,57 +1195,9 @@ mod tests {
         assert!(fits(&chd_of_metadata(819_201, &[]), ChdKind::Dvd, &iso).is_err());
     }
 
-    /// A shell script standing in for chdman: `name` in `tests/data/chdman`, run where it is, not written by the test:
-    /// a script written while another thread forks may be held open for writing in the child, and running it then
-    /// fails as a busy text file.
-    fn fake_chdman(name: &str) -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/data/chdman")
-            .join(name)
-    }
-
+    /// A synthetic GD-ROM, made and extracted by Stage Select.
     #[test]
-    fn what_chdman_reads_and_writes_is_counted_from_its_files_sizes() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("in")).unwrap();
-        std::fs::write(dir.path().join("in/g.cue"), [0; 100]).unwrap();
-        std::fs::write(dir.path().join("in/t1.bin"), [0; 7000]).unwrap();
-        let meter = crate::meter::Meter::default();
-        let job = meter.start(1, crate::ONE_WORKER_EACH);
-        let chdman = Chdman {
-            program: fake_chdman("grows"),
-            threads: Some(1),
-            deadline: Duration::from_secs(60),
-            tally: job.tally(None),
-            gate: Arc::new(Gate::new(1)),
-        };
-
-        chdman
-            .create(dir.path(), ChdKind::Cd, "g.cue", &|| false)
-            .unwrap();
-
-        let counted = job.counted();
-        assert_eq!(counted.read, 7100, "the cue sheet and its track");
-        let log = std::fs::metadata(dir.path().join("chdman.log"))
-            .unwrap()
-            .len();
-        assert_eq!(counted.written, 500_000 + log);
-        assert_eq!(meter.total().written, counted.written);
-        assert!(!meter.sample().jobs[0].chdman, "no longer running");
-    }
-
-    /// A synthetic GD-ROM, made and extracted by the chdman here, when there is one.
-    #[test]
-    fn a_gd_rom_chdman_makes_fits_and_gives_back_its_cue_sheets_layout() {
-        let Ok(program) = locate(None).map_err(|e| eprintln!("skipped: {e}")) else {
-            if std::env::var_os("CI").is_some() {
-                panic!("CI runs this test with chdman");
-            }
-            return;
-        };
-        if !program.is_file() {
-            return;
-        }
+    fn a_gd_rom_made_fits_and_gives_back_its_cue_sheets_layout() {
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("in");
         std::fs::create_dir(&input).unwrap();
@@ -1409,18 +1218,19 @@ mod tests {
                    REM HIGH-DENSITY AREA\nFILE \"t3.bin\" BINARY\n  TRACK 03 MODE1/2352\n    INDEX 01 00:00:00\n";
         std::fs::write(input.join("g.cue"), cue).unwrap();
         roms.push(sized("g.cue", cue.len() as u64));
-        let chdman = Chdman {
-            program,
-            threads: Some(1),
-            deadline: Duration::from_secs(120),
-            tally: Default::default(),
-            gate: Arc::new(Gate::new(1)),
-        };
-        chdman
-            .create(dir.path(), ChdKind::Cd, "g.cue", &|| false)
-            .unwrap();
+        let made = dir.path().join("out.chd");
+        make(
+            &input,
+            "g.cue",
+            ChdKind::Cd,
+            &made,
+            NonZeroUsize::MIN,
+            &Tally::default(),
+            &|| false,
+        )
+        .unwrap();
         let bins: Vec<&ExpectedRom> = roms[..3].iter().collect();
-        let made = File::open(dir.path().join("out.chd")).unwrap();
+        let made = File::open(made).unwrap();
         assert_eq!(fits(&made, ChdKind::Cd, &bins), Ok(()));
         let tally = Tally::default();
         verify_adopted(
@@ -1432,7 +1242,8 @@ mod tests {
             &|| false,
         )
         .unwrap();
-        // A cue sheet of another layout, with the same tracks, is not this CHD's.
+        // A cue sheet of another layout, with the same tracks, is not this CHD's: here, one the maker refuses, so no
+        // CHD is adopted for it.
         let other = cue.replace(
             "    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n",
             "    INDEX 01 00:00:00\n",
@@ -1447,38 +1258,223 @@ mod tests {
         )
         .unwrap_err();
         assert!(
-            matches!(&stop, Stop::Failed(why) if why.contains("track 2 starts INDEX 00 at 00:00:00, not nowhere")),
+            matches!(&stop, Stop::Failed(why) if why.contains("can't make a CHD of the DAT's cue sheet")),
             "{stop:?}"
         );
     }
 
+    /// Makes a CHD of the disc whose tracks are `frames` sectors each and whose cue sheet is `cue`, in `dir`: the
+    /// CHD, opened, and the DAT's ROMs, its tracks' then its cue sheet's.
+    fn made_of(dir: &Path, frames: &[u64], cue: &str) -> (File, Vec<ExpectedRom>) {
+        let input = dir.join("in");
+        std::fs::create_dir_all(&input).unwrap();
+        let mut roms = Vec::new();
+        for (n, frames) in (1u8..).zip(frames) {
+            let bytes: Vec<u8> = (0..2352 * frames)
+                .map(|i| (i * 31 + u64::from(n)) as u8)
+                .collect();
+            let name = format!("t{n}.bin");
+            std::fs::write(input.join(&name), &bytes).unwrap();
+            roms.push(ExpectedRom {
+                sha1: Some(hex(&<sha1::Sha1 as sha1::Digest>::digest(&bytes))),
+                ..sized(&name, bytes.len() as u64)
+            });
+        }
+        std::fs::write(input.join("d.cue"), cue).unwrap();
+        roms.push(sized("d.cue", cue.len() as u64));
+        let made = dir.join("out.chd");
+        make(
+            &input,
+            "d.cue",
+            ChdKind::Cd,
+            &made,
+            NonZeroUsize::MIN,
+            &Tally::default(),
+            &|| false,
+        )
+        .unwrap();
+        (File::open(made).unwrap(), roms)
+    }
+
+    /// A CHD found in place is adopted only as the CHD the maker would write of the DAT's cue sheet: an ordinary CD
+    /// made of a GD-ROM's tracks gives back the same tracks, indexes and gaps, but isn't a GD-ROM, so it isn't adopted
+    /// for one, while the GD-ROM made of that sheet is.
     #[test]
-    fn chdman_running_past_its_deadline_is_stopped() {
+    fn a_cd_made_of_a_gd_roms_tracks_is_not_adopted_for_the_gd_rom() {
+        let gd = "REM SINGLE-DENSITY AREA\nFILE \"t1.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n\
+                  FILE \"t2.bin\" BINARY\n  TRACK 02 AUDIO\n    PREGAP 00:00:00\n    INDEX 00 00:00:00\n\
+                  \x20   INDEX 01 00:02:00\nREM HIGH-DENSITY AREA\nFILE \"t3.bin\" BINARY\n  TRACK 03 MODE1/2352\n\
+                  \x20   INDEX 01 00:00:00\n";
+        let cd = gd
+            .replace("REM SINGLE-DENSITY AREA\n", "")
+            .replace("REM HIGH-DENSITY AREA\n", "")
+            .replace("    PREGAP 00:00:00\n", "");
+        let frames = [300, 225, 500];
+        let tally = Tally::default();
         let dir = tempfile::tempdir().unwrap();
-        let chdman = Chdman {
-            program: fake_chdman("slow"),
-            threads: Some(1),
-            deadline: Duration::from_millis(300),
-            tally: Default::default(),
-            gate: Arc::new(Gate::new(1)),
+        let (gd_chd, gd_roms) = made_of(&dir.path().join("gd"), &frames, gd);
+        let (cd_chd, cd_roms) = made_of(&dir.path().join("cd"), &frames, &cd);
+        assert_eq!(gd_roms[..3], cd_roms[..3], "the same tracks");
+        let adopt = |chd: &File| {
+            verify_adopted(
+                chd,
+                ChdKind::Cd,
+                Some(gd.as_bytes()),
+                &gd_roms,
+                &tally,
+                &|| false,
+            )
         };
-        let stop = chdman
-            .run(dir.path(), &["createcd"], &|| false)
-            .unwrap_err();
-        let Stop::Failed(why) = stop else {
-            panic!("{stop:?}")
-        };
-        assert!(why.contains("longer than"), "{why}");
+        adopt(&gd_chd).unwrap();
+        let stop = adopt(&cd_chd).unwrap_err();
+        assert!(
+            matches!(&stop, Stop::Failed(why) if why.contains("not the CHD")),
+            "{stop:?}"
+        );
+    }
+
+    /// A CD made from a sheet chdman reads otherwise than as written is adopted by that sheet: what it gives back is
+    /// compared with what the maker wrote.
+    #[test]
+    fn a_cd_made_from_a_sheet_read_as_chdman_reads_it_is_adopted_by_that_sheet() {
+        for track2 in [
+            "    PREGAP 00:02:00\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n",
+            "    INDEX 00 00:00:00\n    INDEX 01 00:02:00\niNdEx 00 ignored\n",
+            "    INDEX 01 00:02:00\n    INDEX 00 00:00:00\n",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let input = dir.path().join("in");
+            std::fs::create_dir(&input).unwrap();
+            let mut roms = Vec::new();
+            for (n, frames) in [(1u8, 300u64), (2, 375)] {
+                let bytes: Vec<u8> = (0..2352 * frames)
+                    .map(|i| (i * 17 + u64::from(n)) as u8)
+                    .collect();
+                let name = format!("t{n}.bin");
+                std::fs::write(input.join(&name), &bytes).unwrap();
+                roms.push(ExpectedRom {
+                    sha1: Some(hex(&<sha1::Sha1 as sha1::Digest>::digest(&bytes))),
+                    ..sized(&name, bytes.len() as u64)
+                });
+            }
+            let cue = format!(
+                "FILE \"t1.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n\
+                 FILE \"t2.bin\" BINARY\n  TRACK 02 AUDIO\n{track2}"
+            );
+            std::fs::write(input.join("c.cue"), &cue).unwrap();
+            roms.push(sized("c.cue", cue.len() as u64));
+            assert_eq!(cue_refusal(cue.as_bytes(), &roms), Ok(()), "{track2}");
+            let made = dir.path().join("out.chd");
+            make(
+                &input,
+                "c.cue",
+                ChdKind::Cd,
+                &made,
+                NonZeroUsize::MIN,
+                &Tally::default(),
+                &|| false,
+            )
+            .unwrap();
+            let made = File::open(made).unwrap();
+            let adopted = verify_adopted(
+                &made,
+                ChdKind::Cd,
+                Some(cue.as_bytes()),
+                &roms,
+                &Tally::default(),
+                &|| false,
+            );
+            assert!(adopted.is_ok(), "{track2}: {adopted:?}");
+        }
     }
 
     #[test]
-    fn the_deadline_grows_with_the_disc() {
-        let limits = Limits {
-            base: Duration::from_secs(600),
-            per_gib: Duration::from_secs(120),
-        };
-        assert_eq!(limits.for_bytes(0), Duration::from_secs(600));
-        assert_eq!(limits.for_bytes(1 << 30), Duration::from_secs(720));
-        assert_eq!(limits.for_bytes(3 << 29), Duration::from_secs(780));
+    fn what_making_a_chd_reads_and_writes_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        // Three sectors: the last hunk holds one of its two.
+        std::fs::write(
+            dir.path().join("d.iso"),
+            (0..6144u32).map(|i| (i % 251) as u8).collect::<Vec<u8>>(),
+        )
+        .unwrap();
+        let meter = crate::meter::Meter::default();
+        let job = meter.start(1, crate::ONE_WORKER_EACH);
+        let out = dir.path().join("out.chd");
+        make(
+            dir.path(),
+            "d.iso",
+            ChdKind::Dvd,
+            &out,
+            NonZeroUsize::MIN,
+            &job.tally(None),
+            &|| false,
+        )
+        .unwrap();
+        let counted = job.counted();
+        assert_eq!(counted.read, 6144, "the image, once");
+        // Every byte written, the CHD's, and its header written again once its hunks are: a few hundred more.
+        let len = std::fs::metadata(&out).unwrap().len();
+        assert!(
+            (len..len + 1024).contains(&counted.written),
+            "{} counted of {len}",
+            counted.written
+        );
+        assert_eq!(
+            header(&File::open(&out).unwrap()).unwrap().logical_bytes,
+            6144
+        );
+    }
+
+    #[test]
+    fn making_a_chd_you_cancel_stops_before_its_next_hunk() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("d.iso"), vec![7u8; 4096 * 64]).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let stop = make(
+            dir.path(),
+            "d.iso",
+            ChdKind::Dvd,
+            &dir.path().join("out.chd"),
+            NonZeroUsize::new(2).unwrap(),
+            &Tally::default(),
+            &|| {
+                asked.set(asked.get() + 1);
+                asked.get() > 3
+            },
+        )
+        .unwrap_err();
+        assert_eq!(stop, Stop::Cancelled);
+        assert_eq!(
+            asked.get(),
+            4,
+            "asked before each hunk, and stopped at once"
+        );
+    }
+
+    #[test]
+    fn a_cue_sheet_whose_layout_isnt_proven_is_refused_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("t1.bin"), vec![0u8; 2352 * 4]).unwrap();
+        std::fs::write(
+            dir.path().join("d.cue"),
+            "FILE \"t1.bin\" MOTOROLA\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        let out = dir.path().join("out.chd");
+        let stop = make(
+            dir.path(),
+            "d.cue",
+            ChdKind::Cd,
+            &out,
+            NonZeroUsize::MIN,
+            &Tally::default(),
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&stop, Stop::Failed(why) if why.contains("MOTOROLA")),
+            "{stop:?}"
+        );
+        assert!(!out.exists(), "nothing written");
     }
 }

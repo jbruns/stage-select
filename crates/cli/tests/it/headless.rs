@@ -41,7 +41,6 @@ impl Env {
         let service = stage_select_server::spawn(Settings {
             store,
             auth: Default::default(),
-            chdman: None,
             listen: "127.0.0.1:0".parse().unwrap(),
             token_file: Some(fx.dat_dir.path().join("token")),
             ui: None,
@@ -280,7 +279,6 @@ fn calibrate_runs_a_calibration_job_and_prints_the_host_and_each_root() {
     let service = stage_select_server::spawn(Settings {
         store: fx.dat_dir.path().join("store"),
         auth: Default::default(),
-        chdman: None,
         listen: "127.0.0.1:0".parse().unwrap(),
         token_file: Some(fx.dat_dir.path().join("token")),
         ui: None,

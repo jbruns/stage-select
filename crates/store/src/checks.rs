@@ -150,6 +150,8 @@ pub(super) struct ScanInput<'a> {
     pub dat: Option<&'a Dat>,
     /// What the storage policy says for the folder's system.
     pub storage: Storage,
+    /// The games it stores as CHD that stay TorrentZip, as the maker refuses their cue sheets.
+    pub refused: &'a HashMap<String, String>,
     /// The system's latest SBI pack, when the storage policy puts each disc's SBI file beside it.
     pub sbi: Option<&'a crate::sbi_packs::SbiPack>,
     /// What earlier checks read, by name.
@@ -355,6 +357,18 @@ fn chd_header(
     Ok(header)
 }
 
+/// Whether the CHD `built` records at `target` is there in `dir` as built, as a check of it finds it unchanged or
+/// refreshed: the same stamp, or the header SHA-1 recorded; what a plan takes as in place ([`super::plans::still_refused`]).
+pub(crate) fn chd_as_built(dir: &FolderDir, target: &str, built: &Built) -> bool {
+    let Ok(Some(st)) = dir.stat(target) else {
+        return false;
+    };
+    FolderDir::kind(&st) == FileType::RegularFile
+        && (built.unchanged(&Seen::of(&st))
+            || chd_header(dir, target, &st)
+                .is_ok_and(|h| built.chd_sha1.as_deref() == Some(h.sha1.as_str())))
+}
+
 /// Whether `file`, opened from `name` in `dir`, and the entry at `name` are both still the file `seen`.
 fn still(dir: &FolderDir, name: &str, file: &File, seen: &Stat) -> std::result::Result<(), String> {
     let after = rustix::fs::fstat(file).map_err(|e| e.to_string())?;
@@ -411,7 +425,11 @@ pub(super) fn reuse(
 
 /// The files the storage policy stores games of `dat` as other than `<game>.zip`, by game: loose, as CHD, or laid out
 /// as a disc layout says; none unless it says loose, loose folder or CHD.
-pub(crate) fn loose_names(storage: Storage, dat: Option<&Dat>) -> HashMap<String, Vec<String>> {
+pub(crate) fn loose_names(
+    storage: Storage,
+    dat: Option<&Dat>,
+    refused: &HashMap<String, String>,
+) -> HashMap<String, Vec<String>> {
     // An Arcade DAT's Game is `<game>.zip` whatever the storage policy says, and its Disks are `<game>/<disk>.chd`
     // (ADR 0026).
     if let Some(dat) = dat.filter(|d| d.is_arcade()) {
@@ -427,7 +445,7 @@ pub(crate) fn loose_names(storage: Storage, dat: Option<&Dat>) -> HashMap<String
     let Some(dat) = dat.filter(|_| storage.format != StorageFormat::TorrentZip) else {
         return HashMap::new();
     };
-    super::plans::laid_out(storage, dat)
+    super::plans::laid_out(storage, dat, refused)
         .into_iter()
         .filter(|(_, laid)| laid.format != StorageFormat::TorrentZip)
         .map(|(game, laid)| (game, laid.files))
@@ -472,7 +490,7 @@ pub(super) fn scan(
     progress: Option<&(dyn Fn(Progress) + Sync)>,
 ) -> Scan {
     let entries = &with_placed_folders(dir, entries, input.placed);
-    let loose = loose_names(input.storage, input.dat);
+    let loose = loose_names(input.storage, input.dat, input.refused);
     let selected = &storage_targets(input.selected, &loose);
     let laid = input
         .dat
@@ -481,6 +499,7 @@ pub(super) fn scan(
             laid_files(
                 input.storage,
                 dat,
+                input.refused,
                 input.sbi,
                 input.selected.values().map(String::as_str),
             )
@@ -1394,6 +1413,12 @@ impl Store {
             true => self.latest_sbi_pack(&inputs.folder.system)?,
             false => None,
         };
+        let refused = match &dat {
+            Some(dat) => self.read(|c| {
+                super::plans::refused_here(c, inputs.folder.id, inputs.storage, dat, Some(&dir))
+            })?,
+            None => HashMap::new(),
+        };
         let problem = marker_problem(
             &dir,
             &inputs.store,
@@ -1422,6 +1447,7 @@ impl Store {
                         selected: &inputs.selected,
                         dat: dat.as_ref(),
                         storage: inputs.storage,
+                        refused: &refused,
                         sbi: sbi.as_ref(),
                         cached: &inputs.cached,
                         acks: &inputs.acks,

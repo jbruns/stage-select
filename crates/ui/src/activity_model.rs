@@ -600,7 +600,6 @@ mod tests {
                 readers: 4,
                 hashers: 8,
             },
-            chdman: false,
         };
         assert_eq!(
             workers_fact(&load),

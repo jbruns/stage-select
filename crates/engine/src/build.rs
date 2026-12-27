@@ -780,6 +780,51 @@ pub fn write_loose_members(
         .map_err(|e| e.to_string())
 }
 
+/// The bytes of `rom`, at most `most` of them, read from `source`: from its member `member`, a ZIP's, or the whole file.
+/// Nothing is written. Bytes that don't hash to `rom` are refused.
+pub fn read_rom(
+    source: &File,
+    member: Option<&str>,
+    rom: &ExpectedRom,
+    most: u64,
+) -> Result<Vec<u8>, String> {
+    if rom.size > most {
+        return Err(format!("{} is more than {most} bytes", rom.name));
+    }
+    let mut out = Vec::new();
+    match member {
+        Some(member) => {
+            let mut archive = archive(source, || Ok(BufReader::new(source)))?;
+            let payload = archive
+                .by_name(member)
+                .map_err(|e| format!("{member}: {e}"))?;
+            payload
+                .take(most + 1)
+                .read_to_end(&mut out)
+                .map_err(|e| format!("{member}: {e}"))?;
+        }
+        None => {
+            let mut reader = source;
+            reader.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+            reader
+                .take(most + 1)
+                .read_to_end(&mut out)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    checked_rom(out, rom)
+}
+
+/// `bytes`, once they hash to `rom`; else why not.
+pub fn checked_rom(bytes: Vec<u8>, rom: &ExpectedRom) -> Result<Vec<u8>, String> {
+    let mut hasher = Hasher::new();
+    hasher.update(&bytes);
+    if !matches(&hasher.finish(), rom) {
+        return Err(format!("{} doesn't hash to the DAT's ROM", rom.name));
+    }
+    Ok(bytes)
+}
+
 /// Writes `rom` into `dest`, a new, empty file the caller created, as a loose file: its payload, read from member
 /// `member` of the ZIP `source`, reading only the archive's directory and that member. The caller trusts what else
 /// `source` holds by its stamp; a payload of the wrong size is refused, and checksums are checked by [`verify_loose`]
