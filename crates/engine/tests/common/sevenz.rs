@@ -92,6 +92,8 @@ pub fn write_7z_with_empty(path: &Path, members: &[(&str, &[u8])], empty: &[&str
 
 /// LZMA2's dictionary property for a dictionary of `2 | (p & 1)` << (`p / 2` + 11) bytes: 37 is 1.5 GiB.
 pub const LZMA2_1536_MIB: u8 = 37;
+/// LZMA2's dictionary property for 128 MiB, the default limit.
+pub const LZMA2_128_MIB: u8 = 30;
 
 /// Writes a 7z at `path`, its header written by hand, holding one member `name` of `size` bytes in one block of one
 /// coder, `method` with `props`, its packed stream `packed`. Nothing checks that `packed` decodes to anything.
@@ -281,14 +283,30 @@ pub fn encoded_7z_declaring(path: &Path, packed: &[u8], plain: &[u8], prop: u8) 
     let mut writer = lzma_rust2::Lzma2Writer::new(Vec::new(), options);
     std::io::Write::write_all(&mut writer, plain).unwrap();
     let compressed = writer.finish().unwrap();
+    encoded_7z_with(path, packed, plain, &[0x21], &[prop], &compressed);
+}
+
+/// Writes a 7z at `path` whose next header is `plain` encoded as `compressed`, by one coder, `method` with `props`,
+/// stored after `packed`, the packed streams `plain` lists.
+pub fn encoded_7z_with(
+    path: &Path,
+    packed: &[u8],
+    plain: &[u8],
+    method: &[u8],
+    props: &[u8],
+    compressed: &[u8],
+) {
     let mut header = vec![0x17, 0x06];
     number(&mut header, packed.len() as u64);
     header.extend([0x01, 0x09]);
     number(&mut header, compressed.len() as u64);
-    // One folder of one LZMA2 coder, a 1 MiB dictionary, with the plain header's size and checksum.
-    header.extend([
-        0x00, 0x07, 0x0B, 0x01, 0x00, 0x01, 0x21, 0x21, 0x01, prop, 0x0C,
-    ]);
+    // One folder of one coder, with the plain header's size and checksum.
+    header.extend([0x00, 0x07, 0x0B, 0x01, 0x00, 0x01]);
+    header.push(method.len() as u8 | 0x20);
+    header.extend(method);
+    number(&mut header, props.len() as u64);
+    header.extend(props);
+    header.push(0x0C);
     number(&mut header, plain.len() as u64);
     header.extend([0x0A, 0x01]);
     header.extend(crc32fast::hash(plain).to_le_bytes());

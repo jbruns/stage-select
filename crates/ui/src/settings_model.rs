@@ -493,7 +493,7 @@ pub fn romm_releases(
 
 /// The most a 7z holds beside its dictionary while it decodes: its header's entries and names, its decoder's tables
 /// and its buffers, as measured (docs/memory.md).
-const BESIDE_MIB: u64 = 24;
+const BESIDE_DICTIONARY_MIB: u64 = 24;
 /// The most a 7z holds while its header is read, before its dictionary is allocated: under a dictionary of less than
 /// 8 MiB, the larger.
 const HEADER_FLOOR_MIB: u64 = 32;
@@ -513,8 +513,8 @@ pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
         Some(typed) => typed.parse().ok()?,
         None => jobs.host.archive_workers.ceiling?,
     };
-    let sevenz = mib.saturating_add(BESIDE_MIB).max(HEADER_FLOOR_MIB);
-    let total = workers.saturating_mul(sevenz);
+    let beside = mib.saturating_add(BESIDE_DICTIONARY_MIB);
+    let total = workers.saturating_mul(beside.max(HEADER_FLOOR_MIB));
     let amount = if total >= 1024 && total.is_multiple_of(1024) {
         format!("{} GiB", total / 1024)
     } else if total >= 1024 {
@@ -523,13 +523,13 @@ pub fn archive_memory(jobs: &JobsView, draft: &Draft) -> Option<String> {
         format!("{total} MiB")
     };
     let noun = if workers == 1 { "worker" } else { "workers" };
-    let each = if mib.saturating_add(BESIDE_MIB) < HEADER_FLOOR_MIB {
+    let per_7z = if beside < HEADER_FLOOR_MIB {
         format!("{HEADER_FLOOR_MIB} MiB for a 7z, the most reading its header takes")
     } else {
-        format!("({mib} MiB + {BESIDE_MIB} MiB for its header and decoder) for a 7z")
+        format!("({mib} MiB + {BESIDE_DICTIONARY_MIB} MiB for its header and decoder) for a 7z")
     };
     Some(format!(
-        "Up to about {amount} of memory: {workers} archive {noun} × {each}."
+        "Up to about {amount} of memory: {workers} archive {noun} × {per_7z}."
     ))
 }
 

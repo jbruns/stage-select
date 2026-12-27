@@ -416,7 +416,9 @@ disk, and nothing decoded is kept.
 - The dictionary each block declares is read from the header before anything is decoded. An archive that needs more
   than `[ingest] max_dictionary_mib` (128 MiB by default) is refused without allocating it. The test
   `crates/engine/tests/sevenz_memory.rs` shows that the peak allocation for a refused 1.5 GiB dictionary stays under
-  1 MiB and does not grow with the dictionary. A block of several coders is held to the sum of their dictionaries.
+  1 MiB and does not grow with the dictionary. A block of several coders is held to the sum of their dictionaries,
+  and to one LZMA or LZMA2 coder (#529): each holds its literal tables beside its dictionary, which the limit doesn't
+  count, so a chain of them is not read. 7-Zip writes no such chain.
 - The header is bounded before the 7z crate parses it. A raw or decoded header over 8 MiB is refused unread, and
   Stage Select walks the header itself to read its counts of files, blocks, packed streams and substreams; any over
   4096 is refused before the crate allocates an entry for each. A compressed header is decoded under the same
@@ -480,11 +482,12 @@ test fails at 21 MiB):
 Before #529, an ingest scan's probe and a Repair's `unpack` copied every member's name beside the parsed header's,
 31.6 and 31.5 MiB beside the dictionary; each now takes the name from the header once the blocks are decoded.
 
-Before any block is decoded, reading that header holds at most 28.3 MiB (the same tests, which fail at 32 MiB): the
-raw header, the decoded one, the crate's copy, and its entries and names. The block's dictionary isn't allocated
-yet, and an LZMA or LZMA2 header decoder's window grows only to the header's 8 MiB. A zstd-encoded header's decoder
-allocates the window its frame declares, up to the limit, beside the raw and decoded header, so at most the dictionary
-+ 16 MiB by libzstd's count, though it writes no more than the header's 8 MiB of it.
+Before any block is decoded, reading that header holds at most 28.3 MiB, encoded by LZMA2 or by LZMA with lc 8 lp 4,
+each declaring the default dictionary (the same tests, which fail at 32 MiB): most of it as the crate parses the decoded
+header, its copy and its entries and names beside it, once the raw header and the decoder are gone. The block's
+dictionary isn't allocated yet, and an LZMA or LZMA2 header decoder's window grows only to the header's 8 MiB. A
+zstd-encoded header's decoder allocates the window its frame declares, up to the limit, beside the raw and decoded
+header, so at most the dictionary + 16 MiB by libzstd's count, though it writes no more than the header's 8 MiB of it.
 
 So one 7z holds at most `max_dictionary_mib` + 24 MiB, and 32 MiB under a `max_dictionary_mib` of 8, where reading
 its header is the larger.

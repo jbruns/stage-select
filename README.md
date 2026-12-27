@@ -2049,7 +2049,7 @@ unsupported without being read further; a compressed header is decoded within th
 `archive_workers` (a host ceiling; see "Jobs") 7z archives are read at once, from their header to their last member, across every scan
 and plan; others wait their turn, until you cancel their job. Members are decoded in order and hashed as they stream, never kept, so a solid
 archive is decoded once per scan. An encrypted 7z, a damaged one, or one compressed another way (PPMd, BZip2, Deflate) is unreadable, with
-the reason. When a plan moves a 7z's members into a source set or an additions set, they are decoded again and
+the reason, and so is one whose block chains LZMA or LZMA2 coders, which 7-Zip never writes. When a plan moves a 7z's members into a source set or an additions set, they are decoded again and
 written as a TorrentZip, or a loose file, and each is checked against its hashes before it is put in place; the 7z
 itself is kept, as a ZIP is. Each solid block is decoded once: a member needed later in the new ZIP waits in the
 store's `tmp` folder, which needs room for at most the members being moved, and is removed when the move ends, or,
@@ -2681,9 +2681,9 @@ Stage Select's memory grows with the DATs you select against and the files in a 
 holds the most memory, reading 7z archives: at most that many are read at once, across every job. Reading a 7z holds
 its dictionary, up to `max_dictionary_mib`, and up to 24 MiB beside it for its header, its names and its decoder,
 measured with the largest header read. Below a `max_dictionary_mib` of 8, reading the header takes more, up to 32 MiB.
-That's why a calibration doesn't measure `archive_workers`: what limits it is memory, not the CPUs or the disks. Reading a CHD, a disk's or the tracks of one
-placed or made, in an audit, an ingest scan, a build, a return or a cleanup, is a reader's work, and holds a few MiB
-however large the CHD.
+That's why a calibration doesn't measure `archive_workers`: what limits it is memory, not the CPUs or the disks.
+Reading a CHD, a disk's or the tracks of one placed or made, in an audit, an ingest scan, a build, a return or a
+cleanup, is a reader's work, and holds a few MiB however large the CHD.
 
 Making a CHD, as a build does, holds about 2.5 MiB for each hash worker compressing it, and at most 115 bytes for
 each hunk of the disc: about 5 MiB for an 80-minute CD, but up to 126 MiB for a single-layer DVD's 4.7 GB and 229 MiB
@@ -2698,11 +2698,10 @@ image of 1 GiB or less never waits. Size the service's memory limit at about:
 > of its largest disc up to 262,144 (at most about 30 MiB) + `large_chds` × 229 MiB
 
 With the defaults, 2 workers and 128 MiB, 7z adds about 304 MiB. Making CHDs adds up to about 261 MiB more with one
-build at a time and the default `large_chds` of 1, and 2.5 MiB for each hash worker. If you unpack many 7z archives, or ones made with
-large dictionaries, raise both settings and the memory limit with them. A change to `archive_workers` takes effect at
-the next archive read, and one to `large_chds` at the next large CHD begun, a waiting one included, under the pace
-like the other ceilings; a change to `max_dictionary_mib` takes effect on the
-next scan.
+build at a time and the default `large_chds` of 1, and 2.5 MiB for each hash worker. If you unpack many 7z archives, or
+ones made with large dictionaries, raise both settings and the memory limit with them. A change to `archive_workers`
+takes effect at the next archive read, and one to `large_chds` at the next large CHD begun, a waiting one included,
+under the pace like the other ceilings; a change to `max_dictionary_mib` takes effect on the next scan.
 
 ### Health
 

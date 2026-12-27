@@ -362,8 +362,11 @@ fn judge(file: &File, members: usize, decoding: &Decoding) -> Result<Judgement, 
     if crc32fast::hash(&raw) != crc {
         return Err(damaged("its header's checksum does not match"));
     }
+    // The raw header goes as soon as it is decoded, before the crate makes its copy of the plain one.
     let plain = if raw.first() == Some(&header::K_ENCODED_HEADER) {
-        decode_header(file, &raw, len, decoding)?
+        let plain = decode_header(file, &raw, len, decoding)?;
+        drop(raw);
+        plain
     } else {
         raw
     };
@@ -395,6 +398,19 @@ fn judge(file: &File, members: usize, decoding: &Decoding) -> Result<Judgement, 
     let mut window = 0u64;
     let mut zstd = Vec::new();
     for (b, block) in archive.blocks.iter().enumerate() {
+        // Each LZMA or LZMA2 coder holds its literal tables beside its dictionary, up to 6 MiB for LZMA, which the
+        // limit doesn't count: one a block keeps them to that (docs/memory.md). 7-Zip writes no more.
+        let lz = |c: &&sevenz_rust2::Coder| {
+            matches!(
+                c.encoder_method_id(),
+                EncoderMethod::ID_LZMA | EncoderMethod::ID_LZMA2
+            )
+        };
+        if block.coders.iter().filter(lz).count() > 1 {
+            return Err(Judged::Unreadable(
+                "it chains LZMA or LZMA2 coders, which is not read".into(),
+            ));
+        }
         let mut needs = 0u64;
         let mut others = 0u64;
         for coder in &block.coders {

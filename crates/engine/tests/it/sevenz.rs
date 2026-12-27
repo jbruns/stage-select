@@ -744,6 +744,34 @@ fn no_code_path_writes_7z() {
     );
 }
 
+/// A block decodes through at most one LZMA or LZMA2 coder: each holds its literal tables beside its dictionary, up to
+/// 6 MiB for LZMA, so a chain of them would hold more than the dictionary limit counts. 7-Zip never writes one.
+#[test]
+fn a_block_chaining_two_lzma_coders_is_not_decoded() {
+    let dir = tempfile::tempdir().unwrap();
+    let content = b"a game chained through LZMA2 twice";
+    let inner = lzma2_stored(content);
+    let outer = lzma2_stored(&inner);
+    let path = dir.path().join("Game.7z");
+    chained_7z(
+        &path,
+        &[
+            (&[0x21], &[0], content.len() as u64),
+            (&[0x21], &[0], inner.len() as u64),
+        ],
+        "Game.bin",
+        &outer,
+    );
+
+    let probe = read(&path);
+
+    assert_eq!(
+        probe.error.as_deref(),
+        Some("it chains LZMA or LZMA2 coders, which is not read")
+    );
+    assert!(probe.payloads.is_empty());
+}
+
 /// A zstd frame shares its block's budget with the block's other dictionaries: a later frame whose window fits the
 /// limit alone, but not beside an LZMA2 dictionary decoding its output, is refused as it streams.
 #[test]

@@ -162,8 +162,6 @@ const MIB: usize = 1 << 20;
 const DICTIONARY: usize = DEFAULT_MAX_DICTIONARY_MIB as usize * MIB;
 /// The member each archive below holds: zeros, a mebibyte more than the dictionary, so that its window fills whole.
 const MEMBER: usize = DICTIONARY + MIB;
-/// LZMA2's dictionary property for 128 MiB.
-const LZMA2_128_MIB: u8 = 30;
 const LZMA: [u8; 3] = [3, 1, 1];
 const LZMA2: [u8; 1] = [0x21];
 const ZSTD: [u8; 4] = [4, 0xF7, 0x11, 1];
@@ -397,7 +395,8 @@ fn the_largest_header_and_widest_lzma_hold_under_24_mib_beside_the_dictionary() 
 }
 
 /// While a 7z's header is read, before any block is decoded, it holds at most 32 MiB, the archive term's floor: the
-/// largest header read, raw and decoded and parsed, its names at their longest. Its dictionary isn't allocated yet.
+/// largest header read, raw and decoded and parsed, its names at their longest, decoded by LZMA2 or by LZMA with its
+/// widest literal tables, each declaring the default limit's dictionary. Its block's dictionary isn't allocated yet.
 #[test]
 fn the_largest_header_holds_under_the_floor_of_32_mib_while_it_is_read() {
     let _alone = alone();
@@ -406,22 +405,46 @@ fn the_largest_header_holds_under_the_floor_of_32_mib_while_it_is_read() {
     let mut names = longest_names();
     let member = names.remove(0);
     let plain = crafted_header(&LZMA2, &[0], &[(&member, 4096)], &stored, &names);
-    let path = dir.path().join("Game.7z");
-    encoded_7z_declaring(&path, &stored, &plain, LZMA2_128_MIB);
+    let by_lzma2 = dir.path().join("lzma2.7z");
+    encoded_7z_declaring(&by_lzma2, &stored, &plain, LZMA2_128_MIB);
+    let mut options = lzma_rust2::LzmaOptions::with_preset(0);
+    options.dict_size = 1 << 20;
+    (options.lc, options.lp) = (8, 4);
+    let mut writer = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+    std::io::Write::write_all(&mut writer, &plain).unwrap();
+    let mut props = vec![writer.props()];
+    props.extend((DICTIONARY as u32).to_le_bytes());
+    let by_lzma = dir.path().join("lzma.7z");
+    encoded_7z_with(
+        &by_lzma,
+        &stored,
+        &plain,
+        &LZMA,
+        &props,
+        &writer.finish().unwrap(),
+    );
     drop(plain);
-    let file = File::open(&path).unwrap();
 
-    let mut peak = 0;
-    at_the_default_limit(|decoding| {
-        peak = peak_while(|| {
-            let probed = sevenz::probe(&file, &ZipLimits::default(), decoding).unwrap();
-            assert!(
-                matches!(&probed, Probed::Read(read) if read.error.is_none()),
-                "{probed:?}"
-            );
+    let mut peaks = Vec::new();
+    for path in [&by_lzma2, &by_lzma] {
+        assert!(has_encoded_header(path));
+        let file = File::open(path).unwrap();
+        at_the_default_limit(|decoding| {
+            peaks.push(peak_while(|| {
+                let probed = sevenz::probe(&file, &ZipLimits::default(), decoding).unwrap();
+                assert!(
+                    matches!(&probed, Probed::Read(read) if read.error.is_none()),
+                    "{probed:?}"
+                );
+            }));
         });
-    });
+    }
 
-    // Measured: 28.3 MiB.
-    assert!(peak < 8 * MIB + BESIDE_THE_DICTIONARY, "{peak} bytes held");
+    // Measured: 28.3 MiB for each, most of it once the header is decoded, as the crate parses it.
+    assert!(
+        peaks
+            .iter()
+            .all(|peak| *peak < 8 * MIB + BESIDE_THE_DICTIONARY),
+        "bytes held: {peaks:?}"
+    );
 }
