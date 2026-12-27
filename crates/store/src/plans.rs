@@ -3340,16 +3340,16 @@ fn in_place_whole(judged: impl Iterator<Item = (String, String, bool)>) -> HashM
     in_place
 }
 
-/// The games of the folder's DAT the storage policy stores as CHD that stay TorrentZip, by the verdicts recorded, with
-/// why: but for those whose CHD is in place as recorded ([`take_in_place`]), as a folder check and a cleanup lay them
-/// out.
+/// The games of the folder's DAT the storage policy stores as CHD that stay TorrentZip, as its latest plan found
+/// ([`folder_refused`]), with why: but for those whose CHD is in place as recorded ([`take_in_place`]), as a folder
+/// check and a cleanup lay them out.
 pub(crate) fn refused_here(
     c: &Connection,
     folder: i64,
     storage: Storage,
     dat: &Dat,
 ) -> Result<HashMap<String, String>> {
-    let mut refused = refused_games(c, storage, dat)?;
+    let mut refused = folder_refused(c, folder, storage, dat)?;
     take_in_place(&mut refused, &read_built(c, folder)?, storage, dat);
     Ok(refused)
 }
@@ -3423,22 +3423,59 @@ pub(crate) fn policy_laid_out(storage: Storage, dat: &Dat) -> BTreeMap<String, L
     lay_out(storage, dat.games.iter().map(String::as_str).zip(roms))
 }
 
-/// The games of `dat` the storage policy `storage` stores as CHD that stay TorrentZip, by the verdicts recorded, with
-/// why.
-pub(crate) fn refused_games(
+/// The games of `dat` the storage policy `storage` stores as CHD that stay TorrentZip in Library Folder `folder`, as
+/// its latest plan found the maker refuses them among the discs it selects, with why.
+pub(crate) fn folder_refused(
     c: &Connection,
+    folder: i64,
     storage: Storage,
     dat: &Dat,
 ) -> Result<HashMap<String, String>> {
     if dat.is_arcade() || storage.format != StorageFormat::Chd {
         return Ok(HashMap::new());
     }
-    let known = crate::cue_verdicts::verdicts(c)?;
-    Ok(crate::cue_verdicts::refused(
-        &policy_laid_out(storage, dat),
-        &known,
-        |game| roms_of(dat, game),
-    ))
+    crate::cue_verdicts::of_folder(c, folder, &policy_laid_out(storage, dat))
+}
+
+/// What a plan knows of cue sheets as it judges them ([`Store::judge_cues`]): the verdicts and reads recorded, those
+/// it finds, the discs placed as CHD, and each folder it opens.
+struct Judged {
+    verdicts: HashMap<String, Option<String>>,
+    reads: HashMap<String, (String, String)>,
+    new_verdicts: Vec<(String, Option<String>)>,
+    new_reads: Vec<(String, String, String)>,
+    placed_chds: Vec<crate::placements::PlacedChd>,
+    dirs: HashMap<Option<i64>, std::result::Result<FolderDir, String>>,
+}
+
+impl Judged {
+    /// The maker's verdict on the cue sheet whose bytes hash to `sha256`, of the disc whose ROMs are `roms`: as
+    /// recorded, else judged from its `bytes`, read by `read` if not given, and recorded.
+    fn verdict(
+        &mut self,
+        store: &Store,
+        sha256: String,
+        bytes: Option<Vec<u8>>,
+        read: &dyn Fn() -> std::result::Result<Vec<u8>, String>,
+        roms: &[ExpectedRom],
+    ) -> std::result::Result<Option<String>, String> {
+        if let Some(verdict) = self.verdicts.get(&crate::cue_verdicts::key(&sha256, roms)) {
+            return Ok(verdict.clone());
+        }
+        let bytes = match bytes {
+            Some(bytes) => bytes,
+            None => read()?,
+        };
+        let key = crate::cue_verdicts::key(&crate::cue_verdicts::sha256(&bytes), roms);
+        let cue = crate::cue_verdicts::cue_of(roms).expect("a disc with a cue sheet");
+        let verdict = match store.cue_refusal_override(&cue.name) {
+            Some(why) => Some(why),
+            None => stage_select_engine::chd::cue_refusal(&bytes, roms).err(),
+        };
+        self.verdicts.insert(key.clone(), verdict.clone());
+        self.new_verdicts.push((key, verdict.clone()));
+        Ok(verdict)
+    }
 }
 
 /// The ROMs the DAT lists for `game`, in DAT order.
@@ -3930,28 +3967,34 @@ impl Store {
     }
 
     /// The selected games the storage policy stores as CHD that stay TorrentZip, as the maker refuses their cue
-    /// sheets, with why; and a note for each whose cue sheet no file gives now. A cue sheet with no verdict yet is
-    /// read from a file the Audit found holding it: in the Source Set's folder, placed in a Library Folder, or, for a
-    /// disc placed as CHD, the copy of it the store keeps. It is checked against the DAT, and judged by
-    /// [`stage_select_engine::chd::cue_refusal`], what its Build asks; the verdict is recorded for every later plan and
-    /// check. One that no file holds leaves its game unbuildable anyway; one that none can be read from now has no
-    /// verdict, and its game is laid out as the policy says, with a note saying why: its Build reads it again, and
-    /// fails, saying why, if it can't.
+    /// sheets, with why; and a note for each whose cue sheet no file gives now. Each selected disc's cue sheet is
+    /// judged from a file the Audit found holding it ([`Store::judge_cue`]), and only those: a disc the folder doesn't
+    /// select has no say in its layout. What is recorded only saves reading or judging a sheet again. The games found
+    /// are recorded as the folder's, for its folder checks and cleanups. One that no file holds leaves its game
+    /// unbuildable anyway; one that none can be read from now has no verdict, and its game is laid out as the policy
+    /// says, with a note saying why: its Build reads it again, and fails, saying why, if it can't.
     fn judge_cues(
         &self,
         inputs: &Inputs,
         dat: &Dat,
     ) -> Result<(HashMap<String, String>, Vec<String>)> {
+        let folder = inputs.folder.id;
+        let mut refused = HashMap::new();
+        let mut unread = Vec::new();
         if dat.is_arcade() || inputs.storage.format != StorageFormat::Chd {
-            return Ok((HashMap::new(), Vec::new()));
+            self.write(|tx| crate::cue_verdicts::record_folder(tx, folder, &refused))?;
+            return Ok((refused, unread));
         }
         let laid = policy_laid_out(inputs.storage, dat);
-        let known = self.read(crate::cue_verdicts::verdicts)?;
-        let placed_chds =
-            self.read(|c| crate::placements::placed_chds_of(c, inputs.folder.source_set_id))?;
-        let mut dirs = HashMap::new();
-        let mut found = Vec::new();
-        let mut unread = Vec::new();
+        let mut judged = Judged {
+            verdicts: self.read(crate::cue_verdicts::verdicts)?,
+            reads: self.read(crate::cue_verdicts::reads)?,
+            new_verdicts: Vec::new(),
+            new_reads: Vec::new(),
+            placed_chds: self
+                .read(|c| crate::placements::placed_chds_of(c, inputs.folder.source_set_id))?,
+            dirs: HashMap::new(),
+        };
         let titles =
             (inputs.selection.groups.iter()).flat_map(|g| g.kept.iter().map(|w| w.title.as_str()));
         for title in titles.collect::<BTreeSet<_>>() {
@@ -3962,48 +4005,42 @@ impl Store {
                 continue;
             }
             let roms = roms_of(dat, title);
-            let Some(cue) = crate::cue_verdicts::cue_of(&roms) else {
-                continue;
-            };
-            let key = crate::cue_verdicts::key(&roms);
-            if known.contains_key(&key) {
+            if crate::cue_verdicts::cue_of(&roms).is_none() {
                 continue;
             }
-            match self.read_cue(inputs, dat, title, cue, &placed_chds, &mut dirs)? {
-                Some(Ok(bytes)) => {
-                    let verdict = match self.cue_refusal_override(&cue.name) {
-                        Some(why) => Some(why),
-                        None => stage_select_engine::chd::cue_refusal(&bytes, &roms).err(),
-                    };
-                    found.push((key, verdict));
+            match self.judge_cue(inputs, dat, title, &roms, &mut judged)? {
+                Some(Ok(Some(why))) => {
+                    refused.insert(title.to_owned(), why);
                 }
+                Some(Ok(None)) | None => {}
                 Some(Err(why)) => unread.push(format!(
                     "{title}'s cue sheet can't be read now to tell whether a CHD of it can be made, so the plan \
                      can't say; if it can't, its build fails and says why: {why}"
                 )),
-                None => {}
             }
         }
-        if !found.is_empty() {
-            self.write(|tx| crate::cue_verdicts::record(tx, &found))?;
-        }
-        let refused = self.read(|c| refused_games(c, inputs.storage, dat))?;
+        self.write(|tx| {
+            crate::cue_verdicts::record(tx, &judged.new_verdicts)?;
+            crate::cue_verdicts::record_reads(tx, &judged.new_reads)?;
+            crate::cue_verdicts::record_folder(tx, folder, &refused)
+        })?;
         Ok((refused, unread))
     }
 
-    /// The bytes of `cue`, the cue sheet of the game `title`, from the first file the Audit found holding it that
-    /// reads as the DAT has it: in the Source Set's folder, or placed in a Library Folder, each opened once in `dirs`
-    /// (`None` for the Source Set's); or, held by a disc placed as CHD, one of `placed_chds`, the copy of it the store
-    /// keeps. None when no file holds it; why not, for each file, when none gives it.
-    fn read_cue(
+    /// The maker's verdict on the cue sheet of the game `title`, whose ROMs are `roms`: why it refuses it, or none. The
+    /// sheet is read from the first file the Audit found holding it that reads as the DAT has it: in the Source Set's
+    /// folder, or placed in a Library Folder; or, held by a disc placed as CHD, the copy of it the store keeps. A file
+    /// read before, and unchanged since, isn't read again, nor a sheet judged before judged again: `judged` keeps what
+    /// is known, and what is found. None when no file holds it; why not, for each file, when none gives it.
+    fn judge_cue(
         &self,
         inputs: &Inputs,
         dat: &Dat,
         title: &str,
-        cue: &ExpectedRom,
-        placed_chds: &[crate::placements::PlacedChd],
-        dirs: &mut HashMap<Option<i64>, std::result::Result<FolderDir, String>>,
-    ) -> Result<Option<std::result::Result<Vec<u8>, String>>> {
+        roms: &[ExpectedRom],
+        judged: &mut Judged,
+    ) -> Result<Option<std::result::Result<Option<String>, String>>> {
+        let cue = crate::cue_verdicts::cue_of(roms).expect("a disc with a cue sheet");
         let Some(r) = dat
             .game_index(title)
             .and_then(|g| (dat.roms.iter()).position(|rom| rom.game == g && rom.name == cue.name))
@@ -4017,49 +4054,105 @@ impl Store {
                 Some((folder, rel)) => (Some(folder), rel),
                 None => (None, &held.path[..]),
             };
-            // A CHD holds no cue sheet: the store keeps the one it was placed with.
-            let placed =
-                folder.and_then(|f| placed_chds.iter().find(|p| p.folder == f && p.path == path));
-            let read = match placed {
-                Some(chd) => match &chd.cue {
-                    Some(sha256) => self
-                        .kept_cue(sha256)
-                        .map_err(|e| e.to_string())
-                        .and_then(|bytes| stage_select_engine::build::checked_rom(bytes, cue)),
+            // A CHD holds no cue sheet: the store keeps the one it was placed with, by its SHA-256.
+            let placed = folder.and_then(|f| {
+                (judged.placed_chds.iter()).find(|p| p.folder == f && p.path == path)
+            });
+            let verdict = match placed {
+                Some(chd) => match chd.cue.clone() {
+                    Some(sha256) => {
+                        let read =
+                            || {
+                                self.kept_cue(&sha256).map_err(|e| e.to_string()).and_then(
+                                    |bytes| stage_select_engine::build::checked_rom(bytes, cue),
+                                )
+                            };
+                        judged.verdict(self, sha256.clone(), None, &read, roms)
+                    }
                     None => Err("no copy of it is kept in the store".into()),
                 },
-                None => {
-                    let dir = match dirs.entry(folder) {
-                        std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
-                        std::collections::hash_map::Entry::Vacant(empty) => {
-                            empty.insert(match folder {
-                                None => self.set_folder_dir(inputs.folder.source_set_id)?,
-                                Some(f) => {
-                                    let row = self.read(|c| folder_by_id(c, f))?;
-                                    open_folder(&self.roots(), &row.root, &row.path)
-                                }
-                            })
-                        }
-                    };
-                    dir.as_ref()
-                        .map_err(Clone::clone)
-                        .and_then(|dir| open_in(dir, path).map_err(|e| e.to_string()))
-                        .and_then(|file| {
-                            stage_select_engine::build::read_rom(
-                                &file,
-                                held.member.as_deref(),
-                                cue,
-                                stage_select_engine::chd::CUE_MAX,
-                            )
-                        })
-                }
+                None => self.judge_held(inputs, held, folder, path, cue, roms, judged)?,
             };
-            match read {
-                Ok(bytes) => return Ok(Some(Ok(bytes))),
+            match verdict {
+                Ok(verdict) => return Ok(Some(Ok(verdict))),
                 Err(e) => why.push(format!("{path}: {e}")),
             }
         }
         Ok((!why.is_empty()).then(|| Err(why.join("; "))))
+    }
+
+    /// The maker's verdict on the cue sheet `cue`, of the disc whose ROMs are `roms`, held at `path` in `folder` (none
+    /// for the Source Set's) as `held`: read only if it wasn't read before while the file was as it is now.
+    #[allow(clippy::too_many_arguments)]
+    fn judge_held(
+        &self,
+        inputs: &Inputs,
+        held: &candidates::Held,
+        folder: Option<i64>,
+        path: &str,
+        cue: &ExpectedRom,
+        roms: &[ExpectedRom],
+        judged: &mut Judged,
+    ) -> Result<std::result::Result<Option<String>, String>> {
+        let dir = match judged.dirs.entry(folder) {
+            std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
+            std::collections::hash_map::Entry::Vacant(empty) => empty.insert(match folder {
+                None => self.set_folder_dir(inputs.folder.source_set_id)?,
+                Some(f) => {
+                    let row = self.read(|c| folder_by_id(c, f))?;
+                    open_folder(&self.roots(), &row.root, &row.path)
+                }
+            }),
+        };
+        let file = match dir
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|dir| open_in(dir, path).map_err(|e| e.to_string()))
+        {
+            Ok(file) => file,
+            Err(why) => return Ok(Err(why)),
+        };
+        let member = held.member.as_deref();
+        let read = || {
+            stage_select_engine::build::read_rom(
+                &file,
+                member,
+                cue,
+                stage_select_engine::chd::CUE_MAX,
+            )
+        };
+        let holder = format!(
+            "{}\t{}\t{}",
+            inputs.folder.source_set_id,
+            held.path,
+            member.unwrap_or_default()
+        );
+        let stamp = (file.metadata().ok())
+            .and_then(|m| stage_select_engine::FileStamp::from_metadata(&m))
+            .map(|s| {
+                format!(
+                    "{}:{}:{}:{}:{}",
+                    s.dev, s.ino, s.size, s.mtime_ns, s.ctime_ns
+                )
+            });
+        let known = (judged.reads.get(&holder))
+            .filter(|(was, _)| stamp.as_ref() == Some(was))
+            .map(|(_, sha256)| sha256.clone());
+        if let Some(sha256) = known {
+            return Ok(judged.verdict(self, sha256, None, &read, roms));
+        }
+        let bytes = match read() {
+            Ok(bytes) => bytes,
+            Err(why) => return Ok(Err(why)),
+        };
+        let sha256 = crate::cue_verdicts::sha256(&bytes);
+        if let Some(stamp) = stamp {
+            judged
+                .reads
+                .insert(holder.clone(), (stamp.clone(), sha256.clone()));
+            judged.new_reads.push((holder, stamp, sha256.clone()));
+        }
+        Ok(judged.verdict(self, sha256, Some(bytes), &read, roms))
     }
 
     /// Computes what building `selection` into the Library Folder would do, with your `choices`.

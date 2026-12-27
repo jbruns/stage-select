@@ -43,6 +43,26 @@ const IGNORED: &str = "Ignored (USA)";
 const SPLIT: [&str; 2] = ["Split (USA) (Disc 1)", "Split (USA) (Disc 2)"];
 /// A game released on two CDs.
 const SAGA: [&str; 2] = ["Saga (USA) (Disc 1)", "Saga (USA) (Disc 2)"];
+/// Two CDs whose ROMs the DAT names alike, `disc.cue` and `t.bin`, of the same sizes and track, listed by SHA-256
+/// alone: the first's cue sheet has a word after an INDEX, which the maker refuses, where the second's has spaces.
+const TWINS: [&str; 2] = ["Twin (Japan)", "Twin (Europe)"];
+
+/// Twin `n`: its cue sheet, its word or its spaces, and its track, each listed by its size and SHA-256 alone.
+fn twin(n: usize) -> Vec<RomSpec> {
+    let tail = ["extra", "     "][n - 1];
+    let cue =
+        format!("FILE \"t.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00 {tail}\n");
+    let bare = |r: RomSpec| RomSpec {
+        crc: false,
+        sha1: false,
+        ..r
+    };
+    let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+    vec![
+        bare(rom("disc.cue", leak(cue).as_bytes())),
+        bare(rom("t.bin", &noise(30, 2352 * 40))),
+    ]
+}
 
 /// Disc `n` of Saga: a cue sheet and one data track.
 fn saga(n: usize) -> Vec<RomSpec> {
@@ -131,6 +151,8 @@ fn games() -> Vec<(&'static str, Vec<RomSpec>)> {
             SPLIT[1],
             respelt(SPLIT[1], 21, |c| c.replace("MODE1/2352", "MODE1/2352 RW")),
         ),
+        (TWINS[0], twin(1)),
+        (TWINS[1], twin(2)),
     ]
 }
 
@@ -2779,6 +2801,102 @@ fn a_plan_judges_the_cue_sheet_of_a_disc_placed_as_chd_from_the_copy_the_store_k
         "{:?}",
         plan.content.notes
     );
+}
+
+/// A second Library Folder `chds`, storing CHDs as the first does.
+fn second_folder(env: &Env) -> LibraryFolder {
+    env.store
+        .add_library_folder(&AddLibraryFolder {
+            root: "play".into(),
+            path: Some("chds".into()),
+            template: None,
+            source_set: SET.into(),
+            profile: PROFILE.into(),
+        })
+        .unwrap()
+}
+
+/// The target `plan` gives `game`, and whether it is a CHD.
+fn target_of(plan: &Plan, game: &str) -> (String, bool) {
+    let item = plan.content.items.iter().find(|i| i.game == game);
+    let item = item.unwrap_or_else(|| panic!("{game}: {:?}", plan.content.items));
+    (item.target.clone(), item.chd)
+}
+
+/// A verdict is the maker's on the cue sheet's own bytes: two discs whose DAT entries share names and sizes, listed
+/// by SHA-256 alone, are each judged by their own sheet, whichever is planned first.
+#[test]
+fn each_cue_sheet_is_judged_by_its_own_bytes_whichever_disc_is_planned_first() {
+    for refused_first in [true, false] {
+        let env = Env::new();
+        let (one, _) = env.folder(&[]);
+        let other = second_folder(&env);
+        let order = match refused_first {
+            true => [(TWINS[0], &one), (TWINS[1], &other)],
+            false => [(TWINS[1], &other), (TWINS[0], &one)],
+        };
+        for (game, folder) in order {
+            let plan = env.plan(folder, env.select(&[game]));
+            let expected = match game == TWINS[0] {
+                true => (format!("{game}.zip"), false),
+                false => (format!("{game}.chd"), true),
+            };
+            assert_eq!(
+                target_of(&plan, game),
+                expected,
+                "refused first {refused_first}: {:?}",
+                plan.content.notes
+            );
+        }
+    }
+}
+
+/// In a folder, a cue sheet the maker refuses counts only for the discs the folder selects: another disc of the
+/// release, not selected there, has no say in its layout. So planning another folder that selects it changes nothing
+/// here, whichever plans first, and a CHD here stays as it is.
+#[test]
+fn a_refused_disc_another_folder_selects_has_no_say_in_this_folders_layout() {
+    for built in [true, false] {
+        for other_first in [false, true] {
+            let env = Env::new();
+            let (here, mine) = env.folder(&[SPLIT[0], CD]);
+            let other = second_folder(&env);
+            let theirs = env.select(&[SPLIT[1]]);
+            if other_first {
+                let plan = env.plan(&other, theirs);
+                assert!(!target_of(&plan, SPLIT[1]).1, "{:?}", plan.content.notes);
+            }
+            let plan = env.plan(&here, mine);
+            let (target, chd) = target_of(&plan, SPLIT[0]);
+            assert!(
+                chd && target.ends_with(".chd"),
+                "{target}: {:?}",
+                plan.content.notes
+            );
+            if built {
+                assert_eq!(env.build(&plan).state, JobState::Succeeded);
+            }
+            if !other_first {
+                let plan = env.plan(&other, theirs);
+                assert!(!target_of(&plan, SPLIT[1]).1, "{:?}", plan.content.notes);
+            }
+            let again = env.plan(&here, mine);
+            assert_eq!(target_of(&again, SPLIT[0]), (target.clone(), true));
+            if built {
+                assert!(
+                    again
+                        .content
+                        .items
+                        .iter()
+                        .all(|i| i.kind == stage_select_api::build::ItemKind::Unchanged),
+                    "built {built}, other first {other_first}: {:?}",
+                    again.content.items
+                );
+                let check = env.check(&here);
+                assert!(check.drift.is_empty(), "{:?}", check.drift);
+            }
+        }
+    }
 }
 
 /// A disc placed as CHD, under single copy, stays a CHD where it is placed once the maker refuses its cue sheet, while

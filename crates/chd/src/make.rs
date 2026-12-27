@@ -54,6 +54,28 @@ impl Disc {
         Ok(Disc::Dvd { bytes })
     }
 
+    /// The metadata its CHD holds, each entry checksummed into its SHA-1: a CD's track list, as chdman writes it, each
+    /// entry's text ending in a NUL; a DVD's tag, with an empty string, as chdman writes it.
+    pub fn metadata(&self) -> Vec<crate::cd::Meta> {
+        let meta = |tag: [u8; 4], text: String| {
+            let mut data = text.into_bytes();
+            data.push(0);
+            crate::cd::Meta {
+                tag,
+                checksummed: true,
+                data,
+            }
+        };
+        match self {
+            Disc::Cd(sheet) => sheet
+                .metadata()
+                .into_iter()
+                .map(|(tag, text)| meta(tag, text))
+                .collect(),
+            Disc::Dvd { .. } => vec![meta(*b"DVD ", String::new())],
+        }
+    }
+
     /// The bytes its hunks expand to, its CHD's logical size: a CD's frames of data and subcode, each track padded to
     /// a multiple of four, or a DVD's image.
     pub fn logical_bytes(&self) -> u64 {
@@ -957,19 +979,9 @@ pub fn make<W: Write + Seek + Send>(
         at: 0,
     };
     let mut chd = ChdWriter::new(out, options).map_err(writer)?;
-    match disc {
-        Disc::Cd(sheet) => {
-            for (tag, text) in sheet.metadata() {
-                let mut data = text.into_bytes();
-                data.push(0);
-                chd.add_metadata(Tag(tag), data.as_slice(), true)
-                    .map_err(writer)?;
-            }
-        }
-        // chdman writes a DVD's tag with an empty string: one NUL byte.
-        Disc::Dvd { .. } => chd
-            .add_metadata(Tag(*b"DVD "), &[0u8][..], true)
-            .map_err(writer)?,
+    for meta in disc.metadata() {
+        chd.add_metadata(Tag(meta.tag), meta.data.as_slice(), meta.checksummed)
+            .map_err(writer)?;
     }
     let threads = threads.get();
     let compressors = (0..threads)

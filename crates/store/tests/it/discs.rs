@@ -3842,7 +3842,12 @@ fn a_chd_of_the_right_tracks_in_another_track_mode_is_not_adopted() {
              FILE \"{CD} (Track 2).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:02:00\n"
         ),
     );
-    orbit_chd_is_refused(&env, &folder, selection, "track 1 is MODE2/2352");
+    orbit_chd_is_refused(
+        &env,
+        &folder,
+        selection,
+        "holds `CHT2 TRACK:1 TYPE:MODE2_RAW",
+    );
 }
 
 #[test]
@@ -3856,7 +3861,7 @@ fn a_chd_of_the_right_tracks_with_another_index_is_not_adopted() {
              FILE \"{CD} (Track 2).bin\" BINARY\n  TRACK 02 AUDIO\n    INDEX 00 00:00:00\n    INDEX 01 00:01:00\n"
         ),
     );
-    orbit_chd_is_refused(&env, &folder, selection, "track 2 starts INDEX 01 at");
+    orbit_chd_is_refused(&env, &folder, selection, "PREGAP:75 PGTYPE:VAUDIO");
 }
 
 #[test]

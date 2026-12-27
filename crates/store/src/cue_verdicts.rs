@@ -1,8 +1,10 @@
 //! What the CHD maker says of each CD's cue sheet (ADR 0035, #520), so that a plan lays out as CHD only a disc its
 //! Build would make one of, and keeps any other TorrentZip, saying why. The maker's verdict depends only on the cue
-//! sheet's bytes, which the DAT's checksums fix, on the sizes of the disc's files, and on the maker itself: so it is
-//! recorded once, by a key of those, when a plan first reads the cue sheet from the Source Set, and every later plan
-//! and folder check reads it from there, agreeing with the plan that recorded it.
+//! sheet's bytes, on the names and sizes of the disc's files, and on the maker itself: so it is recorded by a key of
+//! those, the bytes by the SHA-256 of what was read, never by the checksums a DAT happens to list. A plan judges the
+//! cue sheet of each disc its Library Folder selects, and no other: what it records only saves reading or judging a
+//! sheet again, never changes an answer. Each folder's latest plan records which of its discs are refused, for its
+//! folder checks and cleanups to lay out alike.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -13,25 +15,26 @@ use stage_select_api::storage::{Laid, RELEASE_STAYS_ZIP, StorageFormat, release_
 
 use crate::Result;
 
-/// The maker's revision: raised whenever what it makes, or refuses, changes, so that no verdict an earlier one
-/// recorded is read.
-const MAKER_REVISION: u32 = 2;
+/// The maker's revision: raised whenever what it makes, or refuses, changes, or how a verdict is keyed, so that no
+/// verdict an earlier one recorded is read.
+const MAKER_REVISION: u32 = 3;
 
-/// The key of the verdict on the disc whose ROMs are `roms`: the maker's revision, and each ROM's name, size and
-/// checksums.
-pub(crate) fn key(roms: &[ExpectedRom]) -> String {
+/// The SHA-256 of `bytes`, in hex.
+pub(crate) fn sha256(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// The key of the verdict on the cue sheet whose bytes hash to `cue_sha256`, of the disc whose ROMs are `roms`: the
+/// maker's revision, that SHA-256, and the name and size of each of the disc's other files, which the sheet names.
+pub(crate) fn key(cue_sha256: &str, roms: &[ExpectedRom]) -> String {
     let mut hash = Sha256::new();
-    hash.update(format!("maker {MAKER_REVISION}\n"));
-    for r in roms {
-        let sum = |s: &Option<String>| s.clone().unwrap_or_default();
-        hash.update(format!(
-            "{}\t{}\t{}\t{}\t{}\n",
-            r.name,
-            r.size,
-            sum(&r.sha1),
-            sum(&r.md5),
-            sum(&r.crc)
-        ));
+    hash.update(format!("maker {MAKER_REVISION}\ncue {cue_sha256}\n"));
+    let cue = cue_of(roms).map(|c| c.name.as_str());
+    for r in roms.iter().filter(|r| Some(r.name.as_str()) != cue) {
+        hash.update(format!("{}\t{}\n", r.name, r.size));
     }
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -59,22 +62,64 @@ pub(crate) fn record(c: &Connection, found: &[(String, Option<String>)]) -> Resu
     Ok(())
 }
 
-/// The games among `laid` stored as CHD that the maker refuses, by the verdicts `known`, with why: `roms_of` gives
-/// each game's ROMs. A game whose cue sheet has no verdict yet isn't among them.
-pub(crate) fn refused(
+/// Every cue sheet read recorded, by the file that holds it: the file's stamp as it was read, and the sheet's SHA-256.
+pub(crate) fn reads(c: &Connection) -> Result<HashMap<String, (String, String)>> {
+    let mut stmt = c.prepare("SELECT holder, stamp, sha256 FROM cue_reads")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Records each of `found`: a file holding a cue sheet, its stamp as it was read, and the sheet's SHA-256.
+pub(crate) fn record_reads(c: &Connection, found: &[(String, String, String)]) -> Result<()> {
+    let mut stmt =
+        c.prepare("INSERT OR REPLACE INTO cue_reads (holder, stamp, sha256) VALUES (?1, ?2, ?3)")?;
+    for (holder, stamp, sha256) in found {
+        stmt.execute(params![holder, stamp, sha256])?;
+    }
+    Ok(())
+}
+
+/// Records `refused`, the discs Library Folder `folder`'s plan selected that the maker refuses, with why, in place of
+/// what its last plan recorded.
+pub(crate) fn record_folder(
+    c: &Connection,
+    folder: i64,
+    refused: &HashMap<String, String>,
+) -> Result<()> {
+    c.execute(
+        "DELETE FROM folder_cue_refusals WHERE folder_id = ?1",
+        [folder],
+    )?;
+    let mut stmt = c.prepare(
+        "INSERT INTO folder_cue_refusals (folder_id, game, refused) VALUES (?1, ?2, ?3)",
+    )?;
+    for (game, why) in refused {
+        stmt.execute(params![folder, game, why])?;
+    }
+    Ok(())
+}
+
+/// The discs Library Folder `folder`'s latest plan selected that the maker refuses, with why: those `laid` stores as
+/// CHD.
+pub(crate) fn of_folder(
+    c: &Connection,
+    folder: i64,
     laid: &BTreeMap<String, Laid>,
-    known: &HashMap<String, Option<String>>,
-    roms_of: impl Fn(&str) -> Vec<ExpectedRom>,
-) -> HashMap<String, String> {
-    laid.iter()
-        .filter(|(_, l)| l.format == StorageFormat::Chd)
-        .filter_map(|(game, _)| {
-            let roms = roms_of(game);
-            cue_of(&roms)?;
-            let why = known.get(&key(&roms))?.clone()?;
-            Some((game.clone(), why))
-        })
-        .collect()
+) -> Result<HashMap<String, String>> {
+    let mut stmt =
+        c.prepare("SELECT game, refused FROM folder_cue_refusals WHERE folder_id = ?1")?;
+    let rows = stmt.query_map([folder], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
+    let mut refused = HashMap::new();
+    for row in rows {
+        let (game, why) = row?;
+        if laid
+            .get(&game)
+            .is_some_and(|l| l.format == StorageFormat::Chd)
+        {
+            refused.insert(game, why);
+        }
+    }
+    Ok(refused)
 }
 
 /// `laid`, with each game of `refused` kept TorrentZip, and every other disc of its release too, as

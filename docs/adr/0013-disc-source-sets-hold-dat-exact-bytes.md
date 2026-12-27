@@ -34,6 +34,11 @@ ends and emulators widely prefer CHD and `.m3u` playlists.
     A refusal stops new CHDs being made of that cue sheet; it never converts a CHD already in place and good (a
     recorded CHD at its target, matching the DAT, still as built). If that CHD shows Drift or is lost, the Game is built
     again as TorrentZip with its release (#520).
+    A verdict is keyed by the SHA-256 of the cue sheet's bytes as read, its track files' names and sizes, and the
+    maker's revision, and in a Library Folder only the Games it selects are judged and count (#520).
+  - A CHD found in place is adopted only as the CHD the maker writes of the DAT's files in everything but
+    compression: its logical size, its complete metadata, and its data (each track the DAT's bytes, every other byte
+    zero, both SHA-1s checked against its header).
   - The CHD Storage Policy format is only a per-system Play Library override for disc systems, never a global
     default.
 - Every Game of one release is stored in one format: a Multi-disc Game's discs, and every track of a disc, are

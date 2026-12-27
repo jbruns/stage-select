@@ -359,8 +359,9 @@ fn write(case: &Case, dir: &Path) -> (String, Vec<PathBuf>) {
     }
 }
 
-/// Makes the CHD of the disc whose cue sheet or image is `main`, in `dir`, at `out`, on `threads` threads.
-pub fn ours(dir: &Path, main: &str, out: &Path, threads: usize) {
+/// Makes the CHD of the disc whose cue sheet or image is `main`, in `dir`, at `out`, on `threads` threads; returns the
+/// disc.
+pub fn ours(dir: &Path, main: &str, out: &Path, threads: usize) -> Disc {
     let disc = match main.ends_with(".iso") {
         true => Disc::dvd(std::fs::metadata(dir.join(main)).unwrap().len()).unwrap(),
         false => Disc::Cd(
@@ -389,9 +390,11 @@ pub fn ours(dir: &Path, main: &str, out: &Path, threads: usize) {
     )
     .unwrap();
     assert_eq!(read, made.hunks * u64::from(disc.hunk_bytes()));
+    disc
 }
 
-/// What Stage Select's reader gives back of the CHD at `path`, file by file: a CD's tracks or a DVD's image.
+/// What Stage Select's reader gives back of the CHD at `path`, file by file: a CD's tracks or a DVD's image, every
+/// other byte of its data checked to be zero, as the maker writes subcode and padding.
 fn given_back(path: &Path, dvd: bool) -> Vec<Vec<u8>> {
     let file = File::open(path).unwrap();
     let header = read_header(&file).unwrap();
@@ -399,6 +402,7 @@ fn given_back(path: &Path, dvd: bool) -> Vec<Vec<u8>> {
         true => Layout::image(&header),
         false => Layout::cue_bin(&toc(&file, &header).unwrap()).unwrap(),
     };
+    let layout = layout.bare();
     let mut tracks = vec![Vec::new(); layout.tracks.len()];
     extract(
         &file,
@@ -469,8 +473,15 @@ fn every_layout_made_is_chdmans_by_its_sha1s_verify_and_extraction() {
         let dvd = matches!(case, Case::Dvd(..));
         let originals: Vec<Vec<u8>> = files.iter().map(|f| std::fs::read(f).unwrap()).collect();
         let made = dir.path().join("ours.chd");
-        ours(&input, &main, &made, 2);
+        let disc = ours(&input, &main, &made, 2);
         let header = assert_verifies(&made);
+        let opened = File::open(&made).unwrap();
+        assert_eq!(
+            stage_select_chd::cd::metadata(&opened, &read_header(&opened).unwrap()),
+            Ok(disc.metadata()),
+            "{main}: the CHD holds the metadata the maker says it writes"
+        );
+        assert_eq!(header.logical_bytes, disc.logical_bytes(), "{main}");
         assert_eq!(header.parent_sha1, None, "{main}: no parent");
         assert!(
             given_back(&made, dvd) == originals,
