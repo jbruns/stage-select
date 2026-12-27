@@ -340,7 +340,8 @@ impl Store {
             inputs.sbi = self.latest_sbi_pack(&inputs.folder.system)?;
         }
         if let Some(dat) = &dat {
-            inputs.refused = self.read(|c| super::refused_games(c, inputs.storage, dat))?;
+            inputs.refused =
+                self.read(|c| super::refused_here(c, inputs.folder.id, inputs.storage, dat))?;
         }
         let changes = !choices.restore.is_empty()
             || !choices.repack.is_empty()

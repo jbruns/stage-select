@@ -812,12 +812,17 @@ pub fn read_rom(
                 .map_err(|e| e.to_string())?;
         }
     }
+    checked_rom(out, rom)
+}
+
+/// `bytes`, once they hash to `rom`; else why not.
+pub fn checked_rom(bytes: Vec<u8>, rom: &ExpectedRom) -> Result<Vec<u8>, String> {
     let mut hasher = Hasher::new();
-    hasher.update(&out);
+    hasher.update(&bytes);
     if !matches(&hasher.finish(), rom) {
         return Err(format!("{} doesn't hash to the DAT's ROM", rom.name));
     }
-    Ok(out)
+    Ok(bytes)
 }
 
 /// Writes `rom` into `dest`, a new, empty file the caller created, as a loose file: its payload, read from member

@@ -1402,7 +1402,9 @@ impl Store {
             false => None,
         };
         let refused = match &dat {
-            Some(dat) => self.read(|c| super::plans::refused_games(c, inputs.storage, dat))?,
+            Some(dat) => {
+                self.read(|c| super::plans::refused_here(c, inputs.folder.id, inputs.storage, dat))?
+            }
             None => HashMap::new(),
         };
         let problem = marker_problem(

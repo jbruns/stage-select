@@ -184,6 +184,9 @@ pub struct Store {
     /// The hunks above which a CHD is a large one, waiting its turn among the large CHDs in the making: the API's
     /// threshold, unless a test sets a smaller one.
     large_chd_hunks: std::sync::atomic::AtomicU64,
+    /// A refusal tests record for each cue sheet a plan judges whose name holds the first part, in place of the
+    /// maker's verdict: standing in for a disc chdman made a CHD of whose cue sheet the maker refuses.
+    cue_refusal_override: std::sync::Mutex<Option<(String, String)>>,
     /// How many of this store's syncs of the RomM Additions collection wait their turn, for tests.
     romm_syncs_waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     /// What the latest check of each folder found of its permissions, since the service started.
@@ -792,6 +795,7 @@ impl Store {
             meter: stage_select_engine::meter::Meter::default(),
             copy_across: std::sync::atomic::AtomicBool::new(false),
             free_space: std::sync::atomic::AtomicU64::new(u64::MAX),
+            cue_refusal_override: std::sync::Mutex::new(None),
             large_chd_hunks: std::sync::atomic::AtomicU64::new(
                 stage_select_api::settings::LARGE_CHD_HUNKS,
             ),
@@ -917,6 +921,43 @@ impl Store {
     pub fn large_chd_hunks_seam(&self, hunks: u64) {
         self.large_chd_hunks
             .store(hunks, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Makes every plan from now on record, for each cue sheet it judges whose name holds `name`, the refusal `why`
+    /// in place of the maker's verdict; none, the maker's again. For tests, whose discs the maker makes.
+    #[cfg(feature = "test-seams")]
+    #[doc(hidden)]
+    pub fn cue_refusal_override_seam(&self, refuse: Option<(&str, &str)>) {
+        *self.cue_refusal_override.lock().expect("never poisoned") =
+            refuse.map(|(name, why)| (name.to_owned(), why.to_owned()));
+    }
+
+    /// Forgets every verdict on a cue sheet recorded, as a store from before they were recorded has none. For tests.
+    #[cfg(feature = "test-seams")]
+    #[doc(hidden)]
+    pub fn forget_cue_verdicts_seam(&self) {
+        self.write(|tx| Ok(tx.execute("DELETE FROM cue_verdicts", [])?))
+            .expect("the verdicts are forgotten");
+    }
+
+    /// Each verdict on a cue sheet recorded: why it is refused, or none. For tests.
+    #[cfg(feature = "test-seams")]
+    #[doc(hidden)]
+    pub fn cue_verdicts_seam(&self) -> Vec<Option<String>> {
+        let mut found: Vec<Option<String>> = self
+            .read(|c| Ok(crate::cue_verdicts::verdicts(c)?.into_values().collect()))
+            .expect("the verdicts are read");
+        found.sort();
+        found
+    }
+
+    /// The refusal tests set for a cue sheet named `name`, if any ([`Self::cue_refusal_override_seam`]).
+    pub(crate) fn cue_refusal_override(&self, name: &str) -> Option<String> {
+        let refuse = self.cue_refusal_override.lock().expect("never poisoned");
+        refuse
+            .as_ref()
+            .filter(|(part, _)| name.contains(part.as_str()))
+            .map(|(_, why)| why.clone())
     }
 
     /// The hunks above which a CHD is a large one.

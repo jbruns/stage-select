@@ -1808,6 +1808,175 @@ fn a_disc_whose_chd_cant_be_made_keeps_every_disc_of_its_release_torrentzip() {
     );
 }
 
+/// Why the tests below say the maker refuses a cue sheet, standing in for one chdman made a CHD of.
+const REFUSED: &str = "its cue sheet is one Stage Select can't make as chdman does";
+
+/// Builds Orbit's CHD into a new folder, then has the maker refuse its cue sheet from then on, as for a CHD chdman made.
+fn orbit_built_then_refused(env: &Env) -> (LibraryFolder, i64) {
+    let (folder, selection) = env.folder(&[CD]);
+    assert_eq!(
+        env.build(&env.plan(&folder, selection)).state,
+        JobState::Succeeded
+    );
+    env.store.forget_cue_verdicts_seam();
+    env.store.cue_refusal_override_seam(Some((CD, REFUSED)));
+    (folder, selection)
+}
+
+/// Whether `plan` keeps `target` as it is, changing nothing, with a note that `game` stays CHD and why.
+fn keeps_chd(plan: &Plan, game: &str, target: &str) {
+    assert!(
+        plan.content
+            .items
+            .iter()
+            .all(|i| i.kind == stage_select_api::build::ItemKind::Unchanged),
+        "{:#?}",
+        plan.content.items
+    );
+    assert!(
+        plan.content
+            .items
+            .iter()
+            .any(|i| i.target == target && i.chd),
+        "{:?}",
+        plan.content.items
+    );
+    assert!(
+        plan.content.removals.is_empty(),
+        "{:?}",
+        plan.content.removals
+    );
+    let notes = &plan.content.notes;
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with(&format!("{game} stays CHD"))
+                && n.contains("couldn't be made again")
+                && n.contains(REFUSED)),
+        "{notes:?}"
+    );
+    assert!(
+        !notes.iter().any(|n| n.contains("stays TorrentZip")),
+        "{notes:?}"
+    );
+}
+
+/// A disc whose CHD is built here and matches the DAT stays a CHD once the maker refuses its cue sheet: plans again
+/// and a check leave it as it is, and the plan says it couldn't be made again.
+#[test]
+fn a_disc_whose_chd_is_here_stays_chd_once_its_cue_sheet_is_refused_and_the_plan_says_so() {
+    let env = Env::new();
+    let (folder, selection) = orbit_built_then_refused(&env);
+    for _ in 0..2 {
+        keeps_chd(&env.plan(&folder, selection), CD, "Orbit (USA).chd");
+    }
+    assert_eq!(env.store.cue_verdicts_seam(), [Some(REFUSED.to_owned())]);
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    assert_eq!(
+        outcome(&check, "Orbit (USA).chd"),
+        (FileOutcome::Unchanged, false)
+    );
+    assert!(env.dir().join("Orbit (USA).chd").is_file());
+}
+
+/// A disc whose kept CHD is no longer the file built, changed or gone, is built again as TorrentZip, which its CHD
+/// can't be made again as.
+#[test]
+fn a_refused_disc_whose_chd_changed_or_is_gone_is_built_again_as_torrentzip() {
+    for gone in [false, true] {
+        let env = Env::new();
+        let (folder, selection) = orbit_built_then_refused(&env);
+        let chd = env.dir().join("Orbit (USA).chd");
+        match gone {
+            true => std::fs::remove_file(&chd).unwrap(),
+            false => std::fs::write(&chd, noise(77, 4096)).unwrap(),
+        }
+        let plan = env.plan(&folder, selection);
+        let item = plan.content.items.iter().find(|i| i.game == CD).unwrap();
+        assert!(
+            item.target == "Orbit (USA).zip" && !item.chd && item.kind.writes(),
+            "gone {gone}: {item:?}"
+        );
+        assert!(
+            plan.content
+                .notes
+                .iter()
+                .any(|n| n.starts_with("Orbit (USA) stays TorrentZip, not CHD: ")
+                    && n.contains(REFUSED)),
+            "{:?}",
+            plan.content.notes
+        );
+        let job = env.build(&plan);
+        assert_eq!(
+            job.state,
+            JobState::Succeeded,
+            "{job:?} {:?}",
+            env.items(&job)
+        );
+        assert!(env.dir().join("Orbit (USA).zip").is_file());
+        // A changed CHD is no longer the file built, so the build leaves it where it is, as with any file it didn't make.
+        assert_eq!(chd.exists(), !gone);
+        let again = env.plan(&folder, selection);
+        assert!(
+            again
+                .content
+                .items
+                .iter()
+                .all(|i| i.kind == stage_select_api::build::ItemKind::Unchanged),
+            "{:?}",
+            again.content.items
+        );
+    }
+}
+
+/// Of a release of two discs built as CHDs, one whose cue sheet is refused keeps the release CHD while its CHD is
+/// here, playlist and all; once that CHD is gone, it can't be made again, so the whole release is built as TorrentZip,
+/// with no playlist, rather than leave the other disc alone in one.
+#[test]
+fn a_release_stays_chd_while_its_refused_discs_chd_is_here_and_goes_torrentzip_whole_once_it_is_gone()
+ {
+    let env = Env::new();
+    let (folder, selection) = env.folder(&SAGA);
+    assert_eq!(
+        env.build(&env.plan(&folder, selection)).state,
+        JobState::Succeeded
+    );
+    env.store.forget_cue_verdicts_seam();
+    env.store
+        .cue_refusal_override_seam(Some(("Disc 2", REFUSED)));
+    let plan = env.plan(&folder, selection);
+    keeps_chd(&plan, SAGA[1], SAGA_CHDS[1]);
+    assert!(
+        plan.content
+            .items
+            .iter()
+            .any(|i| i.target == "Saga (USA).m3u/Saga (USA).m3u"),
+        "{:?}",
+        plan.content.items
+    );
+
+    std::fs::remove_file(env.dir().join(SAGA_CHDS[1])).unwrap();
+    let plan = env.plan(&folder, selection);
+    let mut targets: Vec<&str> = plan
+        .content
+        .items
+        .iter()
+        .map(|i| i.target.as_str())
+        .collect();
+    targets.sort();
+    assert_eq!(targets, SAGA_ZIPS, "{:?}", plan.content.items);
+    let job = env.build(&plan);
+    assert_eq!(
+        job.state,
+        JobState::Succeeded,
+        "{job:?} {:?}",
+        env.items(&job)
+    );
+    assert_eq!(saga_files(&env), SAGA_ZIPS);
+    assert!(!env.dir().join("Saga (USA).m3u").exists());
+}
+
 /// A source set keeps each file exactly as the DAT lists it, so the storage policy never lets one hold a CHD.
 #[test]
 fn a_chd_is_never_a_source_sets_format_nor_a_play_librarys_for_a_system_without_discs() {
@@ -2586,6 +2755,65 @@ fn a_disc_placed_as_chd_keeps_its_cue_sheet_in_the_store_and_its_tracks_go() {
     env.store.collect_garbage().unwrap();
     assert_eq!(env.cues(), [orbit_cue()]);
     assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
+}
+
+/// A disc placed as CHD is its cue sheet's only holder: a plan reads the cue sheet the store keeps for it, so its
+/// verdict is recorded whichever plan comes first.
+#[test]
+fn a_plan_judges_the_cue_sheet_of_a_disc_placed_as_chd_from_the_copy_the_store_keeps() {
+    let mut env = Env::new();
+    let folder = place_orbit(&mut env);
+    env.store.forget_cue_verdicts_seam();
+    let selection = env.select(&[CD]);
+    let plan = env.plan(&folder, selection);
+    assert_eq!(
+        env.store.cue_verdicts_seam(),
+        [None],
+        "{:?}",
+        plan.content.notes
+    );
+}
+
+/// A disc placed as CHD, under single copy, stays a CHD where it is placed once the maker refuses its cue sheet, while
+/// another folder storing CHDs builds it as TorrentZip from it: the same whichever folder plans first, and again.
+#[test]
+fn a_disc_placed_as_chd_stays_placed_as_chd_once_refused_whichever_folder_plans_first() {
+    for holding_first in [true, false] {
+        let mut env = Env::new();
+        let holding = place_orbit(&mut env);
+        let other = env
+            .store
+            .add_library_folder(&AddLibraryFolder {
+                root: "play".into(),
+                path: Some("chds".into()),
+                template: None,
+                source_set: SET.into(),
+                profile: PROFILE.into(),
+            })
+            .unwrap();
+        env.store.forget_cue_verdicts_seam();
+        env.store.cue_refusal_override_seam(Some((CD, REFUSED)));
+        let selection = env.select(&[CD]);
+        let order = match holding_first {
+            true => [&holding, &other, &holding, &other],
+            false => [&other, &holding, &other, &holding],
+        };
+        for folder in order {
+            let plan = env.plan(folder, selection);
+            match folder.id == holding.id {
+                true => keeps_chd(&plan, CD, "Orbit (USA).chd"),
+                false => {
+                    let item = &plan.content.items[0];
+                    assert!(
+                        item.target == "Orbit (USA).zip" && !item.chd,
+                        "holding first {holding_first}: {item:?}"
+                    );
+                }
+            }
+        }
+        assert_eq!(env.store.cue_verdicts_seam(), [Some(REFUSED.to_owned())]);
+        assert!(env.dir().join("Orbit (USA).chd").is_file());
+    }
 }
 
 #[test]
