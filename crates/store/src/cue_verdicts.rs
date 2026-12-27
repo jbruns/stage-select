@@ -4,12 +4,12 @@
 //! recorded once, by a key of those, when a plan first reads the cue sheet from the Source Set, and every later plan
 //! and folder check reads it from there, agreeing with the plan that recorded it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use stage_select_api::build::ExpectedRom;
-use stage_select_api::storage::{Laid, StorageFormat};
+use stage_select_api::storage::{Laid, RELEASE_STAYS_ZIP, StorageFormat, release_of};
 
 use crate::Result;
 
@@ -77,16 +77,16 @@ pub(crate) fn refused(
         .collect()
 }
 
-/// `laid`, with each game of `refused` kept TorrentZip.
+/// `laid`, with each game of `refused` kept TorrentZip, and every other disc of its release too, as
+/// [`stage_select_api::storage::chd_targets`] keeps a release whose disc can't be a CHD: every disc of a game is stored
+/// alike, so no playlist lists only some of them.
 pub(crate) fn keep_refused(laid: &mut BTreeMap<String, Laid>, refused: &HashMap<String, String>) {
-    for game in refused.keys() {
-        if let Some(l) = laid.get_mut(game) {
-            *l = Laid {
-                format: StorageFormat::TorrentZip,
-                files: vec![format!("{game}.zip")],
-                entry: None,
-                note: None,
-            };
+    let releases: BTreeSet<String> = refused.keys().map(|g| release_of(g)).collect();
+    for (game, l) in laid.iter_mut() {
+        if refused.contains_key(game) {
+            *l = Laid::zip(game, None);
+        } else if l.format == StorageFormat::Chd && releases.contains(&release_of(game)) {
+            *l = Laid::zip(game, Some(RELEASE_STAYS_ZIP));
         }
     }
 }

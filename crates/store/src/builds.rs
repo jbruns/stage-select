@@ -369,7 +369,14 @@ fn stage_chd(
         .store
         .large_chds()
         .map_err(|e| Failure::Item(e.to_string()))?;
-    let large = if chd::hunks_of(kind, &item.roms) > work.store.large_chd_hunks() {
+    let large = if chd::is_large(
+        kind,
+        cue.as_deref(),
+        &item.roms,
+        work.store.large_chd_hunks(),
+    )
+    .map_err(Failure::Item)?
+    {
         let Some(turn) = turns.enter_unless(cancelled) else {
             return Err(Failure::Cancelled);
         };
@@ -531,8 +538,7 @@ fn verify_found_chd(
     };
     let bins = match &cue {
         None => roms.iter().collect(),
-        Some(cue) => chd::cue_tracks(cue)
-            .and_then(|names| chd::cue_matches(&names, roms))
+        Some(cue) => chd::track_files(cue, roms)
             .map_err(|why| Failure::Item(format!("its cue sheet in the source set: {why}")))?,
     };
     let unfit = |why| Failure::Item(format!("{why}; it was not read further"));

@@ -513,8 +513,11 @@ A CHD of more than 262,144 hunks, which only a DVD image over 1 GiB has, is a la
 size the hunk term, 115 bytes × 262,144 = 28.75 MiB (25.5 MiB measured above), is already more than the rest of what
 making it holds on up to ten threads (1.5 MiB + 2.5 MiB a thread), and it grows to 229 MiB for a dual-layer DVD. A full
 80-minute CD is 45,000 hunks and a GD-ROM, padded to its high-density area, under 70,000, so neither is ever large,
-nor is a DVD image of 1 GiB or less. The hunks are counted from the DAT's sizes before the CHD is begun: a DVD image's
-in 4,096-byte hunks, a CD's tracks in hunks of eight frames.
+nor is a DVD image of 1 GiB or less. The hunks are those of the layout the maker will write, worked out from the DAT's sizes
+before the CHD is begun (`engine::chd::is_large`): a DVD image's in 4,096-byte hunks, a CD's frames in hunks of eight,
+each track padded to four, with a GD-ROM's single-density area padded up to sector 45,000 and its pregaps moved as
+the maker moves them. Counting only the input's tracks would miss that padding: a GD-ROM of 300, 228 and 2,096,624
+sectors comes to 262,144 hunks by its files and 267,704 as made.
 
 Across every Job, at most the `large_chds` Ceiling of large CHDs are made at once: 1 by default, at most 16, set
 under Settings with the other Ceilings and shared out by the Pace like them (never less than 1). A Build takes its

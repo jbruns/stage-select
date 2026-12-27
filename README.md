@@ -1574,7 +1574,7 @@ each in a `BINARY` file of its own, with their `INDEX`, `PREGAP` and `POSTGAP` l
 single- and high-density areas as Redump writes them. Like chdman, it passes over a line whose command isn't in upper
 case, so a sheet whose `FILE` or `TRACK` lines are in lower case can't be made and stays TorrentZip. A disc whose cue sheet uses anything else (cooked sectors such
 as `MODE1/2048` or `MODE2/2336`, subchannel data, a `MOTOROLA` or `WAVE` file, several tracks in one file, or a GD-ROM
-with `PREGAP` or `POSTGAP` lines, with its indexes out of order, with one track in its single-density area, or with a pregap other than Redump's
+with a `POSTGAP` line, a `PREGAP` line other than one of no length before its indexes, with its indexes out of order, with one track in its single-density area, or with a pregap other than Redump's
 before each track but the first of each area: two seconds, or three before a last data track) stays TorrentZip, with
 every other disc of its game, and the plan says what its cue sheet uses. A plan reads
 each such cue sheet once, from your source set, and remembers what it found. The discs of one game are put in place together: every disc is made and checked first, and if one

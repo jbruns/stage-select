@@ -35,8 +35,12 @@ const ODD: &str = "Ragged (USA)";
 const ECHO: &str = "Echo (USA)";
 /// A CD whose track carries subchannel data, which no CHD is made of.
 const SUBCODE: &str = "Subcode (USA)";
-/// A CD whose cue sheet quotes its FILE commands: chdman reads them, but the readers a build checks tracks by don't.
+/// A CD whose cue sheet quotes its FILE commands, which chdman reads as it reads any word.
 const QUOTED: &str = "Quoted (USA)";
+/// An audio CD whose cue sheet has a line chdman passes over, a command in mixed case whose words aren't a position.
+const IGNORED: &str = "Ignored (USA)";
+/// A game released on two CDs, the second of whose cue sheet carries subchannel data, which no CHD is made of.
+const SPLIT: [&str; 2] = ["Split (USA) (Disc 1)", "Split (USA) (Disc 2)"];
 /// A game released on two CDs.
 const SAGA: [&str; 2] = ["Saga (USA) (Disc 1)", "Saga (USA) (Disc 2)"];
 
@@ -70,12 +74,13 @@ fn cd() -> Vec<RomSpec> {
 }
 
 fn echo() -> Vec<RomSpec> {
-    let track = |n: u8| {
+    // Tracks numbered in order, read from files 1, 3 and 1 again.
+    let track = |file: u8, n: u8| {
         format!(
-            "FILE \"{ECHO} (Track {n}).bin\" BINARY\n  TRACK 0{n} AUDIO\n    INDEX 01 00:00:00\n"
+            "FILE \"{ECHO} (Track {file}).bin\" BINARY\n  TRACK 0{n} AUDIO\n    INDEX 01 00:00:00\n"
         )
     };
-    let cue = [track(1), track(3), track(1)].concat();
+    let cue = [track(1, 1), track(3, 2), track(1, 3)].concat();
     vec![
         rom("Echo (USA).cue", cue.as_bytes()),
         rom("Echo (USA) (Track 1).bin", &noise(5, 2352 * 10)),
@@ -113,8 +118,19 @@ fn games() -> Vec<(&'static str, Vec<RomSpec>)> {
             QUOTED,
             respelt(QUOTED, 9, |c| c.replace("FILE ", "\"FILE\" ")),
         ),
+        (
+            IGNORED,
+            respelt(IGNORED, 22, |c| {
+                c.replace("MODE1/2352", "AUDIO") + "iNdEx 00 ignored\n"
+            }),
+        ),
         (SAGA[0], saga(1)),
         (SAGA[1], saga(2)),
+        (SPLIT[0], respelt(SPLIT[0], 20, |c| c)),
+        (
+            SPLIT[1],
+            respelt(SPLIT[1], 21, |c| c.replace("MODE1/2352", "MODE1/2352 RW")),
+        ),
     ]
 }
 
@@ -1628,18 +1644,25 @@ fn only_item(env: &Env, job: &stage_select_api::Job) -> stage_select_api::build:
 }
 
 #[test]
-fn a_disc_whose_cue_sheet_its_chd_cant_be_made_from_stays_torrentzip_in_its_plan_saying_why() {
+fn a_disc_stays_torrentzip_in_its_plan_saying_why_only_where_its_chd_cant_be_made_as_chdman_reads_its_sheet()
+ {
     let env = Env::new();
-    let made = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let made = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = made.clone();
-    let (folder, selection) = env.folder(&[CD, ECHO, SUBCODE, QUOTED]);
+    let (folder, selection) = env.folder(&[CD, ECHO, SUBCODE, QUOTED, IGNORED]);
     let plan = env.plan(&folder, selection);
 
     let items: Vec<_> = (plan.content.items.iter())
         .map(|i| (i.game.as_str(), i.target.as_str(), i.chd))
         .collect();
-    assert!(items.contains(&(CD, "Orbit (USA).chd", true)), "{items:?}");
-    for game in [ECHO, SUBCODE, QUOTED] {
+    // Sheets chdman reads, as the maker reads them: a quoted FILE, and a line it passes over.
+    for game in [CD, QUOTED, IGNORED] {
+        assert!(
+            items.contains(&(game, &format!("{game}.chd"), true)),
+            "{game}: {items:?}"
+        );
+    }
+    for game in [ECHO, SUBCODE] {
         assert!(
             items.contains(&(game, &format!("{game}.zip"), false)),
             "{game}: {items:?}"
@@ -1651,42 +1674,56 @@ fn a_disc_whose_cue_sheet_its_chd_cant_be_made_from_stays_torrentzip_in_its_plan
             n.starts_with(&format!("{game} stays TorrentZip, not CHD: ")) && n.contains(why)
         })
     };
-    // The readers a build checks a CD's tracks by: a track named twice, and a quoted FILE they can't follow.
+    // A track named twice, which would leave another unchecked.
     assert!(
-        note(ECHO, "leaves out Echo (USA) (Track 2).bin"),
+        note(ECHO, "names Echo (USA) (Track 1).bin more than once"),
         "{notes:?}"
     );
-    assert!(note(QUOTED, "TRACK before any FILE"), "{notes:?}");
+    assert!(
+        !notes
+            .iter()
+            .any(|n| n.starts_with(QUOTED) || n.starts_with(IGNORED)),
+        "{notes:?}"
+    );
     // The maker's own refusal.
     assert!(note(SUBCODE, "subchannel"), "{notes:?}");
 
     let ended = env.build_hooked(&plan, move |fault| {
         if let stage_select_store::Fault::ChdMaking(..) = fault {
-            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
     });
     assert_eq!(ended.state, JobState::Succeeded, "{ended:?}");
-    assert!(
+    assert_eq!(
         made.load(std::sync::atomic::Ordering::SeqCst),
-        "Orbit's CHD was made"
+        3,
+        "Orbit's, Quoted's and Ignored's CHDs were made"
     );
     let items = env.items(&ended);
     assert!(
         items.iter().all(|i| i.state == ItemState::Applied),
         "{items:#?}"
     );
-    for game in [ECHO, SUBCODE, QUOTED] {
+    for game in [ECHO, SUBCODE] {
         assert!(env.dir().join(format!("{game}.zip")).is_file(), "{game}");
+    }
+    for game in [QUOTED, IGNORED] {
+        assert!(env.dir().join(format!("{game}.chd")).is_file(), "{game}");
     }
 
     // A check of the folder, and a plan again, take each for what the policy now lays it out as.
     let check = env.check(&folder);
     assert!(check.drift.is_empty(), "{:?}", check.drift);
-    for game in [ECHO, SUBCODE, QUOTED] {
+    for target in [
+        format!("{ECHO}.zip"),
+        format!("{SUBCODE}.zip"),
+        format!("{QUOTED}.chd"),
+        format!("{IGNORED}.chd"),
+    ] {
         assert_eq!(
-            outcome(&check, &format!("{game}.zip")),
+            outcome(&check, &target),
             (FileOutcome::Unchanged, false),
-            "{game}"
+            "{target}"
         );
     }
     let again = env.plan(&folder, selection);
@@ -1703,6 +1740,65 @@ fn a_disc_whose_cue_sheet_its_chd_cant_be_made_from_stays_torrentzip_in_its_plan
         again.content.removals.is_empty(),
         "{:?}",
         again.content.removals
+    );
+}
+
+/// One disc of a release whose CHD can't be made keeps every disc of it TorrentZip, as any disc that can't be a CHD
+/// does: no playlist lists the one disc left, and the release is built whole.
+#[test]
+fn a_disc_whose_chd_cant_be_made_keeps_every_disc_of_its_release_torrentzip() {
+    let env = Env::new();
+    let (folder, selection) = env.folder(&SPLIT);
+    let plan = env.plan(&folder, selection);
+    let mut targets: Vec<(&str, bool)> = plan
+        .content
+        .items
+        .iter()
+        .map(|i| (i.target.as_str(), i.chd))
+        .collect();
+    targets.sort();
+    assert_eq!(
+        targets,
+        [
+            ("Split (USA) (Disc 1).zip", false),
+            ("Split (USA) (Disc 2).zip", false)
+        ],
+        "{:?}",
+        plan.content.items
+    );
+    let notes = &plan.content.notes;
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.starts_with(SPLIT[1]) && n.contains("subchannel")),
+        "{notes:?}"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("another disc of the same game")),
+        "{notes:?}"
+    );
+
+    let job = env.build(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{job:?}");
+    let mut built: Vec<String> = std::fs::read_dir(env.dir())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with("Split"))
+        .collect();
+    built.sort();
+    assert_eq!(
+        built,
+        ["Split (USA) (Disc 1).zip", "Split (USA) (Disc 2).zip"]
+    );
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{check:?}");
+    let replan = env.plan(&folder, selection);
+    assert!(
+        replan.content.items.iter().all(|i| i.converts.is_empty()),
+        "{:?}",
+        replan.content.items
     );
 }
 

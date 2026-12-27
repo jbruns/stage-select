@@ -134,6 +134,22 @@ fn cases() -> Vec<Case> {
                 },
             ],
         ),
+        // Lines chdman passes over, whose words no other reader may read either: a known command in mixed case with
+        // words that aren't a position.
+        Case::Cd(
+            "ignored",
+            vec![
+                Track {
+                    after_index: "iNdEx 00 ignored\n    Pregap soon\n",
+                    ..track("AUDIO", Audio, 301)
+                },
+                Track {
+                    after_track: "    index 01 later\n    PostGap none\n",
+                    after_index: "    Index 00 00:00:99\n    fLaGs anything\n",
+                    ..track("AUDIO", Audio, 205).pregap(150)
+                },
+            ],
+        ),
         // Tracks after the first with no pregap: songs run straight on, and data after a song.
         Case::Cd(
             "nogap",
@@ -259,6 +275,29 @@ fn cases() -> Vec<Case> {
                     ..track("MODE1/2352", Mode1, 601)
                 },
                 track("MODE1/2352", Mode1, 403).pregap(225),
+            ],
+        ),
+        // A GD-ROM whose tracks with a pregap also have a PREGAP line of no length before their indexes, which leaves
+        // chdman's reading as it was.
+        Case::Cd(
+            "gdzero",
+            vec![
+                Track {
+                    ahead: "REM SINGLE-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 300)
+                },
+                Track {
+                    after_track: "    PREGAP 00:00:00\n",
+                    ..track("AUDIO", Audio, 228).pregap(150)
+                },
+                Track {
+                    ahead: "REM HIGH-DENSITY AREA\n",
+                    ..track("MODE1/2352", Mode1, 501)
+                },
+                Track {
+                    after_track: "    PREGAP 00:00:00\n",
+                    ..track("MODE1/2352", Mode1, 403).pregap(225)
+                },
             ],
         ),
         // A GD-ROM whose high-density area ends in audio.

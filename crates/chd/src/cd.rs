@@ -76,7 +76,7 @@ pub struct Toc {
 /// read, never its hunks. Why not, as a clause about the CHD: "its metadata can't be read: ...".
 pub fn toc(src: &impl Source, header: &Header) -> Result<Toc, String> {
     let mut at = header.meta_offset;
-    let (mut cd, mut gd) = (Vec::new(), Vec::new());
+    let mut entries = Vec::new();
     let unread = |e: Failure| match e {
         Failure::Io(e) => format!("its metadata can't be read: {e}"),
         _ => "its metadata can't be read: it ends before the metadata its header says it holds"
@@ -95,38 +95,7 @@ pub fn toc(src: &impl Source, header: &Header) -> Result<Toc, String> {
             b"CHT2" | b"CHTR" | b"CHGD" => {
                 let mut data = vec![0u8; length];
                 read_exact(src, &mut data, at + 16, false).map_err(unread)?;
-                let text = String::from_utf8_lossy(&data);
-                let field = |key: &str| {
-                    text.split(|c: char| c.is_whitespace() || c == '\0')
-                        .find_map(|word| word.strip_prefix(key)?.strip_prefix(':'))
-                        .map(str::to_owned)
-                };
-                let number = |key: &str| -> Result<u32, String> {
-                    field(key).and_then(|v| v.parse().ok()).ok_or_else(|| {
-                        format!("its track metadata has no {key} it can read: {text}")
-                    })
-                };
-                // Version 1 of the track metadata, `CHTR`, has no gaps.
-                let gap = |key: &str| match &tag {
-                    b"CHTR" => Ok(0),
-                    _ => number(key),
-                };
-                let pregap = gap("PREGAP")?;
-                let track = Track {
-                    number: number("TRACK")?,
-                    kind: field("TYPE").unwrap_or_default(),
-                    frames: number("FRAMES")?,
-                    pad: if &tag == b"CHGD" { number("PAD")? } else { 0 },
-                    pregap,
-                    // As chdman, a pregap is held in the file only when there is one.
-                    pregap_stored: pregap > 0
-                        && field("PGTYPE").is_some_and(|t| t.starts_with('V')),
-                    postgap: gap("POSTGAP")?,
-                };
-                match &tag {
-                    b"CHGD" => gd.push(track),
-                    _ => cd.push(track),
-                }
+                entries.push((tag, String::from_utf8_lossy(&data).into_owned()));
             }
             b"CHCD" | b"CHGT" => {
                 return Err("its track list is in an older form, which isn't read; convert it with a newer chdman".into());
@@ -137,6 +106,46 @@ pub fn toc(src: &impl Source, header: &Header) -> Result<Toc, String> {
     }
     if at != 0 {
         return Err(format!("it has more than {META_MAX} metadata entries"));
+    }
+    toc_of(&entries)
+}
+
+/// The tracks the track metadata `entries` list, each its tag and text, as a CHD holds them or as the maker writes
+/// them (`make::Sheet::metadata`): so that what a CHD gives back can be told from what the maker would write.
+pub fn toc_of(entries: &[([u8; 4], String)]) -> Result<Toc, String> {
+    let (mut cd, mut gd) = (Vec::new(), Vec::new());
+    for (tag, text) in entries {
+        let field = |key: &str| {
+            text.split(|c: char| c.is_whitespace() || c == '\0')
+                .find_map(|word| word.strip_prefix(key)?.strip_prefix(':'))
+                .map(str::to_owned)
+        };
+        let number = |key: &str| -> Result<u32, String> {
+            field(key)
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| format!("its track metadata has no {key} it can read: {text}"))
+        };
+        // Version 1 of the track metadata, `CHTR`, has no gaps.
+        let gap = |key: &str| match tag {
+            b"CHTR" => Ok(0),
+            _ => number(key),
+        };
+        let pregap = gap("PREGAP")?;
+        let track = Track {
+            number: number("TRACK")?,
+            kind: field("TYPE").unwrap_or_default(),
+            frames: number("FRAMES")?,
+            pad: if tag == b"CHGD" { number("PAD")? } else { 0 },
+            pregap,
+            // As chdman, a pregap is held in the file only when there is one.
+            pregap_stored: pregap > 0 && field("PGTYPE").is_some_and(|t| t.starts_with('V')),
+            postgap: gap("POSTGAP")?,
+        };
+        match tag {
+            b"CHGD" => gd.push(track),
+            b"CHT2" | b"CHTR" => cd.push(track),
+            _ => {}
+        }
     }
     let is_gd = !gd.is_empty();
     if is_gd && !cd.is_empty() {

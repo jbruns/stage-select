@@ -553,7 +553,8 @@ pub struct Laid {
 }
 
 impl Laid {
-    fn zip(game: &str, note: Option<&'static str>) -> Laid {
+    /// `game` stored as TorrentZip, `<game>.zip`, with why where the policy said otherwise.
+    pub fn zip(game: &str, note: Option<&'static str>) -> Laid {
         Laid {
             format: StorageFormat::TorrentZip,
             files: vec![format!("{game}.zip")],

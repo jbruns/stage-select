@@ -470,7 +470,13 @@ impl Sheet {
                     let at = frames_of(&line.word(), line_text)?;
                     ended(&line)?;
                     let track = given.last_mut().expect("checked above");
-                    if track.pregap_line || track.index00.is_some() || track.index01.is_some() {
+                    let first =
+                        !track.pregap_line && track.index00.is_none() && track.index01.is_none();
+                    // A pregap of none before any index sets what chdman's track starts with: nothing changes.
+                    if first && at == 0 {
+                        continue;
+                    }
+                    if !first {
                         track.unusual = track
                             .unusual
                             .or(Some("a PREGAP after an INDEX or another PREGAP"));
