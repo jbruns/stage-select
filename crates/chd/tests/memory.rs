@@ -270,6 +270,54 @@ mod making {
     const RULE_PER_THREAD: usize = 5 * MIB / 2;
 
     #[test]
+    fn a_disc_over_the_limit_is_refused_holding_nothing_for_it() {
+        use stage_select_chd::make::{DVD_IMAGE_LIMIT, Failure};
+        let _alone = alone();
+        let dir = tempfile::tempdir().unwrap();
+        let out = File::create(dir.path().join("out.chd")).unwrap();
+        let disc = Disc::Dvd {
+            bytes: DVD_IMAGE_LIMIT + 2048,
+        };
+        let before = HELD.load(Ordering::SeqCst);
+        PEAK.store(before, Ordering::SeqCst);
+        let made = make(
+            &disc,
+            &mut |_, _, _| panic!("nothing is read"),
+            &out,
+            NonZeroUsize::new(4).unwrap(),
+            &|| false,
+            &mut |_| {},
+        );
+        let peak = PEAK.load(Ordering::SeqCst) - before;
+        assert!(matches!(made, Err(Failure::Refused(_))), "{made:?}");
+        // Its reason alone, a sentence.
+        assert!(peak < 1024, "{peak} bytes held to refuse it");
+        assert_eq!(out.metadata().unwrap().len(), 0);
+    }
+
+    /// What making the largest DVD image a CHD is made of holds: the figure `docs/memory.md`, the API's
+    /// `LARGE_CHD_MIB` and the "Large CHDs at once" setting state for one large CHD, measured, as this test does in a
+    /// release build in about eight minutes. Run it with `--ignored` whenever chd-rs or the maker changes, and restate
+    /// the figure if it moves out of its MiB.
+    #[test]
+    #[ignore = "makes a 9 GiB DVD's CHD; run with --ignored, in release, to measure LARGE_CHD_MIB"]
+    fn making_a_dvd_image_at_the_limit_holds_the_figure_stated_for_a_large_chd() {
+        use stage_select_api::settings::LARGE_CHD_MIB;
+        use stage_select_chd::make::{DVD_IMAGE_LIMIT, MOST_HUNKS};
+        let _alone = alone();
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(DVD_IMAGE_LIMIT / 4096, MOST_HUNKS);
+        let peak = peak_of_dvd(dir.path(), MOST_HUNKS);
+        eprintln!("DVD at the limit: {peak} bytes for {MOST_HUNKS} hunks");
+        let stated = LARGE_CHD_MIB as usize * MIB;
+        assert!(
+            peak <= stated && peak > stated - MIB,
+            "{peak} bytes, {:.2} MiB, where {LARGE_CHD_MIB} MiB is stated",
+            peak as f64 / MIB as f64
+        );
+    }
+
+    #[test]
     fn making_a_dvd_holds_at_most_115_bytes_a_hunk_as_its_index_grows() {
         let _alone = alone();
         let dir = tempfile::tempdir().unwrap();

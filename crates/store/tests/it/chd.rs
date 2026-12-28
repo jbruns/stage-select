@@ -46,6 +46,10 @@ const SAGA: [&str; 2] = ["Saga (USA) (Disc 1)", "Saga (USA) (Disc 2)"];
 /// Two CDs whose ROMs the DAT names alike, `disc.cue` and `t.bin`, of the same sizes and track, listed by SHA-256
 /// alone: the first's cue sheet has a word after an INDEX, which the maker refuses, where the second's has spaces.
 const TWINS: [&str; 2] = ["Twin (Japan)", "Twin (Europe)"];
+/// A game released on two DVDs, the second's image the larger.
+const TOME: [&str; 2] = ["Tome (USA) (Disc 1)", "Tome (USA) (Disc 2)"];
+/// The bytes of Tome's images.
+const TOME_BYTES: [u64; 2] = [2048 * 200, 2048 * 300];
 
 /// Twin `n`: its cue sheet, its word or its spaces, and its track, each listed by its size and SHA-256 alone.
 fn twin(n: usize) -> Vec<RomSpec> {
@@ -153,6 +157,20 @@ fn games() -> Vec<(&'static str, Vec<RomSpec>)> {
         ),
         (TWINS[0], twin(1)),
         (TWINS[1], twin(2)),
+        (
+            TOME[0],
+            vec![rom(
+                "Tome (USA) (Disc 1).iso",
+                &noise(30, TOME_BYTES[0] as usize),
+            )],
+        ),
+        (
+            TOME[1],
+            vec![rom(
+                "Tome (USA) (Disc 2).iso",
+                &noise(31, TOME_BYTES[1] as usize),
+            )],
+        ),
     ]
 }
 
@@ -4376,4 +4394,5 @@ fn a_repair_never_completes_a_damaged_placed_chd_with_a_file_of_another_format()
     }
 }
 
+mod limit;
 mod release;

@@ -1,0 +1,320 @@
+//! No CHD is made of a DVD image over the maker's limit (#565): a plan keeps it TorrentZip, saying why, and its whole
+//! release with it, as a disc whose cue sheet the maker refuses; a CHD of it already here and as built stays. The
+//! limit is 9 GiB; these tests set a smaller one through the store's seam, so that no image is larger than a few
+//! hundred KiB.
+
+use super::*;
+use stage_select_api::build::ItemKind;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Atlas's image: 400 sectors.
+const ATLAS_BYTES: u64 = 2048 * 400;
+
+/// Whether a note of `plan` says `game` stays TorrentZip, as its image is larger than a CHD is made of.
+fn says_too_large(plan: &Plan, game: &str) -> bool {
+    plan.content.notes.iter().any(|n| {
+        n.starts_with(&format!("{game} stays TorrentZip, not CHD: its image is "))
+            && n.contains("the largest a CHD is made of")
+    })
+}
+
+/// Runs `plan`'s Build, counting the discs whose inputs it reads for a CHD and the CHDs it begins.
+fn build_counting(env: &Env, plan: &Plan) -> (stage_select_api::Job, usize, usize) {
+    let read = Arc::new(AtomicUsize::new(0));
+    let made = Arc::new(AtomicUsize::new(0));
+    let (r, m) = (read.clone(), made.clone());
+    let job = env.build_hooked(plan, move |fault| match fault {
+        stage_select_store::Fault::ChdSourceRead(..) => {
+            r.fetch_add(1, Ordering::SeqCst);
+        }
+        stage_select_store::Fault::ChdMaking(..) => {
+            m.fetch_add(1, Ordering::SeqCst);
+        }
+        _ => {}
+    });
+    (
+        job,
+        read.load(Ordering::SeqCst),
+        made.load(Ordering::SeqCst),
+    )
+}
+
+fn all_unchanged(plan: &Plan) -> bool {
+    plan.content
+        .items
+        .iter()
+        .all(|i| i.kind == ItemKind::Unchanged)
+}
+
+/// An image over the limit stays TorrentZip in its plan, saying why, and the build applies it with no CHD begun; a
+/// check and a plan again take it as it is. One at the limit is still made a CHD.
+#[test]
+fn a_dvd_image_over_the_limit_stays_torrentzip_in_its_plan_saying_why_and_one_at_it_is_made() {
+    let env = Env::new();
+    env.store.dvd_image_limit_seam(ATLAS_BYTES - 2048);
+    let (folder, selection) = env.folder(&[DVD, CD]);
+    let plan = env.plan(&folder, selection);
+    assert_eq!(target_of(&plan, DVD), ("Atlas (USA).zip".into(), false));
+    assert_eq!(target_of(&plan, CD), ("Orbit (USA).chd".into(), true));
+    assert!(says_too_large(&plan, DVD), "{:?}", plan.content.notes);
+
+    let (job, _, made) = build_counting(&env, &plan);
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    assert_eq!(made, 1, "Orbit's CHD alone");
+    assert!(env.dir().join("Atlas (USA).zip").is_file());
+    assert!(!env.dir().join("Atlas (USA).chd").exists());
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    assert_eq!(
+        outcome(&check, "Atlas (USA).zip"),
+        (FileOutcome::Unchanged, false)
+    );
+    let again = env.plan(&folder, selection);
+    assert!(all_unchanged(&again), "{:#?}", again.content.items);
+
+    let env = Env::new();
+    env.store.dvd_image_limit_seam(ATLAS_BYTES);
+    let (folder, selection) = env.folder(&[DVD]);
+    let plan = env.plan(&folder, selection);
+    assert_eq!(target_of(&plan, DVD), ("Atlas (USA).chd".into(), true));
+    assert!(!says_too_large(&plan, DVD), "{:?}", plan.content.notes);
+    let job = env.build(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    assert!(env.dir().join("Atlas (USA).chd").is_file());
+}
+
+/// One disc of a release over the limit keeps every disc of it TorrentZip, with no playlist, as a refused cue sheet's
+/// does.
+#[test]
+fn a_dvd_image_over_the_limit_keeps_every_disc_of_its_release_torrentzip() {
+    let env = Env::new();
+    env.store.dvd_image_limit_seam(TOME_BYTES[0]);
+    let (folder, selection) = env.folder(&TOME);
+    let plan = env.plan(&folder, selection);
+    let mut targets: Vec<(String, bool)> = TOME.iter().map(|g| target_of(&plan, g)).collect();
+    targets.sort();
+    assert_eq!(
+        targets,
+        [
+            ("Tome (USA) (Disc 1).zip".into(), false),
+            ("Tome (USA) (Disc 2).zip".into(), false)
+        ]
+    );
+    assert!(says_too_large(&plan, TOME[1]), "{:?}", plan.content.notes);
+    assert!(
+        plan.content
+            .notes
+            .iter()
+            .any(|n| n.contains("another disc of the same game")),
+        "{:?}",
+        plan.content.notes
+    );
+    let job = env.build(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    assert!(!env.dir().join("Tome (USA).m3u").exists());
+    assert!(env.check(&folder).drift.is_empty());
+}
+
+/// Builds Atlas's CHD into a new folder; then lowers the limit below Atlas's image and builds again with Orbit added,
+/// so that the folder's current build is of a plan that found Atlas over it, and kept its CHD.
+fn atlas_built_then_over_the_limit(env: &Env) -> (LibraryFolder, i64) {
+    let (folder, selection) = env.folder(&[DVD]);
+    assert_eq!(
+        env.build(&env.plan(&folder, selection)).state,
+        JobState::Succeeded
+    );
+    env.store.dvd_image_limit_seam(ATLAS_BYTES - 2048);
+    let more = env.select(&[DVD, CD]);
+    let plan = env.plan(&folder, more);
+    keeps_atlas(&plan);
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    (folder, more)
+}
+
+/// Whether `plan` keeps Atlas's CHD as it is, saying why it couldn't be made again.
+fn keeps_atlas(plan: &Plan) {
+    let item = plan.content.items.iter().find(|i| i.game == DVD).unwrap();
+    assert!(
+        item.kind == ItemKind::Unchanged && item.chd && item.target == "Atlas (USA).chd",
+        "{item:?}"
+    );
+    assert!(
+        plan.content.notes.iter().any(|n| {
+            n.starts_with("Atlas (USA) stays CHD")
+                && n.contains("couldn't be made again")
+                && n.contains("the largest a CHD is made of")
+        }),
+        "{:?}",
+        plan.content.notes
+    );
+    assert!(!says_too_large(plan, DVD), "{:?}", plan.content.notes);
+}
+
+/// A CHD built here of an image now over the limit stays: plans keep it, a check finds it as built, and a cleanup of
+/// the folder leaves it.
+#[test]
+fn a_chd_here_of_an_image_over_the_limit_stays_and_passes_checks_and_cleanup() {
+    let env = Env::new();
+    let (folder, selection) = atlas_built_then_over_the_limit(&env);
+    let plan = env.plan(&folder, selection);
+    keeps_atlas(&plan);
+    assert!(all_unchanged(&plan), "{:#?}", plan.content.items);
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    assert_eq!(
+        outcome(&check, "Atlas (USA).chd"),
+        (FileOutcome::Unchanged, false)
+    );
+    // A cleanup of something else there leaves the CHD as built, and the folder checks clean after it.
+    std::fs::write(env.dir().join("stray.txt"), b"not a game").unwrap();
+    let request = stage_select_api::build::PlanCleanup {
+        entries: [(
+            "stray.txt".to_owned(),
+            stage_select_api::build::CleanupAction::Acknowledge,
+        )]
+        .into_iter()
+        .collect(),
+        ..Default::default()
+    };
+    let cleanup = env.store.plan_cleanup(folder.id, &request).unwrap();
+    assert!(cleanup.approvable(), "{:?}", cleanup.content);
+    assert!(
+        !cleanup.content.items.iter().any(|i| i.game == DVD) && cleanup.content.removals.is_empty(),
+        "{:?}",
+        cleanup.content
+    );
+    let job = env.build(&cleanup);
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    assert!(env.dir().join("Atlas (USA).chd").is_file());
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    assert_eq!(
+        outcome(&check, "Atlas (USA).chd"),
+        (FileOutcome::Unchanged, false)
+    );
+    keeps_atlas(&env.plan(&folder, selection));
+}
+
+/// Once that CHD is lost, a plan lays Atlas out TorrentZip, and a check and a cleanup take the TorrentZip at its name as
+/// the plan does.
+#[test]
+fn a_lost_chd_of_an_image_over_the_limit_is_torrentzip_to_plan_check_and_cleanup_alike() {
+    let env = Env::new();
+    let (folder, selection) = atlas_built_then_over_the_limit(&env);
+    let other = second_folder(&env);
+    assert_eq!(
+        env.build(&env.plan(&other, env.select(&[DVD]))).state,
+        JobState::Succeeded
+    );
+    let chds = env.tmp.path().join("roots/play/chds");
+    std::fs::copy(
+        chds.join("Atlas (USA).zip"),
+        env.dir().join("Atlas (USA).zip"),
+    )
+    .unwrap();
+    std::fs::remove_file(env.dir().join("Atlas (USA).chd")).unwrap();
+    let plan = env.plan(&folder, selection);
+    assert!(says_too_large(&plan, DVD), "{:?}", plan.content.notes);
+    adopts_zips(&env, &folder, selection, &[DVD]);
+}
+
+/// A build approved under a higher limit, as before an upgrade, whose plan lays out a CHD of an image now over it,
+/// computes its plan again as it starts and stops there, writing nothing; a plan again keeps it TorrentZip.
+#[test]
+fn a_build_approved_before_the_limit_stops_as_its_plan_changed_and_reads_nothing() {
+    let env = Env::new();
+    let (folder, selection) = env.folder(&[DVD]);
+    let plan = env.plan(&folder, selection);
+    assert_eq!(target_of(&plan, DVD), ("Atlas (USA).chd".into(), true));
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.dvd_image_limit_seam(ATLAS_BYTES - 2048);
+    let read = Arc::new(AtomicUsize::new(0));
+    let r = read.clone();
+    env.store.hook_faults(Some(Arc::new(move |fault| {
+        if let stage_select_store::Fault::ChdSourceRead(..)
+        | stage_select_store::Fault::ChdMaking(..) = fault
+        {
+            r.fetch_add(1, Ordering::SeqCst);
+        }
+    })));
+    env.store.claim_job().unwrap().unwrap();
+    let job = env.store.run_build_job(job.id, None).unwrap();
+    env.store.hook_faults(None);
+    assert_eq!(read.load(Ordering::SeqCst), 0, "{job:?}");
+    assert_eq!(job.state, JobState::Failed, "{job:?}");
+    assert!(
+        job.error.as_deref().is_some_and(
+            |e| e.contains("the plan changed since you approved it; nothing was written")
+        ),
+        "{job:?}"
+    );
+    assert!(!env.dir().join("Atlas (USA).chd").exists());
+    let again = env.plan(&folder, selection);
+    assert_eq!(target_of(&again, DVD), ("Atlas (USA).zip".into(), false));
+    assert!(says_too_large(&again, DVD), "{:?}", again.content.notes);
+}
+
+/// Should a build reach a CHD of an image over the limit, as one the limit is lowered under while it runs, it fails
+/// that item, saying why, before reading anything for it.
+#[test]
+fn a_build_fails_a_chd_of_an_image_over_the_limit_before_reading_anything_for_it() {
+    use std::sync::{Mutex, mpsc};
+    let env = Env::new();
+    let (folder, selection) = env.folder(&[DVD, TOME[1]]);
+    let plan = env.plan(&folder, selection);
+    assert_eq!(target_of(&plan, TOME[1]).1, true);
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    let (reached, reached_rx) = mpsc::channel();
+    let (go, go_rx) = mpsc::channel::<()>();
+    let (reached, go_rx) = (Mutex::new(reached), Mutex::new(go_rx));
+    let read = Arc::new(AtomicUsize::new(0));
+    let r = read.clone();
+    let copied = std::sync::atomic::AtomicBool::new(false);
+    // Atlas's CHD is made first; as it is copied in, the limit is lowered under Tome's second image.
+    env.store
+        .hook_faults(Some(Arc::new(move |fault| match fault {
+            stage_select_store::Fault::ChdSourceRead(..) => {
+                r.fetch_add(1, Ordering::SeqCst);
+            }
+            stage_select_store::Fault::ChdCopied(..) if !copied.swap(true, Ordering::SeqCst) => {
+                reached.lock().unwrap().send(()).unwrap();
+                go_rx.lock().unwrap().recv().unwrap();
+            }
+            _ => {}
+        })));
+    let ended = std::thread::scope(|scope| {
+        let running = scope.spawn(|| env.store.run_build_job(job.id, None));
+        reached_rx
+            .recv_timeout(Duration::from_secs(120))
+            .expect("Atlas's CHD was copied");
+        env.store.dvd_image_limit_seam(TOME_BYTES[1] - 2048);
+        go.send(()).unwrap();
+        running.join().unwrap().unwrap()
+    });
+    env.store.hook_faults(None);
+    assert_eq!(
+        read.load(Ordering::SeqCst),
+        1,
+        "Atlas's image alone was read"
+    );
+    let items = env.items(&ended);
+    let tome = items.iter().find(|i| i.game == TOME[1]).unwrap();
+    assert!(
+        tome.state == ItemState::Failed
+            && tome
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("the largest a CHD is made of")),
+        "{tome:?}"
+    );
+    assert!(env.dir().join("Atlas (USA).chd").is_file());
+    assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
+}

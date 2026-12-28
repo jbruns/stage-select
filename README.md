@@ -2694,18 +2694,20 @@ Reading a CHD, a disk's or the tracks of one placed or made, in an audit, an ing
 cleanup, is a reader's work, and holds a few MiB however large the CHD.
 
 Making a CHD, as a build does, holds about 2.5 MiB for each hash worker compressing it, and at most 115 bytes for
-each hunk of the disc: about 5 MiB for an 80-minute CD, but up to 126 MiB for a single-layer DVD's 4.7 GB and 229 MiB
-for a dual-layer one's 8.5 GB. A build makes one CHD at a time. A CHD of over 262,144 hunks, a DVD image over 1 GiB,
+each hunk of the disc: about 5 MiB for an 80-minute CD, but up to 126 MiB for a single-layer DVD's 4.7 GB. No CHD is
+made of a DVD image over 9 GiB: your plan keeps it TorrentZip and says why, and a CHD of it already in your folder
+stays. Making one of a 9 GiB image holds 199 MiB, measured, and so does a dual-layer DVD's 8.5 GB. A build makes one
+CHD at a time. A CHD of over 262,144 hunks, a DVD image over 1 GiB,
 is a large one: across every build, at most `large_chds` of them are made at once, 1 unless you set more, and the rest
-wait their turn without holding a hash worker. Each one you add may hold up to 229 MiB more, and compresses on the
+wait their turn without holding a hash worker. Each one you add may hold up to 199 MiB more, and compresses on the
 same hash workers, so it adds no threads but competes with audits and other builds for them. A CD, a GD-ROM or a DVD
 image of 1 GiB or less never waits. Size the service's memory limit at about:
 
 > 2 × the peak you measure without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB, at
 > least 32 MiB) + `hashers` in force × 2.5 MiB + for each build that may run at once, 1.5 MiB + 115 bytes × the hunks
-> of its largest disc up to 262,144 (at most about 30 MiB) + `large_chds` × 229 MiB
+> of its largest disc up to 262,144 (at most about 30 MiB) + `large_chds` × 199 MiB
 
-With the defaults, 2 workers and 128 MiB, 7z adds about 304 MiB. Making CHDs adds up to about 261 MiB more with one
+With the defaults, 2 workers and 128 MiB, 7z adds about 304 MiB. Making CHDs adds up to about 231 MiB more with one
 build at a time and the default `large_chds` of 1, and 2.5 MiB for each hash worker. If you unpack many 7z archives, or
 ones made with large dictionaries, raise both settings and the memory limit with them. A change to `archive_workers`
 takes effect at the next archive read, and one to `large_chds` at the next large CHD begun, a waiting one included,

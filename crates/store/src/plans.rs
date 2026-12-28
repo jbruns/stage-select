@@ -3982,7 +3982,8 @@ impl Store {
     }
 
     /// The selected games the storage policy stores as CHD that stay TorrentZip, as the maker refuses their cue
-    /// sheets, with why; and a note for each whose cue sheet no file gives now. Each selected disc's cue sheet is
+    /// sheets or, for a DVD, its image is larger than a CHD is made of, with why; and a note for each whose cue sheet no
+    /// file gives now. Each selected disc's cue sheet is
     /// judged from a file the Audit found holding it ([`Store::judge_cue`]), and only those: a disc the folder doesn't
     /// select has no say in its layout. What is recorded only saves reading or judging a sheet again. One that no file
     /// holds leaves its game
@@ -4019,6 +4020,12 @@ impl Store {
             }
             let roms = roms_of(dat, title);
             if crate::cue_verdicts::cue_of(&roms).is_none() {
+                // A DVD, judged by the DAT's size of its image alone (#565).
+                if let Err(why) =
+                    stage_select_engine::chd::image_refusal(&roms, self.dvd_image_limit())
+                {
+                    refused.insert(title.to_owned(), why);
+                }
                 continue;
             }
             match self.judge_cue(inputs, dat, title, &roms, &mut judged)? {

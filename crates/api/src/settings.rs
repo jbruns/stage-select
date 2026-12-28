@@ -81,8 +81,9 @@ pub const DEFAULT_LARGE_CHDS: u64 = 1;
 /// A CHD of more hunks than this is a large one (`docs/memory.md`): only a DVD of more than 1 GiB, whose index of
 /// hunks outgrows every other cost of making it. A CD, a GD-ROM or a smaller DVD never waits for a turn.
 pub const LARGE_CHD_HUNKS: u64 = 262_144;
-/// The most making one large CHD holds, in MiB: a dual-layer DVD's (`docs/memory.md`).
-pub const LARGE_CHD_MIB: u64 = 229;
+/// The most making one large CHD holds, in MiB: measured for the largest DVD image a CHD is made of, 9 GiB, whose peak
+/// a dual-layer DVD's matches (`docs/memory.md`, #565). The chd crate's `memory` test measures it with `--ignored`.
+pub const LARGE_CHD_MIB: u64 = 199;
 
 /// Where a Ceiling's value comes from: the first of these that has one (ADR 0022).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

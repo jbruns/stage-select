@@ -17,7 +17,7 @@ use crate::Result;
 
 /// The maker's revision: raised whenever what it makes, or refuses, changes, or how a verdict is keyed, so that no
 /// verdict an earlier one recorded is read.
-const MAKER_REVISION: u32 = 3;
+const MAKER_REVISION: u32 = 4;
 
 /// The key of the verdict on the cue sheet whose bytes hash to `cue_sha256`, of the disc whose ROMs are `roms`: the
 /// maker's revision, that SHA-256, and the name and size of each of the disc's other files, which the sheet names.

@@ -17,5 +17,7 @@ crc32fast.workspace = true
 sha1.workspace = true
 
 [dev-dependencies]
+# For the figure the memory test measures against: `LARGE_CHD_MIB`.
+stage-select-api.workspace = true
 stage-select-test-fixtures.workspace = true
 tempfile.workspace = true

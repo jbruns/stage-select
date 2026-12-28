@@ -31,6 +31,39 @@ pub const DVD_SECTOR_BYTES: u64 = 2048;
 /// The bytes of each hunk of a DVD, as chdman makes one: two sectors.
 pub const DVD_HUNK_BYTES: u32 = 4096;
 
+/// The largest DVD image a CHD is made of (#565): 9 GiB, above a dual-layer DVD's 8.54 GB. What making a CHD holds
+/// grows with its hunks, and `docs/memory.md` states it for one this size, the most any CHD made here holds: no CHD is
+/// made of more hunks than an image this size has ([`MOST_HUNKS`]), whatever the disc.
+pub const DVD_IMAGE_LIMIT: u64 = 9 << 30;
+
+/// The most hunks a CHD made here holds: those of a DVD image of [`DVD_IMAGE_LIMIT`], 2,359,296.
+pub const MOST_HUNKS: u64 = DVD_IMAGE_LIMIT / DVD_HUNK_BYTES as u64;
+
+/// `bytes` in GiB, as a reader is told an image's size against a limit: whole, or else rounded up to the hundredth, so
+/// that a size over a limit never reads as the limit; under 1 GiB, in bytes.
+fn gib(bytes: u64) -> String {
+    const GIB: u64 = 1 << 30;
+    match bytes.is_multiple_of(GIB) {
+        _ if bytes < GIB => format!("{bytes} bytes"),
+        true => format!("{} GiB", bytes / GIB),
+        false => {
+            let hundredths = (u128::from(bytes) * 100).div_ceil(u128::from(GIB));
+            format!("{}.{:02} GiB", hundredths / 100, hundredths % 100)
+        }
+    }
+}
+
+/// Why no CHD is made of a DVD image of `bytes`, larger than `limit`: as [`Disc::dvd`] says it of one over
+/// [`DVD_IMAGE_LIMIT`], or a caller of one over a smaller limit it sets.
+pub fn image_too_large(bytes: u64, limit: u64) -> String {
+    format!(
+        "its image is {}, larger than {}, the largest a CHD is made of, so that making one stays within the memory \
+         stated for a large CHD",
+        gib(bytes),
+        gib(limit)
+    )
+}
+
 /// The bytes of a frame's subcode, which a CHD made here holds as zeros: no cue sheet with subchannel data is made.
 const SUBCODE_BYTES: u32 = 96;
 
@@ -44,14 +77,34 @@ pub enum Disc {
 }
 
 impl Disc {
-    /// A DVD of an image of `bytes`, which must be whole 2,048-byte sectors, as chdman's `createdvd` refuses any other.
+    /// A DVD of an image of `bytes`, which must be whole 2,048-byte sectors, as chdman's `createdvd` refuses any other,
+    /// and no larger than [`DVD_IMAGE_LIMIT`].
     pub fn dvd(bytes: u64) -> Result<Disc, String> {
         if bytes == 0 || !bytes.is_multiple_of(DVD_SECTOR_BYTES) {
             return Err(format!(
                 "its image of {bytes} bytes isn't whole {DVD_SECTOR_BYTES}-byte sectors, which a DVD's CHD holds"
             ));
         }
-        Ok(Disc::Dvd { bytes })
+        let disc = Disc::Dvd { bytes };
+        disc.within_limit()?;
+        Ok(disc)
+    }
+
+    /// Why no CHD is made of it, if none is: it has more hunks than [`MOST_HUNKS`], those of a DVD image of
+    /// [`DVD_IMAGE_LIMIT`], so making it would hold more than `docs/memory.md` states a CHD made here holds.
+    pub fn within_limit(&self) -> Result<(), String> {
+        match self {
+            Disc::Dvd { bytes } if *bytes > DVD_IMAGE_LIMIT => {
+                Err(image_too_large(*bytes, DVD_IMAGE_LIMIT))
+            }
+            _ if self.hunks() > MOST_HUNKS => Err(format!(
+                "its CHD would hold {} hunks, more than the {MOST_HUNKS} of a {} DVD image, the largest a CHD is \
+                 made of, so that making one stays within the memory stated for a large CHD",
+                self.hunks(),
+                gib(DVD_IMAGE_LIMIT)
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// The metadata its CHD holds, each entry checksummed into its SHA-1: a CD's track list, as chdman writes it, each
@@ -793,6 +846,8 @@ pub enum Failure {
     Writer(String),
     /// It was stopped before it was done.
     Cancelled,
+    /// No CHD is made of the disc ([`Disc::within_limit`]): why.
+    Refused(String),
 }
 
 impl Failure {
@@ -802,6 +857,7 @@ impl Failure {
             Failure::Io(e) => format!("its CHD couldn't be written: {e}"),
             Failure::Writer(e) => format!("its CHD couldn't be made: {e}"),
             Failure::Cancelled => "its CHD was stopped before it was made".into(),
+            Failure::Refused(why) => why.clone(),
         }
     }
 }
@@ -957,7 +1013,8 @@ pub struct Made {
 /// every hunk in order, compressed on `threads` threads with chdman's codecs for its kind, then its map, SHA-1s and
 /// header. This thread reads each hunk's bytes, asking `cancelled` before each, and `read` is told each hunk's bytes
 /// once read, a whole hunk even where the last holds less of the disc. Each thread holds its codecs and one hunk at a time, and there are twice as many hunks in hand as
-/// threads at most. On a failure what `out` holds is no CHD: its header is written last.
+/// threads at most. On a failure what `out` holds is no CHD: its header is written last. A disc of more hunks than
+/// [`MOST_HUNKS`] is refused before anything is held for it or written.
 pub fn make<W: Write + Seek + Send>(
     disc: &Disc,
     input: &mut Input<'_>,
@@ -966,6 +1023,7 @@ pub fn make<W: Write + Seek + Send>(
     cancelled: &dyn Fn() -> bool,
     read: &mut dyn FnMut(u64),
 ) -> Result<Made, Failure> {
+    disc.within_limit().map_err(Failure::Refused)?;
     let logical_bytes = disc.logical_bytes();
     let hunk_bytes = disc.hunk_bytes() as usize;
     let hunks = disc.hunks();
@@ -1316,6 +1374,73 @@ mod tests {
         assert!(Disc::dvd(2049).is_err());
         assert!(Disc::dvd(0).is_err());
         assert_eq!(Disc::Dvd { bytes: 14_336 }.hunks(), 4);
+    }
+
+    #[test]
+    fn a_dvd_image_of_up_to_9_gib_is_made_and_a_larger_one_is_refused() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(Disc::dvd(9 * GIB), Ok(Disc::Dvd { bytes: 9 * GIB }));
+        assert_eq!(Disc::dvd(9 * GIB).unwrap().hunks(), 2_359_296);
+        let why = Disc::dvd(9 * GIB + 2048).unwrap_err();
+        assert!(why.contains("9.01 GiB, larger than 9 GiB"), "{why}");
+        let why = Disc::dvd(25_025_314_816).unwrap_err();
+        assert!(why.contains("23.31 GiB, larger than 9 GiB"), "{why}");
+    }
+
+    /// Makes `disc` into a buffer, its input failing the test if it is read, and stopping at the first hunk.
+    fn made_until_read(disc: &Disc) -> (Result<Made, Failure>, Vec<u8>) {
+        let mut out = io::Cursor::new(Vec::new());
+        let asked = std::cell::Cell::new(0);
+        let made = make(
+            disc,
+            &mut |_, _, _| panic!("nothing is read"),
+            &mut out,
+            NonZeroUsize::MIN,
+            &|| {
+                asked.set(asked.get() + 1);
+                true
+            },
+            &mut |_| {},
+        );
+        (made, out.into_inner())
+    }
+
+    #[test]
+    fn the_maker_refuses_a_disc_over_the_limit_before_it_writes_anything() {
+        let over = Disc::Dvd {
+            bytes: (9 << 30) + 2048,
+        };
+        let (made, out) = made_until_read(&over);
+        match made {
+            Err(Failure::Refused(why)) => assert!(why.contains("larger than 9 GiB"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(out.is_empty(), "{} bytes written", out.len());
+
+        // A CD's hunks count alike: one of more hunks than a 9 GiB image's is refused too.
+        let frames = (2_359_296 + 1) * u64::from(CD_FRAMES_PER_HUNK);
+        let sheet = parse(
+            "FILE a.bin BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n",
+            &[("a.bin", frames * 2352)],
+        )
+        .unwrap();
+        let (made, out) = made_until_read(&Disc::Cd(sheet));
+        match made {
+            Err(Failure::Refused(why)) => {
+                assert!(
+                    why.contains("more than the 2359296 of a 9 GiB DVD image"),
+                    "{why}"
+                )
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn the_maker_begins_a_dvd_image_at_the_limit() {
+        let (made, _) = made_until_read(&Disc::dvd(9 << 30).unwrap());
+        assert!(matches!(made, Err(Failure::Cancelled)), "{made:?}");
     }
 
     #[test]

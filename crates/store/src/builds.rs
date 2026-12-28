@@ -261,6 +261,11 @@ fn stage_chd(
         .map(|r| (r.name.as_str(), r.size))
         .collect();
     let kind = chd_of(&item.game, &sized).map_err(|why| Failure::Item(why.into()))?;
+    // A plan lays out no CHD of an image larger than one is made of; one made before that limit is refused here, as
+    // its plan would now refuse it, before anything is read for it.
+    if kind == ChdKind::Dvd {
+        chd::image_refusal(&item.roms, work.store.dvd_image_limit()).map_err(Failure::Item)?;
+    }
     let cancelled = work.cancelled;
     let stop = |s: chd::Stop| match s {
         chd::Stop::Cancelled => Failure::Cancelled,
