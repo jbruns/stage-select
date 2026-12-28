@@ -793,8 +793,10 @@ pub fn verify(
 /// As [`verify`], for a CHD a build did not make, such as one you laid out yourself: it is adopted only as the CHD the
 /// maker writes of the DAT's files, a CD's from its cue sheet `cue` or a DVD's image, in everything the maker determines
 /// of it: its logical size, its metadata, and its data, each track the DAT's bytes and every other byte zero. Its
-/// compression and hunk size may be other, which change neither. A CD whose cue sheet the maker refuses, or a DVD
-/// image larger than it makes a CHD of, has no CHD a build makes, so none is adopted for it. A Build makes its CHD from the DAT's files, so it is the maker's by
+/// compression and hunk size may be other, which change neither. A CD whose cue sheet the maker refuses has no CHD a
+/// build makes, so none is adopted for it. A DVD's is adopted whatever its image's size, even one larger than a build
+/// makes a CHD of (#565): its logical size, metadata and data are the DAT's image's all the same, and reading it holds
+/// what an Audit's read holds, a few MiB whatever its hunks. A Build makes its CHD from the DAT's files, so it is the maker's by
 /// construction; a CHD you made is not.
 pub fn verify_adopted(
     file: &File,
@@ -813,11 +815,9 @@ pub fn verify_adopted(
                     "a build can't make a CHD of the DAT's cue sheet, so none is adopted for it: {why}"
                 ))
             })?,
-        _ => stage_select_chd::make::Disc::dvd(bins.iter().map(|r| r.size).sum()).map_err(|why| {
-            Stop::Failed(format!(
-                "a build can't make a CHD of the DAT's image, so none is adopted for it: {why}"
-            ))
-        })?,
+        // Whatever the image's size: the limit bounds making a CHD, not what one holds (#565).
+        _ => stage_select_chd::make::Disc::dvd_of_any_size(bins.iter().map(|r| r.size).sum())
+            .map_err(Stop::Failed)?,
     };
     take_tracks(
         file,

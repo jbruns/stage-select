@@ -94,16 +94,23 @@ pub enum Disc {
 
 impl Disc {
     /// A DVD of an image of `bytes`, which must be whole 2,048-byte sectors, as chdman's `createdvd` refuses any other,
-    /// and no larger than [`DVD_IMAGE_LIMIT`].
+    /// and no larger than [`DVD_IMAGE_LIMIT`]: one a CHD is made of.
     pub fn dvd(bytes: u64) -> Result<Disc, String> {
+        let disc = Disc::dvd_of_any_size(bytes)?;
+        disc.within_limit()?;
+        Ok(disc)
+    }
+
+    /// A DVD of an image of `bytes`, whole 2,048-byte sectors, whatever its size: what a CHD of it holds, its logical
+    /// size and metadata, which a CHD found is checked against (#565). The limit bounds what making one holds, not what
+    /// is known of the result; [`make`] makes none of an image over [`DVD_IMAGE_LIMIT`].
+    pub fn dvd_of_any_size(bytes: u64) -> Result<Disc, String> {
         if bytes == 0 || !bytes.is_multiple_of(DVD_SECTOR_BYTES) {
             return Err(format!(
                 "its image of {bytes} bytes isn't whole {DVD_SECTOR_BYTES}-byte sectors, which a DVD's CHD holds"
             ));
         }
-        let disc = Disc::Dvd { bytes };
-        disc.within_limit()?;
-        Ok(disc)
+        Ok(Disc::Dvd { bytes })
     }
 
     /// Why no CHD is made of it, if none is: it has more hunks than [`MOST_HUNKS`], those of a DVD image of
@@ -1401,6 +1408,11 @@ mod tests {
         assert!(why.contains("9.01 GiB, larger than 9 GiB"), "{why}");
         let why = Disc::dvd(25_025_314_816).unwrap_err();
         assert!(why.contains("23.31 GiB, larger than 9 GiB"), "{why}");
+        // What a CHD of it holds is known all the same.
+        let large = Disc::dvd_of_any_size(25_025_314_816).unwrap();
+        assert_eq!(large.logical_bytes(), 25_025_314_816);
+        assert!(large.within_limit().is_err());
+        assert!(Disc::dvd_of_any_size(2049).is_err());
     }
 
     /// Makes `disc` into a buffer, its input failing the test if it is read, and stopping at the first hunk.

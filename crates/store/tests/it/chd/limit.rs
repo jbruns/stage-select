@@ -319,3 +319,142 @@ fn a_build_fails_a_chd_of_an_image_over_the_limit_before_reading_anything_for_it
     assert!(env.dir().join("Atlas (USA).chd").is_file());
     assert!(env.chd_scratch().is_empty(), "{:?}", env.chd_scratch());
 }
+
+/// Builds Orbit into a new folder, and the CHD of `game` into another, copied into the first as Atlas's CHD, as you
+/// would lay out a CHD you made yourself; then lowers the limit below Atlas's image. Returns the folder and a selection
+/// of Atlas and Orbit.
+fn laid_out_yourself_over_the_limit(env: &Env, game: &str) -> (LibraryFolder, i64) {
+    let (folder, selection) = env.folder(&[CD]);
+    assert_eq!(
+        env.build(&env.plan(&folder, selection)).state,
+        JobState::Succeeded
+    );
+    let other = second_folder(env);
+    assert_eq!(
+        env.build(&env.plan(&other, env.select(&[game]))).state,
+        JobState::Succeeded
+    );
+    let chds = env.tmp.path().join("roots/play/chds");
+    std::fs::copy(
+        chds.join(format!("{game}.chd")),
+        env.dir().join("Atlas (USA).chd"),
+    )
+    .unwrap();
+    env.store.dvd_image_limit_seam(ATLAS_BYTES - 2048);
+    (folder, env.select(&[DVD, CD]))
+}
+
+/// Whether `plan` leaves Atlas's CHD, which no build made, where it is, writing no TorrentZip beside it, and says to
+/// adopt it or set it aside.
+fn leaves_atlas_for_you(plan: &Plan) {
+    let item = plan.content.items.iter().find(|i| i.game == DVD).unwrap();
+    assert!(
+        item.kind == ItemKind::Conflict
+            && item.chd
+            && item.target == "Atlas (USA).chd"
+            && item
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("adopt it in a cleanup")),
+        "{item:?}"
+    );
+    assert!(
+        !plan
+            .content
+            .items
+            .iter()
+            .any(|i| i.target == "Atlas (USA).zip"),
+        "{:?}",
+        plan.content.items
+    );
+    assert!(!says_too_large(plan, DVD), "{:?}", plan.content.notes);
+}
+
+/// Runs a cleanup of `folder` doing `action` to Atlas's CHD; returns its job.
+fn clean_up_atlas(
+    env: &Env,
+    folder: &LibraryFolder,
+    action: stage_select_api::build::CleanupAction,
+) -> stage_select_api::Job {
+    let request = stage_select_api::build::PlanCleanup {
+        entries: [("Atlas (USA).chd".to_owned(), action)]
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    };
+    let cleanup = env.store.plan_cleanup(folder.id, &request).unwrap();
+    assert!(cleanup.approvable(), "{:?}", cleanup.content);
+    env.build(&cleanup)
+}
+
+/// A CHD of an image over the limit that you laid out yourself, with the image in the source set, stays: a plan leaves
+/// it and writes no TorrentZip; a check offers it as the selected game's; a cleanup adopts it once its extraction gives
+/// back the DAT's image; and plans after keep it as built.
+#[test]
+fn a_chd_you_laid_out_of_an_image_over_the_limit_stays_and_is_adopted_once_it_matches() {
+    let env = Env::new();
+    let (folder, selection) = laid_out_yourself_over_the_limit(&env, DVD);
+    let plan = env.plan(&folder, selection);
+    leaves_atlas_for_you(&plan);
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    assert!(!env.dir().join("Atlas (USA).zip").exists());
+    let check = env.check(&folder);
+    let drift = check.drift.iter().find(|d| d.name == "Atlas (USA).chd");
+    assert!(
+        drift.is_some_and(|d| d.kind == stage_select_api::build::DriftKind::Selected),
+        "{:?}",
+        check.drift
+    );
+    leaves_atlas_for_you(&env.plan(&folder, selection));
+
+    let job = clean_up_atlas(&env, &folder, stage_select_api::build::CleanupAction::Adopt);
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    for _ in 0..2 {
+        let plan = env.plan(&folder, selection);
+        keeps_atlas(&plan);
+        assert!(all_unchanged(&plan), "{:#?}", plan.content.items);
+    }
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    assert_eq!(
+        outcome(&check, "Atlas (USA).chd"),
+        (FileOutcome::Unchanged, false)
+    );
+    assert!(!env.dir().join("Atlas (USA).zip").exists());
+}
+
+/// One that doesn't give back the DAT's image isn't adopted, and stays as it is; once you set it aside, the plan builds
+/// Atlas as TorrentZip, saying why.
+#[test]
+fn a_chd_you_laid_out_of_an_image_over_the_limit_that_doesnt_match_is_replaced_by_torrentzip() {
+    let env = Env::new();
+    let (folder, selection) = laid_out_yourself_over_the_limit(&env, CD);
+    let plan = env.plan(&folder, selection);
+    leaves_atlas_for_you(&plan);
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+
+    let job = clean_up_atlas(&env, &folder, stage_select_api::build::CleanupAction::Adopt);
+    let items = env.items(&job);
+    assert!(
+        items.iter().any(|i| i.state == ItemState::Failed),
+        "{job:?} {items:#?}"
+    );
+    assert!(env.dir().join("Atlas (USA).chd").is_file());
+    leaves_atlas_for_you(&env.plan(&folder, selection));
+
+    let job = clean_up_atlas(
+        &env,
+        &folder,
+        stage_select_api::build::CleanupAction::KeepAside,
+    );
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    assert!(!env.dir().join("Atlas (USA).chd").exists());
+    let plan = env.plan(&folder, selection);
+    assert_eq!(target_of(&plan, DVD), ("Atlas (USA).zip".into(), false));
+    assert!(says_too_large(&plan, DVD), "{:?}", plan.content.notes);
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    assert!(env.dir().join("Atlas (USA).zip").is_file());
+    let check = env.check(&folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    assert!(all_unchanged(&env.plan(&folder, selection)));
+}

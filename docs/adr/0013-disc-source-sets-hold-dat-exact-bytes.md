@@ -106,5 +106,11 @@ the image: no `--chdman`, no `STAGE_SELECT_CHDMAN`, no CHD time limits, no place
 The maker refuses a DVD image over 9 GiB (`DVD_IMAGE_LIMIT`), and any disc of more hunks than such an image's, before
 it holds anything for it. A plan keeps such an image TorrentZip, saying why, by the path a disc whose cue sheet the
 maker refuses takes: its whole release stays TorrentZip, and a CHD of it a Build made, still in place and as built,
-stays. The memory a large CHD is counted at is then the peak measured making one of 9 GiB, 199 MiB, which a
+stays. Unlike a refused cue sheet's, a CHD of such an image that no Build made stays too: the DAT's image fixes what
+its CHD holds, its logical size, metadata and data, whatever its size, so while a file no Build recorded sits at its
+CHD target, and no other file of the game is recorded in the folder, the plan, the check and a cleanup lay it out as
+CHD; a plan leaves the file as it is and writes no TorrentZip, and a cleanup adopts it on the proof any DVD's CHD
+takes. One that doesn't give back the DAT's image isn't adopted; once it is set aside, the image is built as
+TorrentZip. The limit bounds making a CHD, not reading one: adopting it reads it as an Audit does, a few MiB however
+many its hunks. The memory a large CHD is counted at is then the peak measured making one of 9 GiB, 199 MiB, which a
 dual-layer DVD's matches, in place of the 229 MiB that 115 bytes a hunk gives a dual-layer DVD.
