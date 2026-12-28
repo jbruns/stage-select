@@ -2480,7 +2480,7 @@ fn plan_items(
     }
     whole_releases(&mut items, &nothing.held);
     conversions(inputs, files, scan, &mut items);
-    set_aside_found(&standing.set_aside, files, scan, &mut items);
+    set_aside_found(&standing.set_aside, (files, scan), &mut items, notes);
     if placed_conversions(inputs, &mut items, notes) {
         whole_releases(&mut items, &nothing.held);
     }
@@ -3282,12 +3282,13 @@ fn conversions(
 
 /// Each of `set_aside`, a DVD over the limit whose CHD no build made you chose to set aside, with that CHD's name: the
 /// CHD goes on the first file of its game the plan writes, its TorrentZip, as a Conversion's original does, to be read
-/// before that is written and set aside once it is in place; never deleted, as you chose to set it aside (#565).
+/// before that is written and set aside once it is in place; never deleted, as you chose to set it aside (#565). A game
+/// the plan writes no file of, as you chose to adopt its TorrentZip, sets nothing aside: a note says so.
 fn set_aside_found(
     set_aside: &[(String, String)],
-    files: Option<&Files>,
-    scan: Option<&Scan>,
+    (files, scan): (Option<&Files>, Option<&Scan>),
     items: &mut [PlanItem],
+    notes: &mut Vec<String>,
 ) {
     for (game, target) in set_aside {
         let Some(found) = files
@@ -3304,6 +3305,11 @@ fn set_aside_found(
         }) {
             item.converts
                 .push(keep_of(KeepReason::Conflict, found, scan, None));
+        } else {
+            notes.push(format!(
+                "{target} stays where it is, though you chose to set it aside: this plan writes no file of {game} to \
+                 set it aside after. A check then shows it, for a cleanup to set aside"
+            ));
         }
     }
 }

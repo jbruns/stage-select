@@ -468,9 +468,19 @@ fn a_chd_you_laid_out_of_an_image_over_the_limit_that_doesnt_match_is_replaced_b
 
 /// Plans `folder` for `selection`, choosing to set aside the CHD at Atlas's name.
 fn setting_atlas_aside(env: &Env, folder: &LibraryFolder, selection: i64) -> Plan {
+    setting_atlas_aside_adopting(env, folder, selection, vec![])
+}
+
+/// Plans `folder` for `selection`, choosing to set aside the CHD at Atlas's name and to adopt `adopt`.
+fn setting_atlas_aside_adopting(
+    env: &Env,
+    folder: &LibraryFolder,
+    selection: i64,
+    adopt: Vec<String>,
+) -> Plan {
     let choices = stage_select_api::build::PlanChoices {
         resolved_only: false,
-        adopt: vec![],
+        adopt,
         keep_aside: vec!["Atlas (USA).chd".into()],
         remove_all: false,
         remove: vec![],
@@ -541,4 +551,119 @@ fn a_chd_you_acknowledged_of_an_image_over_the_limit_is_set_aside_by_a_plan_choo
     env.set_format(Some(StorageFormat::Chd), true);
     leaves_atlas_for_you(&env.plan(&folder, selection));
     sets_atlas_aside(&env, &folder, selection);
+}
+
+/// Asserts that Atlas's CHD, which you chose to set aside and the build didn't, shows in a check of `folder` once more,
+/// and that a cleanup sets it aside, after which the folder checks clean and a plan changes nothing.
+fn left_for_a_cleanup(env: &Env, folder: &LibraryFolder, selection: i64) {
+    assert!(env.dir().join("Atlas (USA).chd").is_file());
+    let check = env.check(folder);
+    assert!(
+        check.drift.iter().any(|d| d.name == "Atlas (USA).chd"),
+        "{:?}",
+        check.drift
+    );
+    let job = clean_up_atlas(
+        env,
+        folder,
+        stage_select_api::build::CleanupAction::KeepAside,
+    );
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    assert!(!env.dir().join("Atlas (USA).chd").exists());
+    let check = env.check(folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    assert!(all_unchanged(&env.plan(folder, selection)));
+}
+
+/// Lays out the CHD at Atlas's name as [`laid_out_yourself_over_the_limit`] does, from Orbit's, and acknowledges it
+/// while Atlas isn't selected; returns the folder and a selection of Atlas and Orbit.
+fn acknowledged_over_the_limit(env: &Env) -> (LibraryFolder, i64) {
+    let (folder, selection) = laid_out_yourself_over_the_limit(env, CD);
+    let job = clean_up_atlas(
+        env,
+        &folder,
+        stage_select_api::build::CleanupAction::Acknowledge,
+    );
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    (folder, selection)
+}
+
+/// A build that stops once Atlas's TorrentZip is in place, before it sets aside the CHD you acknowledged and chose to
+/// set aside, leaves that CHD for a check to show and a cleanup to set aside.
+#[test]
+fn a_build_stopped_before_it_sets_aside_a_chd_you_acknowledged_leaves_it_for_a_cleanup() {
+    let env = Env::new();
+    let (folder, selection) = acknowledged_over_the_limit(&env);
+    let plan = setting_atlas_aside(&env, &folder, selection);
+    assert_eq!(target_of(&plan, DVD), ("Atlas (USA).zip".into(), false));
+    let job = env
+        .store
+        .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
+        .unwrap();
+    env.store.claim_job().unwrap().unwrap();
+    env.store.hook_faults(Some(Arc::new(|fault| {
+        if let stage_select_store::Fault::AfterPublish(_) = fault {
+            panic!("killed at {fault:?}");
+        }
+    })));
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        env.store.run_build_job(job.id, None)
+    }));
+    env.store.hook_faults(None);
+    assert!(ran.is_err(), "{ran:?}");
+
+    // Reopening the store sets the limit back to 9 GiB.
+    let env = env.restart();
+    env.store.dvd_image_limit_seam(ATLAS_BYTES - 2048);
+    let built = env.store.built_files(folder.id).unwrap();
+    assert!(
+        built.iter().any(|b| b.target == "Atlas (USA).zip"),
+        "{built:?}"
+    );
+    left_for_a_cleanup(&env, &folder, selection);
+}
+
+/// Choosing to set aside the CHD you acknowledged, and to adopt the TorrentZip of Atlas you laid out beside it, adopts
+/// the TorrentZip and says the CHD stays; a check then shows the CHD, for a cleanup to set aside.
+#[test]
+fn a_chd_you_chose_to_set_aside_as_you_adopt_atlass_torrentzip_is_left_for_a_cleanup() {
+    let env = Env::new();
+    let (folder, selection) = acknowledged_over_the_limit(&env);
+    let zips = env
+        .store
+        .add_library_folder(&AddLibraryFolder {
+            root: "play".into(),
+            path: Some("zips".into()),
+            template: None,
+            source_set: SET.into(),
+            profile: PROFILE.into(),
+        })
+        .unwrap();
+    let plan = env.plan(&zips, env.select(&[DVD]));
+    assert_eq!(target_of(&plan, DVD), ("Atlas (USA).zip".into(), false));
+    assert_eq!(env.build(&plan).state, JobState::Succeeded);
+    std::fs::copy(
+        env.tmp.path().join("roots/play/zips/Atlas (USA).zip"),
+        env.dir().join("Atlas (USA).zip"),
+    )
+    .unwrap();
+
+    let plan =
+        setting_atlas_aside_adopting(&env, &folder, selection, vec!["Atlas (USA).zip".into()]);
+    let zip = (plan.content.items.iter())
+        .find(|i| i.target == "Atlas (USA).zip")
+        .unwrap();
+    assert!(
+        zip.kind == ItemKind::Adopt && zip.converts.is_empty(),
+        "{zip:?}"
+    );
+    assert!(
+        plan.content.notes.iter().any(|n| n
+            .starts_with("Atlas (USA).chd stays where it is, though you chose to set it aside")),
+        "{:?}",
+        plan.content.notes
+    );
+    let job = env.build(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    left_for_a_cleanup(&env, &folder, selection);
 }

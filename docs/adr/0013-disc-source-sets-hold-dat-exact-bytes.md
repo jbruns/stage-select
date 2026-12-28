@@ -114,6 +114,8 @@ takes. One that doesn't give back the DAT's image isn't adopted; once it is set 
 itself, the image is built as TorrentZip. A plan that sets it aside reads it before it writes the TorrentZip and sets it
 aside once that is written, as a Conversion does its original, and never deletes it, whatever the policy says of
 originals: it sets aside a file even one the Operator acknowledged as drift before the game was selected, which a
-check no longer shows. The limit bounds making a CHD, not reading one: adopting it reads it as an Audit does, a few MiB however
+check no longer shows. A Build of a plan that chooses to set a file aside withdraws the Operator's acknowledgement of
+it as it begins, so that should it not set the file aside, as when it stops before it gets there or adopts the game's
+TorrentZip instead, which its plan notes, a check shows the file again, for a cleanup to set aside or adopt. The limit bounds making a CHD, not reading one: adopting it reads it as an Audit does, a few MiB however
 many its hunks. The memory a large CHD is counted at is then the peak measured making one of 9 GiB, 199 MiB, which a
 dual-layer DVD's matches, in place of the 229 MiB that 115 bytes a hunk gives a dual-layer DVD.

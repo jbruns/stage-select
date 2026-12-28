@@ -2681,6 +2681,15 @@ impl Store {
                     params![id, seq, r.release, r.games.join(", ")],
                 )?;
             }
+            // A file the Operator chose to set aside is no longer one they acknowledged: should the Build not set it
+            // aside, as when it stops before it gets there or adopts another file for its game instead, a check finds
+            // it as drift again, for a cleanup to set aside or adopt (#565).
+            for name in &content.choices.keep_aside {
+                tx.execute(
+                    "DELETE FROM drift_acks WHERE folder_id = ?1 AND name = ?2",
+                    params![content.folder, name],
+                )?;
+            }
             Ok(id)
         })?;
         *build_id = Some(id);
