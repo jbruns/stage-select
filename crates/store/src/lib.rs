@@ -184,6 +184,9 @@ pub struct Store {
     /// The hunks above which a CHD is a large one, waiting its turn among the large CHDs in the making: the API's
     /// threshold, unless a test sets a smaller one.
     large_chd_hunks: std::sync::atomic::AtomicU64,
+    /// The largest DVD image a plan lays out, or a build makes, a CHD of: the maker's limit, unless a test sets a
+    /// smaller one.
+    dvd_image_limit: std::sync::atomic::AtomicU64,
     /// A refusal tests record for each cue sheet a plan judges whose name holds the first part, in place of the
     /// maker's verdict: standing in for a disc chdman made a CHD of whose cue sheet the maker refuses.
     #[cfg(feature = "test-seams")]
@@ -801,6 +804,9 @@ impl Store {
             large_chd_hunks: std::sync::atomic::AtomicU64::new(
                 stage_select_api::settings::LARGE_CHD_HUNKS,
             ),
+            dvd_image_limit: std::sync::atomic::AtomicU64::new(
+                stage_select_engine::chd::DVD_IMAGE_LIMIT,
+            ),
             romm_syncs_waiting: std::sync::Arc::default(),
             outside_jobs: Mutex::default(),
             unpacked: Mutex::default(),
@@ -925,6 +931,15 @@ impl Store {
             .store(hunks, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Makes a DVD image of more than `bytes` too large for a CHD, for tests, whose images are small. Never above the
+    /// maker's own limit, which it keeps whatever a test sets.
+    #[cfg(feature = "test-seams")]
+    #[doc(hidden)]
+    pub fn dvd_image_limit_seam(&self, bytes: u64) {
+        self.dvd_image_limit
+            .store(bytes, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Makes every plan from now on record, for each cue sheet it judges whose name holds `name`, the refusal `why`
     /// in place of the maker's verdict; none, the maker's again. For tests, whose discs the maker makes.
     #[cfg(feature = "test-seams")]
@@ -967,6 +982,12 @@ impl Store {
             .as_ref()
             .filter(|(part, _)| name.contains(part.as_str()))
             .map(|(_, why)| why.clone())
+    }
+
+    /// The largest DVD image a CHD is made of.
+    pub(crate) fn dvd_image_limit(&self) -> u64 {
+        self.dvd_image_limit
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The hunks above which a CHD is a large one.

@@ -1645,7 +1645,8 @@ fn compute(
         }
     }
     let folder = check_folder(roots, inputs, dat, &mut blockers, meter);
-    let (refused, standing_notes) = still_refused(inputs, dat, folder.as_ref());
+    let mut standing = still_refused(inputs, dat, folder.as_ref());
+    let standing_notes = std::mem::take(&mut standing.notes);
 
     let mut items = Vec::new();
     let mut placing = Vec::new();
@@ -1654,7 +1655,7 @@ fn compute(
         items = plan_items(
             roots,
             inputs,
-            &refused,
+            &standing,
             dat,
             folder.as_ref(),
             &unresolved,
@@ -1717,7 +1718,7 @@ fn compute(
     };
     let retained = retained(inputs, &items, check.as_ref());
     let places_nothing = place::places_nothing(roots, inputs, &items);
-    let mut notes = storage_notes(inputs.storage, dat, &refused, &items);
+    let mut notes = storage_notes(inputs.storage, dat, &standing.refused, &items);
     notes.extend(
         standing_notes
             .into_iter()
@@ -1790,7 +1791,7 @@ fn short(sha256: &str) -> &str {
 fn plan_items(
     roots: &crate::roots::Roots,
     inputs: &Inputs,
-    refused: &HashMap<String, String>,
+    standing: &Standing,
     dat: &Dat,
     folder: Option<&Folder>,
     unresolved: &BTreeSet<&str>,
@@ -1798,6 +1799,7 @@ fn plan_items(
     nothing: &mut NothingToBuild,
     meter: &PlanMeter,
 ) -> Vec<PlanItem> {
+    let (refused, found_chds) = (&standing.refused, &standing.found);
     let files = folder.map(|f| &f.files);
     let within = within(files);
     let scan = folder.and_then(|f| f.scan.as_ref());
@@ -2108,6 +2110,8 @@ fn plan_items(
             items.push(item);
             continue;
         }
+        // A CHD no build made, of a DVD over the limit. Chosen to be set aside, its game is laid out TorrentZip instead.
+        let found_chd = item.chd && found_chds.contains(&item.game);
         let keep_chosen = inputs.choices.keep_aside.contains(&target);
         if let Some(built) = built {
             // The check read a file whose stamp changed: it is as built while it is still the file the build wrote,
@@ -2178,6 +2182,12 @@ fn plan_items(
                 format!(
                     "{name} is in the folder and was not built by Stage Select, but holds the ROMs the DAT expects \
                      there; leave it, adopt it as built, or set it aside and rebuild"
+                )
+            } else if found_chd {
+                format!(
+                    "{name} is in the folder and was not built by Stage Select, and a build can't make a CHD of \
+                     this image; adopt it in a cleanup to keep it as built once it gives back the DAT's image, or \
+                     set it aside, and the plan builds the image as TorrentZip and sets it aside once that is written"
                 )
             } else {
                 format!("{name} is in the folder and was not built by Stage Select")
@@ -2470,6 +2480,7 @@ fn plan_items(
     }
     whole_releases(&mut items, &nothing.held);
     conversions(inputs, files, scan, &mut items);
+    set_aside_found(&standing.set_aside, (files, scan), &mut items, notes);
     if placed_conversions(inputs, &mut items, notes) {
         whole_releases(&mut items, &nothing.held);
     }
@@ -3269,6 +3280,40 @@ fn conversions(
     }
 }
 
+/// Each of `set_aside`, a DVD over the limit whose CHD no build made you chose to set aside, with that CHD's name: the
+/// CHD goes on the first file of its game the plan writes, its TorrentZip, as a Conversion's original does, to be read
+/// before that is written and set aside once it is in place; never deleted, as you chose to set it aside (#565). A game
+/// the plan writes no file of, as you chose to adopt its TorrentZip, sets nothing aside: a note says so.
+fn set_aside_found(
+    set_aside: &[(String, String)],
+    (files, scan): (Option<&Files>, Option<&Scan>),
+    items: &mut [PlanItem],
+    notes: &mut Vec<String>,
+) {
+    for (game, target) in set_aside {
+        let Some(found) = files
+            .and_then(|f| f.get(&name_key(target)))
+            .filter(|f| f.regular && f.name == *target)
+        else {
+            continue;
+        };
+        if let Some(item) = items.iter_mut().find(|i| {
+            i.game == *game
+                && i.generated.is_none()
+                && !i.disk
+                && matches!(i.kind, ItemKind::Copy | ItemKind::Repack)
+        }) {
+            item.converts
+                .push(keep_of(KeepReason::Conflict, found, scan, None));
+        } else {
+            notes.push(format!(
+                "{target} stays where it is, though you chose to set it aside: this plan writes no file of {game} to \
+                 set it aside after. A check then shows it, for a cleanup to set aside"
+            ));
+        }
+    }
+}
+
 /// How the storage policy stores each game of `dat`, as [`lay_out`] decides, but each of `refused`, a disc whose cue
 /// sheet the maker refuses, kept TorrentZip.
 pub(crate) fn laid_out(
@@ -3296,27 +3341,37 @@ fn chd_target<'a>(policy: &'a BTreeMap<String, Laid>, game: &str) -> Option<&'a 
 /// only while every disc of it the maker refuses is in place, as its discs are stored alike: once one has no CHD, the
 /// release goes TorrentZip, as it would with none. Its file must also be as built by `as_built`, given its target and
 /// record: a plan sees that from its own check ([`still_refused`]), so asks nothing more here.
+///
+/// A DVD refused as its image is larger than a CHD is made of (#565) is in place too while a file no build recorded
+/// sits at its CHD target, `found` says, and no other file of it is recorded in the folder ([`found_in_place`]): a
+/// CHD you made yourself, which a cleanup adopts once its extraction gives back the DAT's image, as any DVD's. A
+/// cue sheet the maker refuses has no CHD a build makes, so a CHD found for it never counts.
 pub(crate) fn take_in_place(
     refused: &mut HashMap<String, String>,
     built: &BTreeMap<String, Built>,
     storage: Storage,
     dat: &Dat,
     as_built: &dyn Fn(&str, &Built) -> bool,
+    found: &dyn Fn(&str) -> bool,
 ) -> HashMap<String, String> {
     if refused.is_empty() {
         return HashMap::new();
     }
     let policy = policy_laid_out(storage, dat);
     let recorded = |game: &str| {
-        chd_target(&policy, game)
-            .and_then(|target| built.get_key_value(target))
-            .is_some_and(|(target, b)| {
+        let Some(target) = chd_target(&policy, game) else {
+            return false;
+        };
+        match built.get_key_value(target) {
+            Some((target, b)) => {
                 b.chd
                     && b.chd_sha1.is_some()
                     && b.game == game
                     && same_roms(&b.roms, &roms_of(dat, game))
                     && as_built(target, b)
-            })
+            }
+            None => found_in_place(dat, built, game) && found(target),
+        }
     };
     let in_place = in_place_whole(
         refused
@@ -3325,6 +3380,14 @@ pub(crate) fn take_in_place(
     );
     refused.retain(|game, _| !in_place.contains_key(game));
     in_place
+}
+
+/// Whether a file no build recorded at the CHD target of `game` may stand as its CHD in place: only for a DVD, refused
+/// as its image is larger than a CHD is made of, while no file of it is recorded in the folder, so that a CHD left
+/// where it is once a build wrote its TorrentZip stays a file no build made, not the game's.
+fn found_in_place(dat: &Dat, built: &BTreeMap<String, Built>, game: &str) -> bool {
+    crate::cue_verdicts::cue_of(&roms_of(dat, game)).is_none()
+        && !built.values().any(|b| b.game == game)
 }
 
 /// Each of `judged`, a refused game with why and whether its CHD is in place, that is in place, where every refused
@@ -3361,36 +3424,69 @@ pub(crate) fn refused_here(
     let as_built = |target: &str, b: &Built| {
         dir.is_some_and(|dir| super::checks::chd_as_built(dir, target, b))
     };
+    let found = |target: &str| {
+        dir.is_some_and(|dir| {
+            matches!(dir.stat(target), Ok(Some(st)) if FolderDir::kind(&st) == rustix::fs::FileType::RegularFile)
+        })
+    };
     take_in_place(
         &mut refused,
         &read_built(c, folder)?,
         storage,
         dat,
         &as_built,
+        &found,
     );
     Ok(refused)
 }
 
+/// What a plan lays out of the games the maker refuses ([`still_refused`]).
+#[derive(Default)]
+struct Standing {
+    /// Those that stay TorrentZip, with why.
+    refused: HashMap<String, String>,
+    /// A note for each whose CHD stays.
+    notes: Vec<(String, String)>,
+    /// Those whose CHD that stays no build made: a DVD over the limit, its CHD a file you laid out yourself.
+    found: HashSet<String>,
+    /// Each such game whose CHD you chose to set aside, with that CHD's name: it is set aside once its TorrentZip, which
+    /// the plan builds in its place, is written.
+    set_aside: Vec<(String, String)>,
+}
+
 /// The games a plan lays out TorrentZip as the maker refuses them: `inputs.refused`, and each game of
 /// `inputs.in_place` whose CHD at its target isn't the file built, as the plan's check of `folder` finds it, with
-/// every other such disc of its release. And a note for each game whose CHD stays.
-fn still_refused(
-    inputs: &Inputs,
-    dat: Option<&Dat>,
-    folder: Option<&Folder>,
-) -> (HashMap<String, String>, Vec<(String, String)>) {
+/// every other such disc of its release. And a note for each game whose CHD stays, and which of those no build made.
+fn still_refused(inputs: &Inputs, dat: Option<&Dat>, folder: Option<&Folder>) -> Standing {
     let mut refused = inputs.refused.clone();
     let Some(dat) = dat.filter(|_| !inputs.in_place.is_empty()) else {
-        return (refused, Vec::new());
+        return Standing {
+            refused,
+            ..Standing::default()
+        };
     };
     let policy = policy_laid_out(inputs.storage, dat);
     let files = folder.map(|f| &f.files);
     let scan = folder.and_then(|f| f.scan.as_ref());
+    // A file no build recorded at the CHD target of a DVD over the limit, as you laid it out yourself.
+    let found = |game: &str| {
+        chd_target(&policy, game).is_some_and(|target| {
+            !inputs.built.contains_key(target)
+                && found_in_place(dat, &inputs.built, game)
+                && files
+                    .and_then(|f| f.get(&name_key(target)))
+                    .is_some_and(|found| found.name == *target && found.regular)
+        })
+    };
+    // You chose to set it aside: no CHD of it can be made, so it is built as TorrentZip in its place.
+    let chosen = |game: &str| {
+        chd_target(&policy, game).is_some_and(|target| inputs.choices.keep_aside.contains(target))
+    };
     let as_built = |game: &str| {
         let Some((target, b)) =
             chd_target(&policy, game).and_then(|target| inputs.built.get_key_value(target))
         else {
-            return false;
+            return found(game) && !chosen(game);
         };
         b.game == game
             && b.chd
@@ -3415,6 +3511,14 @@ fn still_refused(
     let mut notes = Vec::new();
     for (game, why) in &inputs.in_place {
         match standing.contains_key(game) {
+            true if found(game) => notes.push((
+                game.clone(),
+                format!(
+                    "{game} stays laid out as CHD, as a CHD no build made is at its name in this folder, and a build \
+                     can't make one of it again: adopt that CHD in a cleanup to keep it, or set it aside and it is \
+                     built as TorrentZip: {why}"
+                ),
+            )),
             true => notes.push((
                 game.clone(),
                 format!(
@@ -3428,7 +3532,19 @@ fn still_refused(
         }
     }
     notes.sort();
-    (refused, notes)
+    let set_aside = (inputs.in_place.keys())
+        .filter(|game| found(game) && chosen(game))
+        .filter_map(|game| Some((game.clone(), chd_target(&policy, game)?.clone())))
+        .collect();
+    Standing {
+        refused,
+        notes,
+        found: (standing.keys())
+            .filter(|game| found(game))
+            .cloned()
+            .collect(),
+        set_aside,
+    }
 }
 
 /// How the storage policy stores each game of `dat`, as [`lay_out`] decides, whatever the maker says of its discs.
@@ -3982,7 +4098,8 @@ impl Store {
     }
 
     /// The selected games the storage policy stores as CHD that stay TorrentZip, as the maker refuses their cue
-    /// sheets, with why; and a note for each whose cue sheet no file gives now. Each selected disc's cue sheet is
+    /// sheets or, for a DVD, its image is larger than a CHD is made of, with why; and a note for each whose cue sheet no
+    /// file gives now. Each selected disc's cue sheet is
     /// judged from a file the Audit found holding it ([`Store::judge_cue`]), and only those: a disc the folder doesn't
     /// select has no say in its layout. What is recorded only saves reading or judging a sheet again. One that no file
     /// holds leaves its game
@@ -4019,6 +4136,12 @@ impl Store {
             }
             let roms = roms_of(dat, title);
             if crate::cue_verdicts::cue_of(&roms).is_none() {
+                // A DVD, judged by the DAT's size of its image alone (#565).
+                if let Err(why) =
+                    stage_select_engine::chd::image_refusal(&roms, self.dvd_image_limit())
+                {
+                    refused.insert(title.to_owned(), why);
+                }
                 continue;
             }
             match self.judge_cue(inputs, dat, title, &roms, &mut judged)? {
@@ -4244,6 +4367,7 @@ impl Store {
                 inputs.storage,
                 dat,
                 &|_, _| true,
+                &|_| true,
             );
         }
         let reread = self.reread_placed_sources(roots, &mut inputs, dat.as_ref(), meter)?;

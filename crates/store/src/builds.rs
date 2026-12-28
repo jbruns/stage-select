@@ -261,6 +261,11 @@ fn stage_chd(
         .map(|r| (r.name.as_str(), r.size))
         .collect();
     let kind = chd_of(&item.game, &sized).map_err(|why| Failure::Item(why.into()))?;
+    // A plan lays out no CHD of an image larger than one is made of; one made before that limit is refused here, as
+    // its plan would now refuse it, before anything is read for it.
+    if kind == ChdKind::Dvd {
+        chd::image_refusal(&item.roms, work.store.dvd_image_limit()).map_err(Failure::Item)?;
+    }
     let cancelled = work.cancelled;
     let stop = |s: chd::Stop| match s {
         chd::Stop::Cancelled => Failure::Cancelled,
@@ -2676,6 +2681,15 @@ impl Store {
                     params![id, seq, r.release, r.games.join(", ")],
                 )?;
             }
+            // A file the Operator chose to set aside is no longer one they acknowledged: should the Build not set it
+            // aside, as when it stops before it gets there or adopts another file for its game instead, a check finds
+            // it as drift again, for a cleanup to set aside or adopt (#565).
+            for name in &content.choices.keep_aside {
+                tx.execute(
+                    "DELETE FROM drift_acks WHERE folder_id = ?1 AND name = ?2",
+                    params![content.folder, name],
+                )?;
+            }
             Ok(id)
         })?;
         *build_id = Some(id);
@@ -3657,6 +3671,9 @@ impl Store {
                             held: held.as_ref(),
                         };
                         let area = retention.as_ref().expect("opened above");
+                        // A file you chose to set aside is only set aside, whatever the policy says of originals.
+                        let delete =
+                            delete && keep.reason != stage_select_api::build::KeepReason::Conflict;
                         self.dispose_original(
                             (&dir, &library),
                             area,

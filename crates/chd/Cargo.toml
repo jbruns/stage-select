@@ -15,6 +15,8 @@ publish.workspace = true
 chd = { version = "=0.4.0", default-features = false, features = ["std", "cd_full", "codec_api", "encode"] }
 crc32fast.workspace = true
 sha1.workspace = true
+# For the largest DVD image a CHD is made of, `DVD_IMAGE_LIMIT`, which the API states with the memory it costs.
+stage-select-api.workspace = true
 
 [dev-dependencies]
 stage-select-test-fixtures.workspace = true

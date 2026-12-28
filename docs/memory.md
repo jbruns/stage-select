@@ -544,7 +544,7 @@ limit at about:
 
 > 2 × the largest peak without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB, at least
 > 32 MiB) + the hash workers in force × 2.5 MiB + for each Build that may run at once, 1.5 MiB + 115 bytes × the hunks
-> of the largest disc of at most 262,144 hunks it makes a CHD of (30.25 MiB at most) + `large_chds` × 229 MiB
+> of the largest disc of at most 262,144 hunks it makes a CHD of (30.25 MiB at most) + `large_chds` × 199 MiB
 
 `large_chds` is the Ceiling of large CHDs in the making at once, across every Job, 1 by default (see "Large CHDs"
 below).
@@ -557,7 +557,7 @@ leaves out up to readers × 4 MiB.
 
 On 0.19.0 the largest peak of that Source Set is planning a Build, 1,226 MiB, so the rule gives 2 × 1,226 + 304,
 about 2.7G, with the defaults, before any CHD is made. Making CHDs, one Build at a time with the default `large_chds`
-of 1, adds at most 260.75 MiB (1.5 + 30.25 + 229) and 2.5 MiB a hash worker: about 3G in all. The Audit alone, at
+of 1, adds at most 230.75 MiB (1.5 + 30.25 + 199) and 2.5 MiB a hash worker: about 3G in all. The Audit alone, at
 666 MiB, would give about 1.6G before any CHD is made.
 
 With the 400M limit above and the defaults, the 7z term makes that about 704M.
@@ -588,6 +588,7 @@ bytes a hunk, and 115 bytes for each hunk more from the smaller DVD to the large
 | DVD, 262,144 hunks (1 GiB)                       | 1       | 25.5 MiB     | not a test                        |
 | DVD, 917,505 hunks, its index growing at the end | 1       | 99.68 MiB    | not a test                        |
 | DVD, 2,085,856 hunks, a dual-layer DVD's size    | 1       | 198.7 MiB    | not a test                        |
+| DVD, 2,359,296 hunks, a 9 GiB image, the limit   | 1       | 198.68 MiB   | 199 MiB, only with `--ignored`    |
 
 Each thread compresses with its own codecs and holds two hunks in flight: 2.5 MiB a thread for a CD or a GD-ROM, whose
 codecs keep more state, and about 1 MiB for a DVD, measured once on four threads and not pinned by a test: the
@@ -603,8 +604,8 @@ a 3.76 GB image, comes to 99.7 MiB. Between growths it holds less: the dual-laye
 would avoid the growth.
 
 So the rule counts 115 bytes for every hunk, distinct or not, an upper bound with the growth in it: about 5 MiB for
-a full 80-minute CD (45,000 hunks), 126 MiB for a single-layer DVD and 229 MiB for a dual-layer one. A disc of
-repeated hunks holds less: the GD-ROM's padding is one hunk stored once.
+a full 80-minute CD (45,000 hunks) and 126 MiB for a single-layer DVD; a large CHD is counted by what was measured
+instead (see "Large CHDs" below). A disc of repeated hunks holds less: the GD-ROM's padding is one hunk stored once.
 
 So making a CHD costs at most 1.5 MiB + 2.5 MiB × its threads + 115 bytes × its hunks, and making CHDs costs at most
 the hash workers in force × 2.5 MiB, plus 1.5 MiB + 115 bytes a hunk for each Build making one, as the rule above has
@@ -616,7 +617,7 @@ shrinking them would take a change to its writer.
 
 A CHD of more than 262,144 hunks, which only a DVD image over 1 GiB has, is a large one (`LARGE_CHD_HUNKS`). At that
 size the hunk term, 115 bytes × 262,144 = 28.75 MiB (25.5 MiB measured above), is already more than the rest of what
-making it holds on up to ten threads (1.5 MiB + 2.5 MiB a thread), and it grows to 229 MiB for a dual-layer DVD. A full
+making it holds on up to ten threads (1.5 MiB + 2.5 MiB a thread), and it grows with the disc. A full
 80-minute CD is 45,000 hunks and a GD-ROM, padded to its high-density area, under 70,000, so neither is ever large,
 nor is a DVD image of 1 GiB or less. The hunks are those of the layout the maker will write, worked out from the DAT's sizes
 before the CHD is begun (`engine::chd::is_large`): a DVD image's in 4,096-byte hunks, a CD's frames in hunks of eight,
@@ -624,10 +625,24 @@ each track padded to four, with a GD-ROM's single-density area padded up to sect
 the maker moves them. Counting only the input's tracks would miss that padding: a GD-ROM of 300, 228 and 2,096,624
 sectors comes to 262,144 hunks by its files and 267,704 as made.
 
+Since #565 no CHD is made of a DVD image over 9 GiB (`DVD_IMAGE_LIMIT`, in the API's settings), nor of any disc of
+more hunks than such an image's 2,359,296 (`MOST_HUNKS`): the maker refuses one before it holds anything for it. A
+plan keeps such an image TorrentZip, saying why, and every other disc of its release with it, as it keeps a disc whose
+cue sheet the maker refuses; a CHD of one already in place and as built stays, and so does one no Build made, which a
+cleanup adopts once it gives back the DAT's image, or a plan sets aside, if the Operator chooses, as it builds the image
+TorrentZip: reading a CHD holds a few MiB however many its hunks (see the
+chd crate's `memory` test, which verifies one of 3,000,000 hunks in under 2 MiB), so adopting one of any size, like
+an Audit of it, needs no turn among the large CHDs. Making a CHD of a 9 GiB image holds
+198.68 MiB, measured in the table above, on one thread: its index last grows at hunk 1,835,009, so a dual-layer DVD
+peaks at the same, and nothing past it holds more. One large CHD therefore holds at most 199 MiB (`LARGE_CHD_MIB`),
+measured at the limit; 115 bytes × its hunks would give 258.75 MiB there. The test that measures it makes the whole
+image, eight minutes in a release build, so it runs only with `--ignored`, and fails unless the peak falls within the
+stated MiB.
+
 Across every Job, at most the `large_chds` Ceiling of large CHDs are made at once: 1 by default, at most 16, set
 under Settings with the other Ceilings and shared out by the Pace like them (never less than 1). A Build takes its
 turn before it waits for a hash worker, so a CHD waiting its turn holds no permit of the hash workers, and takes no
 permit of the archive gate at all, so it can't deadlock against either; a cancel ends its wait, and a raised Ceiling
-lets a waiting one in at once. The large CHDs together hold at most `large_chds` × 229 MiB, the term in the rule
+lets a waiting one in at once. The large CHDs together hold at most `large_chds` × 199 MiB, the term in the rule
 above; each compresses on the shared hash workers, so more at once add no threads beyond them, but compete for them
 with Audits and other Builds.

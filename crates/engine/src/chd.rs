@@ -290,7 +290,25 @@ pub fn is_large(
 pub fn cue_refusal(cue: &[u8], roms: &[ExpectedRom]) -> Result<(), String> {
     let sheet = maker_sheet(cue, roms)?;
     cue_matches(&sheet_files(&sheet), roms)?;
-    Ok(())
+    stage_select_chd::make::Disc::Cd(sheet).within_limit()
+}
+
+/// The largest DVD image a CHD is made of: the maker refuses a larger one (#565).
+pub use stage_select_api::settings::DVD_IMAGE_LIMIT;
+
+/// Why a DVD whose ROMs are `roms` can't be made a CHD of its `.iso`, if it can't: its image, by the DAT's size, is
+/// larger than `limit`, which is [`DVD_IMAGE_LIMIT`] but where a test sets a smaller one, or the maker refuses it. A
+/// plan and a build both ask this, so a plan never lays out a CHD its build would refuse, and a build refuses one an
+/// older plan laid out before it writes anything for it.
+pub fn image_refusal(roms: &[ExpectedRom], limit: u64) -> Result<(), String> {
+    let iso = roms
+        .iter()
+        .find(|r| r.name.to_ascii_lowercase().ends_with(".iso"))
+        .ok_or("a DVD is built from its .iso")?;
+    if iso.size > limit {
+        return Err(stage_select_chd::make::image_too_large(iso.size, limit));
+    }
+    stage_select_chd::make::Disc::dvd(iso.size).map(drop)
 }
 
 /// What the maker makes of the cue sheet `cue`, with the DAT's sizes of its files `roms`, or why it refuses it.
@@ -776,7 +794,9 @@ pub fn verify(
 /// maker writes of the DAT's files, a CD's from its cue sheet `cue` or a DVD's image, in everything the maker determines
 /// of it: its logical size, its metadata, and its data, each track the DAT's bytes and every other byte zero. Its
 /// compression and hunk size may be other, which change neither. A CD whose cue sheet the maker refuses has no CHD a
-/// build makes, so none is adopted for it. A Build makes its CHD from the DAT's files, so it is the maker's by
+/// build makes, so none is adopted for it. A DVD's is adopted whatever its image's size, even one larger than a build
+/// makes a CHD of (#565): its logical size, metadata and data are the DAT's image's all the same, and reading it holds
+/// what an Audit's read holds, a few MiB whatever its hunks. A Build makes its CHD from the DAT's files, so it is the maker's by
 /// construction; a CHD you made is not.
 pub fn verify_adopted(
     file: &File,
@@ -795,7 +815,8 @@ pub fn verify_adopted(
                     "a build can't make a CHD of the DAT's cue sheet, so none is adopted for it: {why}"
                 ))
             })?,
-        _ => stage_select_chd::make::Disc::dvd(bins.iter().map(|r| r.size).sum())
+        // Whatever the image's size: the limit bounds making a CHD, not what one holds (#565).
+        _ => stage_select_chd::make::Disc::dvd_of_any_size(bins.iter().map(|r| r.size).sum())
             .map_err(Stop::Failed)?,
     };
     take_tracks(
@@ -999,6 +1020,70 @@ mod tests {
         assert_eq!((made(last), made(last + 1)), (AT, AT + 1));
         assert!(!large(ChdKind::Cd, Some(gd), &tracks(last)));
         assert!(large(ChdKind::Cd, Some(gd), &tracks(last + 1)));
+    }
+
+    /// The memory stated for one large CHD is the figure measured at the limit: `docs/memory.md`'s row for an image of
+    /// the limit holds the peak the chd crate's `memory` test measured, within the API's `LARGE_CHD_MIB`, which the
+    /// rule, the README's and the setting's help (built from it) state.
+    #[test]
+    fn the_memory_stated_for_a_large_chd_is_the_one_measured_at_the_limit() {
+        use stage_select_api::settings::LARGE_CHD_MIB;
+        const MEMORY: &str = include_str!("../../../docs/memory.md");
+        const README: &str = include_str!("../../../README.md");
+        assert_eq!(DVD_IMAGE_LIMIT / 4096, 2_359_296);
+        let row = MEMORY
+            .lines()
+            .find(|l| l.starts_with("| DVD, 2,359,296 hunks, a 9 GiB image, the limit "))
+            .expect("docs/memory.md measures an image at the limit");
+        let peak: f64 = row
+            .split('|')
+            .nth(3)
+            .unwrap()
+            .trim()
+            .trim_end_matches(" MiB")
+            .parse()
+            .unwrap();
+        let stated = LARGE_CHD_MIB as f64;
+        assert!(
+            peak <= stated && peak > stated - 1.0,
+            "{peak} MiB measured, {LARGE_CHD_MIB} MiB stated"
+        );
+        let term = format!("`large_chds` × {LARGE_CHD_MIB} MiB");
+        assert!(MEMORY.contains(&format!("> of the largest disc of at most 262,144 hunks it makes a CHD of (30.25 MiB at most) + {term}")));
+        assert!(MEMORY.contains(&format!("at most {LARGE_CHD_MIB} MiB (`LARGE_CHD_MIB`)")));
+        assert!(README.contains(&format!(
+            "> of its largest disc up to 262,144 (at most about 30 MiB) + {term}"
+        )));
+        let readme = README.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(readme.contains("No CHD is made of a DVD image over 9 GiB"));
+        assert!(README.contains(&format!(
+            "Making one of a 9 GiB image holds {LARGE_CHD_MIB} MiB, measured"
+        )));
+    }
+
+    #[test]
+    fn a_dvd_image_over_the_limit_is_refused_by_the_dats_size_and_a_cd_by_its_hunks() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(DVD_IMAGE_LIMIT, 9 * GIB);
+        let iso = |bytes: u64| [sized("x.iso", bytes)];
+        assert_eq!(image_refusal(&iso(9 * GIB), DVD_IMAGE_LIMIT), Ok(()));
+        let why = image_refusal(&iso(9 * GIB + 2048), DVD_IMAGE_LIMIT).unwrap_err();
+        assert!(why.contains("larger than 9 GiB"), "{why}");
+        // A smaller limit, as a test sets, refuses by it.
+        assert_eq!(image_refusal(&iso(8192), 8192), Ok(()));
+        assert!(image_refusal(&iso(10_240), 8192).is_err());
+        // Never past the maker's own limit, nor of an image the maker refuses otherwise.
+        assert!(image_refusal(&iso(10 * GIB), u64::MAX).is_err());
+        assert!(image_refusal(&iso(2049), DVD_IMAGE_LIMIT).is_err());
+        assert!(image_refusal(&[sized("x.bin", 2048)], DVD_IMAGE_LIMIT).is_err());
+
+        // A CD whose tracks would come to more hunks than a 9 GiB image's is refused as the maker would refuse it.
+        let cue = "FILE \"t1.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n";
+        let hunks = 9 * GIB / 4096;
+        let cd = |frames: u64| [sized("t.cue", 70), sized("t1.bin", 2352 * frames)];
+        assert_eq!(cue_refusal(cue.as_bytes(), &cd(hunks * 8)), Ok(()));
+        let why = cue_refusal(cue.as_bytes(), &cd(hunks * 8 + 1)).unwrap_err();
+        assert!(why.contains("hunks"), "{why}");
     }
 
     #[test]
