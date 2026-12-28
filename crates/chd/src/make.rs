@@ -31,10 +31,10 @@ pub const DVD_SECTOR_BYTES: u64 = 2048;
 /// The bytes of each hunk of a DVD, as chdman makes one: two sectors.
 pub const DVD_HUNK_BYTES: u32 = 4096;
 
-/// The largest DVD image a CHD is made of (#565): 9 GiB, above a dual-layer DVD's 8.54 GB. What making a CHD holds
-/// grows with its hunks, and `docs/memory.md` states it for one this size, the most any CHD made here holds: no CHD is
-/// made of more hunks than an image this size has ([`MOST_HUNKS`]), whatever the disc.
-pub const DVD_IMAGE_LIMIT: u64 = 9 << 30;
+/// The largest DVD image a CHD is made of (#565), stated by the API. What making a CHD holds grows with its hunks, and
+/// `docs/memory.md` states it for one this size, the most any CHD made here holds: no CHD is made of more hunks than
+/// an image this size has ([`MOST_HUNKS`]), whatever the disc.
+pub use stage_select_api::settings::DVD_IMAGE_LIMIT;
 
 /// The most hunks a CHD made here holds: those of a DVD image of [`DVD_IMAGE_LIMIT`], 2,359,296.
 pub const MOST_HUNKS: u64 = DVD_IMAGE_LIMIT / DVD_HUNK_BYTES as u64;
@@ -57,11 +57,27 @@ fn gib(bytes: u64) -> String {
 /// [`DVD_IMAGE_LIMIT`], or a caller of one over a smaller limit it sets.
 pub fn image_too_large(bytes: u64, limit: u64) -> String {
     format!(
-        "its image is {}, larger than {}, the largest a CHD is made of, so that making one stays within the memory \
-         stated for a large CHD",
+        "its image is {}, larger than {}, {LIMITED}",
         gib(bytes),
         gib(limit)
     )
+}
+
+/// Why no CHD is made past the limit, as a refusal ends.
+const LIMITED: &str = "the largest a build makes a CHD of, so that making one holds no more memory than the \
+     \"Large CHDs at once\" setting says";
+
+/// `n` with its thousands grouped by commas, as a reader is told a count.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// The bytes of a frame's subcode, which a CHD made here holds as zeros: no cue sheet with subchannel data is made.
@@ -98,9 +114,9 @@ impl Disc {
                 Err(image_too_large(*bytes, DVD_IMAGE_LIMIT))
             }
             _ if self.hunks() > MOST_HUNKS => Err(format!(
-                "its CHD would hold {} hunks, more than the {MOST_HUNKS} of a {} DVD image, the largest a CHD is \
-                 made of, so that making one stays within the memory stated for a large CHD",
-                self.hunks(),
+                "its tracks would make a CHD of {} hunks, more than the {} of a {} DVD image, {LIMITED}",
+                grouped(self.hunks()),
+                grouped(MOST_HUNKS),
                 gib(DVD_IMAGE_LIMIT)
             )),
             _ => Ok(()),
@@ -1428,7 +1444,10 @@ mod tests {
         match made {
             Err(Failure::Refused(why)) => {
                 assert!(
-                    why.contains("more than the 2359296 of a 9 GiB DVD image"),
+                    why.starts_with(
+                        "its tracks would make a CHD of 2,359,297 hunks, more than the 2,359,296 of a 9 GiB DVD \
+                         image, the largest a build makes a CHD of"
+                    ),
                     "{why}"
                 )
             }

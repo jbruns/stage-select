@@ -15,7 +15,7 @@ const ATLAS_BYTES: u64 = 2048 * 400;
 fn says_too_large(plan: &Plan, game: &str) -> bool {
     plan.content.notes.iter().any(|n| {
         n.starts_with(&format!("{game} stays TorrentZip, not CHD: its image is "))
-            && n.contains("the largest a CHD is made of")
+            && n.contains("the largest a build makes a CHD of")
     })
 }
 
@@ -40,6 +40,7 @@ fn build_counting(env: &Env, plan: &Plan) -> (stage_select_api::Job, usize, usiz
     )
 }
 
+/// Whether `plan` changes nothing.
 fn all_unchanged(plan: &Plan) -> bool {
     plan.content
         .items
@@ -132,7 +133,7 @@ fn atlas_built_then_over_the_limit(env: &Env) -> (LibraryFolder, i64) {
     (folder, more)
 }
 
-/// Whether `plan` keeps Atlas's CHD as it is, saying why it couldn't be made again.
+/// Asserts that `plan` keeps Atlas's CHD as it is, saying why it couldn't be made again.
 fn keeps_atlas(plan: &Plan) {
     let item = plan.content.items.iter().find(|i| i.game == DVD).unwrap();
     assert!(
@@ -143,7 +144,7 @@ fn keeps_atlas(plan: &Plan) {
         plan.content.notes.iter().any(|n| {
             n.starts_with("Atlas (USA) stays CHD")
                 && n.contains("couldn't be made again")
-                && n.contains("the largest a CHD is made of")
+                && n.contains("the largest a build makes a CHD of")
         }),
         "{:?}",
         plan.content.notes
@@ -266,7 +267,7 @@ fn a_build_fails_a_chd_of_an_image_over_the_limit_before_reading_anything_for_it
     let env = Env::new();
     let (folder, selection) = env.folder(&[DVD, TOME[1]]);
     let plan = env.plan(&folder, selection);
-    assert_eq!(target_of(&plan, TOME[1]).1, true);
+    assert!(target_of(&plan, TOME[1]).1);
     let job = env
         .store
         .approve_plan(plan.id, &plan.digest, "Operator", WORKERS)
@@ -312,7 +313,7 @@ fn a_build_fails_a_chd_of_an_image_over_the_limit_before_reading_anything_for_it
             && tome
                 .error
                 .as_deref()
-                .is_some_and(|e| e.contains("the largest a CHD is made of")),
+                .is_some_and(|e| e.contains("the largest a build makes a CHD of")),
         "{tome:?}"
     );
     assert!(env.dir().join("Atlas (USA).chd").is_file());

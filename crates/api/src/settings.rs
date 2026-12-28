@@ -81,6 +81,10 @@ pub const DEFAULT_LARGE_CHDS: u64 = 1;
 /// A CHD of more hunks than this is a large one (`docs/memory.md`): only a DVD of more than 1 GiB, whose index of
 /// hunks outgrows every other cost of making it. A CD, a GD-ROM or a smaller DVD never waits for a turn.
 pub const LARGE_CHD_HUNKS: u64 = 262_144;
+/// The largest DVD image a CHD is made of (#565): 9 GiB, above a dual-layer DVD's 8.54 GB. The CHD maker refuses a
+/// larger one, and any disc of more hunks than an image this size has, so that making a CHD never holds more than
+/// [`LARGE_CHD_MIB`]; a plan keeps such an image TorrentZip.
+pub const DVD_IMAGE_LIMIT: u64 = 9 << 30;
 /// The most making one large CHD holds, in MiB: measured for the largest DVD image a CHD is made of, 9 GiB, whose peak
 /// a dual-layer DVD's matches (`docs/memory.md`, #565). The chd crate's `memory` test measures it with `--ignored`.
 pub const LARGE_CHD_MIB: u64 = 199;

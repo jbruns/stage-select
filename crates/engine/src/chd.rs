@@ -294,7 +294,7 @@ pub fn cue_refusal(cue: &[u8], roms: &[ExpectedRom]) -> Result<(), String> {
 }
 
 /// The largest DVD image a CHD is made of: the maker refuses a larger one (#565).
-pub use stage_select_chd::make::DVD_IMAGE_LIMIT;
+pub use stage_select_api::settings::DVD_IMAGE_LIMIT;
 
 /// Why a DVD whose ROMs are `roms` can't be made a CHD of its `.iso`, if it can't: its image, by the DAT's size, is
 /// larger than `limit`, which is [`DVD_IMAGE_LIMIT`] but where a test sets a smaller one, or the maker refuses it. A
@@ -1054,7 +1054,8 @@ mod tests {
         assert!(README.contains(&format!(
             "> of its largest disc up to 262,144 (at most about 30 MiB) + {term}"
         )));
-        assert!(README.contains("No CHD is\nmade of a DVD image over 9 GiB"));
+        let readme = README.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(readme.contains("No CHD is made of a DVD image over 9 GiB"));
         assert!(README.contains(&format!(
             "Making one of a 9 GiB image holds {LARGE_CHD_MIB} MiB, measured"
         )));

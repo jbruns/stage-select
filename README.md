@@ -2695,8 +2695,8 @@ cleanup, is a reader's work, and holds a few MiB however large the CHD.
 
 Making a CHD, as a build does, holds about 2.5 MiB for each hash worker compressing it, and at most 115 bytes for
 each hunk of the disc: about 5 MiB for an 80-minute CD, but up to 126 MiB for a single-layer DVD's 4.7 GB. No CHD is
-made of a DVD image over 9 GiB: your plan keeps it TorrentZip and says why, and a CHD of it already in your folder
-stays. Making one of a 9 GiB image holds 199 MiB, measured, and so does a dual-layer DVD's 8.5 GB. A build makes one
+made of a DVD image over 9 GiB: your plan keeps it TorrentZip and says why, and a CHD of it that a build made, still
+in your folder as built, stays. Making one of a 9 GiB image holds 199 MiB, measured, and so does a dual-layer DVD's 8.5 GB. A build makes one
 CHD at a time. A CHD of over 262,144 hunks, a DVD image over 1 GiB,
 is a large one: across every build, at most `large_chds` of them are made at once, 1 unless you set more, and the rest
 wait their turn without holding a hash worker. Each one you add may hold up to 199 MiB more, and compresses on the

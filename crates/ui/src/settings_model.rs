@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 use stage_select_api::paths::PathTemplate;
 use stage_select_api::romm::{RommCheck, RommPlatform, RommUpdate, TESTED_RELEASES};
 use stage_select_api::settings::{
-    ArchiveLimits, Ceiling, CeilingSource, CeilingsUpdate, FetchSettings, IngestCadence, JobsView,
-    LARGE_CHD_HUNKS, LARGE_CHD_MIB, NotifyEvent, NotifyUpdate, Pace, PathTemplates, Retention,
-    RootCeilingsUpdate, SecretUpdate, SettingsUpdate, SettingsView, SourceSetChecks,
+    ArchiveLimits, Ceiling, CeilingSource, CeilingsUpdate, DVD_IMAGE_LIMIT, FetchSettings,
+    IngestCadence, JobsView, LARGE_CHD_HUNKS, LARGE_CHD_MIB, NotifyEvent, NotifyUpdate, Pace,
+    PathTemplates, Retention, RootCeilingsUpdate, SecretUpdate, SettingsUpdate, SettingsView,
+    SourceSetChecks,
 };
 
 use crate::parts::status::Tone;
@@ -546,7 +547,8 @@ pub fn large_chd_note(jobs: &JobsView, draft: &Draft) -> Option<String> {
         None => jobs.host.large_chds.ceiling?,
     };
     let each = format!(
-        "Each large CHD in the making holds up to {LARGE_CHD_MIB} MiB of memory, measured for the largest DVD image a CHD is made of, and less for a smaller disc"
+        "Each large CHD in the making holds up to {LARGE_CHD_MIB} MiB of memory, measured for a {} GiB DVD image, the largest a build makes a CHD of, and less for a smaller disc",
+        DVD_IMAGE_LIMIT >> 30
     );
     let memory = if chds == 1 {
         format!("{each}.")
@@ -976,7 +978,7 @@ mod tests {
         assert_eq!(
             large_chd_note(&saved.jobs, &draft).as_deref(),
             Some(
-                "Each large CHD in the making holds up to 199 MiB of memory, measured for the largest DVD image a CHD is made of, and less for a smaller disc. Memory needs rise with each one you add. CPU needs rise too: each compresses on the hash workers, so more at once add no threads beyond them but compete with audits and other builds for them. A DVD image of 1 GiB or less, and any CD or GD-ROM, never waits for a turn."
+                "Each large CHD in the making holds up to 199 MiB of memory, measured for a 9 GiB DVD image, the largest a build makes a CHD of, and less for a smaller disc. Memory needs rise with each one you add. CPU needs rise too: each compresses on the hash workers, so more at once add no threads beyond them but compete with audits and other builds for them. A DVD image of 1 GiB or less, and any CD or GD-ROM, never waits for a turn."
             )
         );
         draft
@@ -984,7 +986,7 @@ mod tests {
             .insert((None, CeilingField::LargeChds), "3".into());
         let note = large_chd_note(&saved.jobs, &draft).unwrap();
         assert!(
-            note.starts_with("Each large CHD in the making holds up to 199 MiB of memory, measured for the largest DVD image a CHD is made of, and less for a smaller disc: 3 at once, up to about 597 MiB. "),
+            note.starts_with("Each large CHD in the making holds up to 199 MiB of memory, measured for a 9 GiB DVD image, the largest a build makes a CHD of, and less for a smaller disc: 3 at once, up to about 597 MiB. "),
             "{note}"
         );
         draft

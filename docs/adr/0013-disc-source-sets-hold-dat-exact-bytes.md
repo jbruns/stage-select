@@ -96,8 +96,15 @@ the image: no `--chdman`, no `STAGE_SELECT_CHDMAN`, no CHD time limits, no place
   CHD at a time.
 - **Memory is measured and pinned.** Making a CHD holds about 2.5 MiB a thread and, in chd-rs's writer, its map and
   its index of stored hunks, at most 115 bytes a hunk while that index grows (`docs/memory.md`, and the chd crate's
-  `memory` test). Only a DVD makes the hunk term large. No CHD is made of an image over 9 GiB (#565): a plan keeps it
-  TorrentZip, saying why, as it keeps a disc whose cue sheet the maker refuses, and one of 9 GiB holds 199 MiB,
-  measured, as a dual-layer DVD does. Shrinking it would take a change to chd-rs's writer.
+  `memory` test). Only a DVD makes the hunk term large: up to 229 MiB for a dual-layer one. Shrinking it would take a
+  change to chd-rs's writer.
 - **A cancel stops before the next hunk**, and the partial CHD goes with the Build's scratch folder, as every other
   failure's does. A CHD a Build makes never has a parent.
+
+## Amendment (2026-12-27): no CHD of an image over 9 GiB (#565)
+
+The maker refuses a DVD image over 9 GiB (`DVD_IMAGE_LIMIT`), and any disc of more hunks than such an image's, before
+it holds anything for it. A plan keeps such an image TorrentZip, saying why, by the path a disc whose cue sheet the
+maker refuses takes: its whole release stays TorrentZip, and a CHD of it a Build made, still in place and as built,
+stays. The memory a large CHD is counted at is then the peak measured making one of 9 GiB, 199 MiB, which a
+dual-layer DVD's matches, in place of the 229 MiB that 115 bytes a hunk gives a dual-layer DVD.

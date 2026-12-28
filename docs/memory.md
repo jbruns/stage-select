@@ -625,7 +625,7 @@ each track padded to four, with a GD-ROM's single-density area padded up to sect
 the maker moves them. Counting only the input's tracks would miss that padding: a GD-ROM of 300, 228 and 2,096,624
 sectors comes to 262,144 hunks by its files and 267,704 as made.
 
-Since #565 no CHD is made of a DVD image over 9 GiB (`DVD_IMAGE_LIMIT` in the chd crate's `make`), nor of any disc of
+Since #565 no CHD is made of a DVD image over 9 GiB (`DVD_IMAGE_LIMIT`, in the API's settings), nor of any disc of
 more hunks than such an image's 2,359,296 (`MOST_HUNKS`): the maker refuses one before it holds anything for it. A
 plan keeps such an image TorrentZip, saying why, and every other disc of its release with it, as it keeps a disc whose
 cue sheet the maker refuses; a CHD of one already in place and as built stays. Making a CHD of a 9 GiB image holds
