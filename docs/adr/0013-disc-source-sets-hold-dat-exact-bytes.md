@@ -110,7 +110,10 @@ stays. Unlike a refused cue sheet's, a CHD of such an image that no Build made s
 its CHD holds, its logical size, metadata and data, whatever its size, so while a file no Build recorded sits at its
 CHD target, and no other file of the game is recorded in the folder, the plan, the check and a cleanup lay it out as
 CHD; a plan leaves the file as it is and writes no TorrentZip, and a cleanup adopts it on the proof any DVD's CHD
-takes. One that doesn't give back the DAT's image isn't adopted; once it is set aside, the image is built as
-TorrentZip. The limit bounds making a CHD, not reading one: adopting it reads it as an Audit does, a few MiB however
+takes. One that doesn't give back the DAT's image isn't adopted; once it is set aside, by a cleanup or by the plan
+itself, the image is built as TorrentZip. A plan that sets it aside reads it before it writes the TorrentZip and sets it
+aside once that is written, as a Conversion does its original, and never deletes it, whatever the policy says of
+originals: it sets aside a file even one the Operator acknowledged as drift before the game was selected, which a
+check no longer shows. The limit bounds making a CHD, not reading one: adopting it reads it as an Audit does, a few MiB however
 many its hunks. The memory a large CHD is counted at is then the peak measured making one of 9 GiB, 199 MiB, which a
 dual-layer DVD's matches, in place of the 229 MiB that 115 bytes a hunk gives a dual-layer DVD.

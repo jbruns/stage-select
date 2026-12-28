@@ -562,7 +562,7 @@ pub fn large_chd_note(jobs: &JobsView, draft: &Draft) -> Option<String> {
         format!("{each}: {chds} at once, up to about {amount}.")
     };
     Some(format!(
-        "{memory} Memory needs rise with each one you add. CPU needs rise too: each compresses on the hash workers, so more at once add no threads beyond them but compete with audits and other builds for them. A DVD image of {} GiB or less, and any CD or GD-ROM, never waits for a turn.",
+        "{memory} Each hash worker compressing one holds about 2.5 MiB more. Memory needs rise with each one you add. CPU needs rise too: each compresses on the hash workers, so more at once add no threads beyond them but compete with audits and other builds for them. A DVD image of {} GiB or less, and any CD or GD-ROM, never waits for a turn.",
         LARGE_CHD_HUNKS * 4096 / (1 << 30)
     ))
 }
@@ -978,7 +978,7 @@ mod tests {
         assert_eq!(
             large_chd_note(&saved.jobs, &draft).as_deref(),
             Some(
-                "Each large CHD in the making holds up to 199 MiB of memory, measured for a 9 GiB DVD image, the largest a build makes a CHD of, and less for a smaller disc. Memory needs rise with each one you add. CPU needs rise too: each compresses on the hash workers, so more at once add no threads beyond them but compete with audits and other builds for them. A DVD image of 1 GiB or less, and any CD or GD-ROM, never waits for a turn."
+                "Each large CHD in the making holds up to 199 MiB of memory, measured for a 9 GiB DVD image, the largest a build makes a CHD of, and less for a smaller disc. Each hash worker compressing one holds about 2.5 MiB more. Memory needs rise with each one you add. CPU needs rise too: each compresses on the hash workers, so more at once add no threads beyond them but compete with audits and other builds for them. A DVD image of 1 GiB or less, and any CD or GD-ROM, never waits for a turn."
             )
         );
         draft

@@ -629,7 +629,8 @@ Since #565 no CHD is made of a DVD image over 9 GiB (`DVD_IMAGE_LIMIT`, in the A
 more hunks than such an image's 2,359,296 (`MOST_HUNKS`): the maker refuses one before it holds anything for it. A
 plan keeps such an image TorrentZip, saying why, and every other disc of its release with it, as it keeps a disc whose
 cue sheet the maker refuses; a CHD of one already in place and as built stays, and so does one no Build made, which a
-cleanup adopts once it gives back the DAT's image: reading a CHD holds a few MiB however many its hunks (see the
+cleanup adopts once it gives back the DAT's image, or a plan sets aside, if the Operator chooses, as it builds the image
+TorrentZip: reading a CHD holds a few MiB however many its hunks (see the
 chd crate's `memory` test, which verifies one of 3,000,000 hunks in under 2 MiB), so adopting one of any size, like
 an Audit of it, needs no turn among the large CHDs. Making a CHD of a 9 GiB image holds
 198.68 MiB, measured in the table above, on one thread: its index last grows at hunk 1,835,009, so a dual-layer DVD

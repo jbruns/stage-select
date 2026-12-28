@@ -1645,7 +1645,8 @@ fn compute(
         }
     }
     let folder = check_folder(roots, inputs, dat, &mut blockers, meter);
-    let (refused, standing_notes, found_chds) = still_refused(inputs, dat, folder.as_ref());
+    let mut standing = still_refused(inputs, dat, folder.as_ref());
+    let standing_notes = std::mem::take(&mut standing.notes);
 
     let mut items = Vec::new();
     let mut placing = Vec::new();
@@ -1654,7 +1655,7 @@ fn compute(
         items = plan_items(
             roots,
             inputs,
-            (&refused, &found_chds),
+            &standing,
             dat,
             folder.as_ref(),
             &unresolved,
@@ -1717,7 +1718,7 @@ fn compute(
     };
     let retained = retained(inputs, &items, check.as_ref());
     let places_nothing = place::places_nothing(roots, inputs, &items);
-    let mut notes = storage_notes(inputs.storage, dat, &refused, &items);
+    let mut notes = storage_notes(inputs.storage, dat, &standing.refused, &items);
     notes.extend(
         standing_notes
             .into_iter()
@@ -1790,7 +1791,7 @@ fn short(sha256: &str) -> &str {
 fn plan_items(
     roots: &crate::roots::Roots,
     inputs: &Inputs,
-    (refused, found_chds): (&HashMap<String, String>, &HashSet<String>),
+    standing: &Standing,
     dat: &Dat,
     folder: Option<&Folder>,
     unresolved: &BTreeSet<&str>,
@@ -1798,6 +1799,7 @@ fn plan_items(
     nothing: &mut NothingToBuild,
     meter: &PlanMeter,
 ) -> Vec<PlanItem> {
+    let (refused, found_chds) = (&standing.refused, &standing.found);
     let files = folder.map(|f| &f.files);
     let within = within(files);
     let scan = folder.and_then(|f| f.scan.as_ref());
@@ -2108,9 +2110,9 @@ fn plan_items(
             items.push(item);
             continue;
         }
-        // A CHD no build made, of a DVD over the limit, is never set aside to be made again: no CHD of it is made.
+        // A CHD no build made, of a DVD over the limit. Chosen to be set aside, its game is laid out TorrentZip instead.
         let found_chd = item.chd && found_chds.contains(&item.game);
-        let keep_chosen = inputs.choices.keep_aside.contains(&target) && !found_chd;
+        let keep_chosen = inputs.choices.keep_aside.contains(&target);
         if let Some(built) = built {
             // The check read a file whose stamp changed: it is as built while it is still the file the build wrote,
             // or holds the same ROMs. With no check, only a file whose whole stamp is as recorded is.
@@ -2185,7 +2187,7 @@ fn plan_items(
                 format!(
                     "{name} is in the folder and was not built by Stage Select, and a build can't make a CHD of \
                      this image; adopt it in a cleanup to keep it as built once it gives back the DAT's image, or \
-                     set it aside there and it is built as TorrentZip"
+                     set it aside, and the plan builds the image as TorrentZip and sets it aside once that is written"
                 )
             } else {
                 format!("{name} is in the folder and was not built by Stage Select")
@@ -2478,6 +2480,7 @@ fn plan_items(
     }
     whole_releases(&mut items, &nothing.held);
     conversions(inputs, files, scan, &mut items);
+    set_aside_found(&standing.set_aside, files, scan, &mut items);
     if placed_conversions(inputs, &mut items, notes) {
         whole_releases(&mut items, &nothing.held);
     }
@@ -3277,6 +3280,34 @@ fn conversions(
     }
 }
 
+/// Each of `set_aside`, a DVD over the limit whose CHD no build made you chose to set aside, with that CHD's name: the
+/// CHD goes on the first file of its game the plan writes, its TorrentZip, as a Conversion's original does, to be read
+/// before that is written and set aside once it is in place; never deleted, as you chose to set it aside (#565).
+fn set_aside_found(
+    set_aside: &[(String, String)],
+    files: Option<&Files>,
+    scan: Option<&Scan>,
+    items: &mut [PlanItem],
+) {
+    for (game, target) in set_aside {
+        let Some(found) = files
+            .and_then(|f| f.get(&name_key(target)))
+            .filter(|f| f.regular && f.name == *target)
+        else {
+            continue;
+        };
+        if let Some(item) = items.iter_mut().find(|i| {
+            i.game == *game
+                && i.generated.is_none()
+                && !i.disk
+                && matches!(i.kind, ItemKind::Copy | ItemKind::Repack)
+        }) {
+            item.converts
+                .push(keep_of(KeepReason::Conflict, found, scan, None));
+        }
+    }
+}
+
 /// How the storage policy stores each game of `dat`, as [`lay_out`] decides, but each of `refused`, a disc whose cue
 /// sheet the maker refuses, kept TorrentZip.
 pub(crate) fn laid_out(
@@ -3403,13 +3434,19 @@ pub(crate) fn refused_here(
     Ok(refused)
 }
 
-/// What a plan lays out of the games the maker refuses ([`still_refused`]): those that stay TorrentZip, with why; a note
-/// for each whose CHD stays; and those whose CHD that stays no build made.
-type Standing = (
-    HashMap<String, String>,
-    Vec<(String, String)>,
-    HashSet<String>,
-);
+/// What a plan lays out of the games the maker refuses ([`still_refused`]).
+#[derive(Default)]
+struct Standing {
+    /// Those that stay TorrentZip, with why.
+    refused: HashMap<String, String>,
+    /// A note for each whose CHD stays.
+    notes: Vec<(String, String)>,
+    /// Those whose CHD that stays no build made: a DVD over the limit, its CHD a file you laid out yourself.
+    found: HashSet<String>,
+    /// Each such game whose CHD you chose to set aside, with that CHD's name: it is set aside once its TorrentZip, which
+    /// the plan builds in its place, is written.
+    set_aside: Vec<(String, String)>,
+}
 
 /// The games a plan lays out TorrentZip as the maker refuses them: `inputs.refused`, and each game of
 /// `inputs.in_place` whose CHD at its target isn't the file built, as the plan's check of `folder` finds it, with
@@ -3417,7 +3454,10 @@ type Standing = (
 fn still_refused(inputs: &Inputs, dat: Option<&Dat>, folder: Option<&Folder>) -> Standing {
     let mut refused = inputs.refused.clone();
     let Some(dat) = dat.filter(|_| !inputs.in_place.is_empty()) else {
-        return (refused, Vec::new(), HashSet::new());
+        return Standing {
+            refused,
+            ..Standing::default()
+        };
     };
     let policy = policy_laid_out(inputs.storage, dat);
     let files = folder.map(|f| &f.files);
@@ -3432,11 +3472,15 @@ fn still_refused(inputs: &Inputs, dat: Option<&Dat>, folder: Option<&Folder>) ->
                     .is_some_and(|found| found.name == *target && found.regular)
         })
     };
+    // You chose to set it aside: no CHD of it can be made, so it is built as TorrentZip in its place.
+    let chosen = |game: &str| {
+        chd_target(&policy, game).is_some_and(|target| inputs.choices.keep_aside.contains(target))
+    };
     let as_built = |game: &str| {
         let Some((target, b)) =
             chd_target(&policy, game).and_then(|target| inputs.built.get_key_value(target))
         else {
-            return found(game);
+            return found(game) && !chosen(game);
         };
         b.game == game
             && b.chd
@@ -3465,8 +3509,8 @@ fn still_refused(inputs: &Inputs, dat: Option<&Dat>, folder: Option<&Folder>) ->
                 game.clone(),
                 format!(
                     "{game} stays laid out as CHD, as a CHD no build made is at its name in this folder, and a build \
-                     can't make one of it again: adopt that CHD in a cleanup to keep it, or set it aside there and \
-                     it is built as TorrentZip: {why}"
+                     can't make one of it again: adopt that CHD in a cleanup to keep it, or set it aside and it is \
+                     built as TorrentZip: {why}"
                 ),
             )),
             true => notes.push((
@@ -3482,11 +3526,19 @@ fn still_refused(inputs: &Inputs, dat: Option<&Dat>, folder: Option<&Folder>) ->
         }
     }
     notes.sort();
-    let found = (standing.keys())
-        .filter(|game| found(game))
-        .cloned()
+    let set_aside = (inputs.in_place.keys())
+        .filter(|game| found(game) && chosen(game))
+        .filter_map(|game| Some((game.clone(), chd_target(&policy, game)?.clone())))
         .collect();
-    (refused, notes, found)
+    Standing {
+        refused,
+        notes,
+        found: (standing.keys())
+            .filter(|game| found(game))
+            .cloned()
+            .collect(),
+        set_aside,
+    }
 }
 
 /// How the storage policy stores each game of `dat`, as [`lay_out`] decides, whatever the maker says of its discs.

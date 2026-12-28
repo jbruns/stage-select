@@ -4,7 +4,7 @@
 //! hundred KiB.
 
 use super::*;
-use stage_select_api::build::ItemKind;
+use stage_select_api::build::{ItemKind, KeepReason};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -359,6 +359,13 @@ fn leaves_atlas_for_you(plan: &Plan) {
         "{item:?}"
     );
     assert!(
+        item.keepable
+            && item.reason.as_deref().is_some_and(
+                |r| r.contains("or set it aside, and the plan builds the image as TorrentZip")
+            ),
+        "{item:?}"
+    );
+    assert!(
         !plan
             .content
             .items
@@ -457,4 +464,81 @@ fn a_chd_you_laid_out_of_an_image_over_the_limit_that_doesnt_match_is_replaced_b
     let check = env.check(&folder);
     assert!(check.drift.is_empty(), "{:?}", check.drift);
     assert!(all_unchanged(&env.plan(&folder, selection)));
+}
+
+/// Plans `folder` for `selection`, choosing to set aside the CHD at Atlas's name.
+fn setting_atlas_aside(env: &Env, folder: &LibraryFolder, selection: i64) -> Plan {
+    let choices = stage_select_api::build::PlanChoices {
+        resolved_only: false,
+        adopt: vec![],
+        keep_aside: vec!["Atlas (USA).chd".into()],
+        remove_all: false,
+        remove: vec![],
+        delete_folder: false,
+    };
+    env.store
+        .plan_build_with(
+            folder.id,
+            &stage_select_api::build::PlanBuild { selection, choices },
+        )
+        .unwrap()
+}
+
+/// Asserts that choosing in a plan to set aside Atlas's CHD, which no build made, does as the plan offers: the plan
+/// lays Atlas out TorrentZip, saying why, its TorrentZip carrying the CHD to set aside; the build writes it and sets the
+/// CHD aside, never deleting it; and the folder checks clean after.
+fn sets_atlas_aside(env: &Env, folder: &LibraryFolder, selection: i64) {
+    let plan = setting_atlas_aside(env, folder, selection);
+    assert_eq!(target_of(&plan, DVD), ("Atlas (USA).zip".into(), false));
+    assert!(says_too_large(&plan, DVD), "{:?}", plan.content.notes);
+    let zip = (plan.content.items.iter())
+        .find(|i| i.target == "Atlas (USA).zip")
+        .unwrap();
+    assert!(
+        zip.converts
+            .iter()
+            .any(|k| k.name == "Atlas (USA).chd" && k.reason == KeepReason::Conflict),
+        "{zip:?}"
+    );
+    let job = env.build(&plan);
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    assert!(!env.dir().join("Atlas (USA).chd").exists());
+    assert!(env.dir().join("Atlas (USA).zip").is_file());
+    let kept = env.store.kept_files(folder.id).unwrap();
+    assert!(
+        kept.iter()
+            .any(|k| k.name == "Atlas (USA).chd" && k.reason == KeepReason::Conflict),
+        "{kept:?}"
+    );
+    let check = env.check(folder);
+    assert!(check.drift.is_empty(), "{:?}", check.drift);
+    assert!(all_unchanged(&env.plan(folder, selection)));
+}
+
+/// The plan offers to set aside a CHD you laid out of an image over the limit, and setting it aside there builds Atlas
+/// as TorrentZip in its place.
+#[test]
+fn a_chd_you_laid_out_of_an_image_over_the_limit_set_aside_in_a_plan_is_replaced_by_torrentzip() {
+    let env = Env::new();
+    let (folder, selection) = laid_out_yourself_over_the_limit(&env, CD);
+    leaves_atlas_for_you(&env.plan(&folder, selection));
+    sets_atlas_aside(&env, &folder, selection);
+}
+
+/// One you acknowledged as drift before Atlas was selected, which a check no longer shows you, is still left by the
+/// plan for you to set aside there, and setting it aside builds Atlas as TorrentZip; it is set aside, not deleted, even
+/// with the originals of conversions deleted.
+#[test]
+fn a_chd_you_acknowledged_of_an_image_over_the_limit_is_set_aside_by_a_plan_choosing_to() {
+    let env = Env::new();
+    let (folder, selection) = laid_out_yourself_over_the_limit(&env, CD);
+    let job = clean_up_atlas(
+        &env,
+        &folder,
+        stage_select_api::build::CleanupAction::Acknowledge,
+    );
+    assert_eq!(job.state, JobState::Succeeded, "{:?}", env.items(&job));
+    env.set_format(Some(StorageFormat::Chd), true);
+    leaves_atlas_for_you(&env.plan(&folder, selection));
+    sets_atlas_aside(&env, &folder, selection);
 }

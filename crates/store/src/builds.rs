@@ -3662,6 +3662,9 @@ impl Store {
                             held: held.as_ref(),
                         };
                         let area = retention.as_ref().expect("opened above");
+                        // A file you chose to set aside is only set aside, whatever the policy says of originals.
+                        let delete =
+                            delete && keep.reason != stage_select_api::build::KeepReason::Conflict;
                         self.dispose_original(
                             (&dir, &library),
                             area,
