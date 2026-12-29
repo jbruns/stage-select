@@ -1,7 +1,88 @@
 # Memory
 
-How much memory Stage Select uses, and how to measure it again. The Host's memory limit is set from these peaks: twice
-the largest, rounded up.
+How much memory Stage Select uses, what a deployment needs as a sum the Operator can read off, and how to measure it
+again.
+
+## The rule
+
+The Service's memory doesn't grow without bound or without explanation. What it holds follows the DATs and Source Sets
+it works on and the work it is given, and each kind of work that adds to it is bounded by a setting. So what a
+deployment needs is a sum: what the Service holds for the Jobs it runs, as measured, and then each condition that adds
+to that, with its cost and the setting that bounds it.
+
+**What the Service holds, as measured.** On the Host on 0.22.0, one Job at a time, against the MAME 0.289 non-merged
+Source Set (44,166 ZIPs and 687 Disk folders holding 1,042 CHDs as registered, 44,093 Games Complete) and the 0.289
+ListXML: the most anonymous memory the Service held, by the workbench, but for planning, which is a request, not a
+Job, and has the sampler's alone (see "Arcade sets on the Host, 0.22.0").
+
+| Job or request                                   | Most held                                                  |
+|--------------------------------------------------|------------------------------------------------------------|
+| At rest                                          | 26 to 51 MiB, on 54 threads                                |
+| Full Audit                                       | 466 and 475 MiB under 1G; 482 MiB under 2G, unthrottled    |
+| Selection                                        | 220 MiB                                                    |
+| Planning a Build, of a Selection or the full set | 357 MiB, sampled                                           |
+| Build                                            | 309 MiB with nothing to do; 269 MiB under Single Copy      |
+
+Each figure is the Service's own while the Job ran, so it counts what the Service holds at rest. None of them includes
+reading a 7z or making a CHD: a 7z is read only in an Ingest Folder, and a MAME Build copies its Disks and makes no CHD.
+A DAT much larger than this ListXML, or a Source Set of many more files, needs measuring again.
+
+**What adds to it.**
+
+- **Reading 7z**, which only an ingest scan, a Change Plan of an Ingest Folder, and a Repair or an Addition from one do:
+  `archive_workers` × (`max_dictionary_mib` + 24 MiB), at least 32 MiB a worker, across every Job. With the defaults,
+  2 workers and 128 MiB, 304 MiB. See "7z: the archive gate".
+- **Making CHDs**, which only a Build of discs does: 2.5 MiB for each hash worker in force, since any of them may be
+  compressing a CHD; for each Build making one, 1.5 MiB + 115 bytes × the hunks of its largest disc of at most 262,144
+  hunks, 30.25 MiB at most; and `large_chds` × 199 MiB for the large CHDs in the making, 1 by default. See "Making a
+  CHD".
+- **Jobs at once**, at most the `concurrent` Ceiling. Each Job that runs beside another adds what it holds. Every figure
+  above was measured one Job at a time, and none of Jobs running together, on the Host or off it.
+
+So the Operator sizes the limit at about:
+
+> the largest peak of a Job run alone, or the peaks of the Jobs that may run at once added together, each without 7z
+> or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB, at least 32 MiB) + the hash workers in
+> force × 2.5 MiB + for each Build that may run at once, 1.5 MiB + 115 bytes × the hunks
+> of the largest disc of at most 262,144 hunks it makes a CHD of (30.25 MiB at most) + `large_chds` × 199 MiB
+
+The terms add as an upper estimate. Adding peaks counts the Service at rest once for each Job, and nobody has measured
+any two of these terms together on a Host.
+
+A Disk's read is in an Audit's peak already, when the Audit's files include Disks, as the Host's MAME Source Set's do:
+since #524 at most 4 MiB for each reader on a Disk, so under 192 MiB at the readers Ceiling of 48 (see "Many Disks at
+once" below). A peak measured with no Disk among the files leaves out up to readers × 4 MiB.
+
+**With the defaults, for the Host's MAME Source Set,** on 48 CPUs, so 48 hash workers in force at the unthrottled Pace,
+every term at its most:
+
+| Term                                                   | MiB      |
+|--------------------------------------------------------|---------:|
+| The largest peak of a Job run alone, the full Audit    | 482      |
+| 7z: 2 × (128 + 24)                                     | 304      |
+| Hash workers making CHDs: 48 × 2.5                     | 120      |
+| One Build's CHD: 1.5 + 30.25                           | 31.75    |
+| Large CHDs: 1 × 199                                    | 199      |
+| In all                                                 | 1,136.75 |
+
+At the default Pace, half of each Ceiling, 1 archive worker and 24 hash workers make the 7z term 152 MiB and the hash
+worker term 60 MiB, 924.75 MiB in all.
+
+Where 1G sits: every kind of step measured on the Host ran under a real 1G limit, with no swap device, and none came
+near it. The Audits peaked at about half the limit, and every other step held less. For this Source Set alone, one Job at a
+time, none of the other terms arises: an Audit reads no 7z and makes no CHD, and a MAME Build makes none. They arise
+with an Ingest Folder receiving 7z archives and a Source Set of discs whose Builds make CHDs. At their defaults the 7z
+and CHD terms add 654.75 MiB to the Audit's 482, past 1G at the unthrottled Pace; neither was measured on a Host
+(see "Not measured" under "Arcade sets on the Host, 0.22.0").
+
+**The Service gives memory back when a Job ends.** Its own memory fell from 359 MiB to under 60 MiB within 4 s of the
+first Audit ending, within 3 s of the second, and from 365 MiB to 58 MiB within 5 s of the third. At rest it holds 26 to
+51 MiB on 54 threads, against 114 to 165 threads at most during an Audit. It stayed responsive under every step: no
+fetch of `/metrics` failed, and the slowest took 0.16 s, during a full Audit at the unthrottled Pace.
+
+How much room to leave above the sum is the Operator's choice. Room protects against what the sum doesn't hold: a DAT
+or a Source Set larger than the one measured, Jobs running together, which nobody has measured, and page cache, which
+the container is charged for and the kernel reclaims under the limit.
 
 ## Method
 
@@ -106,8 +187,9 @@ limit and one CPU. Each covers every job since that start, so it is an upper bou
 
 At rest after the 0.7.0 selections, the container held 12 MiB of anonymous memory and 10 MiB of page cache.
 
-The limit is therefore 400M: twice the largest peak, 195.75 MiB, rounded up. Measure again before adding a system whose
-DAT is much larger than PlayStation's, and raise the limit if its selection needs it.
+The limit was therefore set at 400M, by the rule of the time: twice the largest peak, 195.75 MiB, rounded up. Measure
+again before adding a system whose DAT is much larger than PlayStation's, and raise the limit if its selection needs
+it.
 
 The image has no shell, so read `memory.peak` from the Host. If you can't reach Docker there, find the cgroup folder
 from the service's process: `/sys/fs/cgroup` followed by the path in `/proc/<pid>/cgroup`.
@@ -139,7 +221,7 @@ a MAME source set registered, even a scan of a 6-byte file needs about 600 MiB.
 
 These are lower bounds for the Host. Its `memory.peak` counts page cache too, the image uses musl's allocator, a real
 set adds per-file audit and build state, and CHD verification, repair planning and support files weren't measured.
-By the rule above, a MAME source set needs a limit of about 2G: twice the largest peak, 876 MiB, plus the 7z term
+By the rule of the time, a MAME source set needed a limit of about 2G: twice the largest peak, 876 MiB, plus the 7z term
 below. Measure on the Host with `memory.peak` at the MAME acceptance.
 
 ### MAME ListXML, after #487
@@ -168,7 +250,7 @@ fake ZIPs named for real machines.
 
 What is left follows the parsed DAT, about 210 MiB for this ListXML, and what each job builds from it; planning a
 build still adds about 240 MiB beyond that. #490 holds the work to bring every job under about 400 MiB. By the rule
-above, a MAME source set now needs a limit of about 1.2G: twice the largest peak, 567 MiB, plus the 7z term below.
+of the time, a MAME source set then needed a limit of about 1.2G: twice the largest peak, 567 MiB, plus the 7z term below.
 The same caveats apply: these are lower bounds for the Host, to be confirmed with `memory.peak` at the MAME
 acceptance.
 
@@ -393,18 +475,81 @@ Every plan and Selection measured came out identical before and after.
 
 The `plan_memory`, `dat_memory` and `upload_memory` tests pin these.
 
-#### On the Host: for the Operator to fill in
+#### On the Host
 
-Each row is a Job or request run from the workbench against the MAME Source Set and the 0.289 ListXML, by the method
-above, with nothing else running. #490 is met when the highest anonymous memory of each is under 400 MiB.
+#490 was to bring each Job under about 400 MiB of anonymous memory: a target, not a gate. Measured on the Host on
+0.22.0, step by step, against the MAME Source Set and the 0.289 ListXML: see "Arcade sets on the Host, 0.22.0" below.
 
-| Job or request                                  | Time | `memory.peak` | Highest anonymous |
-|-------------------------------------------------|------|--------------:|------------------:|
-| Full Audit                                      |      |               |                   |
-| Selection                                       |      |               |                   |
-| Selection Profile preview                       |      |               |                   |
-| Plan a Build of 754 Games                       |      |               |                   |
-| Build of 754 Games, with its approval           |      |               |                   |
+### Arcade sets on the Host, 0.22.0
+
+Measured at the M10 acceptance (#532) on 0.22.0, against the same MAME 0.289 non-merged Source Set, under the limit
+each row names, on a Host with no swap device. The Operator ran the Audits, the Selections, the plans and the first
+Builds from the workbench, and the last steps were run through the API. A workbench tab stayed open on Activity and
+Prometheus kept scraping throughout. Beside the Service, a read-only sampler read its cgroup every 3 s and a fetch of
+`/metrics` ran every 15 s. Where a cell has two figures, the first is the workbench's, the Job's own record, and the
+second the sampler's for memory held or the Host's counter for memory in all. Planning is a request, not a Job, so it
+has the sampler's figures alone.
+
+| Step | Limit | Time | Highest anonymous (workbench / sampled) | In all (workbench / Host's counter) | Threads, most | `/metrics` fetches (failed, slowest) |
+|---|---|---|---|---|---|---|
+| Full Audit, unthrottled | 2G | 40 min 27 s | 482 / 446 MiB | 498 / 517 MiB | 165 | 161 (0, 0.15 s) |
+| Full Audit, default Pace | 1G | 47 min 16 s | 466 / 442 MiB | 478 / 515 MiB | 114 | 189 (0, 0.05 s) |
+| Full Audit, unthrottled | 1G | 40 min 23 s | 475 / 463 MiB | 515 / 508 MiB sampled | 163 | 161 (0, 0.16 s) |
+| Selection, Default with the curated list | 1G | 10 s | 187 MiB | 234 MiB | | |
+| Selection, curated list dropped | 1G | 8 s | 220 MiB | 271 MiB | | |
+| Plan a Build of the Selection | 1G | about 16 s | sampled over both plans: 357 MiB | 408 MiB | 63 | 45 over the window (0, 0.05 s) |
+| Plan a Build of the full set | 1G | about 22 s | as above | as above | | |
+| Build, nothing to do (the library already built) | 1G | 15 s | 309 MiB | 360 MiB | | |
+| Build removing every built file: 748 returned, 14 kept | 1G | 3 min 16 s, 12 GiB read | 259 / 249 MiB | 310 / 301 MiB | 62 | 38 (0, 0.02 s) |
+| Plan the Build again, into a new registration | 1G | 11 s | 269 MiB sampled | 306 MiB sampled | 53 | |
+| Build under Single Copy: 748 placed by rename, 8 CHDs copied, 6 Games repacked | 1G | 22 min 6 s, 58.5 GiB read, 12.3 GiB written | 269 / 258 MiB | 287 / 276 MiB | 55 | 89 (0, 0.03 s) |
+
+- **No OOM kill and no restart.** The Service's cgroup counted 0 `oom`, 0 `oom_kill` and 0 `max` events under each
+  limit. #524's two kills under 1G did not recur: both Audits at 1G peaked at about half the limit.
+- **Memory is given back within seconds.** The Service's own memory fell from 359 MiB to under 60 MiB within 4 s of the
+  first Audit ending, within 3 s of the second, and from 365 MiB to 58 MiB within 5 s of the third. At rest it holds 26
+  to 51 MiB on 54 threads.
+- **All three Audits** found 44,093 Complete, 0 Incomplete and 0 Missing.
+- **The Build's 22 minutes** were mostly one 10.8 GiB laserdisc CHD, read back after its copy on one thread: about 18
+  minutes at one core. The Service stayed responsive throughout.
+- **The Build that removed every built file** unregistered the folder, as the code intends and the text doesn't say
+  (#568), so the next plan went into a new registration.
+
+Against 0.19.0 (see "Arcade sets on the Host, 0.19.0"), where the same step was run. 0.19.0's highest anonymous memory
+is a sampler's, so it compares with the second figure here; its limit was raised to 8G to take them.
+
+| Step                                                         | 0.19.0                                   | 0.22.0                               |
+|--------------------------------------------------------------|------------------------------------------|--------------------------------------|
+| Full Audit, default Pace                                     | 57 min 15 s, 605 MiB                     | 47 min 16 s, 466 / 442 MiB, under 1G |
+| Planning a Build                                             | 4 min 22 s to 11 min 44 s, 1,126 to 1,144 MiB | about 16 to 22 s, 357 MiB sampled |
+| Build under Single Copy: 748 placed, 8 Disks copied, 6 repacked | 23 min 0 s, 1,099 MiB                 | 22 min 6 s, 269 / 258 MiB, under 1G  |
+
+0.19.0 planned Builds of 754 and of 3,154 Games; 0.22.0 planned one of a Selection and one of the full set, so the
+planning rows compare the step, not the same plan.
+
+#490's target, each Job under about 400 MiB of anonymous memory, step by step. It was a target, not a gate:
+
+| Step                                                   | Highest anonymous                         | Under 400 MiB |
+|--------------------------------------------------------|-------------------------------------------|---------------|
+| Full Audit, the three runs                             | 466 to 482 MiB workbench, 442 to 463 sampled | No         |
+| Selection, the two runs                                | 187 and 220 MiB                           | Yes           |
+| Selection Profile preview                              | not measured                              |               |
+| Plan a Build, of the Selection and of the full set     | 357 MiB sampled                           | Yes           |
+| Plan the Build again                                   | 269 MiB sampled                           | Yes           |
+| Build, the three runs                                  | 309, 259 and 269 MiB workbench            | Yes           |
+
+So every step meets it but the full Audit, which is above it.
+
+#### Not measured
+
+- **Making a CHD in process.** A MAME Build makes no CHDs, and the Operator left making them out of this
+  milestone. What making a CHD holds, and the 199 MiB of a large one, are measured off the Host (see "Making a CHD").
+- **The 7z terms.** Neither the archive gate's term nor the Service's own reading for a Job reading a large solid 7z
+  was measured on the Host (see "What one 7z holds").
+- **A Selection Profile preview.**
+- **Anything running beside an Audit,** or any two Jobs at once: every step ran alone.
+- **Approving a plan** apart from its Build, and whether planning the full set read no Source Set file.
+- **Whether a Job read after its progress showed 100%:** for the Operator to confirm from what the workbench showed.
 
 ## 7z: the archive gate
 
@@ -533,34 +678,13 @@ in the term.
 
 These figures are measured off the Host, and none is from the Service's own recorded memory: #529 asked for that
 measure too, and it is not taken here. The Service records its memory only on Linux, from its cgroup, so its own
-reading, the memory it held for a Job reading a large solid 7z, belongs to the acceptance on the Host (#532), and is
-recorded here then.
+reading, the memory it held for a Job reading a large solid 7z, belonged to the acceptance on the Host (#532). That
+acceptance didn't measure it, so it is still not taken: see "Arcade sets on the Host, 0.22.0".
 
-### The rule
+### What 7z adds
 
-7z therefore adds at most `archive_workers` × (`max_dictionary_mib` + 24 MiB) to the peaks above, counting a
-`max_dictionary_mib` under 8 as 8, and making CHDs adds what "Making a CHD" below measures. The Operator sizes the
-limit at about:
-
-> 2 × the largest peak without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB, at least
-> 32 MiB) + the hash workers in force × 2.5 MiB + for each Build that may run at once, 1.5 MiB + 115 bytes × the hunks
-> of the largest disc of at most 262,144 hunks it makes a CHD of (30.25 MiB at most) + `large_chds` × 199 MiB
-
-`large_chds` is the Ceiling of large CHDs in the making at once, across every Job, 1 by default (see "Large CHDs"
-below).
-
-On 0.18.0, while an Audit still verified Disks with chdman, that was about 2 × 475 + 2 × 480, near 1.9G, for the
-Host's MAME Source Set. A Disk's read now adds a few MiB for each reader at work instead: since #524 at most 4 MiB
-for each reader on a Disk, so under 192 MiB at the readers Ceiling of 48 (see "Many Disks at
-once" above). An Audit's peak measured with Disks among its files counts that already; one measured without them
-leaves out up to readers × 4 MiB.
-
-On 0.19.0 the largest peak of that Source Set is planning a Build, 1,226 MiB, so the rule gives 2 × 1,226 + 304,
-about 2.7G, with the defaults, before any CHD is made. Making CHDs, one Build at a time with the default `large_chds`
-of 1, adds at most 230.75 MiB (1.5 + 30.25 + 199) and 2.5 MiB a hash worker: about 3G in all. The Audit alone, at
-666 MiB, would give about 1.6G before any CHD is made.
-
-With the 400M limit above and the defaults, the 7z term makes that about 704M.
+7z therefore adds at most `archive_workers` × (`max_dictionary_mib` + 24 MiB) to the peaks of the Jobs that read it,
+counting a `max_dictionary_mib` under 8 as 8: the 7z term of the rule at the top of this file.
 
 ## Making a CHD
 

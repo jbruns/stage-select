@@ -1054,7 +1054,10 @@ mod tests {
         assert!(README.contains(&format!(
             "> of its largest disc up to 262,144 (at most about 30 MiB) + {term}"
         )));
+        // The worked example of each counts one large CHD at the same figure.
+        assert!(MEMORY.contains(&format!("| Large CHDs: 1 × {LARGE_CHD_MIB} ")));
         let readme = README.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(readme.contains(&format!("{LARGE_CHD_MIB} MiB for one large CHD")));
         assert!(readme.contains("No CHD is made of a DVD image over 9 GiB"));
         assert!(README.contains(&format!(
             "Making one of a 9 GiB image holds {LARGE_CHD_MIB} MiB, measured"
