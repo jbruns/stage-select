@@ -1054,7 +1054,38 @@ mod tests {
         assert!(README.contains(&format!(
             "> of its largest disc up to 262,144 (at most about 30 MiB) + {term}"
         )));
+        // The worked example of each counts one large CHD at the same figure.
+        assert!(MEMORY.contains(&format!("| Large CHDs: 1 × {LARGE_CHD_MIB} ")));
         let readme = README.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(readme.contains(&format!("{LARGE_CHD_MIB} MiB for one large CHD")));
+        // The worked example's total is the sum of its terms, and the README's example, and its suggested starting
+        // point of 2G, give that same total.
+        let mib = |cell: &str| cell.trim().replace(',', "").parse::<f64>().unwrap();
+        let rows: Vec<&str> = MEMORY
+            .lines()
+            .skip_while(|l| !l.starts_with("| Term "))
+            .skip(2)
+            .take_while(|l| l.starts_with('|'))
+            .collect();
+        let (all, terms) = rows
+            .split_last()
+            .expect("docs/memory.md has a worked example");
+        assert!(all.starts_with("| In all "), "{all}");
+        let total = all.split('|').nth(2).unwrap().trim();
+        let sum: f64 = terms
+            .iter()
+            .map(|r| mib(r.split('|').nth(2).unwrap()))
+            .sum();
+        assert_eq!(
+            sum,
+            mib(total),
+            "the worked example's terms sum to {sum}, not {total}"
+        );
+        assert!(MEMORY.contains(&format!("{total} MiB with 7z, CHD making and a large CHD")));
+        assert!(readme.contains(&format!("{total} MiB in all")));
+        assert!(readme.contains(&format!(
+            "2G is a reasonable limit to start from. It covers the example above, {total} MiB"
+        )));
         assert!(readme.contains("No CHD is made of a DVD image over 9 GiB"));
         assert!(README.contains(&format!(
             "Making one of a 9 GiB image holds {LARGE_CHD_MIB} MiB, measured"

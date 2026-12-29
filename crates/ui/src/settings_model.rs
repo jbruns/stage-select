@@ -1020,6 +1020,43 @@ mod tests {
         );
     }
 
+    /// The 7z term the setting's help states is the one the memory rule states, in `docs/memory.md` and the README,
+    /// and the worked example of each adds it up from the same defaults.
+    #[test]
+    fn the_7z_term_shown_is_the_one_the_memory_rule_states() {
+        const MEMORY: &str = include_str!("../../../docs/memory.md");
+        const README: &str = include_str!("../../../README.md");
+        let flat = |s: &str| {
+            s.lines()
+                .map(|l| l.trim_start_matches('>').trim())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let term = format!(
+            "`archive_workers` × (`max_dictionary_mib` + {BESIDE_DICTIONARY_MIB} MiB, at least {HEADER_FLOOR_MIB} MiB)"
+        );
+        assert!(flat(MEMORY).contains(&term), "docs/memory.md states {term}");
+        assert!(flat(README).contains(&term), "the README states {term}");
+        let saved = saved();
+        let shown = archive_memory(&saved.jobs, &Draft::of(&saved, &own())).unwrap();
+        let mib: u64 = shown
+            .strip_prefix("Up to about ")
+            .and_then(|s| s.split(' ').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        let example = format!("2 × (128 + {BESIDE_DICTIONARY_MIB})");
+        let row = MEMORY
+            .lines()
+            .find(|l| l.starts_with(&format!("| 7z: {example} ")))
+            .expect("docs/memory.md's worked example has a 7z row");
+        assert_eq!(
+            row.split('|').nth(2).map(str::trim),
+            Some(mib.to_string().as_str())
+        );
+        assert!(flat(README).contains(&format!("{mib} MiB for 7z ({example})")));
+    }
+
     #[test]
     fn the_largest_dictionary_shows_what_it_may_cost_with_the_archive_workers_you_typed() {
         let saved = saved();

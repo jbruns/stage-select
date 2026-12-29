@@ -2702,17 +2702,78 @@ CHD at a time. A CHD of over 262,144 hunks, a DVD image over 1 GiB,
 is a large one: across every build, at most `large_chds` of them are made at once, 1 unless you set more, and the rest
 wait their turn without holding a hash worker. Each one you add may hold up to 199 MiB more, and compresses on the
 same hash workers, so it adds no threads but competes with audits and other builds for them. A CD, a GD-ROM or a DVD
-image of 1 GiB or less never waits. Size the service's memory limit at about:
+image of 1 GiB or less never waits.
 
-> 2 × the peak you measure without 7z or a CHD being made + `archive_workers` × (`max_dictionary_mib` + 24 MiB, at
-> least 32 MiB) + `hashers` in force × 2.5 MiB + for each build that may run at once, 1.5 MiB + 115 bytes × the hunks
+#### Sizing the memory limit
+
+The service's memory doesn't grow without bound or without explanation, so what yours needs is a sum you can read off
+for your own deployment: what the service holds for the jobs you run, then what each kind of work above adds, each
+bounded by a setting.
+
+Measured on 0.22.0 under a 1G memory limit, one job at a time, against a MAME 0.289 non-merged source set of 44,166
+ZIPs and 1,042 CHDs, with 44,093 games complete, the most memory the service held of its own:
+
+| Work | Most held |
+| --- | --- |
+| At rest | 26 to 51 MiB |
+| A full audit | 466 MiB at the default pace, 475 MiB unthrottled; 482 MiB unthrottled under a 2G limit |
+| A selection | 220 MiB |
+| Planning a build, which Activity doesn't show, measured from outside | 357 MiB |
+| A build | 309 MiB |
+
+Each figure counts what the service holds at rest. None includes reading a 7z, which happens only in an ingest folder,
+or making a CHD, which a MAME build never does. Activity shows a job's figures as **Memory the service held**, so you
+can measure your own sets the same way, and should if your DATs are much larger than MAME's or your source sets hold
+many more files.
+
+What adds to it:
+
+- **Reading 7z:** up to `archive_workers` × (`max_dictionary_mib` + 24 MiB), at least 32 MiB a worker. With the
+  defaults, 2 workers and 128 MiB, 304 MiB.
+- **Making CHDs:** 2.5 MiB for each hash worker in force; for each build making one, 1.5 MiB + 115 bytes for each hunk
+  of its largest disc up to 262,144, at most about 30 MiB; and `large_chds` × 199 MiB for the large CHDs in the making,
+  1 by default.
+- **Jobs at once:** up to `concurrent` jobs run at once, and each adds what it holds. The figures above are for
+  one job at a time; nothing was measured with jobs running together.
+
+So size the service's memory limit at about:
+
+> the most a job you run holds alone, or what the jobs that may run at once hold, added together + `archive_workers` ×
+> (`max_dictionary_mib` + 24 MiB, at least 32 MiB) + `hashers` in force × 2.5 MiB + for each build that may run at
+> once, 1.5 MiB + 115 bytes × the hunks
 > of its largest disc up to 262,144 (at most about 30 MiB) + `large_chds` × 199 MiB
 
-With the defaults, 2 workers and 128 MiB, 7z adds about 304 MiB. Making CHDs adds up to about 231 MiB more with one
-build at a time and the default `large_chds` of 1, and 2.5 MiB for each hash worker. If you unpack many 7z archives, or
-ones made with large dictionaries, raise both settings and the memory limit with them. A change to `archive_workers`
-takes effect at the next archive read, and one to `large_chds` at the next large CHD begun, a waiting one included,
-under the pace like the other ceilings; a change to `max_dictionary_mib` takes effect on the next scan.
+The terms add up to an upper estimate: adding jobs counts what the service holds at rest once for each, and no two of
+these terms have been measured together on a host.
+
+For example, with the defaults, a MAME source set of that size and the 48 hash workers allowed on the host measured,
+all in force at the unthrottled pace: 482 MiB for the full audit, 304 MiB for 7z (2 × (128 + 24)), 120 MiB for the hash workers making
+CHDs (48 × 2.5), 31.75 MiB for one build's CHD (1.5 + 30.25) and 199 MiB for one large CHD: 1,136.75 MiB in all. At
+the default pace, which uses half of each ceiling, 7z comes to 152 MiB and the hash workers to 60 MiB, 924.75 MiB in
+all.
+
+Where 1G sits: every kind of work above ran under a real 1G limit with no swap, and the audits, the largest, used
+about half of it. With only a MAME source set, one job at a time, none of the other terms arises. They come with an ingest folder
+receiving 7z archives and a source set of discs whose builds make CHDs, and at their defaults they take the sum past
+1G at the unthrottled pace. Neither has been measured on a host yet.
+
+If you'd rather not work the sum out, 2G is a reasonable limit to start from. It covers the example above, 1,136.75 MiB
+with 7z, CHD making and a large CHD all in use beside an unthrottled full audit of a MAME set this size, with room
+left, so turning on the heavier features later doesn't surprise you. 1G is enough for the measured work alone. 2G
+isn't a measurement: nothing has run all of those at once.
+
+The service gives memory back when a job ends. After the first full audit its own memory fell from 359 MiB to under
+60 MiB within 4 seconds, and after the third from 365 MiB to 58 MiB within 5 seconds. It stayed responsive through
+every step: no fetch of `/metrics` failed, and the slowest took 0.16 s, during an unthrottled full audit.
+
+How much room you leave above the sum is your choice. Room protects you against what the sum doesn't hold: larger DATs
+or source sets than these, jobs running together, and page cache, which counts against the limit but which the kernel
+reclaims under it.
+
+If you unpack many 7z archives, or ones made with large dictionaries, raise both settings and the memory limit with
+them. A change to `archive_workers` takes effect at the next archive read, and one to `large_chds` at the next large
+CHD begun, a waiting one included, under the pace like the other ceilings; a change to `max_dictionary_mib` takes
+effect on the next scan.
 
 ### Health
 
