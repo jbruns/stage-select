@@ -2746,8 +2746,8 @@ So size the service's memory limit at about:
 The terms add up to an upper estimate: adding jobs counts what the service holds at rest once for each, and no two of
 these terms have been measured together on a host.
 
-For example, with the defaults, a MAME source set of that size and 48 CPUs, so 48 hash workers in force at the
-unthrottled pace: 482 MiB for the full audit, 304 MiB for 7z (2 × (128 + 24)), 120 MiB for the hash workers making
+For example, with the defaults, a MAME source set of that size and the 48 hash workers allowed on the host measured,
+all in force at the unthrottled pace: 482 MiB for the full audit, 304 MiB for 7z (2 × (128 + 24)), 120 MiB for the hash workers making
 CHDs (48 × 2.5), 31.75 MiB for one build's CHD (1.5 + 30.25) and 199 MiB for one large CHD: 1,136.75 MiB in all. At
 the default pace, which uses half of each ceiling, 7z comes to 152 MiB and the hash workers to 60 MiB, 924.75 MiB in
 all.
@@ -2756,6 +2756,11 @@ Where 1G sits: every kind of work above ran under a real 1G limit with no swap, 
 about half of it. With only a MAME source set, one job at a time, none of the other terms arises. They come with an ingest folder
 receiving 7z archives and a source set of discs whose builds make CHDs, and at their defaults they take the sum past
 1G at the unthrottled pace. Neither has been measured on a host yet.
+
+If you'd rather not work the sum out, 2G is a reasonable limit to start from. It covers the example above, 1,136.75 MiB
+with 7z, CHD making and a large CHD all in use beside an unthrottled full audit of a MAME set this size, with room
+left, so turning on the heavier features later doesn't surprise you. 1G is enough for the measured work alone. 2G
+isn't a measurement: nothing has run all of those at once.
 
 The service gives memory back when a job ends. After the first full audit its own memory fell from 359 MiB to under
 60 MiB within 4 seconds, and after the third from 365 MiB to 58 MiB within 5 seconds. It stayed responsive through

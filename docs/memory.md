@@ -53,8 +53,8 @@ A Disk's read is in an Audit's peak already, when the Audit's files include Disk
 since #524 at most 4 MiB for each reader on a Disk, so under 192 MiB at the readers Ceiling of 48 (see "Many Disks at
 once" below). A peak measured with no Disk among the files leaves out up to readers × 4 MiB.
 
-**With the defaults, for the Host's MAME Source Set,** on 48 CPUs, so 48 hash workers in force at the unthrottled Pace,
-every term at its most:
+**With the defaults, for the Host's MAME Source Set,** with the 48 hash workers every Job of the run had allowed (#532),
+all in force at the unthrottled Pace, every term at its most:
 
 | Term                                                   | MiB      |
 |--------------------------------------------------------|---------:|
@@ -83,6 +83,12 @@ fetch of `/metrics` failed, and the slowest took 0.16 s, during a full Audit at 
 How much room to leave above the sum is the Operator's choice. Room protects against what the sum doesn't hold: a DAT
 or a Source Set larger than the one measured, Jobs running together, which nobody has measured, and page cache, which
 the container is charged for and the kernel reclaims under the limit.
+
+**A starting point of 2G.** The Operator decided (#532) that 2G is the limit the README suggests to start from, for an
+Operator who would rather not work the sum out, and set the Host's limit at 2G. It covers the worked example above,
+1,136.75 MiB with 7z, CHD making and a large CHD all in use beside an unthrottled full Audit of the Host's MAME Source
+Set, with room left, so that turning on the heavier features doesn't surprise the Operator; 1G is enough for the
+measured work alone. 2G is not measured: nothing ran that combination.
 
 ## Method
 
@@ -486,7 +492,8 @@ Measured at the M10 acceptance (#532) on 0.22.0, against the same MAME 0.289 non
 each row names, on a Host with no swap device. The Operator ran the Audits, the Selections, the plans and the first
 Builds from the workbench, and the last steps were run through the API. A workbench tab stayed open on Activity and
 Prometheus kept scraping throughout. Beside the Service, a read-only sampler read its cgroup every 3 s and a fetch of
-`/metrics` ran every 15 s. Where a cell has two figures, the first is the workbench's, the Job's own record, and the
+`/metrics` ran every 15 s. Every Job ran with 48 payload readers and 48 hash workers allowed, on 48 CPUs, by the
+Service's own records. Where a cell has two figures, the first is the workbench's, the Job's own record, and the
 second the sampler's for memory held or the Host's counter for memory in all. Planning is a request, not a Job, so it
 has the sampler's figures alone.
 
@@ -512,6 +519,8 @@ has the sampler's figures alone.
 - **All three Audits** found 44,093 Complete, 0 Incomplete and 0 Missing.
 - **The Build's 22 minutes** were mostly one 10.8 GiB laserdisc CHD, read back after its copy on one thread: about 18
   minutes at one core. The Service stayed responsive throughout.
+- **No Job read after its progress showed 100%,** as the Operator saw in the workbench, and RomM's arcade collection was
+  back to 762 after the rebuild's scan.
 - **The Build that removed every built file** unregistered the folder, as the code intends and the text doesn't say
   (#568), so the next plan went into a new registration.
 
@@ -522,7 +531,7 @@ is a sampler's, so it compares with the second figure here; its limit was raised
 |--------------------------------------------------------------|------------------------------------------|--------------------------------------|
 | Full Audit, default Pace                                     | 57 min 15 s, 605 MiB                     | 47 min 16 s, 466 / 442 MiB, under 1G |
 | Planning a Build                                             | 4 min 22 s to 11 min 44 s, 1,126 to 1,144 MiB | about 16 to 22 s, 357 MiB sampled |
-| Build under Single Copy: 748 placed, 8 Disks copied, 6 repacked | 23 min 0 s, 1,099 MiB                 | 22 min 6 s, 269 / 258 MiB, under 1G  |
+| Build of the curated list's 754 Games under Single Copy: 748 placed, 8 Disks copied, 6 repacked | 23 min 0 s, 1,099 MiB | 22 min 6 s, 269 / 258 MiB, under 1G |
 
 0.19.0 planned Builds of 754 and of 3,154 Games; 0.22.0 planned one of a Selection and one of the full set, so the
 planning rows compare the step, not the same plan.
@@ -549,7 +558,6 @@ So every step meets it but the full Audit, which is above it.
 - **A Selection Profile preview.**
 - **Anything running beside an Audit,** or any two Jobs at once: every step ran alone.
 - **Approving a plan** apart from its Build, and whether planning the full set read no Source Set file.
-- **Whether a Job read after its progress showed 100%:** for the Operator to confirm from what the workbench showed.
 
 ## 7z: the archive gate
 
